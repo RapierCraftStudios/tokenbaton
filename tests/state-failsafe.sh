@@ -27,6 +27,10 @@ echo "$n $*" >> "$TB_TEST/launches"
 sid="" prev=""
 for a in "$@"; do [[ "$prev" == --session-id || "$prev" == --resume ]] && sid="$a"; prev="$a"; done
 [[ -n "$sid" ]] && echo '{"type":"user"}' >> "$HOME/.claude/projects/p/$sid.jsonl"
+# TB_LIMIT: account 1's last reply is the usage-limit error (as when Claude
+# Code shows its limit dialog).
+[[ -n "$sid" && -n "${TB_LIMIT:-}" && "$n" == 1 ]] \
+  && echo '{"type":"assistant","error":"rate_limit"}' >> "$HOME/.claude/projects/p/$sid.jsonl"
 if [[ "$n" == 1 ]]; then
   [[ -n "${TB_RM:-}" ]] && for x in $TB_RM; do rm -f "$acc/go.$w.$x"; done
   [[ -n "${TB_SWEEP:-}" ]] && "$TB_TEST/bin/tokenbaton" --pick > /dev/null 2>&1
@@ -130,6 +134,19 @@ teardown
 
 setup; TB_STATUS=busy TB_RM=profile run tokenbaton 4
 check "a busy Claude is never closed, state files or not" "! grep -q '^2 ' '$T/launches'"
+teardown
+
+# Claude Code's limit dialog ("What do you want to do?") leaves the window
+# "waiting", not "idle"; it must still switch. Any other dialog must not.
+setup; TB_STATUS=waiting TB_LIMIT=1 run tokenbaton
+check "limit dialog open (status waiting, last reply rate_limit): switches and continues" \
+  'sid="$(sed -n "1s/.*--session-id \([^ ]*\).*/\1/p" "$T/launches")"
+   [[ -n $sid ]] && grep -q "^2 .*--resume $sid continue\$" "$T/launches" \
+     && grep -q "switching .* automatically" "$T/out"'
+teardown
+
+setup; TB_STATUS=waiting TB_RM=profile run tokenbaton 4
+check "another dialog open (waiting, no limit error): never closed" "! grep -q '^2 ' '$T/launches'"
 teardown
 
 ROOM2=100 setup; TB_RM=profile run tokenbaton 4
