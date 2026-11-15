@@ -335,13 +335,24 @@ snapshot() {
 # Claude Code reports "shell" instead of "idle" while background Bash tasks are
 # running (e.g. `claude -p` workers). Those are stopped too, so nothing keeps
 # running that the resumed conversation can't track; it is asked to restart them.
+# Claude Code reports "waiting" while a dialog is open. When the account's
+# limit is hit, newer Claude Code versions open a "What do you want to do?"
+# dialog (stop / wait for the reset / usage credits) and stay "waiting" until
+# someone answers, so a window that only switched on "idle" sat there until
+# the reset. "waiting" counts only when the last reply was the usage-limit
+# error: a permission prompt or question on a busy turn is never closed.
 # No state file is required: the profile and session come from snapshot when
 # $CUR / $TRACK are gone, and the main window is told by signal (USR1 idle,
 # USR2 shell) as well as through $AUTO, so a failed write still switches.
 maybe_switch() {
   local p u sid
   (( SWITCH_AT > 0 )) && [[ -n "$child" && ! -e "$AUTO" ]] || return 0
-  [[ "$status" == idle || "$status" == shell ]] || return 0
+  if [[ "$status" == waiting ]]; then
+    sid="$(cat "$TRACK" 2>/dev/null)"; sid="${sid:-$last_sid}"
+    [[ -n "$sid" ]] && hit_limit "$(resolve_session "$sid" "$started")" || return 0
+  elif [[ "$status" != idle && "$status" != shell ]]; then
+    return 0
+  fi
   p="$child_profile"; [[ -n "$p" ]] || p="$(cat "$CUR" 2>/dev/null)"
   [[ "$p" =~ ^[0-9]+$ ]] || return 0
   u="$(usage "$p")"
