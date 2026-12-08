@@ -169,9 +169,57 @@ clear_stale_lock() {
   rmdir "$lock" 2>/dev/null && echo "tokenbaton: cleared stale refresh lock for profile $1" >&2
 }
 
+# Claude Code (2.1.339+) stamps each transcript with the account it runs on
+# ("type":"session-owner" entries) and, when an interactive session is resumed on
+# another account, stops at "This session belongs to another account" without
+# sending anything. Before resuming conversation $2 on profile $1, append an owner
+# entry for that profile's account, the same entry Claude Code writes for itself,
+# so the conversation continues there. Does nothing if the newest owner entry is
+# already that account, or if the transcript or the profile's account is unknown.
+claim_session() {
+  local f
+  f="$(ls -t "$HOME"/.claude/projects/*/"$2".jsonl 2>/dev/null | head -1)"
+  [[ -n "$f" ]] || return 0
+  python3 -I - "$HOME/.claude-$1/.claude.json" "$f" "$2" <<'PY' 2>/dev/null
+import json, os, sys
+cfg, path, sid = sys.argv[1:4]
+acct = json.load(open(cfg)).get("oauthAccount") or {}
+uuid, org = acct.get("accountUuid"), acct.get("organizationUuid")
+if not uuid:
+    sys.exit(0)
+last = None
+with open(path, "rb") as fh:
+    for line in fh:
+        if b'"session-owner"' in line:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if d.get("type") == "session-owner":
+                last = d
+if last is None or last.get("accountUuid") == uuid:
+    sys.exit(0)
+rec = {"type": "session-owner", "accountUuid": uuid, "via": "login", "sessionId": sid}
+if org:
+    rec["organizationUuid"] = org
+fd = os.open(path, os.O_WRONLY | os.O_APPEND)
+try:
+    os.write(fd, (json.dumps(rec, separators=(",", ":")) + "\n").encode())
+finally:
+    os.close(fd)
+PY
+}
+
 launch() {
   clear_stale_lock "$1"
   put "$CUR" "$1"
+  # A conversation being resumed must be owned by this profile's account (see claim_session).
+  local a prev=""
+  for a in "${@:2}"; do
+    case "$prev" in -r|--resume) [[ -n "$a" && "$a" != -* ]] && claim_session "$1" "$a" ;; esac
+    [[ "$a" == --resume=* ]] && claim_session "$1" "${a#--resume=}"
+    prev="$a"
+  done
   "$PROFILE_CMD" "$1" --settings "{\"statusLine\":{\"type\":\"command\",\"command\":\"TOKENBATON_HOME='$ACC' '$STATUSLINE'\"}}" "${@:2}"
 }
 

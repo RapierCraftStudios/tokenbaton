@@ -70,6 +70,10 @@ tokenbaton 2 --resume ID   # any other arguments go straight to claude
   A turn that is still running is never interrupted. Background tasks Claude started
   (e.g. `claude -p` workers) are stopped, and the conversation is asked to restart
   the ones it still needs.
+- **Session owner:** Claude Code 2.1.339+ records which account each conversation runs on
+  and, on an interactive resume under another account, stops at "This session belongs to
+  another account". Before resuming a conversation on a profile, tokenbaton records that
+  profile's account as the owner, so the switch goes through without that prompt.
 - **Manual switch:** type `/exit`, then press Enter at the `tokenbaton:` prompt. Type `q` to quit.
 - **Follows you around:** if you `/resume` or `/clear` inside Claude Code, tokenbaton
   moves on with the conversation you're in now.
