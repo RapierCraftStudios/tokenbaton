@@ -108,6 +108,11 @@ try {
   ok(await until(`!${row("householdiq hotfix 2.4.1")}`), "archive takes the row out of the list");
   await ev(`api("/api/archive", {id: ${JSON.stringify(hh)}, on: false}).then(() => poll())`);
   ok(await until(`!!${row("householdiq hotfix 2.4.1")}`), "unarchived, it is back");
+  // the copilot opens beside the list, not under it
+  await ev(`copToggle(true), 1`); await sleep(400);
+  const CP = await ev(`(() => { const l = document.getElementById("ws").getBoundingClientRect(), c = document.getElementById("cop").getBoundingClientRect(); return {lr: l.right, cl: c.left, ct: c.top, lt: l.top, cw: c.width}; })()`);
+  ok(CP.cw > 200 && CP.cl >= CP.lr - 1 && Math.abs(CP.ct - CP.lt) < 2, "the copilot opens beside the list: " + JSON.stringify(CP));
+  await ev(`copToggle(false), 1`);
   // open goes to the session's terminal
   await ev(`${row("Copilot tracking panel")}.querySelector('[data-wx="open"]').click(), 1`);
   ok(await until(`ws.mode === "term" && !document.getElementById("ws").classList.contains("wl")`), "open goes to the session's terminal");

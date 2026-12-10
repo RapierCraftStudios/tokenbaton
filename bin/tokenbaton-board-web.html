@@ -881,7 +881,7 @@ body.vrec .vtarget{outline:2px solid oklch(0.62 0.2 25);outline-offset:1px;borde
 .vwarn{border:1px solid var(--ask);border-radius:8px;padding:8px 10px;color:var(--text)} .vwarn a{color:var(--accent)}
 
 /* ── Waiting as a list (renderWaitList) ── */
-.body.wlm{grid-template-columns:minmax(0,1fr)!important} .body.wlm .rail{display:none}
+.body.wlm,.body.wlm.norail{grid-template-columns:minmax(0,1fr)} .body.wlm.copon,.body.wlm.norail.copon{grid-template-columns:minmax(0,1fr) var(--copw,420px)} .body.wlm .rail{display:none}
 .ws.wl{display:block!important;overflow:auto;padding:0;position:static!important;inset:auto;z-index:auto}
 .wlv{max-width:1320px;margin:0 auto;padding:8px 18px 28px}
 .wlh{display:flex;align-items:center;gap:12px;height:34px}
@@ -921,6 +921,31 @@ body.vrec .vtarget{outline:2px solid oklch(0.62 0.2 25);outline-offset:1px;borde
   .wos{flex:1;gap:5px;overflow-x:auto;scrollbar-width:none;margin-right:2px}
   .wo{height:34px;max-width:14ch;flex:none;font-size:13px;padding:0 9px} .wi{width:34px;height:34px;flex:none}
   .wx{padding:0 4px 12px} .wf textarea{font-size:16px}
+}
+
+/* ── copilot messages fit the panel at any width: a container query on the panel, not the viewport ── */
+.cop{container:cop / inline-size}
+.coplog>*,.coptasks>*,.copmem>*{min-width:0;max-width:100%}
+.cm,.dq,.card,.coptasks{overflow-wrap:anywhere;min-width:0}
+.cm pre{max-width:100%;overflow-x:auto;white-space:pre;overflow-wrap:normal;margin:4px 0 8px;padding:6px 8px;background:var(--field,var(--panel2));border:1px solid var(--line2);border-radius:6px}
+.cm pre code{white-space:pre;overflow-wrap:normal;word-break:normal}
+.cm a{overflow-wrap:anywhere;word-break:break-word}
+.dq>*,.card>*,.card .ch>*{min-width:0;max-width:100%}
+.dqol,.dqb,.dqt{max-width:100%}
+.mdt{max-width:100%;overflow-x:auto;margin:4px 0 8px;white-space:normal}
+.mdt table{border-collapse:collapse;font-size:12px}
+.mdt th,.mdt td{border:1px solid var(--line2);padding:3px 8px;text-align:left;vertical-align:top;max-width:32ch;overflow-wrap:break-word}
+.mdt th{color:var(--text);background:var(--panel2);font-weight:650;white-space:nowrap}
+.mdth{display:none}
+@container cop (max-width:520px){
+  .mdt{overflow-x:visible}
+  .mdt table,.mdt tbody,.mdt tr,.mdt td{display:block;width:auto;max-width:none}
+  .mdt thead{display:none}
+  .mdt tr{border:1px solid var(--line2);border-radius:6px;padding:5px 9px;margin:0 0 6px;background:var(--panel)}
+  .mdt td{border:0;padding:1px 0;overflow-wrap:anywhere}
+  .mdt td:first-child{font-weight:650;color:var(--text)}
+  .mdth{display:inline;color:var(--dim);font-weight:600} .mdth::after{content:": "}
+  .mdt td:first-child .mdth{display:none}
 }
 </style></head>
 <body>
@@ -3113,10 +3138,30 @@ function linkHTML(html, hrefOf) {
   let inA = 0;
   return html.split(/(<[^>]+>)/).map((x, k) => k % 2 ? (/^<a[\s>]/i.test(x) ? inA++ : /^<\/a>/i.test(x) ? inA-- : 0, x) : inA ? x : x.replace(URL_RE, m => { const [u, tail] = urlEnd(m); return `<a class="ul" href="${hrefOf ? hrefOf(u) : u}" target="_blank" rel="noopener">${u}</a>${tail}`; })).join("");
 }
+// markdown tables: each in a box that scrolls sideways; in a narrow copilot panel each row becomes a card of
+// "header: value" lines (CSS container query on .cop). The header sits in every cell, hidden unless stacked.
+const MD_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const mdCells = l => l.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, "|"));
+function mdTables(x) {                // x is escaped text
+  const L = x.split("\n"), out = [];
+  for (let i = 0; i < L.length; i++) {
+    if (L[i].includes("|") && i + 1 < L.length && MD_SEP.test(L[i + 1]) && L[i + 1].includes("-")) {
+      const head = mdCells(L[i]), rows = [];
+      let j = i + 2;
+      for (; j < L.length && L[j].includes("|") && L[j].trim(); j++) rows.push(mdCells(L[j]));
+      const n = Math.max(head.length, ...rows.map(r => r.length));
+      const th = [...Array(n)].map((_, c) => `<th>${head[c] || ""}</th>`).join("");
+      const tb = rows.map(r => `<tr>${[...Array(n)].map((_, c) => `<td>${head[c] ? `<span class="mdth">${head[c]}</span>` : ""}${r[c] || ""}</td>`).join("")}</tr>`).join("");
+      out.push(`\uE002<div class="mdt"><table><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>\uE002`);
+      i = j - 1;
+    } else out.push(L[i]);
+  }
+  return out.join("\n").replace(/\n?\uE002\n?/g, "");   // no stray blank lines around a table in pre-wrap text
+}
 function md(t) {
   const parts = esc(t).split(/```[^\n]*\n?/);
   return parts.map((x, k) => k % 2 ? `<pre><code>${x.replace(/\n$/, "")}</code></pre>`
-    : linkHTML(x.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, "$1 $2").replace(/`([^`\n]+)`/g, "<code>$1</code>").replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>"))).join("");
+    : linkHTML(mdTables(x).replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, "$1 $2").replace(/`([^`\n]+)`/g, "<code>$1</code>").replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>"))).join("");
 }
 const hhmm = ts => { const d = new Date(ts); return isNaN(d) ? "" : d.toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"}); };
 function setChat(p, s, H) {          // two parts, so a working session redraws its tail, not its whole history
