@@ -61,8 +61,23 @@ try {
   if (benchOnly) throw {done: true};
   await go(`${base}/`);
   check("secure context + isolated", await ev("isSecureContext && crossOriginIsolated"));
-  await ev(`localStorage.setItem("baton.voice", JSON.stringify({enabled: true, model: "fast", language: "en", target: "session"})); true`);
-  await go(`${base}/`);
+  // the default model loads by itself when the page opens, shows its progress, and is cached for the next time
+  await ev(`localStorage.setItem("baton.voice", JSON.stringify({enabled: true, model: "auto", language: "en", target: "session"})); true`);
+  for (const pass of ["first", "cached"]) {
+    const t0 = Date.now();
+    await go(`${base}/`);
+    let sawPill = false;
+    const st = await (async () => { const end = Date.now() + 6 * 60000; while (Date.now() < end) {
+      sawPill = sawPill || await ev("!!document.getElementById('vmodelpill')").catch(() => false);
+      const v = await ev("window.batonVoiceState && window.batonVoiceState()").catch(() => null);
+      if (v && (v.ready || v.err)) return v; await sleep(100); } throw new Error("the voice model never got ready"); })();
+    results[pass] = {...st, wallMs: Date.now() - t0};
+    console.log(`model load (${pass}): ${st.key} on ${st.device} · worker ${st.ms} ms · page open → ready ${Date.now() - t0} ms${st.err ? " · ERROR " + st.err : ""}`);
+    check(`default model loads in the background (${pass})`, st.ready && /^tiny-en-(gpu|cpu)$/.test(st.key), st.err || st.key);
+    if (pass === "first") check("its progress shows next to the mic", sawPill);
+    check(`no progress pill once ready (${pass})`, !(await ev("!!document.getElementById('vmodelpill')")));
+  }
+  check("the cached load is quicker", results.cached.wallMs < results.first.wallMs, `${results.first.wallMs} → ${results.cached.wallMs} ms`);
   await until("!!document.body.classList.contains('voice')", 20000);
   check("voice on: mic buttons enabled", await ev("document.body.classList.contains('voice') && !!document.querySelector('[data-mic]')"));
 
@@ -83,7 +98,7 @@ try {
     .catch(async e => { console.log("  after release · toast:", await ev("document.getElementById('toast')?.textContent").catch(() => "?"),
       "· strip:", await ev("document.getElementById('vstrip')?.textContent || '(none)'").catch(() => "?"), "· mode:", await ev("ws.mode").catch(() => "?")); throw e; });
   const w = text.toLowerCase();
-  check("final text lands in a reply box or the editor, unsent", /ask not what your country/.test(w), text);
+  check("final text lands in a reply box or the editor, unsent", /not what your country/.test(w), text);   // the tiny model may hear "asked not"
   check("nothing was sent (edit before send)", !(await ev("!!document.querySelector('.vpill')")));
   await ev("document.querySelector('.veditor [data-vx]')?.click(); document.querySelectorAll('.cmp textarea').forEach(t => { t.value = ''; t.dispatchEvent(new Event('input', {bubbles: true})); }); true");
 

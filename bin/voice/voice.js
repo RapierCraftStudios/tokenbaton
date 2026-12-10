@@ -40,7 +40,7 @@ export function blocker() {
 
 // ── the speech worker ──
 let worker = null, req = 0;
-const waiters = {}, progress = {}, loadErr = {};
+const waiters = {}, progress = {}, loadErr = {}, sizeMb = {};
 let ready = {};                                  // model key → {device, ms}
 let onMsg = () => {};
 function W() {
@@ -48,10 +48,11 @@ function W() {
   worker = new Worker("/voice/stt-worker.js", {type: "module"});
   worker.onmessage = ({data: m}) => {
     if (m.req && waiters[m.req]) { waiters[m.req](m); delete waiters[m.req]; return; }
-    if (m.t === "progress") { progress[m.key] = progress[m.key] || {}; progress[m.key][m.file] = [m.loaded, m.total]; drawerUpdate(); if (rec && rec.key === m.key) strip(); }
-    if (m.t === "ready") { ready[m.key] = m; delete loadErr[m.key]; drawerUpdate(); if (rec) strip(); }
+    if (m.t === "progress") { progress[m.key] = progress[m.key] || {}; progress[m.key][m.file] = [m.loaded, m.total]; sizeMb[m.key] = m.mb; drawerUpdate(); pill(); if (rec && rec.key === m.key) strip(); }
+    if (m.t === "fallback") { console.warn(`voice: ${m.key} can't run on the GPU here (${m.msg}); using ${m.to}`); for (const k in progress[m.key] || {}) delete progress[m.key][k]; }    // the CPU build: counts again from 0
+    if (m.t === "ready") { ready[m.key] = m; delete loadErr[m.key]; drawerUpdate(); pill(); if (rec) { strip(); armGuard(rec); } }
     if (m.t === "error" && !m.id && m.key) {      // the model didn't load (download, WebGPU, memory): never silently
-      loadErr[m.key] = m.msg; drawerUpdate();
+      loadErr[m.key] = m.msg; drawerUpdate(); pill(); console.warn(`voice: ${m.key} didn't load: ${m.msg}`);
       H.toast(`Voice: the speech model (${m.key}) didn't load: ${m.msg}`, true);
       if (rec && rec.key === m.key) { const r = rec; cancel(); if (r.partial) editor(r, r.partial, "The speech model stopped loading"); }
       return;
@@ -72,7 +73,27 @@ function loadPct(key) {
   if (!key || ready[key]) return null;
   const p = progress[key]; if (!p) return 0;
   let l = 0, t = 0; for (const [a, b] of Object.values(p)) { l += a || 0; t += b || 0; }
+  t = Math.max(t, (sizeMb[key] || 0) * 1e6);       // the whole model, not only the files that have started
   return t ? Math.min(99, Math.floor(l / t * 100)) : 0;
+}
+// "voice model 37%" next to the mic from the moment the page opens until the model is ready; Retry if it failed
+let curKey = "";
+function warmUp() {
+  modelKey().then(k => { curKey = k; delete loadErr[k]; W().postMessage({t: "load", key: k}); pill(); })
+    .catch(e => { curKey = ""; pill(String(e.message || e)); });
+}
+function pill(err) {
+  let b = $("#vmodelpill");
+  const k = curKey, fail = err || (k && loadErr[k]);
+  if (!S.enabled || blocker() || (!fail && (!k || ready[k]))) { b?.remove(); return; }
+  if (!b) {
+    b = el("button", "vmodelpill", ""); b.id = "vmodelpill";
+    b.onclick = () => { if (b.classList.contains("err")) warmUp(); else openDrawer(); };
+    const mic = $("#micbtn"); mic ? mic.after(b) : document.body.appendChild(b);
+  }
+  b.classList.toggle("err", !!fail);
+  b.title = fail ? `The speech model didn't load: ${fail}. Click to try again.` : `Downloading the speech model (${k}) to this device, once`;
+  b.textContent = fail ? "voice model failed · Retry" : `voice model ${loadPct(k) ?? 0}%`;
 }
 
 // ── one clip: target locked at press, mic → worklet → worker → partials → final ──
@@ -146,7 +167,12 @@ export function stop() {
   if (warm) warm.node.port.onmessage = null;
   closeMic();
   W().postMessage({t: "end", id: rec.id, twoPass: S.twoPass});
-  const r = rec;                                  // the final pass never came back: keep what was heard so far
+  armGuard(rec);
+}
+// the final pass never came back: keep what was heard so far. Counted only from when the model is ready (a model
+// still downloading shows its progress instead; a download that fails says so and keeps the text)
+function armGuard(r) {
+  if (!r || r.state !== "finishing" || r.guard || !ready[r.key]) return;
   r.guard = setTimeout(() => {
     if (rec !== r) return;
     W().postMessage({t: "cancel", id: r.id});
@@ -372,7 +398,7 @@ async function drawerDraw() {
     <div class="vmeter"><i id="vmeter"></i></div>
     ${mics.length && !mics.some(m => m.label) ? `<div class="vrow small">Names appear after you allow the microphone once (press Test).</div>` : ""}
     <div class="vsec">Speech model</div>
-    <div class="vrow"><select id="vmodel">${opt("auto", "Automatic (best this device can run)", S.model)}${opt("best", "Best: Whisper large-v3 turbo (needs a GPU)", S.model)}${opt("balanced", "Balanced: Whisper small", S.model)}${opt("fast", "Fast: Whisper base", S.model)}${opt("fast-en", "Fast English: Moonshine base", S.model)}</select></div>
+    <div class="vrow"><select id="vmodel">${opt("auto", "Automatic: Tiny, ready in seconds (GPU if this device has one)", S.model)}${opt("best", "Best: Whisper large-v3 turbo (needs a GPU)", S.model)}${opt("balanced", "Balanced: Whisper small", S.model)}${opt("fast", "Fast: Whisper base", S.model)}${opt("fast-en", "Fast English: Moonshine base", S.model)}</select></div>
     <div class="vrow small" id="vmstate">${modelState(key)}</div>
     <div class="vrow"><button class="btn" id="vdl" ${why ? "disabled" : ""}>Download now</button><button class="btn" id="vdel">Delete downloaded models</button>${why ? "" : `<a class="btn" href="/voice/bench.html" target="_blank">Benchmark this device</a>`}</div>
     <label class="tog"><input type="checkbox" id="v2p" ${S.twoPass ? "checked" : ""}> On CPU: re-check with Whisper small after you finish (if it takes under 3 s)</label>
@@ -390,10 +416,10 @@ async function drawerDraw() {
     <div class="vsec">Privacy</div>
     <div class="vrow small">Speech is turned into text on this device. Audio never leaves it and nothing is recorded or stored; the text goes only where you send it.</div>`;
   const set = (k, v) => { S[k] = v; save(); };
-  $("#ven").onchange = e => { set("enabled", e.target.checked); document.body.classList.toggle("voice", S.enabled); };
+  $("#ven").onchange = e => { set("enabled", e.target.checked); document.body.classList.toggle("voice", S.enabled); if (S.enabled) warmUp(); else pill(); };
   $("#vmic").onchange = e => { set("mic", e.target.value); closeMic(true); };
-  $("#vmodel").onchange = e => { set("model", e.target.value); drawerDraw(); };
-  $("#vlang").onchange = e => { set("language", e.target.value); drawerDraw(); };
+  $("#vmodel").onchange = e => { set("model", e.target.value); drawerDraw(); warmUp(); };
+  $("#vlang").onchange = e => { set("language", e.target.value); drawerDraw(); warmUp(); };
   $("#vtarget").onchange = e => set("target", e.target.value);
   $("#vauto").onchange = e => set("autoSend", e.target.checked);
   $("#v2p").onchange = e => set("twoPass", e.target.checked);
@@ -401,7 +427,7 @@ async function drawerDraw() {
   $("#vwarm").onchange = e => { set("keepWarm", e.target.checked); if (!e.target.checked) closeMic(true); };
   $("#vvocab").onchange = e => set("vocab", e.target.value.split("\n").map(s => s.trim()).filter(Boolean));
   $("#vrep").onchange = e => set("replace", e.target.value.split("\n").map(l => l.split("=>").map(s => s.trim())).filter(p => p.length === 2 && p[0]));
-  $("#vdl").onclick = async () => { W().postMessage({t: "load", key: await modelKey()}); drawerUpdate(); };
+  $("#vdl").onclick = () => { warmUp(); drawerUpdate(); };
   $("#vdel").onclick = async () => {
     await caches.delete("transformers-cache"); ready = {}; for (const k in progress) delete progress[k];
     worker?.terminate(); worker = null; H.toast("Downloaded models deleted from this device"); drawerDraw();
@@ -411,11 +437,11 @@ async function drawerDraw() {
 }
 function modelState(key) {
   if (!key) return "";
-  if (loadErr[key]) return `<b>${key}</b> didn't load: ${H.esc(loadErr[key])}. Press Download now to retry.`;
+  if (loadErr[key]) return `<b>${key}</b> didn't load: ${H.esc(loadErr[key])}. Press Download now to try again.`;
   if (ready[key]) return `Ready: <b>${key}</b> on ${ready[key].device === "webgpu" ? "the GPU" : `the CPU (${ready[key].threads} thread${ready[key].threads > 1 ? "s" : ""})`}.`;
   const p = progress[key];
-  if (p) { let l = 0, t = 0; for (const [a, b] of Object.values(p)) { l += a || 0; t += b || 0; } return `Downloading <b>${key}</b>: ${Math.round(l / 1e6)} / ${Math.round(t / 1e6)} MB…`; }
-  return `This device will use <b>${key}</b>. It downloads from baton the first time you talk (or press Download now).`;
+  if (p) { let l = 0, t = 0; for (const [a, b] of Object.values(p)) { l += a || 0; t += b || 0; } t = Math.max(t, (sizeMb[key] || 0) * 1e6); return `Downloading <b>${key}</b> from baton, once: ${Math.round(l / 1e6)} / ${Math.round(t / 1e6)} MB…`; }
+  return `This device will use <b>${key}</b>. It downloads from baton once, in the background.`;
 }
 async function drawerUpdate() { const m = $("#vmstate"); if (m) m.innerHTML = modelState(await modelKey().catch(() => "")); }
 async function testMic() {
@@ -446,5 +472,8 @@ function recordKey(btn) {
 }
 
 document.body.classList.toggle("voice", S.enabled);
-if (S.enabled && !blocker()) modelKey().then(k => W().postMessage({t: "load", key: k})).catch(() => {});   // warm the model in the background
+// for tests and the Voice drawer's diagnostics: where the background load stands
+window.batonVoiceState = () => ({key: curKey, ready: !!ready[curKey], device: ready[curKey]?.device || "", ms: ready[curKey]?.ms ?? null,
+  pct: loadPct(curKey), err: loadErr[curKey] || ""});
+if (S.enabled && !blocker()) warmUp();          // load the model in the background as soon as the page opens
 export default {start, stop, cancel, openDrawer, click, S};

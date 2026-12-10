@@ -6366,14 +6366,21 @@ class H(BaseHTTPRequestHandler):
             hdrs.append(("Content-Security-Policy", "connect-src 'self'"))
         if path.startswith("/stt/"):                       # pinned versions: cache them for good on each device
             size = os.path.getsize(f)
-            self.send_response(200)
+            # "Range: bytes=N-": a download cut short (a relayed tailnet link drops long transfers) resumes at N
+            m = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range", "").strip())
+            start = int(m.group(1)) if m and int(m.group(1)) < size else 0
+            self.send_response(206 if start else 200)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "private, max-age=31536000, immutable")
-            self.send_header("Content-Length", str(size))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(size - start))
+            if start:
+                self.send_header("Content-Range", f"bytes {start}-{size - 1}/{size}")
             for k, v in hdrs:
                 self.send_header(k, v)
             self.end_headers()
             with open(f, "rb") as fh:
+                fh.seek(start)
                 while chunk := fh.read(1 << 20):
                     self.wfile.write(chunk)
             return

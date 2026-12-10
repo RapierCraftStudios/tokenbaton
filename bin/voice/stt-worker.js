@@ -6,17 +6,17 @@ env.allowRemoteModels = false;
 env.allowLocalModels = true;
 env.localModelPath = "/stt/models/";
 env.useBrowserCache = true;                    // weights are cached per device (Cache Storage "transformers-cache")
-env.backends.onnx.wasm.wasmPaths = {mjs: "/stt/vendor/ort-wasm-simd-threaded.asyncify.mjs",
-                                    wasm: "/stt/vendor/ort-wasm-simd-threaded.asyncify.wasm"};
+const ORT = {mjs: "/stt/vendor/ort-wasm-simd-threaded.asyncify.mjs", wasm: "/stt/vendor/ort-wasm-simd-threaded.asyncify.wasm"};
+env.backends.onnx.wasm.wasmPaths = {...ORT};   // (transformers.js swaps these for blob: URLs once loaded: prefetch uses ORT)
 env.backends.onnx.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1;
 
 const SR = 16000;
-let MODELS = null, gpu = null;
+let MODELS = null, CONF = null, gpu = null;
 const pipes = {};                              // key → Promise<pipeline>
 let clip = null;                               // {id, chunks:[], len, lang, key, busy, lastLen, done, cancelled}
 
 async function models() {
-  if (!MODELS) MODELS = (await (await fetch("/voice/models.json", {cache: "no-store"})).json()).models;
+  if (!MODELS) { CONF = await (await fetch("/voice/models.json", {cache: "no-store"})).json(); MODELS = CONF.models; }
   return MODELS;
 }
 async function hasGpu() {
@@ -28,23 +28,79 @@ async function hasGpu() {
   catch (e) { gpu = false; }
   return gpu;
 }
-// "auto" | "best" | "balanced" | "fast" | "fast-en" → a concrete entry of models.json for this device
+// "auto" | "tiny" | "best" | "balanced" | "fast" | "fast-en" → a concrete entry of models.json for this device.
+// auto is the tiny tier (30-80 MB, downloads in well under a minute even over a relayed tailnet link): the GPU
+// when this device has a usable one, the CPU otherwise. The bigger models are there to pick.
 async function resolve(choice, lang) {
-  const g = await hasGpu();
-  if (choice === "best") return g ? "best" : (lang === "en" ? "fast-en" : "fast");
+  const g = await hasGpu(), en = lang === "en";
+  if (choice === "best") return g ? "best" : (en ? "fast-en" : "fast");
   if (choice === "balanced") return g ? "balanced-gpu" : "balanced-cpu";
   if (choice === "fast" || choice === "fast-en") return choice;
-  return g ? "best" : (lang === "en" ? "fast-en" : "fast");
+  return en ? (g ? "tiny-en-gpu" : "tiny-en-cpu") : (g ? "tiny-gpu" : "tiny-cpu");
 }
-function load(key) {
+// Every file the model needs (and the onnxruntime wasm), fetched in parallel straight into the Cache Storage
+// transformers.js reads from (same keys: the file's URL on baton), so it downloads once per device and the
+// pipeline then loads from the cache. Fetching ourselves is several times quicker than the library's own
+// download (measured in the app over the relayed tailnet: 41 MB in 15 s against ~90 s), and gives one progress
+// figure for the whole model.
+async function prefetch(key, as) {
+  const m = MODELS[key], base = `${env.localModelPath}${m.repo}.r${m.rev.slice(0, 8)}/`;
+  const urls = [...CONF.common.map(f => base + f), ...Object.entries(m.dtype).map(([part, dt]) => `${base}onnx/${part}${CONF.suffix[dt]}.onnx`),
+                ORT.mjs, ORT.wasm];
+  const cache = await caches.open("transformers-cache");
+  const sizes = {}, got = {}; let last = 0;
+  const report = force => {
+    const now = performance.now(); if (!force && now - last < 150) return; last = now;
+    const loaded = Object.values(got).reduce((a, b) => a + b, 0), total = Math.max(Object.values(sizes).reduce((a, b) => a + b, 0), m.mb * 1e6);
+    postMessage({t: "progress", key: as, file: m.repo + "#all", loaded, total, mb: m.mb});
+  };
+  await Promise.all(urls.map(async u => {
+    const hit = await cache.match(u);
+    if (hit) { got[u] = sizes[u] = +(hit.headers.get("content-length") || 0); return; }
+    // a connection dropped mid-file (a relayed link does that) resumes where it stopped (Range); it keeps trying while
+    // tries make progress, and gives up after 4 in a row that got nothing
+    const parts = []; got[u] = 0; let stuck = 0;
+    for (;;) {
+      const before = got[u];
+      try {
+        const r = await fetch(u, got[u] ? {headers: {Range: `bytes=${got[u]}-`}} : {});
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (got[u] && r.status !== 206) { parts.length = 0; got[u] = 0; }          // the server sent it whole: start over
+        if (!sizes[u]) sizes[u] = got[u] + +(r.headers.get("content-length") || 0);
+        const rd = r.body.getReader();
+        for (;;) { const {done, value} = await rd.read(); if (done) break; parts.push(value); got[u] += value.length; report(); }
+        if (sizes[u] && got[u] < sizes[u]) throw new Error("cut short");
+        await cache.put(u, new Response(new Blob(parts), {headers: {"content-type": r.headers.get("content-type") || "application/octet-stream", "content-length": String(got[u])}}));
+        return;
+      } catch (e) {
+        stuck = got[u] > before ? 0 : stuck + 1;
+        if (stuck >= 4 || /HTTP 4\d\d/.test(e.message)) throw new Error(`${u.split("/").slice(-2).join("/")}: ${e.message}`);
+        await new Promise(r => setTimeout(r, 500 * (stuck + 1)));
+      }
+    }
+  }));
+  report(true);
+}
+
+// progress is reported against the model's whole size (models.json "mb"), so it never jumps back as files start
+function load(key, as = key) {
   if (!pipes[key]) pipes[key] = (async () => {
     const m = (await models())[key];
     const t0 = performance.now();
-    const p = await pipeline("automatic-speech-recognition", `${m.repo}.r${m.rev.slice(0, 8)}`, {
-      device: m.device, dtype: m.dtype,
-      progress_callback: x => { if (x.status === "progress") postMessage({t: "progress", key, file: x.file, loaded: x.loaded, total: x.total}); },
-    });
-    postMessage({t: "ready", key, device: m.device, ms: Math.round(performance.now() - t0), threads: env.backends.onnx.wasm.numThreads});
+    let p, device = m.device;
+    try {
+      await prefetch(key, as);
+      p = await pipeline("automatic-speech-recognition", `${m.repo}.r${m.rev.slice(0, 8)}`, {
+        device: m.device, dtype: m.dtype,           // (no progress_callback: prefetch reports the download; this only reads the cache)
+      });
+    } catch (e) {                              // the GPU can't run it after all: the CPU build of the same model
+      const fb = m.fallback;
+      if (m.device !== "webgpu" || !fb) throw e;
+      gpu = false;
+      postMessage({t: "fallback", key: as, to: fb, msg: String(e.message || e)});
+      p = await load(fb, as); device = MODELS[fb].device;
+    }
+    postMessage({t: "ready", key: as, device, ms: Math.round(performance.now() - t0), threads: env.backends.onnx.wasm.numThreads});
     return p;
   })().catch(e => { delete pipes[key]; throw e; });
   return pipes[key];
@@ -89,7 +145,7 @@ async function run(key, audio, lang, long) {
   const p = await load(key);
   const m = MODELS[key];
   const opt = {};
-  if (m.repo.includes("whisper")) { opt.task = "transcribe"; if (lang && lang !== "auto" && m.multilingual) opt.language = lang; }
+  if (m.repo.includes("whisper") && m.multilingual) { opt.task = "transcribe"; if (lang && lang !== "auto") opt.language = lang; }   // English-only (.en) models take neither
   const r = await p(audio, opt);
   const text = (Array.isArray(r) ? r.map(x => x.text).join(" ") : r.text || "").replace(/\s+/g, " ").trim();
   return JUNK.test(text) ? "" : text;
