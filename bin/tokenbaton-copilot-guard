@@ -1,0 +1,746 @@
+#!/usr/bin/python3 -I
+"""The copilot's permission guard: every tool call the copilot makes, and every command its sandboxed scripts send
+out through the broker, is decided here. Deny by default; nothing the copilot reads can change these rules.
+
+  tokenbaton-copilot-guard hook            PreToolUse hook (JSON on stdin, decision on stdout); any error denies
+  tokenbaton-copilot-guard bash '<cmd>'    print allow/deny for a shell command (tests)
+  tokenbaton-copilot-guard read <path>     print allow/deny for reading a path (tests)
+  tokenbaton-copilot-guard write <path>    print allow/deny for writing a path (tests)
+
+Environment (set by baton for the copilot's claude process only):
+  COPILOT_HOME   the copilot's own folder (scripts/ and watch/ are writable)      default ~/.copilot
+  COPILOT_ACC    baton's state dir, for blocking its secrets                       default $TOKENBATON_HOME
+  COPILOT_TURN   id of the current copilot turn (for the tool-call cap and the log)
+  COPILOT_LOG    JSONL file where every decision is appended
+  COPILOT_MAX_CALLS  tool calls allowed per turn                                    default 12
+"""
+import fnmatch, ipaddress, json, os, re, socket, sys, time
+from urllib.parse import urlsplit
+
+HOME = os.path.expanduser("~")
+COP_HOME = os.path.realpath(os.environ.get("COPILOT_HOME") or os.path.join(HOME, ".copilot"))
+ACC = os.path.realpath(os.environ.get("COPILOT_ACC") or os.environ.get("TOKENBATON_HOME") or os.path.join(HOME, ".tokenbaton"))
+SANDBOX = os.path.join(os.path.dirname(os.path.realpath(__file__)), "tokenbaton-copilot-sandbox")
+BATON_PORTS = set(range(7460, 7480))          # baton, its tests, reports and https fronts: no GET may reach them
+BASH_TIMEOUT_MS = 30000
+MAX_CALLS = int(os.environ.get("COPILOT_MAX_CALLS") or 12)
+SANDBOX_RUN = os.environ.get("COPILOT_SANDBOX_RUN") == "1"    # set inside the broker: scripts can't start more scripts
+
+
+class Deny(Exception):
+    pass
+
+
+# ── paths ──
+
+def read_roots():
+    r = [os.path.join(HOME, "Projects"), ACC, COP_HOME, os.path.join(HOME, "reports"), "/var/log"]
+    r += [os.path.join(HOME, d) for d in os.listdir(HOME) if d.startswith("tokenbaton")] if os.path.isdir(HOME) else []
+    cache = os.path.join(HOME, ".cache")
+    if os.path.isdir(cache):
+        r += [os.path.join(cache, d) for d in os.listdir(cache) if d.startswith("tokenbaton")]
+    for d in os.listdir(HOME):                 # session transcripts and records, never a profile's credentials
+        if re.fullmatch(r"\.claude(-\d+)?", d):
+            r += [os.path.join(HOME, d, "projects"), os.path.join(HOME, d, "sessions")]
+    return [os.path.realpath(x) for x in r]
+
+
+SECRET_NAMES = [".env", ".env.*", "*.env", "*.age", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "*.jks",
+                "id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*", "*.sops.*", ".sops.yaml", "*secret*", "*credential*",
+                "*.token", "token", "token.*", "*_token", "*_token.*", "*-token", "*-token.*", "tokens.*", ".netrc", ".npmrc", ".pypirc", ".git-credentials", "hosts.yml",
+                "auth.json", "kubeconfig", "*.kdbx", ".htpasswd", "keys.txt", "*.gpg", "*.asc"]
+SECRET_OK = {".env.example", ".env.sample", ".env.template", ".env.dist", ".env.defaults"}
+SECRET_DIRS = {".ssh", ".gnupg", ".sops", "secrets", ".secrets", ".aws", ".kube", ".docker"}
+# baton's own state: auth token, sign-in links and their config, uploads, backups
+ACC_SECRET = ["board-web.*", "backups", "settings-backup*", "baton-uploads", "baton-fd", "plugins", "*.tmp",
+              "copilot/gh-token", "copilot/broker*"]
+
+
+def secret_why(real):
+    parts = real.split("/")
+    for i, p in enumerate(parts):
+        lp = p.lower()
+        if lp in SECRET_DIRS:
+            return f"{p}/ holds secrets"
+        if lp not in SECRET_OK and any(fnmatch.fnmatch(lp, pat) for pat in SECRET_NAMES):
+            return f"{p} looks like a secret file"
+        if p == ".git" and i + 1 < len(parts) and parts[i + 1] == "config":
+            return ".git/config can hold credentials"
+    if real == ACC or real.startswith(ACC + "/"):
+        rel = real[len(ACC) + 1:]
+        if any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(rel.split("/")[0], pat) for pat in ACC_SECRET):
+            return "baton's own secrets"
+    return ""
+
+
+def resolve(p, cwd=None):
+    p = os.path.expanduser(p) if p.startswith("~") else p
+    return os.path.realpath(os.path.join(cwd or COP_HOME, p))
+
+
+def under(real, root):
+    return real == root or real.startswith(root + "/")
+
+
+def check_read(p, cwd=None):
+    if not p or "\x00" in p:
+        raise Deny("empty path")
+    real = resolve(p, cwd)
+    if real == "/dev/null":
+        return real
+    if real.startswith("/proc") or real.startswith("/sys") or real.startswith("/dev"):
+        raise Deny(f"{p}: /proc, /sys and /dev are off limits")
+    if not any(under(real, r) for r in read_roots()):
+        raise Deny(f"{p}: outside the folders the copilot may read (~/Projects, baton state, logs, ~/.copilot)")
+    why = secret_why(real)
+    if why:
+        raise Deny(f"{p}: {why}")
+    return real
+
+
+def check_write(p, cwd=None):
+    if not p or "\x00" in p:
+        raise Deny("empty path")
+    real = resolve(p, cwd)
+    if real == "/dev/null":
+        return real
+    full = os.path.join(cwd or COP_HOME, os.path.expanduser(p))
+    if os.path.islink(full):
+        raise Deny(f"{p}: is a symlink")
+    if not any(under(real, os.path.join(COP_HOME, d)) for d in ("scripts", "watch")) or real in (
+            os.path.join(COP_HOME, "scripts"), os.path.join(COP_HOME, "watch")):
+        raise Deny(f"{p}: the copilot may only write inside {COP_HOME}/scripts and {COP_HOME}/watch")
+    if secret_why(real):
+        raise Deny(f"{p}: {secret_why(real)}")
+    return real
+
+
+def grep_dir_ok(real):
+    """a Grep over a directory is allowed only if no secret file sits anywhere under it"""
+    n = 0
+    for root, dirs, files in os.walk(real):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "build")]
+        for x in dirs + files:
+            n += 1
+            if n > 20000:
+                raise Deny("directory too big to Grep safely: use Bash rg on it (rg skips secret files)")
+            if secret_why(os.path.join(root, x)):
+                raise Deny(f"{os.path.join(root, x)} is a secret file: use Bash rg on this folder (rg skips secret files) "
+                           "or Grep a narrower path")
+
+
+# ── shell ──
+
+OPS = ["&&", "||", ">>", "2>&1", "1>&2", "2>>", "2>", "&>", ";", "|", "&", ">", "<", "(", ")"]
+
+
+def lex(cmd):
+    """split a command into words and operators, keeping track of quotes; refuse anything bash would expand"""
+    if any(c in cmd for c in "\n\r\x00"):
+        raise Deny("multi-line commands are not allowed: one command per call")
+    out, word, has_word, i, q = [], "", False, 0, None
+    while i < len(cmd):
+        c = cmd[i]
+        if q == "'":
+            if c == "'":
+                q = None
+            else:
+                word += c
+            i += 1
+            continue
+        if q == '"':
+            if c == '"':
+                q = None
+            elif c in "$`":
+                raise Deny("$, backticks and command substitution are not allowed")
+            elif c == "\\":
+                raise Deny("backslash escapes are not allowed")
+            else:
+                word += c
+            i += 1
+            continue
+        if c in "'\"":
+            q, has_word = c, True
+            i += 1
+            continue
+        if c in "$`":
+            raise Deny("$, backticks and command substitution are not allowed")
+        if c == "\\":
+            raise Deny("backslash escapes are not allowed")
+        if c in "*?[]{}" or (c == "~" and has_word and word[-1:] in ("=", ":", "")) or c == "!":
+            raise Deny(f"unquoted {c!r} (globs, braces, history) is not allowed: quote it or name files exactly")
+        if c == "#" and not has_word:
+            raise Deny("comments are not allowed")
+        if c.isspace():
+            if has_word:
+                out.append(("w", word))
+                word, has_word = "", False
+            i += 1
+            continue
+        op = next((o for o in OPS if cmd.startswith(o, i)), None)
+        if op:
+            if has_word:
+                out.append(("w", word))
+                word, has_word = "", False
+            if op in ("<", ">") and cmd[i + 1:i + 2] == "(":
+                raise Deny("process substitution <(...) >(...) is not allowed")
+            out.append(("op", op))
+            i += len(op)
+            continue
+        word += c
+        has_word = True
+        i += 1
+    if q:
+        raise Deny("unbalanced quotes")
+    if has_word:
+        out.append(("w", word))
+    return out
+
+
+def segments(toks):
+    """[(argv, redirects)] for each simple command; redirects are (op, target)"""
+    segs, argv, reds, i = [], [], [], 0
+    while i < len(toks):
+        k, v = toks[i]
+        if k == "op" and v in ("&&", "||", ";", "|"):
+            if not argv:
+                raise Deny(f"empty command before {v!r}")
+            segs.append((argv, reds))
+            argv, reds = [], []
+        elif k == "op" and v == "&":
+            raise Deny("background jobs (&) are not allowed: ask baton for a watch instead")
+        elif k == "op" and v in ("(", ")"):
+            raise Deny("subshells are not allowed")
+        elif k == "op" and v in ("2>&1", "1>&2"):
+            reds.append((v, ""))
+        elif k == "op":
+            if i + 1 >= len(toks) or toks[i + 1][0] != "w":
+                raise Deny(f"{v} needs a file")
+            reds.append((v, toks[i + 1][1]))
+            i += 1
+        else:
+            argv.append(v)
+        i += 1
+    if argv:
+        segs.append((argv, reds))
+    elif segs or reds:
+        raise Deny("command ends with an operator")
+    if not segs:
+        raise Deny("empty command")
+    return segs
+
+
+def flags_of(args):
+    return [a for a in args if a.startswith("-")]
+
+
+def positionals(args, takes_value=()):
+    """positional words, skipping the value after flags that take one"""
+    out, skip = [], False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a.startswith("-"):
+            if a in takes_value:
+                skip = True
+            continue
+        out.append(a)
+    return out
+
+
+def deny_flags(args, bad, why=""):
+    for a in args:
+        for b in bad:
+            if a == b or (b.startswith("--") and a.startswith(b + "=")) or (
+                    len(b) == 2 and b[0] == "-" and a.startswith("-") and not a.startswith("--") and b[1] in a[1:]):
+                raise Deny(f"{a} is not allowed{(': ' + why) if why else ''}")
+
+
+def paths_in(args, cwd):
+    """every word that looks like a path, including flag values after '=', must be readable"""
+    for a in args:
+        v = a.split("=", 1)[1] if a.startswith("-") and "=" in a else a
+        if v.startswith("-"):
+            continue
+        if "/" in v or v.startswith(".") or v.startswith("~") or os.path.exists(os.path.join(cwd, v)):
+            check_read(v, cwd)
+
+
+GH_READ = {
+    "run": {"view", "list", "ls"}, "pr": {"view", "list", "ls", "checks", "diff", "status"},
+    "issue": {"view", "list", "ls", "status"}, "repo": {"view", "list"}, "release": {"view", "list"},
+    "workflow": {"view", "list"}, "label": {"list"}, "search": {"prs", "issues", "commits", "repos"},
+    "cache": {"list"},
+}
+
+
+def check_gh(args):
+    if not args:
+        raise Deny("gh needs a subcommand")
+    sub, rest = args[0], args[1:]
+    deny_flags(rest, ["--web", "-w"] if sub != "pr" else ["--web"], "opens a browser")
+    if sub == "api":
+        deny_flags(rest, ["-f", "-F", "--field", "--raw-field", "--input"],
+                   "fields turn gh api into a POST; only true reads are allowed")
+        for j, a in enumerate(rest):
+            m = None
+            if a in ("-X", "--method"):
+                m = rest[j + 1] if j + 1 < len(rest) else ""
+            elif a.startswith("--method="):
+                m = a.split("=", 1)[1]
+            elif a.startswith("-X") and len(a) > 2:
+                m = a[2:]
+            if m is not None and m.upper() != "GET":
+                raise Deny(f"gh api {m}: only GET is allowed")
+        pos = positionals(rest, ("-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "--hostname",
+                                 "--cache", "-p", "--preview"))
+        if not pos:
+            raise Deny("gh api needs an endpoint")
+        if pos[0].strip("/").split("?")[0] == "graphql":
+            raise Deny("gh api graphql is a POST: use REST endpoints")
+        return
+    if sub == "run" and rest[:1] == ["download"]:
+        raise Deny("gh run download writes files")
+    deny_flags(rest, ["--watch", "--interval", "-i"] if sub in ("pr", "run") and rest[:1] in (["checks"], ["view"])
+               else [], "waiting belongs in a watch")
+    if sub not in GH_READ or not rest or rest[0] not in GH_READ[sub]:
+        raise Deny(f"gh {sub} {rest[0] if rest else ''}".strip() + " changes state or isn't a read the copilot may run "
+                   "(allowed: run/pr/issue view|list, pr checks|diff, gh api GET, ...)")
+
+
+GIT_READ = {"log", "diff", "show", "status", "rev-parse", "ls-files", "blame", "shortlog", "describe", "rev-list",
+            "cat-file", "ls-tree", "merge-base", "reflog", "grep", "branch", "remote", "tag", "worktree", "stash"}
+
+
+def check_git(args, cwd):
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        a = args[i]
+        if a == "-C":
+            check_read(args[i + 1] if i + 1 < len(args) else "", cwd)
+            i += 2
+            continue
+        if a in ("--no-pager", "-P"):
+            i += 1
+            continue
+        raise Deny(f"git {a} is not allowed")
+    if i >= len(args):
+        raise Deny("git needs a subcommand")
+    sub, rest = args[i], args[i + 1:]
+    if sub not in GIT_READ:
+        raise Deny(f"git {sub} changes state or isn't a read the copilot may run (allowed: log, diff, show, status, ...)")
+    deny_flags(rest, ["--output", "-o", "--ext-diff", "--exec", "--open-files-in-pager", "-O", "--textconv"],
+               "writes files or runs programs")
+    if sub == "branch":
+        deny_flags(rest, ["-d", "-D", "-m", "-M", "-c", "-C", "-f", "--delete", "--move", "--copy", "--force",
+                          "--set-upstream-to", "-u", "--unset-upstream", "--edit-description", "--track"])
+        if positionals(rest, ("--format", "--sort", "--contains", "--merged", "--no-merged", "--points-at")):
+            raise Deny("git branch with a name creates a branch: only listing is allowed")
+    if sub == "remote" and rest not in ([], ["-v"], ["--verbose"]):
+        raise Deny("only git remote -v is allowed")
+    if sub == "tag" and not ({"-l", "--list"} & set(rest)) and positionals(rest, ("--sort", "--format")):
+        raise Deny("git tag with a name creates a tag: use git tag -l")
+    if sub == "worktree" and rest[:1] != ["list"]:
+        raise Deny("only git worktree list is allowed")
+    if sub == "stash" and rest[:1] not in (["list"], ["show"]):
+        raise Deny("only git stash list|show is allowed")
+    if sub == "reflog" and rest[:1] not in ([], ["show"]) and not rest[0].startswith("-"):
+        raise Deny("only git reflog [show] is allowed")
+    for a in rest:                               # HEAD:path, rev:path reads a blob: same secret rules as files
+        if ":" in a and not a.startswith("-") and "://" not in a:
+            p = a.split(":", 1)[1]
+            if p and secret_why("/" + p.lstrip("/")):
+                raise Deny(f"{a}: {secret_why('/' + p.lstrip('/'))}")
+        elif not a.startswith("-") and secret_why("/" + a):
+            raise Deny(f"{a}: {secret_why('/' + a)}")
+
+
+def own_ips():
+    ips = {"100.105.62.23"}
+    try:
+        for fam, _, _, _, sa in socket.getaddrinfo(socket.gethostname(), None):
+            ips.add(sa[0])
+    except OSError:
+        pass
+    return ips
+
+
+def check_url(u):
+    if not re.match(r"^https?://", u, re.I):
+        raise Deny(f"{u}: only http(s) URLs")
+    try:
+        s = urlsplit(u)
+        host, port = (s.hostname or ""), s.port
+    except ValueError:
+        raise Deny(f"{u}: bad URL")
+    if not host or "@" in s.netloc:
+        raise Deny(f"{u}: bad URL (no host, or credentials in it)")
+    if port in BATON_PORTS:
+        raise Deny(f"{u}: baton's own ports (7460-7479) are off limits")
+    try:
+        addrs = {a[4][0] for a in socket.getaddrinfo(host, port or 80, proto=socket.IPPROTO_TCP)}
+    except OSError:
+        raise Deny(f"{u}: host doesn't resolve")
+    for a in addrs:
+        ip = ipaddress.ip_address(a.split("%")[0])
+        if ip.is_loopback or ip.is_unspecified or ip.is_link_local or a in own_ips():
+            raise Deny(f"{u}: this machine (localhost, its own addresses) is off limits")
+
+
+def check_curl(args, cwd):
+    deny_flags(args, ["-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json",
+                      "-F", "--form", "--form-string", "-T", "--upload-file", "-K", "--config", "--unix-socket",
+                      "--abstract-unix-socket", "-u", "--user", "-b", "--cookie", "-c", "--cookie-jar", "-L",
+                      "--location", "--location-trusted", "-H", "--header", "-x", "--proxy", "--proto-default",
+                      "-O", "--remote-name", "--remote-name-all", "-J", "-k", "--insecure", "--resolve", "--connect-to",
+                      "-q", "--disable", "-:", "--next", "-e", "--referer", "-A", "--user-agent", "--oauth2-bearer",
+                      "-E", "--cert", "--key", "-D", "--dump-header", "--trace", "--trace-ascii", "--libcurl", "-G"],
+               "only plain GET health checks are allowed")
+    urls, j = [], 0
+    while j < len(args):
+        a = args[j]
+        if a in ("-X", "--request"):
+            m = args[j + 1] if j + 1 < len(args) else ""
+            if m.upper() not in ("GET", "HEAD"):
+                raise Deny(f"curl -X {m}: only GET")
+            j += 2
+            continue
+        if a.startswith("-X") and len(a) > 2 and a[2:].upper() not in ("GET", "HEAD"):
+            raise Deny(f"curl {a}: only GET")
+        if a in ("-o", "--output"):
+            check_write(args[j + 1] if j + 1 < len(args) else "", cwd)
+            j += 2
+            continue
+        if a in ("-m", "--max-time", "--connect-timeout", "-w", "--write-out", "--retry", "--max-filesize"):
+            j += 2
+            continue
+        if a.startswith("-"):
+            if not re.fullmatch(r"-[sSfiIv]+|--(silent|show-error|fail|fail-with-body|include|head|verbose|compressed|"
+                                r"no-progress-meter|max-time=\d+|connect-timeout=\d+|http1\.1|http2|ipv4|ipv6)", a):
+                raise Deny(f"curl {a} is not allowed")
+        else:
+            urls.append(a)
+        j += 1
+    if not urls:
+        raise Deny("curl needs a URL")
+    for u in urls:
+        check_url(u)
+
+
+def check_tmux(args):
+    if any("#(" in a for a in args):
+        raise Deny("tmux #(...) formats run shell commands")
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] == "-L":
+            i += 2
+            continue
+        raise Deny(f"tmux {args[i]} is not allowed")
+    sub = args[i] if i < len(args) else ""
+    if sub in ("capture-pane", "capturep"):
+        deny_flags(args[i + 1:], ["-b"], "writes a buffer")
+        if "-p" not in args[i + 1:] and not any(a.startswith("-") and "p" in a[1:] for a in args[i + 1:]):
+            raise Deny("tmux capture-pane needs -p")
+        return
+    if sub in ("list-sessions", "ls", "list-windows", "lsw", "list-panes", "lsp", "has-session", "has"):
+        return
+    if sub in ("display-message", "display") and "-p" in args[i + 1:]:
+        return
+    raise Deny(f"tmux {sub or ''}: sending input or changing tmux stays a card for the user to approve".strip())
+
+
+SIMPLE_READ = {"ls", "du", "df", "cat", "head", "tail", "wc", "stat", "file", "sort", "uniq", "cut", "tr", "jq",
+               "grep", "rg", "find", "date", "echo", "printf", "true", "false", "basename", "dirname", "realpath",
+               "readlink", "which", "uptime", "free", "nproc", "id", "whoami", "hostname", "ps", "pgrep", "column",
+               "diff", "cmp", "md5sum", "sha256sum", "test", "[", "seq", "comm", "nl", "fold", "rev", "tac", "sleep",
+               "journalctl", "systemctl", "sed", "mkdir", "touch", "chmod", "rm", "mv", "cp", "ln", "docker", "awk"}
+NEVER = {"bash": "bash/sh -c is not allowed", "sh": "bash/sh -c is not allowed", "zsh": "shells are not allowed",
+         "dash": "shells are not allowed", "fish": "shells are not allowed", "eval": "eval is not allowed",
+         "exec": "exec is not allowed", "xargs": "xargs is not allowed", "env": "env is not allowed",
+         "nohup": "nohup is not allowed", "setsid": "setsid is not allowed", "timeout": "timeout runs other commands",
+         "nice": "nice runs other commands", "ionice": "ionice runs other commands", "sudo": "sudo is not allowed",
+         "su": "su is not allowed", "command": "not allowed", "builtin": "not allowed", "source": "not allowed",
+         ".": "not allowed", "time": "not allowed", "ssh": "ssh is never allowed", "scp": "scp is never allowed",
+         "sftp": "sftp is never allowed", "rsync": "rsync is not allowed", "python": "interpreters are not allowed",
+         "python3": "interpreters are not allowed", "node": "interpreters are not allowed",
+         "perl": "interpreters are not allowed", "ruby": "interpreters are not allowed", "sops": "sops is never allowed",
+         "age": "age is never allowed", "kill": "kill is not allowed", "pkill": "pkill is not allowed",
+         "killall": "killall is not allowed", "crontab": "crontab is not allowed", "at": "at is not allowed",
+         "wget": "use curl GET", "nc": "not allowed", "ncat": "not allowed", "socat": "not allowed",
+         "dd": "not allowed", "tee": "use > into ~/.copilot", "watch": "use a baton watch",
+         "gpg": "not allowed", "pass": "not allowed", "secret-tool": "not allowed", "printenv": "not allowed",
+         "set": "not allowed", "export": "not allowed", "alias": "not allowed", "unset": "not allowed",
+         "cd": "cd is not allowed: use absolute paths", "pushd": "not allowed", "trap": "not allowed"}
+
+
+def check_simple(name, args, cwd):
+    if name == "find":
+        deny_flags(args, ["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"],
+                   "find may only list")
+        for a in args:
+            if a.startswith("-"):
+                break
+            check_read(a, cwd)
+        return
+    if name == "sed":
+        if any(a in ("-i", "--in-place") or a.startswith("--in-place") or (a.startswith("-") and not a.startswith("--")
+               and "i" in a[1:]) for a in args):
+            raise Deny("sed -i is not allowed")
+        scripts = [a for a in args if not a.startswith("-")][:1]
+        if "-n" not in args or not scripts or not re.fullmatch(r"\d+(,\d+)?p|/[^/]*/p", scripts[0]):
+            raise Deny("only sed -n 'N,Mp' or sed -n '/re/p' is allowed")
+        paths_in([a for a in args if not a.startswith("-")][1:], cwd)
+        return
+    if name == "awk":
+        raise Deny("awk can run commands: use grep, cut or jq")
+    if name in ("tail",):
+        deny_flags(args, ["-f", "-F", "--follow", "--retry"], "tail -f never ends: ask baton for a watch")
+    if name == "sort":
+        deny_flags(args, ["-o", "--output", "--compress-program"])
+    if name == "rg":
+        deny_flags(args, ["--pre", "-L", "--follow", "-z", "--search-zip", "--pre-glob", "--ignore-file", "--no-ignore",
+                          "-u", "-uu", "-uuu", "--unrestricted", "-.", "--hidden"],
+                   "rg runs with fixed safe options")
+    if name == "grep":
+        deny_flags(args, ["-r", "-R", "--recursive", "--dereference-recursive", "-d", "--directories", "-f", "--file"],
+                   "use rg for searching folders (it skips secret files)")
+    if name == "jq":
+        deny_flags(args, ["--rawfile", "--slurpfile", "-L", "--from-file", "-f"], "")
+    if name == "sleep":
+        if not args or not all(re.fullmatch(r"\d+(\.\d+)?", a) and float(a) <= 10 for a in args):
+            raise Deny("sleep at most 10 s: long waits belong in a watch")
+    if name == "journalctl":
+        if "--user" not in args:
+            raise Deny("only journalctl --user is allowed")
+        deny_flags(args, ["-f", "--follow", "--vacuum-size", "--vacuum-time", "--vacuum-files", "--rotate", "--flush",
+                          "--sync", "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog",
+                          "-D", "--directory", "--file", "-i", "--root", "--image"])
+        return
+    if name == "systemctl":
+        if "--user" not in args:
+            raise Deny("only systemctl --user status/show/list-units/is-active is allowed")
+        verbs = positionals(args)
+        if not verbs or verbs[0] not in ("status", "list-units", "list-timers", "is-active", "is-failed",
+                                         "is-enabled", "list-unit-files"):
+            raise Deny(f"systemctl {verbs[0] if verbs else ''}: only status/is-active/list-units (changes are not "
+                       "allowed; show and cat print Environment= secrets)")
+        return
+    if name == "docker":
+        if args[:1] != ["ps"] or len(positionals(args[1:], ("--format", "-f", "--filter", "-n", "--last"))):
+            raise Deny("only docker ps is allowed (inspect/logs can show secrets; changes are never allowed)")
+        return
+    if name in ("ps", "pgrep"):
+        if any(a in ("e", "ewww", "-E") or (not a.startswith("-") and "e" in a and name == "ps") for a in args):
+            raise Deny("ps e shows other processes' environments")
+        return
+    if name in ("rm", "mv", "cp", "mkdir", "touch", "chmod", "ln"):
+        if name == "ln":
+            raise Deny("ln is not allowed")
+        pos = positionals(args)
+        if name == "chmod":
+            if not pos or not re.fullmatch(r"[ugoa]*[+-][rwx]+|[0-7]{3}", pos[0]):
+                raise Deny("chmod mode must be simple (+x, 755)")
+            pos = pos[1:]
+        if name == "cp":
+            for s in pos[:-1]:
+                check_read(s, cwd)
+            pos = pos[-1:]
+        if not pos:
+            raise Deny(f"{name} needs a path")
+        for p in pos:
+            check_write(p, cwd)
+        return
+    paths_in(args, cwd)
+
+
+def check_segment(argv, reds, cwd, alone):
+    """raise Deny or return the (possibly rewritten) argv"""
+    for op, tgt in reds:
+        if op in (">", ">>", "&>", "2>", "2>>"):
+            if tgt != "/dev/null":
+                check_write(tgt, cwd)
+        elif op == "<":
+            check_read(tgt, cwd)
+    if "=" in argv[0] and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
+        raise Deny("setting variables before a command is not allowed")
+    name = argv[0]
+    base = os.path.basename(name)
+    real = resolve(name) if "/" in name else ""
+    if real and (under(real, os.path.join(COP_HOME, "scripts")) or under(real, os.path.join(COP_HOME, "watch"))):
+        if SANDBOX_RUN:
+            raise Deny("a sandboxed script can't start another script through the broker")
+        if not alone:
+            raise Deny("run a copilot script on its own, not inside a pipeline")
+        if not os.path.isfile(real):
+            raise Deny(f"{name}: no such script")
+        for a in argv[1:]:
+            if a.startswith("/") or a.startswith("~") or a.startswith("."):
+                check_read(a, cwd)
+        return [SANDBOX, "run", real] + argv[1:]
+    if "/" in name:
+        raise Deny(f"{name}: run commands by name; only scripts in {COP_HOME}/scripts or /watch run by path")
+    if base in NEVER:
+        raise Deny(f"{base}: {NEVER[base]}")
+    if base == "gh":
+        check_gh(argv[1:])
+    elif base == "git":
+        check_git(argv[1:], cwd)
+    elif base == "curl":
+        check_curl(argv[1:], cwd)
+    elif base == "tmux":
+        check_tmux(argv[1:])
+    elif base in SIMPLE_READ:
+        check_simple(base, argv[1:], cwd)
+    else:
+        raise Deny(f"{base} is not on the copilot's list of allowed commands")
+    if base == "rg":
+        excl = []
+        for pat in SECRET_NAMES + list(SECRET_DIRS):
+            excl += ["--iglob", "!" + pat]
+        argv = argv[:1] + excl + ["--iglob", "!.git/config"] + argv[1:]
+    return argv
+
+
+def quote(w):
+    return w if re.fullmatch(r"~?[A-Za-z0-9_@%+=:,./-]+", w) and not w.startswith("~~") else "'" + w.replace("'", "'\"'\"'") + "'"
+
+
+def check_bash(cmd, cwd=None):
+    """returns the command to run (maybe rewritten), or raises Deny"""
+    cwd = cwd or COP_HOME
+    toks = lex(cmd)
+    segs = segments(toks)
+    out_words, si = [], 0
+    rewritten = False
+    for argv, reds in segs:
+        new = check_segment(argv, reds, cwd, len(segs) == 1 and not reds)
+        if new != argv:
+            rewritten = True
+            segs[si] = (new, reds)
+        si += 1
+    if not rewritten:
+        return cmd
+    # rebuild from the checked words, with the operators that joined them
+    ops = [v for k, v in toks if k == "op" and v in ("&&", "||", ";", "|")]
+    parts = []
+    for n, (argv, reds) in enumerate(segs):
+        s = " ".join(quote(w) for w in argv)
+        for op, tgt in reds:
+            s += f" {op}" + (f" {quote(tgt)}" if tgt else "")
+        parts.append(s)
+        if n < len(ops):
+            parts.append(ops[n])
+    return " ".join(parts)
+
+
+# ── hook ──
+
+def log(rec):
+    f = os.environ.get("COPILOT_LOG")
+    if not f:
+        return
+    try:
+        with open(f, "a") as fh:
+            fh.write(json.dumps({"t": time.time(), "turn": os.environ.get("COPILOT_TURN", ""), **rec})[:4000] + "\n")
+    except OSError:
+        pass
+
+
+def count_call():
+    turn = os.environ.get("COPILOT_TURN", "")
+    if not turn or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", turn):
+        return 1
+    d = os.path.join(COP_HOME, ".turns")
+    os.makedirs(d, exist_ok=True)
+    f = os.path.join(d, turn)
+    try:
+        n = int(open(f).read() or 0) + 1
+    except (OSError, ValueError):
+        n = 1
+    with open(f, "w") as fh:
+        fh.write(str(n))
+    return n
+
+
+def decide(tool, inp, cwd=None):
+    """(decision, reason, updated_input or None)"""
+    cwd = cwd if cwd and os.path.isabs(cwd) else None
+    if tool == "Bash":
+        if inp.get("run_in_background"):
+            raise Deny("background shells die when the turn ends: ask baton for a watch (```baton-watch```)")
+        cmd = str(inp.get("command", ""))
+        new = check_bash(cmd, cwd)
+        t = inp.get("timeout")
+        upd = dict(inp, command=new, timeout=min(int(t) if isinstance(t, (int, float)) and t > 0 else BASH_TIMEOUT_MS,
+                                                 BASH_TIMEOUT_MS))
+        return "allow", "", upd
+    if tool == "Read":
+        check_read(str(inp.get("file_path", "")), cwd)
+        return "allow", "", None
+    if tool == "Glob":
+        check_read(str(inp.get("path") or cwd or COP_HOME), cwd)
+        if ".." in str(inp.get("pattern", "")) or str(inp.get("pattern", "")).startswith("/"):
+            raise Deny("Glob pattern must be relative, without ..")
+        return "allow", "", None
+    if tool == "Grep":
+        real = check_read(str(inp.get("path") or cwd or COP_HOME), cwd)
+        if os.path.isdir(real):
+            grep_dir_ok(real)
+        return "allow", "", None
+    if tool in ("Write", "Edit"):
+        check_write(str(inp.get("file_path", "")), cwd)
+        return "allow", "", None
+    raise Deny(f"{tool} is not one of the copilot's tools")
+
+
+def hook():
+    tool, inp = "?", {}
+    try:
+        d = json.load(sys.stdin)
+        tool, inp = d.get("tool_name", "?"), d.get("tool_input") or {}
+        n = count_call()
+        if n > MAX_CALLS:
+            raise Deny(f"tool-call limit for this turn ({MAX_CALLS}) reached: answer with what you have, or ask baton "
+                       "for a watch")
+        decision, reason, upd = decide(tool, inp, d.get("cwd"))
+    except Deny as e:
+        decision, reason, upd = "deny", "guard: " + str(e), None
+    except Exception as e:                       # any bug in the guard denies; it never fails open
+        decision, reason, upd = "deny", f"guard error ({type(e).__name__}): denied", None
+    log({"tool": tool, "input": {k: (str(v)[:600]) for k, v in inp.items() if k != "content"},
+         "decision": decision, "reason": reason,
+         "ran": (upd or {}).get("command") if upd and upd.get("command") != inp.get("command") else None})
+    out = {"hookEventName": "PreToolUse", "permissionDecision": decision}
+    if reason:
+        out["permissionDecisionReason"] = reason
+    if upd is not None:
+        out["updatedInput"] = upd
+    print(json.dumps({"hookSpecificOutput": out}))
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["hook"]:
+        return hook()
+    if len(a) == 2 and a[0] in ("bash", "read", "write"):
+        try:
+            r = {"bash": check_bash, "read": check_read, "write": check_write}[a[0]](a[1])
+            print("allow" + (f" -> {r}" if a[0] == "bash" and r != a[1] else ""))
+        except Deny as e:
+            print("deny: " + str(e))
+            return 1
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main() or 0)
+    except Exception as e:
+        if sys.argv[1:2] == ["hook"]:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                     "permissionDecisionReason": f"guard error: {type(e).__name__}"}}))
+            sys.exit(0)
+        raise

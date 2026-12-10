@@ -1,0 +1,171 @@
+#!/usr/bin/python3 -I
+"""Run a script the copilot wrote, in a sandbox that can't do more than the copilot itself may.
+
+  tokenbaton-copilot-sandbox run <script> [args...]     (timeout: $COPILOT_SCRIPT_TIMEOUT, default 60 s)
+
+The script runs under bwrap: no network, no other processes, a read-only system, an empty home except the copilot's
+own scripts/ and watch/ folders (writable), no tmux or systemd sockets.
+gh, curl, tmux and git inside it are stand-ins: each call goes out over a socket to a broker in this process, which
+checks it with the copilot's guard (the same rules as the copilot's own Bash calls) and runs it only if allowed.
+"""
+import json, os, socket, subprocess, sys, tempfile, threading
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+import importlib.machinery, importlib.util
+_l = importlib.machinery.SourceFileLoader("guard", os.path.join(HERE, "tokenbaton-copilot-guard"))
+guard = importlib.util.module_from_spec(importlib.util.spec_from_loader("guard", _l))
+_l.exec_module(guard)
+guard.SANDBOX_RUN = True
+
+HOME = guard.HOME
+BROKERED = ("gh", "curl", "tmux", "git")
+OUT_CAP = 256 * 1024
+SHIM = """#!/usr/bin/python3 -I
+import json, os, socket, sys
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect("/run/copilot-broker/sock")
+except OSError:
+    sys.stderr.write("copilot sandbox: broker unavailable\\n"); sys.exit(126)
+s.sendall(json.dumps({"argv": [os.path.basename(sys.argv[0])] + sys.argv[1:], "cwd": os.getcwd()}).encode() + b"\\n")
+buf = b""
+while True:
+    c = s.recv(65536)
+    if not c:
+        break
+    buf += c
+r = json.loads(buf or b'{"rc": 126, "err": "copilot sandbox: no answer"}')
+sys.stdout.write(r.get("out", "")); sys.stderr.write(r.get("err", ""))
+sys.exit(r.get("rc", 1))
+"""
+
+
+def env_out():
+    """the environment for brokered commands: the copilot's own (read-only GitHub token if configured)"""
+    e = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL", "USER", "GH_TOKEN",
+                                                         "GH_HOST", "XDG_RUNTIME_DIR", "TMUX_TMPDIR")}
+    e["GH_PROMPT_DISABLED"] = "1"
+    e["GH_NO_UPDATE_NOTIFIER"] = "1"
+    return e
+
+
+def handle(conn, script):
+    try:
+        f = conn.makefile("rb")
+        req = json.loads(f.readline() or b"{}")
+        argv = [str(a) for a in req.get("argv", [])]
+        if not argv or argv[0] not in BROKERED:
+            raise guard.Deny("only gh, curl and tmux go through the broker")
+        cmd = " ".join(guard.quote(a) for a in argv)
+        try:
+            guard.check_bash(cmd, guard.COP_HOME)
+            ok, reason = True, ""
+        except guard.Deny as e:
+            ok, reason = False, str(e)
+        guard.log({"tool": "script", "script": script, "input": {"command": cmd[:600]},
+                   "decision": "allow" if ok else "deny", "reason": ("guard: " + reason) if reason else ""})
+        if not ok:
+            r = {"rc": 126, "out": "", "err": f"copilot guard: denied: {reason}\n"}
+        else:
+            try:
+                p = subprocess.run(argv, capture_output=True, text=True, timeout=guard.BASH_TIMEOUT_MS / 1000,
+                                   cwd=guard.COP_HOME, env=env_out(), stdin=subprocess.DEVNULL)
+                r = {"rc": p.returncode, "out": p.stdout[-OUT_CAP:], "err": p.stderr[-OUT_CAP:]}
+            except subprocess.TimeoutExpired:
+                r = {"rc": 124, "out": "", "err": "copilot sandbox: command timed out\n"}
+    except Exception as e:
+        r = {"rc": 126, "out": "", "err": f"copilot sandbox: {type(e).__name__}: {e}\n"}
+    try:
+        conn.sendall(json.dumps(r).encode())
+    except OSError:
+        pass
+    conn.close()
+
+
+def run(script, args):
+    real = os.path.realpath(script)
+    cop = guard.COP_HOME
+    if not any(guard.under(real, os.path.join(cop, d)) for d in ("scripts", "watch")) or not os.path.isfile(real):
+        print(f"copilot sandbox: {script} is not a script in {cop}/scripts or {cop}/watch", file=sys.stderr)
+        return 126
+    tmp = tempfile.mkdtemp(prefix="copilot-broker-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
+    sockp = os.path.join(tmp, "sock")
+    shims = os.path.join(tmp, "bin")
+    os.makedirs(shims)
+    for n in BROKERED:
+        with open(os.path.join(shims, n), "w") as fh:
+            fh.write(SHIM)
+        os.chmod(os.path.join(shims, n), 0o755)
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(sockp)
+    srv.listen(8)
+    stop = threading.Event()
+
+    def serve():
+        srv.settimeout(0.5)
+        while not stop.is_set():
+            try:
+                c, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            threading.Thread(target=handle, args=(c, os.path.basename(real)), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    uid = os.getuid()
+    a = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run",
+         "--tmpfs", "/var/tmp", "--tmpfs", HOME]
+    os.makedirs(os.path.join(cop, "scripts"), exist_ok=True)
+    os.makedirs(os.path.join(cop, "watch"), exist_ok=True)
+    a += ["--bind", os.path.join(cop, "scripts"), os.path.join(cop, "scripts"),
+          "--bind", os.path.join(cop, "watch"), os.path.join(cop, "watch"),
+          "--ro-bind", tmp, "/run/copilot-broker"]
+    for n in BROKERED:                         # absolute paths reach the stand-ins too
+        for d in ("/usr/bin", "/usr/local/bin", "/bin"):
+            if os.path.exists(os.path.join(d, n)) and not os.path.islink(os.path.join(d, n)):
+                a += ["--ro-bind", os.path.join(shims, n), os.path.join(d, n)]
+    a += ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+          "--setenv", "PATH", "/run/copilot-broker/bin:/usr/local/bin:/usr/bin",
+          "--setenv", "HOME", HOME, "--setenv", "LANG", os.environ.get("LANG", "C.UTF-8"),
+          "--setenv", "COPILOT_HOME", cop, "--setenv", "GIT_PAGER", "cat", "--setenv", "COPILOT_SANDBOX", "1",
+          "--chdir", os.path.join(cop, "watch") if guard.under(real, os.path.join(cop, "watch")) else os.path.join(cop, "scripts"),
+          "--", real] + list(args)
+    lim = float(os.environ.get("COPILOT_SCRIPT_TIMEOUT") or 60)
+    try:
+        p = subprocess.run(a, timeout=lim, stdin=subprocess.DEVNULL)
+        rc = p.returncode
+    except subprocess.TimeoutExpired:
+        print(f"copilot sandbox: script timed out after {lim:.0f} s", file=sys.stderr)
+        rc = 124
+    finally:
+        stop.set()
+        srv.close()
+        for n in BROKERED:
+            try:
+                os.unlink(os.path.join(shims, n))
+            except OSError:
+                pass
+        for x in (sockp,):
+            try:
+                os.unlink(x)
+            except OSError:
+                pass
+        for x in (shims, tmp):
+            try:
+                os.rmdir(x)
+            except OSError:
+                pass
+    return rc
+
+
+def main():
+    a = sys.argv[1:]
+    if len(a) >= 2 and a[0] == "run":
+        return run(a[1], a[2:])
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home"; echo hello > "$T/home/app.log"
-TOKENBATON_HOME="$T/home" TOKENBATON_BOARD_TEST=1 TOKENBATON_TMUX_SOCKET=watch-unit-none python3 - "$T" <<'PY'
+TOKENBATON_HOME="$T/home" TOKENBATON_COPILOT_HOME="$HOME/.copilot" TOKENBATON_BOARD_TEST=1 TOKENBATON_TMUX_SOCKET=watch-unit-none python3 - "$T" <<'PY'
 import importlib.machinery, importlib.util, os, sys, time, json
 L = importlib.machinery.SourceFileLoader("bw", "bin/tokenbaton-board-web")
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("bw", L)); L.exec_module(m)

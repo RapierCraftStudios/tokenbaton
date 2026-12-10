@@ -1012,13 +1012,18 @@ function actLine(it) {
   });
   const cnt = {}; outs.forEach(o => cnt[o] = (cnt[o] || 0) + 1);
   const reads = a.reads || [], mem = (it.mem || a.mem || []).filter(n => n.op !== "failed");
+  const tools = a.tools || [], den = tools.filter(t => t.denied).length, wts = a.watches || [];
   const bits = [`snapshot ~${ktok(a.snap_tok)} tok`,
+    tools.length ? `ran ${tools.length} tool call${tools.length > 1 ? "s" : ""}${den ? ` (${den} denied)` : ""}` : "",
+    wts.length ? wts.map(w => w.op === "failed" ? `watch failed: ${w.error}` : `${w.op} watch ${w.id}`).join(", ") : "",
     reads.length ? `${reads.length} read${reads.length > 1 ? "s" : ""} (${reads.map(r => `${r.kind} ${named(r.target)}`).join(", ")})` : "no reads",
     outs.length ? `${outs.length} card${outs.length > 1 ? "s" : ""}: ${Object.entries(cnt).map(([k, v]) => `${v} ${k}`).join(", ")}` : "",
     mem.length ? mem.map(n => `${n.op} ${n.name}`).join(", ") : ""].filter(Boolean);
   const open = ACT.open.has(a.id), f = ACT.full[a.id];
   return `<div class="cact"><div class="cacth" data-act="${esc(a.id)}">${open ? "▾" : "▸"} baton: ${esc(bits.join(" · "))}</div>${open ? `<div class="cactb">
     <div><b>Snapshot sent</b> ~${ktok(a.snap_tok)} tokens: ${(a.sections || []).map(([k, v]) => `${esc(k)} ${ktok(v)}`).join(" · ")}</div>
+    ${(f ? f.tools || [] : tools).map(t => `<div><b>${esc(t.name)}</b> <code>${esc(t.what)}</code> → <i>${t.denied ? "denied by the guard" : t.ok === false ? "error" : t.ok ? "ran" : "…"}</i></div>${f && t.out ? `<pre class="cactr">${esc(t.out)}</pre>` : ""}`).join("")}
+    ${wts.map(w => `<div><b>Watch</b> ${esc(w.op)} ${esc(w.id || "")} ${esc(w.script ? w.script.split("/").pop() + " every " + w.every + " s" : w.error || "")}</div>`).join("")}
     ${(a.cards || []).map((c, i) => `<div><b>Card</b> ${esc(c.do)} ${esc(named(c.to || ""))}: ${esc(c.what)} → <i>${esc(outs[i])}</i></div>`).join("")}
     ${mem.map(n => `<div><b>Memory</b> ${esc(n.op)} ${esc(n.name)}</div>`).join("")}
     ${reads.length ? (f ? f.reads.map(r => `<div><b>Read</b> ${esc(r.kind)} ${esc(named(r.target))} · ${ktok(r.tok)} tok${r.ok ? "" : " · nothing found"}</div><pre class="cactr">${esc(r.text)}</pre>`).join("")
@@ -1141,7 +1146,8 @@ const named = t => String(t || "").replace(/%\d+\b/g, m => byId(m) ? nm(byId(m))
 function copText(t, live) {      // the answer without its blocks: read requests become a note, actions become cards
   return named(t).replace(/```baton-read\s*\n([\s\S]*?)```/g, (_, b) => { try { const j = JSON.parse(b); return `\n\n_↳ ${j.search ? "searched “" + j.search + "”" : j.memory ? "read project memory " + (j.name || "index") : j.task ? "read a task answer" : "read " + pidName(j.read)}_\n\n`; } catch (e) { return ""; } })
     .replace(/```baton-action\s*\n[\s\S]*?```/g, "")
-    .replace(/```baton-(read|action)[\s\S]*$/, live ? "\n\n_preparing…_" : "");
+    .replace(/```baton-watch\s*\n([\s\S]*?)```/g, (_, b) => { try { const j = JSON.parse(b); return j.cancel ? `\n\n_↳ stop watch ${j.cancel}_\n\n` : `\n\n_↳ start watch: ${(j.script || "").split("/").pop()} every ${j.every || 60} s_\n\n`; } catch (e) { return ""; } })
+    .replace(/```baton-(read|action|watch)[\s\S]*$/, live ? "\n\n_preparing…_" : "");
 }
 function cardHTML(c, mi, ci) {
   const s = c.to ? byId(c.to) : null, who = c.do === "goal" ? "" : c.goal && !c.to ? `goal “${esc(goalName(c.goal))}”` : c.do === "tab" || c.do === "layout" || c.do === "watch" || c.do === "unwatch" ? "" : c.do === "new" ? esc(c.dir) : s ? `${esc(nm(s))} <span class="small">${TAG[s.state] || s.state}</span>` : esc(c.to || "");
@@ -1241,6 +1247,8 @@ async function copSend(msg) {
         else if (ev.t === "status") a.status = named(ev.text);
         else if (ev.t === "projmem") a.pm = ev.folders || [];
         else if (ev.t === "round") a.t += "\n\n";
+        else if (ev.t === "tool") { (a.tools = a.tools || []).push({name: ev.name, what: ev.what}); a.status = `${ev.name}: ${ev.what.slice(0, 80)}…`; }
+        else if (ev.t === "tool_done") { const x = (a.tools || []).filter(t => t.name === ev.name && t.ok === undefined)[0]; if (x) { x.ok = ev.ok; x.denied = ev.denied; } }
         else if (ev.t === "done") { a.acts = ev.actions || []; a.mem = ev.memory || []; a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
         else if (ev.t === "error") { a.err = ev.text; a.status = ""; }
       }
