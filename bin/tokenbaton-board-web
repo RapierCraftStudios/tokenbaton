@@ -476,14 +476,19 @@ def save_upload(target, name, data):
     else:
         sid = session_id_for(target)
         folder = f"session-{sid}" if sid and re.fullmatch(r"[\w-]{8,64}", sid) else f"pane-{target[1:]}"
-    d = os.path.join(UPLOADS, folder)
+    base = os.path.normpath(UPLOADS)
+    d = os.path.normpath(os.path.join(base, folder))
+    if not d.startswith(base + os.sep):              # names are already reduced to safe characters; belt and braces
+        raise ValueError("bad folder")
     os.makedirs(d, mode=0o700, exist_ok=True)
     stamp = time.strftime("%H%M%S")
-    path = os.path.join(d, f"{stem}-{stamp}{ext}")
+    path = os.path.normpath(os.path.join(d, f"{stem}-{stamp}{ext}"))
     i = 1
     while os.path.exists(path):
         i += 1
-        path = os.path.join(d, f"{stem}-{stamp}-{i}{ext}")
+        path = os.path.normpath(os.path.join(d, f"{stem}-{stamp}-{i}{ext}"))
+    if not path.startswith(d + os.sep):
+        raise ValueError("bad file name")
     with open(path, "xb") as f:
         f.write(data)
     os.chmod(path, 0o600)
@@ -1361,7 +1366,10 @@ def mem_write(name, typ, text, description=""):
     desc = re.sub(r"\s+", " ", str(description).strip() or text.split("\n", 1)[0])[:150]
     with _mem_lock:
         os.makedirs(COP_MEM, mode=0o700, exist_ok=True)
-        fp = os.path.join(COP_MEM, name + ".md")
+        base = os.path.normpath(COP_MEM)
+        fp = os.path.normpath(os.path.join(base, name + ".md"))
+        if not fp.startswith(base + os.sep):
+            raise ValueError("bad memory name")
         with open(fp + ".tmp", "w") as f:
             f.write(f"---\nname: {name}\ndescription: {desc}\nmetadata:\n  type: {typ}\n---\n\n{text[:4000]}\n")
         os.replace(fp + ".tmp", fp)
@@ -1372,8 +1380,12 @@ def mem_write(name, typ, text, description=""):
 def mem_delete(name):
     name = mem_slug(name)
     with _mem_lock:
+        base = os.path.normpath(COP_MEM)
+        fp = os.path.normpath(os.path.join(base, name + ".md"))
+        if not name or not fp.startswith(base + os.sep):
+            return False
         try:
-            os.unlink(os.path.join(COP_MEM, name + ".md"))
+            os.unlink(fp)
         except FileNotFoundError:
             return False
         mem_index()
