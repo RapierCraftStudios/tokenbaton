@@ -94,5 +94,21 @@ check("ACTIONS shows exactly one option sent", sum("approved" in l for l in line
 check("the other options are not reported as sent", all("approved" not in l for l in lines if "pick C" not in l), sec)
 check("the edit check compares with the same option's card", (bw.cop_proposed({**ocards[1], "text": "pick A"}, time.time() + 1) or {}).get("text") == "pick A")
 
+# ── the decision card: options with a one-line description, one recommended option ──
+r2 = bw.cop_actions("""```baton-action
+{"do": "ask", "id": "qd", "title": "Which concept?", "context": "why it matters", "recommend": "A + B's shot",
+ "options": [{"label": "A + B's shot", "desc": "two visitors, plus the exploded shot"}, {"label": "A", "desc": "two visitors only"}, "C", {"label": "A"}, {"desc": "no label"}]}
+```""")
+q = r2[0]
+check("options may carry a description", q["options"] == ["A + B's shot", "A", "C"] and q["descs"] == ["two visitors, plus the exploded shot", "two visitors only", ""], q)
+check("the recommended option is the exact label, not a prefix of it", q["rec"] == 0, q["rec"])
+check("a recommendation that names an option first", bw.ask_rec("A, plus B's exploded-layer shot", ["A + B's shot", "A", "B"]) == 1)
+check("a recommendation that is no option", bw.ask_rec("Neither", ["A", "B"]) == -1 and bw.ask_rec("", ["A"]) == -1)
+check("no false match inside a word", bw.ask_rec("Approve later", ["A", "Approve later"]) == 1 and bw.ask_rec("Abc", ["A"]) == -1)
+bw.cop_questions_add(r2, "turn3")
+sq = next(x for x in bw.cop_questions() if x["id"] == "qd")
+check("stored questions keep descriptions and the recommended option", sq["descs"][1] == "two visitors only" and sq["rec"] == 0, sq)
+check("the copilot is told how to write options", '"desc"' in bw.COP_SYSTEM and "Option cards never run on their own" in bw.COP_SYSTEM)
+
 print(f"\n{'all passed' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)

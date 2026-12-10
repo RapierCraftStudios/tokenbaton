@@ -1836,11 +1836,17 @@ such as a "needs you" prompt with options on screen), don't bury it in prose. St
 then put each decision in its own ask block, then any background as plain text (the panel folds it under FYI):
 ```baton-action
 {"do": "ask", "id": "q1", "title": "Merge #44037 now?", "context": "2-3 lines: what it is and what's at stake",
- "recommend": "Squash-merge after CI", "options": ["Squash-merge", "Wait for review"], "to": "%38",
+ "options": [{"label": "Squash-merge", "desc": "merges once CI is green; the release goes out tonight"},
+             {"label": "Wait for review", "desc": "holds the PR until Sam reviews it, likely tomorrow"}],
+ "recommend": "Squash-merge", "to": "%38",
  "cards": [{"do": "send", "to": "%38", "text": "Squash-merge #44037 once CI is green.", "for": "Squash-merge"}]}
 ```
-   One ask per decision, short ids (q1, q2…). "cards" are the ordinary cards that carry an option out; "for" ties a
-   card to the option it performs (the user's click on that option approves it). For a session's on-screen question,
+   One ask per decision, short ids (q1, q2…). Each option is {"label", "desc"}: a short label (it is the answer
+   you get back) and one line on what picking it does. "recommend" is exactly one option's label (or leave it out);
+   your reasons go in "context". The panel shows each option as a big button, marks the recommended one and also
+   takes a free-text answer. "cards" are the ordinary cards that carry an option out; "for" ties a card to the
+   option it performs (the label). Option cards never run on their own, not even in auto mode: only the user's
+   click on that option runs that option's cards, and the other options' cards are dropped. For a session's on-screen question,
    use its options and "key" cards ({"do": "key", "to": "%N", "key": "2", "for": "<that option>"}). The user answers
    each item on its own, in any order; an answer comes back as a message starting with ANSWER [q1]. Open ones are in
    PENDING QUESTIONS: never ask them again. Plain answers without decisions need no ask.
@@ -2794,14 +2800,38 @@ def cop_questions(mut=None):
         return qs
 
 
+def ask_rec(rec, opts):
+    """which option the recommendation names: its exact label, else the longest label it starts with as a whole word
+    ("A, plus B's shot" names "A"; "A + B's shot" names "A + B's shot", not "A"); -1 when none"""
+    r = rec.strip().lower()
+    if not r:
+        return -1
+    best, n = -1, 0
+    for i, o in enumerate(opts):
+        lo = o.lower()
+        if r == lo:
+            return i
+        if r.startswith(lo) and not r[len(lo):len(lo) + 1].isalnum() and len(lo) > n:
+            best, n = i, len(lo)
+    return best
+
+
 def cop_ask(a, live):
     """an ask block: the question card, then its own cards (each tagged with the question, and with the option it
     carries out when "for" names one)"""
     qid = re.sub(r"[^A-Za-z0-9_-]", "", str(a.get("id") or ""))[:16] or "q"
-    opts = [str(o)[:120] for o in (a.get("options") or []) if str(o).strip()][:6]
+    opts, descs = [], []
+    for o in (a.get("options") or [])[:6]:           # "label" or {"label": ..., "desc": one line on what it does}
+        lab, desc = (o.get("label") or o.get("option") or "", o.get("desc") or o.get("description") or "") if isinstance(o, dict) else (o, "")
+        lab = re.sub(r"\s+", " ", str(lab)).strip()[:120]
+        if lab and lab not in opts:
+            opts.append(lab); descs.append(re.sub(r"\s+", " ", str(desc)).strip()[:200])
+    rec = str(a.get("recommend", ""))[:300]
     q = {"do": "ask", "q": qid, "title": str(a.get("title", ""))[:120], "context": str(a.get("context", ""))[:600],
-         "recommend": str(a.get("recommend", ""))[:300], "options": opts, "to": str(a.get("to") or "")[:8],
+         "recommend": rec, "rec": ask_rec(rec, opts), "options": opts, "descs": descs, "to": str(a.get("to") or "")[:8],
          "why": str(a.get("why", ""))[:240]}
+    if a.get("sketch"):
+        q["sketch"] = re.sub(r"[^A-Za-z0-9_-]", "", str(a["sketch"]))[:32]
     if not q["title"]:
         q["invalid"] = "a question needs a title"
     out = [q]
@@ -2834,7 +2864,8 @@ def cop_questions_add(acts, aid):
                         k["q"] = qid
             open_ids.add(qid)
             qs.append({"id": qid, "t": time.time(), "state": "open", "turn": aid, "title": c["title"], "context": c["context"],
-                       "recommend": c["recommend"], "options": c["options"], "to": c.get("to", ""),
+                       "recommend": c["recommend"], "rec": c.get("rec", -1), "options": c["options"], "descs": c.get("descs", []),
+                       "to": c.get("to", ""), "sketch": c.get("sketch", ""),
                        "cards": [{k: x.get(k) for k in ("do", "to", "key", "text", "for")} for x in acts if x.get("q") == qid and x is not c]})
     cop_questions(add)
 

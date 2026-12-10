@@ -40,13 +40,15 @@ async function shot(name, sel) {
 // the reply: one ask with four options, a send card for each; the session is a stand-in only the page knows
 const REPLY = {k: "ai", at: Date.now() / 1000, doneAt: Date.now(), t: "You have one decision: which ad concept to make.\n\nBackground: the renders are on Legion.", acts: [
   {do: "ask", q: "q1", title: "Which ad concept?", context: "A 'Two visitors': browser and terminal side by side. B 'Weight': the homepage exploded into 3D layers. C 'Through the agent's eyes': first-person from the agent.",
-   recommend: "A + B's shot", options: ["A + B's shot", "A", "B", "C"], to: "%T1", why: ""},
+   recommend: "A + B's shot", options: ["A + B's shot", "A", "B", "C"], to: "%T1", why: "",
+   descs: ["Two visitors, plus B's 3-second exploded-layer shot at 6–9 s", "Two visitors only: lowest render risk", "The exploded homepage: most striking, 2–3 GPU-days", "First-person from the agent: explains the why best"]},
+  {do: "ask", q: "q2", title: "Keep the 85% coverage gate?", context: "The suite sits at 86%.", recommend: "Keep, for now", options: ["Keep", "Raise to 88%"], to: "", why: ""},
   ...[["A + B's shot", "pick A+B"], ["A", "pick A"], ["B", "pick B"], ["C", "pick C"]].map(([f, t]) => ({do: "send", to: "%T1", text: t, for: f, q: "q1", state: "idle"}))]};
 const SETUP = `(() => {
-  window.__rec = []; window.__open = true;
+  window.__rec = []; window.__open = true; window.__open2 = true;
   window.api = async (p, b) => { __rec.push([p, b ? JSON.parse(JSON.stringify(b)) : null]);
-    if (p === "/api/copilot/question") __open = false;
-    if (p === "/api/copilot/questions" || p === "/api/copilot/question") return {questions: __open ? [{id: "q1", title: "Which ad concept?", options: ${JSON.stringify(REPLY.acts[0].options)}, state: "open"}] : []};
+    if (p === "/api/copilot/question") { if (b.id === "q1") __open = false; else __open2 = false; }
+    if (p === "/api/copilot/questions" || p === "/api/copilot/question") return {questions: [__open && {id: "q1", title: "Which ad concept?", options: ${JSON.stringify(REPLY.acts[0].options)}, state: "open"}, __open2 && {id: "q2", title: "Keep the 85% coverage gate?", options: ["Keep", "Raise to 88%"], state: "open"}].filter(Boolean)};
     if (p === "/api/copilot/auto") return {wakes: [], seq: 0, v: 0};
     return {ok: true}; };
   window.copSend = m => __rec.push(["copSend", m]); window.copQueue = m => __rec.push(["copQueue", m]);
@@ -56,7 +58,7 @@ const SETUP = `(() => {
   __fake(); setInterval(__fake, 200);
   copToggle(true); COP.busy = false;
   COP.items = [{k: "you", t: "which concept?"}, ${JSON.stringify(REPLY)}];
-  COP.qs = [{id: "q1", title: "Which ad concept?", options: ${JSON.stringify(REPLY.acts[0].options)}}]; COP.qsT = 0;
+  COP.qs = [{id: "q1", title: "Which ad concept?", options: ${JSON.stringify(REPLY.acts[0].options)}}, {id: "q2", title: "Keep the 85% coverage gate?", options: ["Keep", "Raise to 88%"]}]; COP.qsT = 0;
   AA.on = true; copDraw(); return true; })()`;
 const sends = () => ev(`__rec.filter(r => r[0] === "/api/send").map(r => r[1].text)`);
 
@@ -78,18 +80,29 @@ try {
   check("option cards have no Approve button", await ev(`document.querySelectorAll('.dq [data-cx="ok"]').length === 0`));
   check("option cards say they run with the pick", await ev(`[...document.querySelectorAll('.dq .card')].every(e => /runs when you pick/.test(e.textContent))`));
   check("the keyboard never selects an option card", await ev(`pendingCards().every(x => !x.c.q)`));
-  await shot("1-ask-open", ".dq");
+  // the card: big option buttons with their description, exactly one marked recommended
+  const btns = await ev(`[...document.querySelectorAll('.dq[data-qid="q1"] .dqb')].map(b => ({l: b.querySelector(".dqbl").textContent, d: b.querySelector(".dqbd")?.textContent || "", rec: b.classList.contains("rec"), h: b.getBoundingClientRect().height}))`);
+  check("four option buttons, each with a one-line description", btns.length === 4 && btns.every(b => b.d.length > 5), btns);
+  check("exactly the recommended option is marked (not 'A' too)", btns.filter(b => b.rec).length === 1 && btns[0].rec && /Recommended/.test(btns[0].l), btns);
+  check("option buttons are big enough to tap", btns.every(b => b.h >= 44), btns.map(b => b.h));
+  check("a free-text answer box", await ev(`!!document.querySelector('.dq[data-qid="q1"] [data-qtxt]')`));
+  check("nothing sticks out sideways", await ev(`[...document.querySelectorAll('.dq')].every(d => d.scrollWidth <= d.clientWidth + 1)`), await ev(`[...document.querySelectorAll('.dq')].map(d => [d.scrollWidth, d.clientWidth])`));
+  await shot("1-ask-open", '.dq[data-qid="q1"]');
+  await ev(`document.querySelector('.dq[data-qid="q1"] summary[data-pv]').click()`); await sleep(100);
+  await ev(`copDraw()`);
+  check("an opened preview stays open across redraws", await ev(`document.querySelector('.dq[data-qid="q1"] details.dqpv').open`));
+  await shot("1b-preview", '.dq[data-qid="q1"]');
 
   // 2. auto mode: an "approve" from the classifier queues nothing for them
   await ev(`COP.items[${mi}].acts.forEach((c, i) => aaSet(c, {decision: "approve", reason: "routine", conf: 0.99})); copDraw()`);
   check("auto mode queues no option card", await ev(`COP.items[${mi}].acts.every(c => !c.aauto)`));
   // a card that somehow got queued still does not run (the guard in copApprove)
-  await ev(`(async () => { const c = COP.items[${mi}].acts[4]; c.aauto = "queued"; c.adue = 0; await aaRun(${mi}, 4); })()`);
+  await ev(`(async () => { const c = COP.items[${mi}].acts[5]; c.aauto = "queued"; c.adue = 0; await aaRun(${mi}, 5); })()`);
   await sleep(300);
   check("even a queued option card doesn't run by itself", (await sends()).length === 0, await sends());
 
   // 3. approving one card directly (old button, any caller) is refused; approve-all skips them
-  await ev(`(async () => { for (let i = 1; i <= 4; i++) await copApprove(${mi}, i, null); })()`);
+  await ev(`(async () => { for (let i = 2; i <= 5; i++) await copApprove(${mi}, i, null); })()`);
   check("approving an option card on its own is refused", (await sends()).length === 0, await sends());
   await ev(`COP.items[${mi}].acts.forEach(c => { delete c.aauto; c.done = ""; c.stale = ""; }); copDraw()`);
   check("approve-all isn't offered for them", await ev(`!document.querySelector('[data-all="ok"]')`));
@@ -100,13 +113,22 @@ try {
   await sleep(300);
   const s = await sends();
   check("picking C sends exactly C's card", s.length === 1 && s[0] === "pick C", s);
-  check("the other options' cards are dropped", await ev(`COP.items[${mi}].acts.slice(1, 4).every(c => c.dismissed && !c.done)`));
-  check("C's card is done", await ev(`COP.items[${mi}].acts[4].done === "sent"`));
+  check("the other options' cards are dropped", await ev(`COP.items[${mi}].acts.slice(2, 5).every(c => c.dismissed && !c.done)`));
+  check("C's card is done", await ev(`COP.items[${mi}].acts[5].done === "sent"`));
+  check("the card collapses to what was chosen", await ev(`(() => { const d = document.querySelector('.dq[data-qid="q1"]'); return d.classList.contains("done") && /You chose C/.test(d.textContent) && !d.querySelector("[data-qo]"); })()`));
   check("the ask is answered on the server", await ev(`__rec.some(r => r[0] === "/api/copilot/question" && r[1].op === "answer" && r[1].text === "C")`));
   const msg = await ev(`(__rec.find(r => r[0] === "copSend" || r[0] === "copQueue") || [])[1]`);
   check("the copilot is told the answer", /^ANSWER \[q1\] Which ad concept\?: C \(I approved the card for it\)/.test(msg || ""), msg);
   check("dropped options are logged as dismissed", (await ev(`__rec.filter(r => r[0] === "/api/copilot/log" && r[1].ev === "dismiss").length`)) === 3);
-  await shot("2-ask-answered", ".dq");
+  await shot("2-ask-answered", '.dq[data-qid="q1"]');
+  // the other question gets a free-text answer
+  await ev(`(() => { const t = document.querySelector('.dq[data-qid="q2"] [data-qtxt]'); t.value = "Keep it, but raise it next sprint"; document.querySelector('.dq[data-qid="q2"] [data-qsend]').click(); })()`);
+  await sleep(300);
+  const m2 = await ev(`__rec.filter(r => r[0] === "copSend" || r[0] === "copQueue").map(r => r[1]).find(m => m.includes("[q2]"))`);
+  check("a free-text answer goes to the copilot", /^ANSWER \[q2\] Keep the 85% coverage gate\?: Keep it, but raise it next sprint$/.test(m2 || ""), m2);
+  check("and collapses the card to it", await ev(`/You chose “Keep it, but raise it next sprint”/.test(document.querySelector('.dq[data-qid="q2"]').textContent)`));
+  check("a free-text answer sends no option card", (await sends()).length === 1);
+  await shot("2b-other-answered", '.dq[data-qid="q2"]');
   await shot("3-panel");
 } catch (e) { ok = false; console.log("FAIL  " + e.message); }
 finally { try { ws?.close(); } catch (e) {} proc.kill(); await sleep(300); rmSync(prof, {recursive: true, force: true}); }

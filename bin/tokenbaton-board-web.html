@@ -787,7 +787,19 @@ svg.bars{height:auto}
 .cst.auto{color:var(--hl)}.cauto{font-size:10.5px;color:var(--faint);padding:0 10px 4px}.cpm{font-size:10.5px;color:var(--faint);margin-top:4px}
 .dq{margin:8px 0;padding:7px 9px;border:1px solid var(--line,rgba(127,127,127,.3));border-left:3px solid var(--ask);border-radius:6px;display:grid;gap:4px}
 .dq.done{border-left-color:var(--faint);opacity:.75}.dqh{display:flex;align-items:baseline;gap:4px}.dqh .ctag{flex:none;white-space:nowrap}.dqc{font-size:12px;color:var(--faint)}
-.dqr{font-size:12px}.dqo{display:flex;flex-wrap:wrap;gap:4px}.dqt{display:flex;gap:4px}.dqt textarea{flex:1;font:inherit;font-size:12px;resize:vertical;padding:3px 5px;border-radius:4px;border:1px solid var(--line,rgba(127,127,127,.3));background:transparent;color:inherit}
+.dqr{font-size:12px}
+.dq{padding:10px 11px;gap:7px}.dqh{font-size:11px;color:var(--dim);flex-wrap:wrap}.dqk{text-transform:uppercase;letter-spacing:.06em;font-size:10px}.dqs{color:var(--text2)}.dqs::before{content:"· "}
+.dqsk{margin-left:auto;padding:1px 8px;font-size:11px}.dqti{font-size:15px;font-weight:650;color:var(--text);line-height:1.3}.dqc{font-size:12.5px;color:var(--text2);line-height:1.45}
+.dqol{display:grid;gap:6px}.dqow{display:grid;gap:2px}
+.dqb{display:grid;gap:2px;text-align:left;width:100%;min-height:44px;padding:9px 11px;border-radius:7px;border:1px solid var(--line2);background:var(--panel2);color:var(--body);font:inherit;cursor:pointer}
+.dqb:hover{background:var(--hover);border-color:var(--focus)}.dqb:focus-visible{outline:2px solid var(--hl);outline-offset:1px}
+.dqb.rec{border-color:var(--busy);box-shadow:inset 3px 0 0 var(--busy)}
+.dqbl{font-weight:650;font-size:14px;color:var(--text);display:flex;gap:8px;align-items:center;flex-wrap:wrap}.dqbd{font-size:12.5px;color:var(--text2);line-height:1.4}.dqbn{font-size:11px;color:var(--dim)}
+.dqrb{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ink);background:var(--busy);border-radius:3px;padding:1px 5px}
+.dqpv summary,.dqmore summary{cursor:pointer;font-size:11px;color:var(--dim);padding-left:4px}.dqpv .card,.dqmore .card{margin-top:4px}
+.dqf{display:flex;justify-content:flex-end}.lnk{background:none;border:0;color:var(--dim);font:inherit;font-size:11px;cursor:pointer;text-decoration:underline;padding:0}
+.dqchosen{font-size:13px;color:var(--busy)}.dqchosen b{color:var(--text)}.dqcd{color:var(--text2);font-weight:400}
+.dq.done .dqti{font-size:13px;color:var(--text2)}.dqt{display:flex;gap:4px}.dqt textarea{flex:1;font:inherit;font-size:12px;resize:vertical;padding:3px 5px;border-radius:4px;border:1px solid var(--line,rgba(127,127,127,.3));background:transparent;color:inherit}
 .ctl{font-weight:600}.cfyi summary{cursor:pointer;font-size:11px;color:var(--faint)}.cqs:empty{display:none}.cqs .dq{margin:4px 0}
 .cq:empty{display:none}.cq{padding:6px 10px;border-top:1px dashed var(--line,rgba(127,127,127,.3));display:grid;gap:4px;font-size:12px}
 .cqh{display:flex;align-items:center;gap:6px;color:var(--faint);font-size:11px}.cqh .sp{flex:1}
@@ -1230,18 +1242,40 @@ function aiBody(it, mi, live) {
   const paras = txt.split(/\n\s*\n/), tl = paras.shift() || "", fyi = paras.join("\n\n").trim();
   return `<div class="ctext ctl">${md(tl)}</div>${asks.map(x => askHTML(x.c, mi, x.ci, it)).join("")}${fyi ? `<details class="cfyi"><summary>FYI</summary><div class="ctext">${md(fyi)}</div></details>` : ""}`;
 }
+function askRec(q) {                     // which option is recommended: the server says (q.rec); older items: match the label
+  if (Number.isInteger(q.rec)) return q.rec;
+  const r = String(q.recommend || "").trim().toLowerCase(); let best = -1, n = 0;
+  (q.options || []).forEach((o, i) => { const lo = o.toLowerCase(); if (r === lo) { best = i; n = 1e9; }
+    else if (r.startsWith(lo) && !/[a-z0-9]/i.test(r.charAt(lo.length)) && lo.length > n) { best = i; n = lo.length; } });
+  return best;
+}
 function askHTML(q, mi, ci, it) {
   // closed: answered/dismissed here, or missing from an open list fetched after this reply ended (another tab answered it)
   const sv = COP.qs.find(x => x.id === q.q), closed = q.answered || q.qdismissed || (it && !sv && !q.invalid && COP.qsT > (it.doneAt ?? 0));
   const cards = (it?.acts || []).map((c, i) => ({c, i})).filter(x => x.c.q === q.q && x.c.do !== "ask");
-  const s = q.to ? byId(q.to) : null;
-  return `<div class="dq ${closed ? "done" : ""}" data-qid="${esc(q.q)}" data-m="${mi}" data-c="${ci}">
-    <div class="dqh"><span class="ctag">${esc(q.q)}</span><b>${esc(named(q.title))}</b>${s ? ` <span class="small">${esc(nm(s))}</span>` : ""}</div>
-    ${q.context ? `<div class="dqc">${esc(named(q.context))}</div>` : ""}${q.recommend ? `<div class="dqr">Recommended: ${esc(named(q.recommend))}</div>` : ""}
-    ${q.answered ? `<div class="cst ok">✓ answered: ${esc(q.answered)}</div>` : q.qdismissed ? `<div class="cst">dismissed</div>` : closed ? `<div class="cst">answered or dismissed</div>`
-      : `<div class="dqo">${(q.options || []).map((o, oi) => `<button class="btn ${o === q.recommend || q.recommend?.startsWith(o) ? "pri" : ""}" data-qo="${oi}">${esc(o)}${cards.some(x => x.c.for === o) ? " ↵" : ""}</button>`).join("")}</div>
-         <div class="dqt"><textarea rows="1" placeholder="Or answer in your own words…" data-qtxt>${esc(COP.qtxt[q.q] || "")}</textarea><button class="btn" data-qsend>Send</button><button class="btn" data-qdis title="Drop this question">Dismiss</button></div>`}
-    ${cards.map(x => cardHTML(x.c, mi, x.i, true)).join("")}</div>`;
+  const s = q.to ? byId(q.to) : null, opts = q.options || [], descs = q.descs || [], rec = askRec(q);
+  const sends = o => { const L = cards.filter(x => x.c.for === o); if (!L.length) return "";
+    const ss = [...new Set(L.map(x => x.c.to).filter(Boolean))].map(id => byId(id)).filter(Boolean);
+    return `${L.length === 1 ? DO_LABEL[L[0].c.do]?.toLowerCase() || L[0].c.do : L.length + " actions"}${ss.length === 1 ? " → " + esc(nm(ss[0])) : ""}`; };
+  const head = `<div class="dqh"><span class="ctag">${esc(q.q)}</span><span class="dqk">decision</span>${s ? `<span class="dqs">${esc(nm(s))}</span>` : ""}${q.sketch ? `<button class="btn dqsk" data-sketch="${esc(q.sketch)}" title="Open the sketch for this decision">✎ sketch</button>` : ""}</div>
+    <div class="dqti">${esc(named(q.title))}</div>`;
+  if (closed) {
+    const pi = opts.indexOf(q.answered), how = q.answered ? (pi >= 0 ? `<b>${esc(q.answered)}</b>${descs[pi] ? ` <span class="dqcd">${esc(named(descs[pi]))}</span>` : ""}` : `“${esc(q.answered)}”`) : "";
+    const ran = cards.filter(x => x.c.done);
+    return `<div class="dq done" data-qid="${esc(q.q)}" data-m="${mi}" data-c="${ci}">${head}
+      <div class="dqchosen">${q.answered ? `✓ You chose ${how}${ran.length ? ` <span class="dqcd">· ${ran.map(x => esc(x.c.done)).join(", ")}</span>` : ""}` : q.qdismissed ? "Dismissed" : "Answered or dismissed"}</div>
+      ${cards.length || q.context ? `<details class="dqmore"><summary>details</summary>${q.context ? `<div class="dqc">${esc(named(q.context))}</div>` : ""}${cards.map(x => cardHTML(x.c, mi, x.i, true)).join("")}</details>` : ""}</div>`;
+  }
+  const loose = cards.filter(x => !opts.includes(x.c.for));
+  return `<div class="dq" data-qid="${esc(q.q)}" data-m="${mi}" data-c="${ci}">${head}
+    ${q.context ? `<div class="dqc">${esc(named(q.context))}</div>` : ""}
+    <div class="dqol">${opts.map((o, oi) => { const mine = cards.filter(x => x.c.for === o), sd = sends(o);
+      return `<div class="dqow"><button class="dqb ${oi === rec ? "rec" : ""}" data-qo="${oi}"><span class="dqbl">${esc(o)}${oi === rec ? `<span class="dqrb">Recommended</span>` : ""}</span>${descs[oi] ? `<span class="dqbd">${esc(named(descs[oi]))}</span>` : ""}${sd ? `<span class="dqbn">runs: ${sd}</span>` : ""}</button>
+        ${mine.length ? `<details class="dqpv" ${COP.pv.has(q.q + ":" + oi) ? "open" : ""}><summary data-pv="${esc(q.q + ":" + oi)}">what it sends</summary>${mine.map(x => cardHTML(x.c, mi, x.i, true)).join("")}</details>` : ""}</div>`; }).join("")}</div>
+    ${rec < 0 && q.recommend ? `<div class="dqr">Recommended: ${esc(named(q.recommend))}</div>` : ""}
+    <div class="dqt"><textarea rows="1" placeholder="Something else? Answer in your own words…" data-qtxt>${esc(COP.qtxt[q.q] || "")}</textarea><button class="btn" data-qsend>Send</button></div>
+    <div class="dqf"><button class="lnk" data-qdis title="Drop this question">Dismiss question</button></div>
+    ${loose.map(x => cardHTML(x.c, mi, x.i, true)).join("")}</div>`;
 }
 async function copAnswer(qid, title, text, cards) {     // one item at a time, in any order; queued while the copilot is busy
   cards = (cards || []).filter(x => !cardOutdated(x.mi));   // a stale card isn't run: the answer goes in and the copilot re-proposes
@@ -1257,16 +1291,18 @@ async function copQsLoad(quiet) {       // quiet (the poll): redraw only when th
     ch = qs.map(q => q.id).join() !== COP.qs.map(q => q.id).join(); COP.qs = qs; COP.qsT = t; } catch (e) {}
   if (!quiet || ch) { copQsDraw(); copDraw(); }
 }
-COP.qsT = 0; COP.qtxt = {};               // what the user typed into a question's reply box survives redraws
+COP.qsT = 0; COP.qtxt = {}; COP.pv = new Set();   // pv: option previews the user opened (kept across redraws)               // what the user typed into a question's reply box survives redraws
 function copQsDraw() {                    // open questions not shown in a reply on this page (after a reload, older turns)
   const el = $("#copqs"); if (!el) return;
   const inline = new Set(COP.items?.flatMap(it => (it.acts || []).filter(c => c.do === "ask").map(c => c.q)) || []);
   const L = COP.qs.filter(q => !inline.has(q.id));
   el.innerHTML = !L.length ? "" : `<div class="cth"><b>Pending questions</b> <span class="small">${L.length}</span></div>` +
-    L.map(q => askHTML({do: "ask", q: q.id, title: q.title, context: q.context, recommend: q.recommend, options: q.options, to: q.to}, -1, -1, null)).join("");
+    L.map(q => askHTML({do: "ask", q: q.id, title: q.title, context: q.context, recommend: q.recommend, rec: q.rec, options: q.options, descs: q.descs, to: q.to, sketch: q.sketch}, -1, -1, null)).join("");
 }
 function copQClick(e) {
   const box = e.target.closest(".dq"); if (!box) return false;
+  const pv = e.target.closest("summary[data-pv]");
+  if (pv) { const k = pv.dataset.pv; COP.pv.has(k) ? COP.pv.delete(k) : COP.pv.add(k); return false; }   // the <details> toggles itself
   const qid = box.dataset.qid, mi = +box.dataset.m, ci = +box.dataset.c;
   const q = mi >= 0 ? COP.items[mi].acts[ci] : (() => { const x = COP.qs.find(x => x.id === qid); return x && {q: x.id, title: x.title, options: x.options}; })();
   if (!q) return false;
@@ -1508,7 +1544,7 @@ async function copApprove(mi, ci, btn, pick) {
   const c = COP.items[mi].acts[ci], s = c.to ? byId(c.to) : null;
   // a question's option cards never run on their own (not by a click, a key, auto mode or approve-all): only the
   // owner's pick of that option runs them, through copAnswer
-  if ((c.q || c.do === "ask") && !pick) { toast("pick an option in the question: that runs its cards"); return copDraw(); }
+  if ((c.q || c.do === "ask") && !pick) { toast("pick an option in the question: that runs its cards", true); return copDraw(); }
   if (!pick && cardOutdated(mi) && !c.confirm) { c.confirm = true; copDraw(); return; }   // outdated: the first click only asks
   btn = btn || {disabled: false, closest: () => $(`.card[data-card="${mi}:${ci}"]`) || {querySelector: () => null}};
   const tb = btn.closest(".card")?.querySelector(".cbody"); if (tb) { if (c.do === "new") c.prompt = tb.value; else c.text = tb.value; }
