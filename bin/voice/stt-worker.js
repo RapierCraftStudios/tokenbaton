@@ -21,7 +21,10 @@ async function models() {
 }
 async function hasGpu() {
   if (gpu !== null) return gpu;
-  try { const a = await navigator.gpu?.requestAdapter({powerPreference: "high-performance"}); gpu = !!a && a.features.has("shader-f16"); }
+  try {                                        // some GPU-less setups never answer requestAdapter: give up after 3 s
+    const a = await Promise.race([navigator.gpu?.requestAdapter({powerPreference: "high-performance"}), new Promise(r => setTimeout(() => r(null), 3000))]);
+    gpu = !!a && a.features.has("shader-f16");
+  }
   catch (e) { gpu = false; }
   return gpu;
 }
@@ -61,12 +64,32 @@ const loud = a => { let m = 0; for (let i = 0; i < a.length; i += 16) m = Math.m
 // Whisper's well-known inventions on near-silence
 const JUNK = /^\s*(\[.*\]|\(.*\)|thank you\.?|thanks for watching!?|you|\.|bye\.?)\s*$/i;
 
+// long audio: cut it ourselves, at the quietest 0.1 s in the 4 s before each 28 s mark, and transcribe the pieces in turn
+// (the pipeline's own chunking stalled on WASM in testing)
+function pieces(a) {
+  const out = [], MAX = 28 * SR, WIN = 1600;
+  let at = 0;
+  while (a.length - at > MAX) {
+    let best = at + MAX, low = Infinity;
+    for (let s = at + MAX - 4 * SR; s + WIN <= at + MAX; s += WIN) {
+      let e = 0; for (let i = s; i < s + WIN; i += 4) e += a[i] * a[i];
+      if (e < low) { low = e; best = s + WIN / 2; }
+    }
+    out.push(a.subarray(at, best)); at = best;
+  }
+  out.push(a.subarray(at));
+  return out;
+}
 async function run(key, audio, lang, long) {
+  if (long) {
+    const texts = [];
+    for (const piece of pieces(audio)) if (loud(piece)) texts.push(await run(key, piece, lang, false));
+    return texts.filter(Boolean).join(" ");
+  }
   const p = await load(key);
   const m = MODELS[key];
   const opt = {};
   if (m.repo.includes("whisper")) { opt.task = "transcribe"; if (lang && lang !== "auto" && m.multilingual) opt.language = lang; }
-  if (long) { opt.chunk_length_s = 30; opt.stride_length_s = 5; }
   const r = await p(audio, opt);
   const text = (Array.isArray(r) ? r.map(x => x.text).join(" ") : r.text || "").replace(/\s+/g, " ").trim();
   return JUNK.test(text) ? "" : text;

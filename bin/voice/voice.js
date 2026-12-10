@@ -104,7 +104,7 @@ export async function start(mode) {
     W().postMessage({t: "start", id, key, lang: S.language});
     mic.node.port.onmessage = ({data}) => {
       if (!rec || rec.id !== id || rec.state === "finishing") return;
-      rec.level = data.rms;
+      rec.level = data.rms; rec.sec = (rec.sec || 0) + data.pcm.length / 16000;
       W().postMessage({t: "audio", id, pcm: data.pcm}, [data.pcm.buffer]);
       meter();
     };
@@ -123,10 +123,20 @@ export function stop() {
   if (warm) warm.node.port.onmessage = null;
   closeMic();
   W().postMessage({t: "end", id: rec.id, twoPass: S.twoPass});
+  const r = rec;                                  // the final pass never came back: keep what was heard so far
+  r.guard = setTimeout(() => {
+    if (rec !== r) return;
+    W().postMessage({t: "cancel", id: r.id});
+    rec = null; ui();
+    const text = correct(r.partial.replace(/^…\s*/, ""), {vocab: vocabulary(), replace: S.replace});
+    H.toast("Speech-to-text took too long: kept the live text", true);
+    if (text) editor(r, text, "From the live text (the final pass timed out)");
+  }, 45000 + (r.sec || 0) * 1000);
 }
 
 export function cancel() {
   if (!rec) return;
+  clearTimeout(rec.guard);
   W().postMessage({t: "cancel", id: rec.id});
   if (warm) warm.node.port.onmessage = null;
   closeMic();
@@ -138,7 +148,7 @@ onMsg = m => {
   if (m.t === "partial") { rec.partial = m.text; strip(); }
   if (m.t === "error") { H.toast("Voice: " + m.msg, true); cancel(); }
   if (m.t === "final") {
-    const r = rec; rec = null; ui();
+    const r = rec; clearTimeout(r.guard); rec = null; ui();
     const text = correct(m.text, {vocab: vocabulary(), replace: S.replace});
     if (!text) { H.toast("Didn't catch anything"); return; }
     deliver(r, text);

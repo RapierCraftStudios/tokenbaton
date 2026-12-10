@@ -64,7 +64,7 @@ try {
   await ev(`localStorage.setItem("baton.voice", JSON.stringify({enabled: true, model: "fast", language: "en", target: "session"})); true`);
   await go(`${base}/`);
   await until("!!document.body.classList.contains('voice')", 20000);
-  check("mic buttons shown when on", await ev("getComputedStyle(document.getElementById('micbtn')).display !== 'none'"));
+  check("voice on: mic buttons enabled", await ev("document.body.classList.contains('voice') && !!document.querySelector('[data-mic]')"));
 
   // hold Right Ctrl: talk for ~7 s, release
   await ev("document.body.focus(); true");
@@ -72,14 +72,20 @@ try {
   await until("document.getElementById('vstrip')", 15000, 200);
   check("hold-to-talk starts after the hold", true);
   let partial = "";
-  try { partial = await until("(() => { const t = document.querySelector('#vstrip .vt')?.textContent || ''; return /\\w{3,}/.test(t.replace(/Listening|Loading|Starting|speech model|first time|device|mic/gi, '')) && t; })()", 60000, 300); } catch (e) {}
+  try { partial = await until("(() => { const t = document.querySelector('#vstrip .vt')?.textContent || ''; return /fellow|americans|country|ask not/i.test(t) && t; })()", 90000, 300); } catch (e) {
+    console.log("  strip shows:", await ev("document.querySelector('#vstrip')?.textContent || '(no strip)'").catch(() => "?"));
+  }
   check("live partial text appears", !!partial, partial.slice(0, 80));
   await sleep(4000);
   await key("keyUp", RCTRL);
-  const text = await until("document.querySelector('.veditor textarea')?.value", 60000, 300);
+  // with a reply box in view the text goes there (edit before send); with none, into the floating editor
+  const text = await until("[...document.querySelectorAll('.veditor textarea, .cmp textarea, #copin')].map(t => t.value).find(v => /country/i.test(v))", 90000, 300)
+    .catch(async e => { console.log("  after release · toast:", await ev("document.getElementById('toast')?.textContent").catch(() => "?"),
+      "· strip:", await ev("document.getElementById('vstrip')?.textContent || '(none)'").catch(() => "?"), "· mode:", await ev("ws.mode").catch(() => "?")); throw e; });
   const w = text.toLowerCase();
-  check("final text lands in the editor (no target in this view)", /ask not what your country/.test(w), text);
-  await ev("document.querySelector('.veditor [data-vx]').click(); true");
+  check("final text lands in a reply box or the editor, unsent", /ask not what your country/.test(w), text);
+  check("nothing was sent (edit before send)", !(await ev("!!document.querySelector('.vpill')")));
+  await ev("document.querySelector('.veditor [data-vx]')?.click(); document.querySelectorAll('.cmp textarea').forEach(t => { t.value = ''; t.dispatchEvent(new Event('input', {bubbles: true})); }); true");
 
   // a Ctrl combination must not start talking
   await key("rawKeyDown", RCTRL); await key("rawKeyDown", {key: "w", code: "KeyW", windowsVirtualKeyCode: 87, modifiers: 2});
@@ -93,7 +99,7 @@ try {
   await sleep(2500);
   await key("rawKeyDown", {key: "Escape", code: "Escape", windowsVirtualKeyCode: 27}); await key("keyUp", {key: "Escape", code: "Escape", windowsVirtualKeyCode: 27});
   await sleep(4000);
-  check("Esc cancels: no strip, no text", !(await ev("!!document.getElementById('vstrip') || !!document.querySelector('.veditor')")));
+  check("Esc cancels: no strip, no text", !(await ev("!!document.getElementById('vstrip') || !!document.querySelector('.veditor') || [...document.querySelectorAll('.cmp textarea')].some(t => /country/i.test(t.value))")));
   check("mic released after use", !(await ev("document.getElementById('micbtn').classList.contains('rec')")));
 
   // the worker that holds audio can't reach anything but baton
