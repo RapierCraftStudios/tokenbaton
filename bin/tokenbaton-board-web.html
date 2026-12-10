@@ -733,12 +733,29 @@ svg.bars{height:auto}
 .ctq{color:var(--text2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ctwait{color:var(--ask)}
 .ctmore{color:var(--hl);font-size:11px;margin-top:2px;cursor:pointer}.cta{margin-top:4px;padding:6px 8px;background:var(--panel2);max-height:240px;overflow-y:auto;font-size:12px}
 .copbtn.ctnew{position:relative}.copbtn.ctnew::after{content:attr(data-n);position:absolute;top:-6px;right:-6px;min-width:15px;height:15px;padding:0 3px;border-radius:8px;background:var(--idle);color:#000;font-size:10px;line-height:15px;text-align:center}
+.att{display:flex;flex-wrap:wrap;gap:6px}.att:empty{display:none}.pf .att,.copf .att{padding:4px 0 6px}
+.achip{display:inline-flex;align-items:center;gap:6px;max-width:220px;padding:3px 4px 3px 3px;border:1px solid var(--line2);background:var(--panel2);font-size:11px;color:var(--text2)}
+.achip img{width:36px;height:36px;object-fit:cover;display:block}.achip b{width:36px;height:36px;display:grid;place-items:center;background:var(--line);color:var(--dim);font-size:10px}
+.achip .an{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.achip .x{padding:0 4px;color:var(--faint)}.achip .x:hover{color:var(--text)}
+.achip.busy{opacity:.55}.achip.busy .an::after{content:" · uploading…"}
+.attbtn{align-self:flex-end;padding:6px;color:var(--dim)}.attbtn:hover{color:var(--text)}.tk.attk svg{vertical-align:middle}
+.dropok{outline:2px dashed var(--hl);outline-offset:-4px}
+.copmem{max-height:55%;overflow-y:auto;border-bottom:1px solid var(--line2);flex-shrink:0;padding-bottom:6px}.copmem.hidden{display:none}
+.copmem .cth{align-items:center}.copmem .cth .sp,.memf .sp{flex:1}
+.mem{display:flex;gap:8px;align-items:baseline;padding:5px 12px;border-top:1px solid var(--line);font-size:12px;cursor:pointer}.mem:hover{background:var(--panel2)}
+.mem b{color:var(--text);white-space:nowrap}.memds{color:var(--dim);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.memty{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;padding:0 4px;border:1px solid var(--line2);color:var(--dim)}.memty.t-feedback{color:var(--idle);border-color:var(--idle)}.memty.t-user{color:var(--hl);border-color:var(--hl)}
+.memf{display:flex;flex-direction:column;gap:5px;padding:8px 12px;border-top:1px solid var(--line);background:var(--panel2)}.memr{display:flex;gap:6px}.memr .memn{flex:1}
+.memf input,.memf select,.memf textarea{background:var(--bg);color:var(--text);border:1px solid var(--line2);font:inherit;font-size:12px;padding:4px 6px}.memf textarea{resize:vertical}
+.memempty{padding:6px 12px;color:var(--faint);font-size:12px}
+.cmemn{font-size:11px;color:var(--dim);margin-top:4px}.cmemn b{color:var(--hl);font-weight:600;cursor:pointer}.cmemn.bad{color:var(--ask)}
+#copmemb.on{color:var(--hl)}
 </style></head>
 <body>
 <div id="app">
   <header class="top">
     <button class="ib hide-m" id="railbtn" title="Toggle the session list ( [ )">☰</button>
-    <div class="logo" title="RapierCraft TokenBaton"><svg class="mark" viewBox="0 0 24 24" width="18" height="18"><path d="M5 19L17 7" stroke="currentColor" stroke-width="3" stroke-linecap="square"/><rect x="16" y="3" width="5" height="5" fill="var(--idle)"/></svg><span class="wm"><span class="rc">RapierCraft </span>TokenBaton</span><i></i> <span class="live" id="live"></span></div>
+    <div class="logo" title="RapierCraft TokenBaton"><svg class="mark" viewBox="0 0 433 302" width="26" height="18" aria-hidden="true"><path fill="currentColor" d="M293,125 L236,125 L222,127 L201,135 L181,149 L166,164 L149,185 L122,227 L96,277 L95,291 L97,295 L106,301 L193,301 L203,298 L217,289 L229,273 L235,257 L286,144Z M0,103 L5,109 L10,111 L142,111 L151,93 L164,79 L174,72 L193,64 L203,62 L300,62 L314,58 L322,54 L330,48 L340,37 L358,1 L352,0 L141,0 L140,1 L103,0 L98,1 L95,0 L81,2 L71,5 L57,12 L47,19 L35,31 L28,41 L1,90Z"/><path fill="#3ef5b0" d="M430,7 L424,2 L415,0 L359,0 L347,28 L340,39 L327,52 L313,60 L302,63 L209,63 L200,64 L183,69 L166,79 L159,85 L151,95 L143,112 L99,268 L120,228 L149,183 L176,152 L192,139 L202,133 L217,127 L231,124 L352,124 L369,119 L384,110 L397,97 L405,84 L418,52 L431,25 L432,12Z"/></svg><span class="wm"><span class="rc">RapierCraft </span>TokenBaton</span><i></i> <span class="live" id="live"></span></div>
     <div class="modes" id="modes">
       <button class="md" data-mode="term" title="Alt+T">Terminals<kbd>M-t</kbd></button>
       <button class="md" data-mode="inbox" title="Alt+W">Waiting <b id="mwait"></b><kbd>M-w</kbd></button>
@@ -966,18 +983,19 @@ function copDraw(live) {
       <div class="csug">${["What needs me right now, in order?", "Summarise what each working session is doing", "Split my sessions into tabs per project", "Draft a follow-up for the focused session"].map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`
     : COP.items.map((it, mi) => it.k === "you" ? `<div class="cm you">${esc(it.t)}</div>`
       : `<div class="cm ai"><div class="ctext">${md(copText(it.t, live && mi === COP.items.length - 1).trim()) || (it.status ? "" : "…")}</div>${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
-          ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${(it.acts || []).map((c, ci) => cardHTML(c, mi, ci)).join("")}
+          ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">◉ ${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => cardHTML(c, mi, ci)).join("")}
           ${(it.acts || []).filter(c => !c.done && !c.dismissed && !c.invalid).length > 1 ? `<div class="cacts all"><button class="btn" data-all="dismiss" data-m="${mi}">Dismiss all</button><button class="btn pri" data-all="ok" data-m="${mi}">Approve all ${(it.acts || []).filter(c => !c.done && !c.dismissed && !c.invalid).length}</button></div>` : ""}</div>`).join("");
   if (atEnd || live) el.scrollTop = el.scrollHeight;
 }
 async function copSend(msg) {
   msg = msg.trim(); if (!msg || COP.busy) return;
   COP.busy = true; $("#copin").value = ""; $("#copgo").disabled = true;
+  const images = (ATTS.copilot || []).filter(c => c.kind === "image" && c.path).map(c => c.path); attClear("copilot");
   const f = W().slots?.[W().focus], focus = f ? (f.cur || f.pin || "") : "";
   const tiles = (W().slots || []).map(sl => sl.cur || sl.pin).filter(Boolean);
   COP.items.push({k: "you", t: msg}); const a = {k: "ai", t: "", acts: [], status: "thinking…"}; COP.items.push(a); copDraw(true);
   try {
-    const r = await fetch("/api/copilot", {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({msg, focus, tiles,
+    const r = await fetch("/api/copilot", {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({msg, focus, tiles, images,
       tabs: ws.tabs.map(t => ({name: t.name, kind: t.kind, rule: t.rule || "", on: t.id === curTab().id, ids: tabIds(t)}))})});
     if (!r.ok) { let j = {}; try { j = await r.json(); } catch (e) {} throw new Error(j.error || "HTTP " + r.status); }
     const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "", last = 0;
@@ -990,7 +1008,7 @@ async function copSend(msg) {
         if (ev.t === "delta") { a.t += ev.text; a.status = ""; }
         else if (ev.t === "status") a.status = ev.text;
         else if (ev.t === "round") a.t += "\n\n";
-        else if (ev.t === "done") { a.acts = ev.actions || []; a.status = ""; }
+        else if (ev.t === "done") { a.acts = ev.actions || []; a.mem = ev.memory || []; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
         else if (ev.t === "error") { a.err = ev.text; a.status = ""; }
       }
       if (Date.now() - last > 60) { last = Date.now(); copDraw(true); }
@@ -1009,7 +1027,7 @@ async function copApprove(mi, ci, btn) {
   if (c.do === "key" && s.state !== "ask") { c.invalid = "it isn't waiting on that prompt any more"; return copDraw(); }
   btn.disabled = true;
   let ask = ""; for (let i = mi; i >= 0; i--) if (COP.items[i].k === "you") { ask = COP.items[i].t; break; }
-  const cop = {why: c.why || "", user: ask};            // recorded as an open copilot task until its answer is reported
+  const cop = {why: c.why || "", user: ask}; c.user = ask;            // recorded as an open copilot task until its answer is reported
   try {
     if (c.do === "send") { await api("/api/send", {id: c.to, text: c.text, cop}); c.done = "sent"; }
     else if (c.do === "draft") {
@@ -1019,7 +1037,7 @@ async function copApprove(mi, ci, btn) {
       c.done = "typed into its input box, not sent";
     }
     else if (c.do === "archive" || c.do === "unarchive") { await archive(c.to, c.do === "archive"); c.done = c.do === "archive" ? "archived" : "unarchived"; }
-    else if (c.do === "new") { const j = await api("/api/new", {dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}); pendingNew = j.id; setTimeout(poll, 600); c.done = "started"; }
+    else if (c.do === "new") { const j = await api("/api/new", {dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}); pendingNew = c.newid = j.id; setTimeout(poll, 600); c.done = "started"; }
     else if (c.do === "open") { place(c.to); c.done = "opened"; }
     else if (c.do === "label") { await api("/api/meta", Object.assign({id: c.to}, c.label ? {label: c.label} : {}, c.group ? {group: c.group} : {})); c.done = "updated"; }
     else if (c.do === "key") { await api("/api/key", {id: c.to, key: c.key}); c.done = "pressed " + c.key; }
@@ -1048,6 +1066,38 @@ async function copApprove(mi, ci, btn) {
   } catch (e) { c.stale = e.message; btn.disabled = false; }
   copDraw(); setTimeout(poll, 400);
 }
+// ── copilot memory: list, edit, add, delete ──
+const MEM = {open: false, list: [], edit: null};
+async function memLoad() { try { MEM.list = (await api("/api/copilot/memory")).memories || []; } catch (e) { MEM.list = []; } memDraw(); }
+function memDraw() {
+  const el = $("#copmem"); if (!el) return;
+  el.classList.toggle("hidden", !MEM.open); $("#copmemb")?.classList.toggle("on", MEM.open);
+  if (!MEM.open) return;
+  const T = ["user", "feedback", "project", "reference"];
+  const form = m => `<div class="memf" data-old="${esc(m.name || "")}">
+      <div class="memr"><input class="memn" placeholder="short-name" value="${esc(m.name || "")}"><select class="memt">${T.map(t => `<option ${t === (m.type || "feedback") ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+      <input class="memd" placeholder="one-line description (optional)" value="${esc(m.description || "")}">
+      <textarea class="memx" rows="5" placeholder="What to remember. For feedback and project memories: a Why: line and a How to apply: line.">${esc(m.text || "")}</textarea>
+      <div class="cacts">${m.name ? `<button class="btn" data-mem="del">Delete</button>` : ""}<span class="sp"></span><button class="btn" data-mem="cancel">Cancel</button><button class="btn pri" data-mem="save">Save</button></div></div>`;
+  el.innerHTML = `<div class="cth"><b>memory</b><span>${MEM.list.length} kept across conversations</span><span class="sp"></span><button class="btn" data-mem="new">+ add</button></div>
+    ${MEM.edit === "" ? form({}) : ""}
+    ${MEM.list.length ? MEM.list.map(m => MEM.edit === m.name ? form(m) : `<div class="mem" data-memgo="${esc(m.name)}"><span class="memty t-${esc(m.type)}">${esc(m.type)}</span><b>${esc(m.name)}</b><span class="memds">${esc(m.description)}</span></div>`).join("")
+      : `<div class="memempty">Nothing yet. The copilot saves what it learns about you and your projects here; you can add, edit or delete any of it.</div>`}`;
+}
+async function memAct(b) {
+  const op = b.dataset.mem, f = b.closest(".memf");
+  try {
+    if (op === "new") MEM.edit = "";
+    else if (op === "cancel") MEM.edit = null;
+    else if (op === "del") { if (!confirm("Delete this memory?")) return; MEM.list = (await api("/api/copilot/memory/delete", {name: f.dataset.old})).memories; MEM.edit = null; }
+    else if (op === "save") {
+      const j = await api("/api/copilot/memory", {old: f.dataset.old, name: $(".memn", f).value, type: $(".memt", f).value, description: $(".memd", f).value, text: $(".memx", f).value});
+      MEM.list = j.memories; MEM.edit = null; toast("Saved " + j.name);
+    }
+  } catch (e) { toast(e.message, true); return; }
+  memDraw();
+}
+
 // ── copilot tasks: asked → answered → reported (or dismissed) ──
 const CT_OPEN = new Set();
 function copTasks() {
@@ -1070,17 +1120,23 @@ function copTasks() {
 }
 function copInit() {
   $("#cop").innerHTML = `<div class="coph"><b>✦ copilot</b><span class="small">reads · suggests · you approve</span><span class="sp"></span>
-      <button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
+      <button class="ib" id="copmemb" title="Memory: what the copilot remembers about you and your projects">◉</button><button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
+    <div class="copmem hidden" id="copmem"></div>
     <div class="coptasks" id="coptasks"></div>
     <div class="coplog" id="coplog"></div>
-    <div class="copf"><div class="copctx" id="copctx"></div>
-      <div class="cmp"><textarea id="copin" rows="2" placeholder="Ask, plan, or say what to tell a session…  (↵ send · ⇧↵ new line)"></textarea>
+    <div class="copf"><div class="copctx" id="copctx"></div><div class="att" data-att="copilot"></div>
+      <div class="cmp"><button class="attbtn" data-attach title="Attach a screenshot, photo or file: the copilot sees images">${ICON.clip}</button><textarea id="copin" rows="2" placeholder="Ask, plan, or say what to tell a session…  (↵ send · ⇧↵ new line)"></textarea>
       <button class="send" id="copgo" title="Send">↑</button></div></div>
     <div class="copgrip" id="copgrip" title="Drag to resize"></div>`;
   $("#copx").onclick = () => copToggle(false);
   $("#copnew").onclick = async () => { if (COP.busy) return; await api("/api/copilot/reset", {}); COP.items = []; copDraw(); toast("New copilot conversation"); };
   $("#copgo").onclick = () => copSend($("#copin").value);
   $("#copin").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); copSend($("#copin").value); } if (e.key === "Escape") { e.preventDefault(); copToggle(false); } });
+  $("#copmemb").onclick = () => { MEM.open = !MEM.open; MEM.edit = null; MEM.open ? memLoad() : memDraw(); };
+  $("#copmem").addEventListener("click", e => {
+    const b = e.target.closest("[data-mem]"); if (b) { memAct(b); return; }
+    const g = e.target.closest(".mem[data-memgo]"); if (g) { MEM.edit = g.dataset.memgo; memDraw(); }
+  });
   $("#coptasks").addEventListener("click", async e => {
     const x = e.target.closest("[data-ctx]");
     if (x) { e.stopPropagation(); await api("/api/copilot/tasks/dismiss", {id: x.dataset.ctx}); const t = (D.coptasks || []).find(t => t.id === x.dataset.ctx); if (t) { t.state = "dismissed"; t.tc = now; } copTasks(); return; }
@@ -1088,6 +1144,7 @@ function copInit() {
   });
   $("#coplog").addEventListener("click", e => {
     const q = e.target.closest("[data-q]"); if (q) { copSend(q.dataset.q); return; }
+    const mg = e.target.closest("[data-memgo]"); if (mg) { MEM.open = true; MEM.edit = mg.dataset.memgo; memLoad(); return; }
     const al = e.target.closest("[data-all]");
     if (al) {
       const mi = +al.dataset.m, acts = COP.items[mi].acts;
@@ -1971,6 +2028,7 @@ function placeGutters() {
   $$(".gutter", el).forEach((g, k) => { const p = ps[k]; if (p) g.style.left = (p.offsetLeft + p.offsetWidth + 4) + "px"; });
 }
 const ICON = {
+  clip: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M13 7.5 8 12.5a3.2 3.2 0 0 1-4.5-4.5l5.3-5.3a2.1 2.1 0 0 1 3 3L6.6 10.9a1 1 0 0 1-1.5-1.5L10 4.6"/></svg>`,
   pin: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M9.5 2.5l4 4-2 1-2.5 2.5.5 3-1.5 1.5-2.5-3.5L2 14.5l3.5-4L2 8l1.5-1.5 3 .5L9 4.5z"/></svg>`,
   term: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M4.5 6.5l2 1.5-2 1.5M8.5 10h3"/></svg>`,
   chat: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg>`,
@@ -2035,11 +2093,13 @@ function common(p, sl, i, build) {
 function patchPanel(p, sl, i) {
   const s = common(p, sl, i, (s, i) => headHTML(i, "term") +
     `<div class="pb"><div class="pin2"></div><button class="newer hidden">↓ newer</button></div>
-    <div class="pf"><div class="chips"></div>
+    <div class="pf"><div class="chips"></div><div class="att" data-att="${esc(s.id)}"></div>
       <div class="cmp"><textarea rows="1" enterkeyhint="send"></textarea>
+        <button class="attbtn" data-attach title="Attach a screenshot, photo or file (or drop / paste it here)">${ICON.clip}</button>
         <button class="keysbtn" data-act="keys" title="Keys: esc, arrows, tab…">${ICON.keys}</button>
         <button class="send" disabled title="Send (Enter)">↑</button></div></div>`);
   if (!s) return;
+  if (ATTS[s.id]) attDraw(s.id);                  // a rebuilt panel gets its attachment chips back
   const H = hist[s.id];
   if (!H || (H.state !== s.state && !H.loading)) loadHist(s.id);
   const sig = s.state + "|" + s.paras.length + "|" + JSON.stringify(s.paras.slice(-4)) + "|" + (H ? H.total + ":" + H.start : "-");
@@ -2176,7 +2236,7 @@ function patchTile(p, sl, i) {
     `<div class="tb"><div class="scrwrap"><pre class="sbk"></pre><pre class="scr"></pre></div><div class="stale">connecting…</div>
        <textarea class="kin" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type into the terminal"></textarea>
        <div class="hint">click to type</div></div>
-     <div class="tkeys ${phone() ? "" : "hidden"}">${tkeys()}</div>`);
+     <div class="tkeys ${phone() ? "" : "hidden"}"><button class="tk attk" data-attach title="Attach a screenshot, photo or file">${ICON.clip}</button>${tkeys()}</div>`);
   if (!s) return;
   fsBar(p, s);
   const typing = document.activeElement && p.contains(document.activeElement) && document.activeElement.classList.contains("kin");
@@ -2489,6 +2549,88 @@ function renderMobile(full) {
 }
 addEventListener("popstate", () => { if (mobId) { saveDraft($(".panel.mob")); mobId = null; renderMobile(); syncStream(); } });
 
+// ── attachments: drop, paste or pick a file; it's stored on the server and its path goes in the box ──
+const ATTS = {};                                  // box key (session id | "copilot") → [{name, path, kind, url, tag}]
+const attTag = r => `[${r.kind === "image" ? "image" : "file"}: ${r.path}]`;
+function attBox(el) {                             // which box an element belongs to
+  if (!el?.closest) return null;
+  if (el.closest("#cop")) return {key: "copilot", ta: $("#copin")};
+  const p = el.closest(".panel"); if (!p || !p.dataset.key || p.dataset.key === "empty") return null;
+  const ta = $("textarea:not(.kin)", p);
+  return ta ? {key: p.dataset.key, ta} : {key: p.dataset.key, term: true};
+}
+function insertAt(ta, text) {
+  const a = ta.selectionStart ?? ta.value.length, b = ta.selectionEnd ?? a, pre = ta.value.slice(0, a);
+  const ins = (pre && !/\s$/.test(pre) ? " " : "") + text + " ";
+  ta.value = pre + ins + ta.value.slice(b); ta.setSelectionRange(pre.length + ins.length, pre.length + ins.length);
+  ta.dispatchEvent(new Event("input", {bubbles: true}));
+}
+async function attach(box, files) {
+  for (const f of files) {
+    if (f.size > 25 << 20) { toast(`${f.name}: files can be at most 25 MB`, true); continue; }
+    const c = {name: f.name || "file", url: /^image\//.test(f.type) ? URL.createObjectURL(f) : "", busy: true};
+    if (!box.term) { (ATTS[box.key] ??= []).push(c); attDraw(box.key); }
+    try {
+      const r = await fetch(`/api/upload?for=${encodeURIComponent(box.key)}&name=${encodeURIComponent(c.name)}`,
+        {method: "POST", headers: {"X-Board": "1", "Content-Type": "application/octet-stream"}, body: f});
+      let j = {}; try { j = await r.json(); } catch (e) {}
+      if (!r.ok || !j.ok) throw new Error(`${c.name}: ${j.error || "upload failed (HTTP " + r.status + ")"}`);
+      Object.assign(c, j, {busy: false, tag: attTag(j)});
+      if (box.term) { queueKey(box.key, {paste: c.tag + " "}); toast("Attached " + j.name); }
+      else { insertAt(box.ta, c.tag); attDraw(box.key); }
+    } catch (e) {
+      toast(e.message, true);
+      if (!box.term) { ATTS[box.key] = (ATTS[box.key] || []).filter(x => x !== c); if (c.url) URL.revokeObjectURL(c.url); attDraw(box.key); }
+    }
+  }
+}
+function attDraw(key) {
+  const L = ATTS[key] || [];
+  const h = L.map((c, i) => `<span class="achip ${c.busy ? "busy" : ""}" title="${esc(c.path || "uploading…")}">${c.url ? `<img src="${c.url}" alt="">` : `<b>${c.kind === "pdf" ? "PDF" : "TXT"}</b>`}<span class="an">${esc(c.name)}</span><button class="x" data-attx="${i}" title="Remove">✕</button></span>`).join("");
+  for (const el of $$(`.att[data-att="${CSS.escape(key)}"]`)) if (el.innerHTML !== h) el.innerHTML = h;
+}
+function attRemove(box, i) {
+  const c = (ATTS[box.key] || [])[i]; if (!c) return;
+  if (c.tag && box.ta) { box.ta.value = box.ta.value.replace(c.tag + " ", "").replace(c.tag, ""); box.ta.dispatchEvent(new Event("input", {bubbles: true})); }
+  if (c.url) URL.revokeObjectURL(c.url); ATTS[box.key].splice(i, 1); attDraw(box.key);
+}
+function attClear(key) { for (const c of ATTS[key] || []) if (c.url) URL.revokeObjectURL(c.url); delete ATTS[key]; attDraw(key); }
+const attPick = Object.assign(document.createElement("input"), {type: "file", multiple: true, hidden: true,
+  accept: "image/*,application/pdf,text/*,.md,.log,.json,.csv,.yaml,.yml,.txt,.diff,.patch"});   // on phones: camera, photos or files
+let attFor = null;
+attPick.onchange = () => { if (attFor && attPick.files.length) attach(attFor, [...attPick.files]); attPick.value = ""; };
+document.addEventListener("DOMContentLoaded", () => document.body.appendChild(attPick));
+document.addEventListener("click", e => {
+  const b = e.target.closest?.("[data-attach]");
+  if (b) { e.preventDefault(); e.stopPropagation(); attFor = attBox(b); if (attFor) attPick.click(); return; }
+  const x = e.target.closest?.("[data-attx]");
+  if (x) { e.preventDefault(); e.stopPropagation(); const box = attBox(x); if (box) attRemove(box, +x.dataset.attx); }
+}, true);
+let dropT = 0;
+document.addEventListener("dragover", e => {
+  const box = attBox(e.target), ty = [...(e.dataTransfer?.types || [])];
+  if (!box || !ty.some(t => t === "Files" || t === "text/uri-list")) return;
+  e.preventDefault(); e.dataTransfer.dropEffect = "copy";
+  const z = e.target.closest("#cop, .panel"); z.classList.add("dropok");
+  clearTimeout(dropT); dropT = setTimeout(() => $$(".dropok").forEach(x => x.classList.remove("dropok")), 200);
+});
+document.addEventListener("drop", e => {
+  const box = attBox(e.target); if (!box) return;
+  $$(".dropok").forEach(x => x.classList.remove("dropok"));
+  const files = [...(e.dataTransfer?.files || [])];
+  if (files.length) { e.preventDefault(); attach(box, files); return; }
+  const url = (e.dataTransfer.getData("text/uri-list") || "").split(/\r?\n/).find(l => l && !l.startsWith("#"));   // a link goes in as plain text
+  if (!url) return;
+  e.preventDefault();
+  if (box.term) queueKey(box.key, {paste: url}); else insertAt(box.ta, url.trim());
+});
+document.addEventListener("paste", e => {          // a screenshot or file on the clipboard: attach it instead of pasting
+  const files = [...(e.clipboardData?.files || [])]; if (!files.length) return;
+  const box = attBox(e.target); if (!box) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  attach(box, files.map(f => f.name && f.name !== "image.png" ? f : new File([f], "screenshot.png", {type: f.type})));
+}, true);
+
 // ── chat actions ──
 const panelSession = p => byId(p.dataset.key);
 const slotIndex = p => p.dataset.slot === "m" ? -1 : +p.dataset.slot;
@@ -2499,7 +2641,7 @@ async function send(p, text) {
   const ta = $("textarea", p); $(".send", p).disabled = true;
   try {
     await api("/api/send", {id: s.id, text});
-    ta.value = ""; drafts[s.id] = ""; saveDrafts(); grow(ta);
+    ta.value = ""; drafts[s.id] = ""; saveDrafts(); grow(ta); attClear(s.id);
     s.state = "busy"; navigator.vibrate?.(10); readFor(s.id);
     const i = slotIndex(p);
     if (i === -1) {
@@ -2569,13 +2711,14 @@ function chime(urgent) {
     });
   } catch (e) {}
 }
+const LOGO_N = "M293,125 L236,125 L222,127 L201,135 L181,149 L166,164 L149,185 L122,227 L96,277 L95,291 L97,295 L106,301 L193,301 L203,298 L217,289 L229,273 L235,257 L286,144Z M0,103 L5,109 L10,111 L142,111 L151,93 L164,79 L174,72 L193,64 L203,62 L300,62 L314,58 L322,54 L330,48 L340,37 L358,1 L352,0 L141,0 L140,1 L103,0 L98,1 L95,0 L81,2 L71,5 L57,12 L47,19 L35,31 L28,41 L1,90Z", LOGO_M = "M430,7 L424,2 L415,0 L359,0 L347,28 L340,39 L327,52 L313,60 L302,63 L209,63 L200,64 L183,69 L166,79 L159,85 L151,95 L143,112 L99,268 L120,228 L149,183 L176,152 L192,139 L202,133 L217,127 L231,124 L352,124 L369,119 L384,110 L397,97 L405,84 L418,52 L431,25 L432,12Z";
 function badge() {
   const n = unread(), key = String(n);
   if (badge.k === key) return; badge.k = key;
   const c = document.createElement("canvas"); c.width = c.height = 64; const x = c.getContext("2d");
-  x.fillStyle = "oklch(0.115 0 0)"; x.fillRect(0, 0, 64, 64);
-  x.strokeStyle = "oklch(0.96 0 0)"; x.lineWidth = 8; x.lineCap = "square"; x.beginPath(); x.moveTo(13, 51); x.lineTo(44, 20); x.stroke();
-  x.fillStyle = "oklch(0.8 0.14 62)"; x.fillRect(41, 8, 15, 15);
+  x.fillStyle = "#0d1126"; x.beginPath(); x.roundRect(0, 0, 64, 64, 14); x.fill();
+  x.save(); x.translate(10, 16.6); x.scale(0.1016, 0.1016);
+  x.fillStyle = "#f4f6fb"; x.fill(new Path2D(LOGO_N)); x.fillStyle = "#3ef5b0"; x.fill(new Path2D(LOGO_M)); x.restore();
   if (n) { x.fillStyle = "oklch(0.71 0.17 15)"; x.beginPath(); x.arc(46, 18, 17, 0, 7); x.fill(); x.fillStyle = "oklch(0.14 0 0)"; x.font = "bold 22px system-ui"; x.textAlign = "center"; x.textBaseline = "middle"; x.fillText(n > 9 ? "9+" : n, 46, 19); }
   $("#favicon").href = c.toDataURL();
 }

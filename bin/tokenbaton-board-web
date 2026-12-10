@@ -370,6 +370,8 @@ def cop_task_add(pid, text, cop):
     label = e.get("label") or (s.title if s else "") or pid
 
     def add(tasks):
+        if any(t["to"] == pid and t["q"] == text[:4000] and time.time() - t["t"] < 300 for t in tasks):
+            return
         n = max([int(t["id"][1:]) for t in tasks if t.get("id", "")[1:].isdigit()] or [0]) + 1
         tasks.append({"id": f"t{n}", "to": pid, "label": str(label)[:80], "q": text[:4000],
                       "why": str(cop.get("why", ""))[:300], "user": str(cop.get("user", ""))[:1000],
@@ -431,6 +433,103 @@ def cop_tasks_public():
     keep = lambda t: t["state"] in ("asked", "answered") or time.time() - t.get("tc", t["t"]) < 7200
     return [{k: t.get(k) for k in ("id", "to", "label", "q", "why", "user", "t", "state", "answer", "ta", "tc", "waiting")}
             for t in cop_tasks() if keep(t)][-30:]
+
+
+# ── attachments: files dropped, pasted or picked in a reply box; the session reads them by path ──
+UPLOADS = os.path.join(ACC, "baton-uploads")
+UP_MAX = 25 << 20
+UP_DAYS = 30
+UP_TEXT = {".txt", ".md", ".log", ".json", ".jsonl", ".csv", ".tsv", ".yaml", ".yml", ".toml", ".ini", ".xml", ".html",
+           ".css", ".js", ".ts", ".tsx", ".jsx", ".py", ".sh", ".go", ".rs", ".java", ".rb", ".php", ".sql", ".diff", ".patch", ".env.example"}
+UP_MAGIC = [(b"\x89PNG\r\n\x1a\n", "image", ".png", "image/png"), (b"\xff\xd8\xff", "image", ".jpg", "image/jpeg"),
+            (b"GIF87a", "image", ".gif", "image/gif"), (b"GIF89a", "image", ".gif", "image/gif"), (b"%PDF-", "pdf", ".pdf", "application/pdf")]
+
+
+def up_kind(data):
+    """(kind, ext, mime) from the bytes themselves, never from the name or the browser's claim"""
+    for magic, kind, ext, mime in UP_MAGIC:
+        if data.startswith(magic):
+            return kind, ext, mime
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image", ".webp", "image/webp"
+    if b"\0" not in data[:65536]:
+        try:
+            data.decode("utf-8")
+            return "text", "", "text/plain"
+        except UnicodeDecodeError:
+            pass
+    return None
+
+
+def save_upload(target, name, data):
+    k = up_kind(data)
+    if not k:
+        raise ValueError("only images (PNG, JPEG, GIF, WebP), PDFs and text files can be attached")
+    kind, ext, mime = k
+    base = os.path.basename(name.replace("\\", "/")) or "file"
+    stem, oext = os.path.splitext(base)
+    if kind == "text":
+        ext = oext.lower() if oext.lower() in UP_TEXT else ".txt"
+    stem = re.sub(r"[^\w.-]+", "_", stem).strip("._")[:60] or kind
+    if target == "copilot":
+        folder = "copilot"
+    else:
+        sid = session_id_for(target)
+        folder = f"session-{sid}" if sid and re.fullmatch(r"[\w-]{8,64}", sid) else f"pane-{target[1:]}"
+    base = os.path.normpath(UPLOADS)
+    d = os.path.normpath(os.path.join(base, folder))
+    if not d.startswith(base + os.sep):              # names are already reduced to safe characters; belt and braces
+        raise ValueError("bad folder")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    stamp = time.strftime("%H%M%S")
+    i = 1
+    while True:
+        path = os.path.normpath(os.path.join(d, f"{stem}-{stamp}{'' if i == 1 else f'-{i}'}{ext}"))
+        if not path.startswith(d + os.sep):
+            raise ValueError("bad file name")
+        if not os.path.exists(path):
+            break
+        i += 1
+    with open(path, "xb") as f:
+        f.write(data)
+    os.chmod(path, 0o600)
+    return {"ok": True, "path": path, "kind": kind, "mime": mime, "name": os.path.basename(path), "size": len(data)}
+
+
+def up_clean():
+    """daily: drop attachments older than UP_DAYS, and folders left empty"""
+    while True:
+        cut = time.time() - UP_DAYS * 86400
+        for root, dirs, files in os.walk(UPLOADS, topdown=False):
+            for f in files:
+                fp = os.path.join(root, f)
+                try:
+                    if os.lstat(fp).st_mtime < cut:
+                        os.unlink(fp)
+                except OSError:
+                    pass
+            if root != UPLOADS:
+                try:
+                    os.rmdir(root)                 # only succeeds when empty
+                except OSError:
+                    pass
+        time.sleep(86400)
+
+
+def up_image(path):
+    """(mime, base64) of an attachment for the copilot to see, or None if it isn't one of ours or is too big"""
+    rp = os.path.realpath(path)
+    if not rp.startswith(os.path.realpath(UPLOADS) + os.sep) or not os.path.isfile(rp):
+        return None
+    if os.path.getsize(rp) > 3_700_000:             # the API's 5 MB limit on an image, after base64
+        return None
+    with open(rp, "rb") as f:
+        data = f.read()
+    k = up_kind(data)
+    if not k or k[0] != "image":
+        return None
+    import base64
+    return k[2], base64.b64encode(data).decode()
 
 
 def monitor():
@@ -1080,6 +1179,20 @@ else; then answer the user. After reporting it, add this block, once per task (t
 ```
 Only mark a task reported if you actually told the user its answer in this reply.
 
+Memory: you keep a memory across conversations; the COPILOT MEMORY section shows its index and the relevant
+memories in full. Use it aggressively: whenever you learn something durable, save it, without asking:
+```baton-action
+{"do": "remember", "name": "short-kebab-slug", "type": "feedback", "text": "the fact. For feedback and project memories add a line Why: ... and a line How to apply: ..."}
+```
+   type: "user" (who the user is, how they like to work), "feedback" (a correction or a confirmed way of doing
+   things), "project" (a durable fact about a project or session group, with absolute dates), "reference" (where
+   something lives). Same name = update it. {"do": "forget", "name": "slug"} drops one that turned out wrong.
+   These apply at once (the user sees a small note) and can be edited in the panel. Don't save session states
+   (the snapshot has them) or things that only matter in this conversation.
+Patterns: the YOUR PATTERNS section summarises how the user answered your cards (approved as-is, edited, dismissed,
+ignored) and what they do in sessions themselves. Follow it: propose what they approve, write prompts the way
+their edits show. When a pattern is stable (5+ times, consistent), save it as a feedback memory.
+
 Rules:
 - Never claim a session did or said something unless it is in the snapshot or in something you read. Name the
   session ("%54 Shadow rollout") whenever you state a fact about it. If you don't know, say so, or read first.
@@ -1208,6 +1321,259 @@ def cop_log(**kw):
 
 BLOCK_RE = re.compile(r"```baton-(read|action)\s*\n(.*?)```", re.S)
 
+# ── copilot memory: one file per memory (frontmatter + body) and a MEMORY.md index, kept across conversations ──
+COP_MEM = os.path.join(COP_DIR, "memory")
+MEM_TYPES = ("user", "feedback", "project", "reference")
+_mem_lock = threading.Lock()
+
+
+def mem_slug(n):
+    return re.sub(r"[^a-z0-9]+", "-", str(n).lower()).strip("-")[:60]
+
+
+def mem_list():
+    out = []
+    try:
+        names = sorted(os.listdir(COP_MEM))
+    except OSError:
+        return out
+    for f in names:
+        if not f.endswith(".md") or f == "MEMORY.md":
+            continue
+        try:
+            raw = open(os.path.join(COP_MEM, f)).read()
+            st = os.stat(os.path.join(COP_MEM, f))
+        except OSError:
+            continue
+        m = re.match(r"---\n(.*?)\n---\n?(.*)", raw, re.S)
+        head, body = (m.group(1), m.group(2)) if m else ("", raw)
+        g = lambda k: (re.search(rf"^\s*{k}:\s*(.*)$", head, re.M) or [None, ""])[1].strip()
+        out.append({"name": f[:-3], "description": g("description"), "type": g("type") or "project",
+                    "text": body.strip(), "updated": st.st_mtime})
+    return out
+
+
+def mem_index():
+    lines = [f"- [{m['name']}]({m['name']}.md) — {m['description']}" for m in mem_list()]
+    with open(os.path.join(COP_MEM, "MEMORY.md"), "w") as f:
+        f.write("\n".join(lines) + ("\n" if lines else ""))
+
+
+def mem_write(name, typ, text, description=""):
+    name, text = mem_slug(name), str(text).strip()
+    if not name or not text:
+        raise ValueError("a memory needs a name and some text")
+    typ = typ if typ in MEM_TYPES else "project"
+    desc = re.sub(r"\s+", " ", str(description).strip() or text.split("\n", 1)[0])[:150]
+    with _mem_lock:
+        os.makedirs(COP_MEM, mode=0o700, exist_ok=True)
+        base = os.path.normpath(COP_MEM)
+        fp = os.path.normpath(os.path.join(base, name + ".md"))
+        if not fp.startswith(base + os.sep):
+            raise ValueError("bad memory name")
+        with open(fp + ".tmp", "w") as f:
+            f.write(f"---\nname: {name}\ndescription: {desc}\nmetadata:\n  type: {typ}\n---\n\n{text[:4000]}\n")
+        os.replace(fp + ".tmp", fp)
+        mem_index()
+    return name
+
+
+def mem_delete(name):
+    name = mem_slug(name)
+    with _mem_lock:
+        base = os.path.normpath(COP_MEM)
+        fp = os.path.normpath(os.path.join(base, name + ".md"))
+        if not name or not fp.startswith(base + os.sep):
+            return False
+        try:
+            os.unlink(fp)
+        except FileNotFoundError:
+            return False
+        mem_index()
+    return True
+
+
+def mem_context(msg, focus=""):
+    """the index, plus the full text of every user/feedback memory and of the others that match this turn"""
+    ms = mem_list()
+    if not ms:
+        return "COPILOT MEMORY: empty so far."
+    words = set(re.findall(r"[a-z0-9]{4,}", msg.lower()))
+    if focus:
+        e = meta_load()["panes"].get(focus, {})
+        cwd = panes_info().get(focus, {}).get("cwd", "")
+        words |= set(re.findall(r"[a-z0-9]{4,}", f"{e.get('label', '')} {e.get('group', '')} {cwd}".lower()))
+    def score(m):
+        if m["type"] in ("user", "feedback"):
+            return 99
+        return len(words & set(re.findall(r"[a-z0-9]{4,}", f"{m['name']} {m['description']} {m['text']}".lower())))
+    lines = ["COPILOT MEMORY (yours, kept across conversations; index):"]
+    lines += [f"- {m['name']} [{m['type']}]: {m['description']}" for m in ms]
+    full, budget = [], 9000
+    for m in sorted(ms, key=score, reverse=True):
+        if score(m) < 1 or budget <= 0:
+            break
+        full.append(f"## {m['name']} [{m['type']}]\n{m['text'][:budget]}")
+        budget -= len(full[-1])
+    if full:
+        lines += ["", "Relevant memories in full:", *full]
+    return "\n".join(lines)
+
+
+def mem_apply(text):
+    """remember / forget blocks in the copilot's answer: applied at once, no card"""
+    notes = []
+    for kind, body in BLOCK_RE.findall(text):
+        if kind != "action":
+            continue
+        try:
+            a = json.loads(body)
+        except ValueError:
+            continue
+        if not isinstance(a, dict):
+            continue
+        try:
+            if a.get("do") == "remember":
+                n = mem_write(a.get("name", ""), a.get("type", ""), a.get("text", ""), a.get("description", ""))
+                notes.append({"op": "remembered", "name": n})
+                cop_log(ev="remember", name=n, type=a.get("type"), text=str(a.get("text", ""))[:2000])
+            elif a.get("do") == "forget":
+                if mem_delete(a.get("name", "")):
+                    notes.append({"op": "forgot", "name": mem_slug(a.get("name", ""))})
+                    cop_log(ev="forget", name=mem_slug(a.get("name", "")))
+        except (ValueError, OSError) as ex:
+            notes.append({"op": "failed", "name": str(a.get("name", "")), "error": str(ex)[:120]})
+    return notes
+
+
+# ── patterns: how the user answers the copilot's cards, and what they do in sessions themselves ──
+COP_BEH = os.path.join(COP_DIR, "behaviour.jsonl")
+OK_WORDS = {"y", "yes", "ok", "okay", "k", "go", "continue", "proceed", "do it", "go ahead", "ship it", "sure", "yep",
+            "yes please", "approved", "lgtm", "merge it", "keep going", "carry on"}
+
+
+def send_kind(text):
+    t = re.sub(r"\s+", " ", str(text)).strip().lower().rstrip(".!")
+    if t in OK_WORDS or len(t) <= 3:
+        return "go-ahead"
+    if len(t) < 300 and (t.endswith("?") or re.match(r"(status|what|how|did|is|are|any|where|why|when|which|can you check)\b", t)):
+        return "status question"
+    return "instruction"
+
+
+def beh_log(**kw):
+    os.makedirs(COP_DIR, exist_ok=True)
+    with open(COP_BEH, "a") as f:
+        f.write(json.dumps({"t": time.time(), **kw}) + "\n")
+
+
+def _group(pid):
+    return meta_load()["panes"].get(pid, {}).get("group", "") or "no group"
+
+
+def _jsonl(path, since):
+    try:
+        with open(path) as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if d.get("t", 0) >= since:
+                    yield d
+    except OSError:
+        return
+
+
+def cop_proposed(card, before):
+    """the card as the copilot first proposed it: the latest turn before this approval with the same action"""
+    best = None
+    for d in _jsonl(COP_LOG, before - 86400):
+        if d.get("ev") != "turn" or d["t"] > before:
+            continue
+        for a in d.get("actions") or []:
+            if a.get("do") == card.get("do") and (a.get("to") or a.get("id")) == (card.get("to") or card.get("id")) \
+                    and a.get("why", "") == card.get("why", ""):
+                best = a
+    return best
+
+
+def card_key(c):
+    do = c.get("do", "?")
+    if do in ("send", "draft"):
+        return f"{do} · {send_kind(c.get('text', ''))}"
+    if do == "tab":
+        return f"tab {c.get('op', '')}".strip()
+    return do
+
+
+def cop_patterns(days=30):
+    since = time.time() - days * 86400
+    stats, edits, turns = {}, [], []
+    seen = set()
+    for d in _jsonl(COP_LOG, since):
+        ev = d.get("ev")
+        if ev == "turn":
+            for a in d.get("actions") or []:
+                turns.append((d["t"], a))
+        elif ev in ("approve", "dismiss") and isinstance(d.get("card"), dict):
+            c = d["card"]
+            k = (card_key(c), _group(c.get("to") or c.get("id") or ""))
+            st = stats.setdefault(k, {"proposed": 0, "as-is": 0, "edited": 0, "dismissed": 0, "ignored": 0})
+            if ev == "dismiss":
+                st["dismissed"] += 1
+            elif d.get("edited"):
+                st["edited"] += 1
+                if d.get("diff"):
+                    edits.append(d["diff"])
+            else:
+                st["as-is"] += 1
+            seen.add((c.get("do"), c.get("to") or c.get("id"), c.get("why", "")))
+    uniq = {}
+    for t, a in turns:                            # the same card proposed again in a later turn counts once
+        uniq[(a.get("do"), a.get("to") or a.get("id"), a.get("why", ""), a.get("text") or a.get("name") or a.get("rule") or "")] = (t, a)
+    for t, a in uniq.values():
+        k = (card_key(a), _group(a.get("to") or a.get("id") or ""))
+        st = stats.setdefault(k, {"proposed": 0, "as-is": 0, "edited": 0, "dismissed": 0, "ignored": 0})
+        st["proposed"] += 1
+        if (a.get("do"), a.get("to") or a.get("id"), a.get("why", "")) not in seen and time.time() - t > 3600:
+            st["ignored"] += 1
+    lines = []
+    for (k, g), st in sorted(stats.items(), key=lambda kv: -kv[1]["proposed"]):
+        n = max(st["proposed"], st["as-is"] + st["edited"] + st["dismissed"])
+        if n < 2:
+            continue
+        parts = [f"{st[x]} {x}" for x in ("as-is", "edited", "dismissed", "ignored") if st[x]]
+        tag = " (always approved as-is)" if st["as-is"] == n else " (often edited)" if st["edited"] >= max(2, n / 3) else \
+            " (usually dismissed or ignored)" if st["dismissed"] + st["ignored"] > n / 2 else ""
+        lines.append(f"- {k}, group {g}: {n} proposed → " + (", ".join(parts) or "no answer yet") + tag)
+    keys, sends = {}, {}
+    for d in _jsonl(COP_BEH, since):
+        if d.get("ev") == "key":
+            keys.setdefault(d.get("group", "?"), {}).setdefault(d.get("key", "?"), 0)
+            keys[d.get("group", "?")][d.get("key", "?")] += 1
+        elif d.get("ev") == "send":
+            sends.setdefault((d.get("kind", "?"), d.get("group", "?")), []).append(d.get("text", ""))
+    direct = []
+    for g, ks in sorted(keys.items(), key=lambda kv: -sum(kv[1].values())):
+        tot = sum(ks.values())
+        if tot >= 2:
+            direct.append(f"- answered prompts in group {g} {tot}×: " + ", ".join(f"key {k} {n}×" for k, n in sorted(ks.items(), key=lambda kv: -kv[1])[:4]))
+    for (kind, g), ts_ in sorted(sends.items(), key=lambda kv: -len(kv[1])):
+        if len(ts_) >= 2:
+            ex = "; ".join(f'"{re.sub(chr(10), " ", x)[:60]}"' for x in ts_[-2:])
+            direct.append(f"- sent {len(ts_)} {kind} prompts to group {g} (latest: {ex})")
+    if not lines and not direct:
+        return ""
+    out = [f"YOUR PATTERNS (the user's last {days} days):"]
+    if lines:
+        out += ["Your cards and what the user did with them:", *lines[:20]]
+    if direct:
+        out += ["What the user did directly in sessions:", *direct[:14]]
+    if edits:
+        out += ["Recent edits the user made to your prompts before approving (diff, - yours, + theirs):", *[e[:400] for e in edits[-3:]]]
+    return "\n".join(out)
+
 
 def cop_actions(text):
     live = {s.id: s for s in sessions()}
@@ -1277,9 +1643,14 @@ def cop_actions(text):
 COP_TIMEOUT = 300                       # seconds one copilot answer may take
 
 
-def cop_read_stream(p, prompt, sid, emit):
+def cop_read_stream(p, prompt, sid, emit, imgs=()):
     """feed the prompt to claude -p and stream its answer to the page"""
-    p.stdin.write(prompt)
+    if imgs:
+        content = [{"type": "image", "source": {"type": "base64", "media_type": m, "data": b}} for m, b in imgs]
+        content.append({"type": "text", "text": prompt})
+        p.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n")
+    else:
+        p.stdin.write(prompt)
     p.stdin.close()
     text, new_sid, err = "", sid, ""
     for line in p.stdout:
@@ -1304,7 +1675,7 @@ def cop_read_stream(p, prompt, sid, emit):
     return text, new_sid, err
 
 
-def cop_turn(msg, focus, tiles, emit, tabs=None):
+def cop_turn(msg, focus, tiles, emit, tabs=None, images=()):
     """one user turn, maybe with a few read rounds; emit(dict) streams events to the page"""
     st = cop_state()
     acct = st.get("acct", "")
@@ -1316,7 +1687,15 @@ def cop_turn(msg, focus, tiles, emit, tabs=None):
             acct = ""
     if not str(acct).isdigit():
         raise ValueError("no tokenbaton account available")
-    prompt = cop_snapshot(focus, tiles, tabs) + "\n\n---\nUSER: " + msg
+    extra = [mem_context(msg, focus)]
+    try:
+        pat = cop_patterns()
+    except Exception as ex:                       # stats never block a turn
+        pat = ""
+        print("patterns:", ex, file=sys.stderr, flush=True)
+    if pat:
+        extra.append(pat)
+    prompt = cop_snapshot(focus, tiles, tabs) + "\n\n" + "\n\n".join(extra) + "\n\n---\nUSER: " + msg
     full, retried = "", False
     rnd = 0
     while rnd < 4:
@@ -1326,6 +1705,9 @@ def cop_turn(msg, focus, tiles, emit, tabs=None):
                "--include-partial-messages", "--append-system-prompt", COP_SYSTEM]
         if COP_MODEL:
             cmd += ["--model", COP_MODEL]
+        imgs = [im for im in (up_image(x) for x in images) if im] if rnd == 0 else []
+        if imgs:                                   # attached images go in as real images, not just paths
+            cmd += ["--input-format", "stream-json"]
         cmd += ["--resume", sid] if sid else ["--session-id", str(uuid.uuid4())]
         p = subprocess.Popen(["nice", "-n5", *cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, text=True, cwd=COP_DIR)
@@ -1333,7 +1715,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None):
         killer.daemon = True
         killer.start()
         try:
-            text, new_sid, err = cop_read_stream(p, prompt, sid, emit)
+            text, new_sid, err = cop_read_stream(p, prompt, sid, emit, imgs)
             p.wait(timeout=30)
         except BaseException:                    # the page went away mid-answer (emit raised), or claude hung: no stray process
             p.kill()
@@ -1373,6 +1755,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None):
         prompt = "BATON READ RESULTS (now answer the user):\n\n" + "\n\n".join(res)
         rnd += 1
     acts = cop_actions(full)
+    mem_notes = mem_apply(full)
     done_ids = set()
     for kind, body in BLOCK_RE.findall(full):
         try:
@@ -1388,7 +1771,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None):
                     t["state"], t["tc"] = "reported", time.time()
         cop_tasks(rep_)
     cop_log(ev="turn", msg=msg[:2000], focus=focus, answer=full[-4000:], actions=acts)
-    emit({"t": "done", "actions": acts})
+    emit({"t": "done", "actions": acts, "memory": mem_notes})
 
 
 def cop_history():
@@ -1749,6 +2132,8 @@ class H(BaseHTTPRequestHandler):
                               "tmux": board.tmux("list-sessions", "-F", "#{session_name}").split(),
                               "events": events_since(float(q.get("since", ["0"])[0] or 0))[-200:],
                               "coptasks": cop_tasks_public()})
+        if u.path == "/api/copilot/memory":
+            return self.json({"memories": mem_list(), "dir": COP_MEM})
         if u.path == "/api/events":
             return self.json({"events": events_since(float(q.get("since", ["0"])[0] or 0))[-2000:],
                               "now": time.time()})
@@ -1830,9 +2215,15 @@ class H(BaseHTTPRequestHandler):
                 self.wfile.write((json.dumps(o) + "\n").encode()); self.wfile.flush()
             try:
                 tabs = req.get("tabs") if isinstance(req.get("tabs"), list) else None
-                cop_turn(msg, str(req.get("focus", "")), [str(x) for x in req.get("tiles", [])][:12], emit, tabs)
+                cop_turn(msg, str(req.get("focus", "")), [str(x) for x in req.get("tiles", [])][:12], emit, tabs,
+                         images=[str(x) for x in req.get("images", []) if isinstance(x, str)][:8])
             except ValueError as e:
                 emit({"t": "error", "text": str(e)})
+            except (BrokenPipeError, ConnectionResetError):
+                raise
+            except Exception as e:                 # never leave the page waiting on an answer that won't come
+                print("copilot:", repr(e), file=sys.stderr, flush=True)
+                emit({"t": "error", "text": f"copilot failed: {type(e).__name__}: {str(e)[:200]}"})
         except (BrokenPipeError, ConnectionResetError):
             pass
         finally:
@@ -1889,11 +2280,36 @@ class H(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 
+    def upload(self):
+        """a file for a session or the copilot: checked before any of it is read, stored under the state dir"""
+        self.close_connection = True                 # a refused body is never read, so this connection can't be reused
+        if not self.authed() or self.headers.get("X-Board") != "1":
+            return self.json({"error": "forbidden"}, 403)
+        try:
+            n = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            n = -1
+        if n == 0:
+            return self.json({"error": "that file is empty"}, 400)
+        if not 0 < n <= UP_MAX:
+            return self.json({"error": f"files can be at most {UP_MAX >> 20} MB"}, 413)
+        q = parse_qs(urlparse(self.path).query)
+        target, name = q.get("for", [""])[0], q.get("name", ["file"])[0]
+        if target != "copilot" and not (re.fullmatch(r"%\d{1,6}", target) and target in panes_info()):
+            return self.json({"error": "that session is gone"}, 400)
+        data = self.rfile.read(n)
+        try:
+            return self.json(save_upload(target, name, data))
+        except ValueError as e:
+            return self.json({"error": str(e)}, 415)
+
     def do_POST(self):
         if self.foreign():
             self.close_connection = True
             return self.reply("not here", "text/plain", 403)
         # X-Board can't be sent cross-site without a CORS preflight, which is never allowed
+        if urlparse(self.path).path == "/api/upload":
+            return self.upload()
         try:
             n = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -1915,6 +2331,16 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/copilot/reset":
                 cop_state({}); cop_log(ev="reset")
                 return self.json({"ok": True})
+            if path == "/api/copilot/memory":
+                if req.get("old") and mem_slug(req["old"]) != mem_slug(req.get("name", "")):
+                    mem_delete(req["old"])
+                n = mem_write(req.get("name", ""), req.get("type", ""), req.get("text", ""), req.get("description", ""))
+                cop_log(ev="memory-edit", name=n)
+                return self.json({"ok": True, "name": n, "memories": mem_list()})
+            if path == "/api/copilot/memory/delete":
+                mem_delete(str(req.get("name", "")))
+                cop_log(ev="memory-delete", name=mem_slug(req.get("name", "")))
+                return self.json({"ok": True, "memories": mem_list()})
             if path == "/api/copilot/tasks/dismiss":
                 tid = str(req.get("id", ""))
 
@@ -1925,7 +2351,24 @@ class H(BaseHTTPRequestHandler):
                 cop_tasks(dis)
                 return self.json({"ok": True})
             if path == "/api/copilot/log":
-                cop_log(ev=str(req.get("ev", ""))[:20], card=req.get("card"))
+                c = req.get("card") if isinstance(req.get("card"), dict) else {}
+                extra = {}
+                if req.get("ev") == "approve" and c.get("do") in ("send", "draft", "new"):
+                    f = "prompt" if c.get("do") == "new" else "text"
+                    orig = cop_proposed(c, time.time())
+                    if orig is not None and str(orig.get(f, "")).strip() != str(c.get(f, "")).strip():
+                        import difflib
+                        extra = {"edited": True, "diff": "\n".join(difflib.unified_diff(
+                            str(orig.get(f, "")).splitlines(), str(c.get(f, "")).splitlines(), lineterm="", n=0))[:1500]}
+                cop_log(ev=str(req.get("ev", ""))[:20], card=req.get("card"), **extra)
+                # every page version logs its approvals, so tasks are recorded even by a page that predates them
+                if req.get("ev") == "approve" and c.get("do") in ("send", "new"):
+                    pid = str(c.get("to") or c.get("id") or "")
+                    text = str(c.get("text") if c.get("do") == "send" else c.get("prompt") or "")
+                    if c.get("do") == "new":
+                        pid = str(c.get("newid", ""))
+                    if re.fullmatch(r"%\d{1,6}", pid) and text.strip():
+                        cop_task_add(pid, text, {"why": c.get("why", ""), "user": c.get("user", "")})
                 return self.json({"ok": True})
             if path == "/api/new":
                 pid = new_session(req)
@@ -1981,6 +2424,11 @@ class H(BaseHTTPRequestHandler):
             elif path == "/api/input":
                 if not re.fullmatch(r"%\d+", pid):
                     raise ValueError("bad pane")
+                ks = req.get("keys", [])
+                if _last_state.get(pid) == "ask" and isinstance(ks, list) and len(ks) <= 2:
+                    one = [str(i.get("key") or i.get("text") or "") for i in ks if isinstance(i, dict)]
+                    if one and all(re.fullmatch(r"[0-9]|Enter|Escape|Up|Down|Tab|BTab", x) for x in one):
+                        beh_log(ev="key", to=pid, group=_group(pid), key="+".join(one))
                 args = []
                 for item in req.get("keys", [])[:500]:
                     if "text" in item:
@@ -2019,6 +2467,8 @@ class H(BaseHTTPRequestHandler):
                     type_text(s, text, enter=True)
                     if req.get("cop"):
                         cop_task_add(pid, text, req["cop"])
+                    else:
+                        beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(text), text=text[:300])
                 elif path == "/api/draft":
                     type_text(s, str(req.get("text", "")).strip("\n"), enter=False)
                 elif path == "/api/archive":
@@ -2029,6 +2479,8 @@ class H(BaseHTTPRequestHandler):
                     if k not in KEYS_OK:
                         raise ValueError("key not allowed")
                     board.tmux("send-keys", "-t", s.id, k)
+                    if s.state == "ask":
+                        beh_log(ev="key", to=s.id, group=_group(s.id), key=k)
                     kick(s.id)
                 elif path == "/api/open":
                     board.jump(s, str(req.get("client", "")))
@@ -2055,8 +2507,7 @@ MANIFEST = json.dumps({
     "background_color": "#0a0a0a", "theme_color": "#0a0a0a",
     "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}]})
 
-ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#0a0a0a"/>
-<path d="M13 51L44 20" stroke="#f2f2f2" stroke-width="8" stroke-linecap="square"/><rect x="41" y="8" width="15" height="15" fill="#e59a3c"/></svg>"""
+ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0d1126"/><g transform="translate(10 16.6) scale(0.1016)"><path fill="#f4f6fb" d="M293,125 L236,125 L222,127 L201,135 L181,149 L166,164 L149,185 L122,227 L96,277 L95,291 L97,295 L106,301 L193,301 L203,298 L217,289 L229,273 L235,257 L286,144Z M0,103 L5,109 L10,111 L142,111 L151,93 L164,79 L174,72 L193,64 L203,62 L300,62 L314,58 L322,54 L330,48 L340,37 L358,1 L352,0 L141,0 L140,1 L103,0 L98,1 L95,0 L81,2 L71,5 L57,12 L47,19 L35,31 L28,41 L1,90Z"/><path fill="#3ef5b0" d="M430,7 L424,2 L415,0 L359,0 L347,28 L340,39 L327,52 L313,60 L302,63 L209,63 L200,64 L183,69 L166,79 L159,85 L151,95 L143,112 L99,268 L120,228 L149,183 L176,152 L192,139 L202,133 L217,127 L231,124 L352,124 L369,119 L384,110 L397,97 L405,84 L418,52 L431,25 L432,12Z"/></g></svg>"""
 
 # ── updates: open pages reload into a new UI by themselves; the desktop app pulls its own new code from here ──
 APP_DIR = os.path.join(os.path.dirname(HERE), "app")
@@ -2121,6 +2572,7 @@ def main():
     token()
     events_load()
     threading.Thread(target=monitor, daemon=True).start()
+    threading.Thread(target=up_clean, daemon=True).start()
     if AUTOLABEL:
         threading.Thread(target=labeler, daemon=True).start()
     threading.Thread(target=lambda: [time.sleep(600) or meta_prune(set(panes_info())) for _ in iter(int, 1)],
