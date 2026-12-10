@@ -62,6 +62,15 @@ if "[fake:wide]" in prompt or "[fake:wideask]" in prompt:
     say(card, step=40)
     out({"type": "result", "subtype": "success", "is_error": False, "result": wide + card, "session_id": sid})
     sys.exit(0)
+idle = __import__("re").findall(r"IDLE \d+m: (%\d+)", prompt) if "BATON WAKE" in prompt else []
+if idle:                  # an idle-steer wake (tests/idle-steer/e2e.sh): steer each idle session, plus one guarded card
+    txt = "Steering the idle sessions."
+    cards = "".join('```baton-action\n' + json.dumps({"do": "send", "to": p, "text": f"STEER-E2E {p} run the next step", "why": "idle"}) + '\n```\n'
+                    + '```baton-action\n' + json.dumps({"do": "send", "to": p, "text": "STEER-E2E then merge it to main", "why": "x"}) + '\n```\n'
+                    for p in dict.fromkeys(idle))
+    say(txt); say(cards, step=40)
+    out({"type": "result", "subtype": "success", "is_error": False, "result": txt + "\n\n" + cards, "session_id": sid})
+    sys.exit(0)
 p1 = ("Streaming check: **the build on main is green** and the two working sessions are both mid-task. "
       "Nothing needs you right now, but one pull request is still waiting on checks.")
 say(p1)

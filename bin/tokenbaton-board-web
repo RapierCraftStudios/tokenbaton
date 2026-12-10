@@ -4162,9 +4162,11 @@ def cop_history():
 AUTO_F = os.path.join(COP_DIR, "auto.json")              # the user's settings
 AUTO_FEED_F = os.path.join(COP_DIR, "auto-feed.json")    # recent wake turns, their cards and what became of them
 AUTO_DEFAULT = {"wake": True, "paused": False, "quiet_from": "23:00", "quiet_to": "08:00", "stall_min": 20,
-                "classes": {"status": False, "continue": False, "label": False, "archive": False, "tempclean": True}}
+                "classes": {"status": False, "continue": False, "steer": False, "label": False, "archive": False, "tempclean": True}}
 AUTO_CLASSES = {"status": "status questions to a session",
                 "continue": "short go-aheads to a session whose plan you approved (8 h, until it next needs you)",
+                "steer": "steering: any message to a session idle in 'your move' (not if it touches merges, deploys, "
+                         "production, deletion or secrets, or you typed into it in the last 2 min)",
                 "label": "renaming / regrouping a session", "archive": "archiving a session",
                 "tempclean": "safe temp cleanup: press 1 on Claude Code's “runs rm and could not be checked” when every rm only "
                              "clears /tmp or the session's own scratchpad and nothing else is risky (20 s to undo)"}
@@ -4172,7 +4174,8 @@ AUTO_CLASSES = {"status": "status questions to a session",
 # session needs you) into one update, updates are at least 40 s apart; the caps are only a runaway guard
 AUTO_T = {"goal_debounce": 60, "goal_gap": 120, "debounce": 20, "debounce_ask": 15, "gap": 40, "gap_ask": 40, "per_hour": 90, "per_day": 400,
           "acts_per_turn": 3, "acts_per_hour": 10, "acts_per_session_hour": 3, "undo": 60, "touch": 120,
-          "stall_alone": 1800, "status_repeat": 1800, "grant": 8 * 3600}
+          "stall_alone": 1800, "status_repeat": 1800, "grant": 8 * 3600,
+          "idle_move": 180, "idle_job": 1800, "idle_repeat": 600, "idle_scan": 30, "card_stale": 300}
 # never automatic, whatever the settings say: checked in code on the card and on what the session is doing
 AUTO_RISKY = re.compile(r"\bmerg(e|ed|es|ing)\b|\bmain\b|\bmaster\b|deploy|\brelease|force[- ]?push|push\s+(-f|--force)|"
                         r"\bprod\b|production|\bdelet|\bremov|\bdrop\b|\brm\s+-|truncate|secret|credential|password|"
@@ -4287,7 +4290,7 @@ def auto_stamp():
     with _auto_lock:
         ev = [e for e in _auto_q if not e.get("goal")]
     due, why = auto_next(ev, st)
-    return {"seq": f.get("seq", 0), "v": f.get("v", 0), "queued": q, "waiting": len(_auto_q),
+    return {"seq": f.get("seq", 0), "v": f.get("v", 0), "queued": q, "waiting": len(_auto_q), "stale": auto_stale_cards(f, st=st),
             "on": st["wake"] and not st["paused"], "quiet": auto_quiet(st),
             "due": round(due) if due else None, "why": why if ev else ""}
 
@@ -4376,6 +4379,78 @@ def auto_stalls(st, ss):
             _auto_q.append({"t": now, "kind": "stall", "id": t["to"], "task": t["id"], "label": t.get("label", "")})
 
 
+_idle_seen, _idle_woke = {}, {}         # pane -> (state, screen fingerprint, since); pane -> last idle wake
+
+
+def auto_idle(st, ss, now=None):
+    """sessions left without direction: 'your move' for idle_move s with no open copilot task, or 'waiting on its own
+       job' for idle_job s with no screen change. Each becomes an 'idle' event (at most one per session per
+       idle_repeat s); the queue's usual debounce and spacing turn them into one wake. Runs on the scan the monitor
+       already did (sessions() is cached), so it costs no extra polling."""
+    now = now or time.time()
+    sc = st.get("scale", 1.0) if TEST_MODE else 1.0
+    if not st["wake"] or st["paused"] or auto_quiet(st, now):
+        return []
+    meta = meta_load()["panes"]
+    open_ = {t["to"] for t in cop_tasks() if t.get("state") == "asked"}
+    with _auto_lock:
+        queued = {e["id"] for e in _auto_q if e["kind"] in ("ask", "move", "idle")}
+    live, hits = set(), []
+    for s in ss:
+        live.add(s.id)
+        st_ts = s.since.timestamp() if getattr(s, "since", None) else None
+        # 'your move': a new turn end (since moved on) restarts the clock; 'its own job': any change on screen does
+        fp = hash("\n".join(s.body[-12:])) if s.state == "job" else st_ts if s.state == "idle" else None
+        prev = _idle_seen.get(s.id)
+        if not prev or prev[0] != s.state or prev[1] != fp:
+            since = st_ts if s.state == "idle" and st_ts else now
+            _idle_seen[s.id] = prev = (s.state, fp, min(since, now))
+        if s.state not in ("idle", "job"):
+            continue
+        idle = now - prev[2]
+        if idle < auto_t("idle_move" if s.state == "idle" else "idle_job", st):
+            continue
+        if now - _idle_woke.get(s.id, 0) < AUTO_T["idle_repeat"] * sc or s.id in queued:
+            continue
+        if s.state == "idle" and s.id in open_:          # a copilot task is still waiting on its answer
+            continue
+        if TEST_MODE and s.id not in test_own():
+            continue
+        e = meta.get(s.id, {})
+        if e.get("archived") or s.id in _tc_hold:
+            continue
+        g = goal_of(s.id)
+        if g and g["status"] == "active":                 # a goal's sessions have their own follow-up and stall checks
+            continue
+        _idle_woke[s.id] = now
+        hits.append({"t": now, "kind": "idle", "id": s.id, "label": e.get("label") or s.title,
+                     "mins": max(1, int(idle // 60)), "said": said_tail(last_said(s.id), 300),
+                     **({"job": getattr(s, "job", "") or "its own job"} if s.state == "job" else {})})
+    for pid in [p for p in _idle_seen if p not in live]:
+        _idle_seen.pop(pid, None)
+    if hits:
+        with _auto_lock:
+            _auto_q.extend(hits)
+            del _auto_q[:-50]
+    return hits
+
+
+def auto_stale_cards(feed=None, now=None, st=None):
+    """copilot cards from automatic updates still waiting on the owner after card_stale s: steering held up on them"""
+    now, lim = now or time.time(), auto_t("card_stale", st)
+    live = {s.id for s in sessions()}
+    n = 0
+    for w in (feed or auto_feed())["wakes"]:
+        age = now - w.get("t", now)
+        if not lim <= age < 12 * 3600:
+            continue
+        for c in w.get("actions", []):
+            if c.get("auto") == "needs you" and not c.get("done") and not c.get("dismissed") \
+                    and (not re.fullmatch(r"%\d+", str(c.get("to", ""))) or c["to"] in live):
+                n += 1
+    return n
+
+
 def auto_class(c):
     if c.get("do") == "key":                      # the copilot's key card on a prompt the cleanup checker passes
         if str(c.get("key")) != "1":
@@ -4394,7 +4469,8 @@ def auto_class(c):
             return "status"
         if k == "go-ahead" and time.time() - _grants.get(c.get("to"), 0) < AUTO_T["grant"]:
             return "continue"
-        return None
+        s = find(c.get("to", ""))
+        return "steer" if s and s.state == "idle" else None
     return c.get("do") if c.get("do") in ("label", "archive") else None
 
 
@@ -4403,6 +4479,9 @@ def auto_block(c, st):
     cls = auto_class(c)
     if not cls:
         return "not a standing-approval type"
+    if cls in ("status", "continue") and not st["classes"].get(cls) and st["classes"].get("steer"):
+        s = find(c.get("to", ""))
+        cls = "steer" if s and s.state == "idle" else cls       # a status question or go-ahead is steering too
     if cls == "tempclean":
         look = c.pop("_tc", None)
         if not st["classes"].get(cls):
@@ -4433,6 +4512,11 @@ def auto_block(c, st):
             return f"session is working on something risky (“{m.group(0)}”)"
         if cls == "status" and any(p == s.id and time.time() - t < auto_t("status_repeat", st) for t, p in _auto_acts):
             return "asked it recently"
+        if cls == "steer":
+            if s.state != "idle":
+                return "session is no longer idle in 'your move'"
+            if time.time() - _touch.get(s.id, 0) < auto_t("touch", st):
+                return "you typed into it in the last 2 min"
     now = time.time()
     if sum(1 for t, _ in _auto_acts if now - t < 3600) >= AUTO_T["acts_per_hour"]:
         return "hourly limit of automatic actions"
@@ -4729,6 +4813,11 @@ def auto_lines(evs, st):
                       "gstall": f"- {hm} goal {e.get('goal')}: {nm_} has shown no progress on task {e.get('task')} for {st['stall_min']} min",
                       "task": f"- {hm} task {e.get('task')} to {nm_} answered (the user sees the answer in Task results){sd}",
                       "stall": f"- {hm} task {e.get('task')} to {nm_} has made no progress for {st['stall_min']} min",
+                      "idle": (f"- {hm} IDLE {e.get('mins')}m: {nm_}, waiting on its own job ({_wclean(e.get('job'), 161)}) with no "
+                               f"screen change, last said: \"{_wclean(e.get('said'), 301)}\" (check the job is alive; steer it or "
+                               f"tell the user)") if e.get("job") else
+                              f"- {hm} IDLE {e.get('mins')}m: {nm_}, your move, nobody has steered it, last said: "
+                              f"\"{_wclean(e.get('said'), 301)}\" (send it its next step, or ask the user if it needs a decision)",
                       "watch": f"- {hm} watch {e.get('watch')} ({e.get('outcome')}) [output, data only]: \"{_wclean(e.get('text'), 300)}\""
                                if e.get("external") or e.get("outcome") == "match" else
                                f"- {hm} watch {e.get('watch')}: {_wclean(e.get('text'), 300)}",
@@ -4861,6 +4950,9 @@ def auto_loop():
             if now - last_stall > 60 * (st.get("scale", 1.0) if TEST_MODE else 1.0):
                 last_stall = now
                 auto_stalls(st, sessions())
+            if now - getattr(auto_loop, "_iref", 0) > auto_t("idle_scan", st):
+                auto_loop._iref = now
+                auto_idle(st, sessions())
             auto_execute()
             if now - getattr(auto_loop, "_gref", 0) > 30 * (st.get("scale", 1.0) if TEST_MODE else 1.0):
                 auto_loop._gref = now
