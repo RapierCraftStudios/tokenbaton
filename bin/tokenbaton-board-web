@@ -1388,8 +1388,8 @@ def mem_context(msg, focus=""):
     words = set(re.findall(r"[a-z0-9]{4,}", msg.lower()))
     if focus:
         e = meta_load()["panes"].get(focus, {})
-        s = find(focus)
-        words |= set(re.findall(r"[a-z0-9]{4,}", f"{e.get('label', '')} {e.get('group', '')} {s.cwd if s else ''}".lower()))
+        cwd = panes_info().get(focus, {}).get("cwd", "")
+        words |= set(re.findall(r"[a-z0-9]{4,}", f"{e.get('label', '')} {e.get('group', '')} {cwd}".lower()))
     def score(m):
         if m["type"] in ("user", "feedback"):
             return 99
@@ -2206,6 +2206,11 @@ class H(BaseHTTPRequestHandler):
                          images=[str(x) for x in req.get("images", []) if isinstance(x, str)][:8])
             except ValueError as e:
                 emit({"t": "error", "text": str(e)})
+            except (BrokenPipeError, ConnectionResetError):
+                raise
+            except Exception as e:                 # never leave the page waiting on an answer that won't come
+                print("copilot:", repr(e), file=sys.stderr, flush=True)
+                emit({"t": "error", "text": f"copilot failed: {type(e).__name__}: {str(e)[:200]}"})
         except (BrokenPipeError, ConnectionResetError):
             pass
         finally:
