@@ -1078,13 +1078,22 @@ function copAutoCheck(stamp) {
 function autoBtn() {
   const b = $("#copautob"), st = AUTO.stamp; if (!b || !st) return;
   b.classList.toggle("on", st.on && !st.quiet); b.classList.toggle("off", !st.on);
-  b.title = !st.on ? "Automatic mode: paused or off" : st.quiet ? "Automatic mode: quiet hours, updates wait" : `Automatic mode: on${st.waiting ? ` · ${st.waiting} event(s) waiting for the next update` : ""}${st.queued ? ` · ${st.queued} card(s) about to run` : ""}`;
+  b.title = !st.on ? "Automatic mode: paused or off" : st.quiet ? "Automatic mode: quiet hours, updates wait" : `Automatic mode: on${st.waiting ? ` · ${st.waiting} event(s) waiting for the next update${autoDue(st)}` : ""}${st.queued ? ` · ${st.queued} card(s) about to run` : ""}`;
+  b.textContent = st.on && st.waiting ? `⚡${st.waiting}` : "⚡";
+  const n = $("#copautonext"); if (n) n.textContent = st.waiting ? `${st.waiting} event(s) waiting${autoDue(st)}` : "nothing waiting";
+}
+// "· next update 19:55 (spacing between updates)": when the loop will wake the copilot, and what it waits for
+function autoDue(st) {
+  if (!st.due) return st.why ? ` · held: ${st.why}` : "";
+  const d = new Date(st.due * 1000), m = Math.round((st.due * 1000 - Date.now()) / 60000);
+  return ` · next update ${m <= 0 ? "now" : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")} (in ${m} min)`}${st.why && m > 0 ? `, ${st.why}` : ""}`;
 }
 function autoDraw() {
   const el = $("#copauto"); if (!el) return; el.classList.toggle("hidden", !AUTO.open);
   if (!AUTO.open || !AUTO.feed) return;
   const st = AUTO.feed.settings, L = AUTO.feed.limits;
   el.innerHTML = `<div class="cth"><b>automatic mode</b><span class="sp"></span><button class="ib" data-ax="close">✕</button></div>
+    <div class="arow"><span id="copautonext" style="color:var(--faint)"></span></div>
     <label class="arow"><input type="checkbox" data-as="wake" ${st.wake ? "checked" : ""}><span>Wake the copilot when a task is answered or a session needs you or finishes</span></label>
     <label class="arow"><input type="checkbox" data-as="paused" ${st.paused ? "checked" : ""}><span><b>Pause everything</b>: no updates, nothing runs by itself</span></label>
     <div class="arow"><span>Quiet hours</span><input type="time" data-aq="quiet_from" value="${esc(st.quiet_from)}"><span>to</span><input type="time" data-aq="quiet_to" value="${esc(st.quiet_to)}"></div>
@@ -1373,7 +1382,7 @@ function copInit() {
   $("#cop").addEventListener("keydown", e => { copCardKey(e); }, true);   // first, so the input's own Enter/Esc don't also fire
   $("#coplog").tabIndex = -1;                     // clicking a card puts focus on the cards
   $("#copin").addEventListener("keydown", e => { if (e.defaultPrevented) return; if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); copSend($("#copin").value); } if (e.key === "Escape") { e.preventDefault(); copToggle(false); } });
-  $("#copautob").onclick = async () => { AUTO.open = !AUTO.open; if (AUTO.open) await copAutoSync(true, true); autoDraw(); };
+  $("#copautob").onclick = async () => { AUTO.open = !AUTO.open; if (AUTO.open) await copAutoSync(true, true); autoDraw(); autoBtn(); };
   $("#copauto").addEventListener("click", e => { if (e.target.closest("[data-ax]")) { AUTO.open = false; autoDraw(); } });
   $("#copauto").addEventListener("change", e => {
     const t = e.target, st = AUTO.feed?.settings; if (!st) return;

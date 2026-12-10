@@ -2248,12 +2248,47 @@ def auto_feed(mut=None):
         return feed
 
 
+def auto_next(q, st, now=None):
+    """when the next wake turn may run for these (non-goal) queued events, and what it is waiting for:
+    (time or None, reason). The loop and the page both use this, so the page says exactly what the loop will do."""
+    now = now or time.time()
+    if not q:
+        return None, ""
+    if not st["wake"]:
+        return None, "wake turns are off"
+    if st["paused"]:
+        return None, "paused"
+    ask = any(e["kind"] == "ask" for e in q)
+    only_stall = all(e["kind"] == "stall" for e in q)
+    hour = sorted(t for t in _auto_runs if now - t < 3600)
+    waits = [(min(e["t"] for e in q) + auto_t("debounce_ask" if ask else "debounce", st),
+              "gathering events for one update"),
+             (_auto_last + auto_t("gap_ask" if ask else "gap", st), "spacing between updates")]
+    if only_stall:
+        waits.append((_auto_last + auto_t("stall_alone", st), "spacing for stalled-task-only updates"))
+    if len(hour) >= AUTO_T["per_hour"]:
+        waits.append((hour[len(hour) - AUTO_T["per_hour"]] + 3600, f"hourly cap ({AUTO_T['per_hour']} updates)"))
+    if len(_auto_runs) >= AUTO_T["per_day"]:
+        return None, f"daily cap ({AUTO_T['per_day']} updates)"
+    due, why = max(waits)
+    if auto_quiet(st, max(due, now)):                 # quiet hours: the update waits until they end
+        t = max(due, now)
+        while auto_quiet(st, t) and t < now + 86400:
+            t += 60
+        return t, "quiet hours"
+    return due, why
+
+
 def auto_stamp():
     f = auto_feed()
     q = sum(1 for w in f["wakes"] for c in w.get("actions", []) if c.get("auto") == "queued")
     st = auto_settings()
+    with _auto_lock:
+        ev = [e for e in _auto_q if not e.get("goal")]
+    due, why = auto_next(ev, st)
     return {"seq": f.get("seq", 0), "v": f.get("v", 0), "queued": q, "waiting": len(_auto_q),
-            "on": st["wake"] and not st["paused"], "quiet": auto_quiet(st)}
+            "on": st["wake"] and not st["paused"], "quiet": auto_quiet(st),
+            "due": round(due) if due else None, "why": why if ev else ""}
 
 
 def auto_touch(pid):
@@ -2577,16 +2612,9 @@ def auto_loop():
                     _cop_lock.release()
             q = [e for e in q if not e.get("goal")]
             _auto_runs[:] = [t for t in _auto_runs if now - t < 86400]
-            if q and st["wake"] and not st["paused"] and not auto_quiet(st):
-                ask = any(e["kind"] == "ask" for e in q)
-                only_stall = all(e["kind"] == "stall" for e in q)
-                first = min(e["t"] for e in q)
-                ready = (now >= first + auto_t("debounce_ask" if ask else "debounce", st)
-                         and now >= _auto_last + auto_t("gap_ask" if ask else "gap", st)
-                         and (not only_stall or now >= _auto_last + auto_t("stall_alone", st))
-                         and sum(1 for t in _auto_runs if now - t < 3600) < AUTO_T["per_hour"]
-                         and len(_auto_runs) < AUTO_T["per_day"])
-                if ready and _cop_lock.acquire(blocking=False):
+            if q:
+                due, _why = auto_next(q, st, now)
+                if due is not None and now >= due and _cop_lock.acquire(blocking=False):
                     with _auto_lock:
                         evs = [e for e in _auto_q if not e.get("goal")]
                         _auto_q[:] = [e for e in _auto_q if e.get("goal")]
