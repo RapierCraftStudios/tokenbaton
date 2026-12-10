@@ -833,7 +833,7 @@ if (!ws.tabs) {                       // tabs: each one is its own set of tiles;
 // The view mode and the sidebar stay per device.
 const WS_LOCAL = ["mode", "rail"];
 const DEV = LS("baton.dev", null) || (() => { const d = Math.random().toString(36).slice(2, 10); localStorage.setItem("baton.dev", JSON.stringify(d)); return d; })();
-let wsT = LS("baton.wst", 0), wsPush = 0, wsSynced = false, wsBusy = false;
+let wsT = LS("baton.wst", 0), wsPush = 0, wsSynced = false, wsBusy = false, wsLast = "";
 const wsScore = w => (w?.tabs || []).reduce((n, t) => n + 1 + (t.slots || []).filter(sl => sl.pin).length + (t.kind && t.kind !== "manual" ? 2 : 0), 0);
 const wsShared = () => Object.fromEntries(Object.entries(ws).filter(([k]) => !WS_LOCAL.includes(k)));
 const saveWs = () => {
@@ -841,7 +841,9 @@ const saveWs = () => {
   if (!wsSynced || wsBusy) return;
   clearTimeout(wsPush);
   wsPush = setTimeout(async () => {
-    try { const j = await api("/api/ws", {ws: wsShared(), dev: DEV}); wsT = j.t; localStorage.setItem("baton.wst", JSON.stringify(wsT)); } catch (e) {}
+    const cur = JSON.stringify(wsShared());
+    if (cur === wsLast) return;                   // routine re-saves change nothing: only real changes leave this device
+    try { const j = await api("/api/ws", {ws: JSON.parse(cur), dev: DEV}); wsT = j.t; wsLast = cur; localStorage.setItem("baton.wst", JSON.stringify(wsT)); } catch (e) {}
   }, 700);
 };
 function wsAdopt(w, t) {
@@ -849,7 +851,7 @@ function wsAdopt(w, t) {
   for (const k of Object.keys(ws)) if (!WS_LOCAL.includes(k) && !(k in w)) delete ws[k];
   Object.assign(ws, Object.fromEntries(Object.entries(w).filter(([k]) => !WS_LOCAL.includes(k))));
   wsT = t; localStorage.setItem("baton.wst", JSON.stringify(wsT)); localStorage.setItem("baton.ws3", JSON.stringify(ws));
-  try { render(true); } finally { wsBusy = false; }
+  try { render(true); } finally { wsBusy = false; wsLast = JSON.stringify(wsShared()); }
 }
 async function wsSync() {
   try {
