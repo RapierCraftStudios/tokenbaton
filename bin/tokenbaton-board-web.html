@@ -943,7 +943,7 @@ function setTheme(t) {
 function cycleTheme() { const i = THEMES.findIndex(t => t[0] === document.documentElement.dataset.theme); const t = THEMES[(i + 1) % THEMES.length]; setTheme(t[0]); toast("Theme: " + t[1]); }
 function themePicker() {
   const cur = document.documentElement.dataset.theme;
-  overlay(`<div class="form" style="padding-bottom:0"><h2>Theme</h2><p class="hint2">Alt+Y cycles through them. Terminals stay dark in the light theme, since Claude draws for a dark terminal.</p></div>
+  overlay(`<div class="form" style="padding-bottom:0"><h2 title="Alt+Y cycles through them">Theme</h2></div>
     <div class="themes">${THEMES.map(([k, n, [bg, pn, tx, ac]]) => `<button class="th ${k === cur ? "on" : ""}" data-th="${k}">
       <div class="sw" style="background:${bg}"><i style="background:${pn};border-right:1px solid ${tx}22"></i><div><b style="background:${tx};width:70%"></b><b style="background:${tx};opacity:.5;width:50%"></b><b style="background:${ac};width:35%"></b></div></div>
       <span>${n}</span></button>`).join("")}</div>`, "", e => { const b = e.target.closest("[data-th]"); if (b) { setTheme(b.dataset.th); $$(".th").forEach(x => x.classList.toggle("on", x === b)); } });
@@ -1027,7 +1027,7 @@ function tabCardText(c) {
   }
   if (c.op === "move") return `move <b>${esc(nm(byId(c.id) || {loc: c.id}))}</b> into tab <b>${esc(c.tab)}</b>`;
   if (c.op === "rename") return `rename tab <b>${esc(c.tab)}</b> to <b>${esc(c.name)}</b>`;
-  if (c.op === "close") return `close tab <b>${esc(c.tab)}</b> <span class="small">(its sessions keep running)</span>`;
+  if (c.op === "close") return `close tab <b>${esc(c.tab)}</b>`;
   return "";
 }
 function copToggle(on = !COP.open) {
@@ -1098,14 +1098,13 @@ function autoDraw() {
   const st = AUTO.feed.settings, L = AUTO.feed.limits;
   el.innerHTML = `<div class="cth"><b>automatic mode</b><span class="sp"></span><button class="ib" data-ax="close">✕</button></div>
     <div class="arow"><span id="copautonext" style="color:var(--faint)"></span></div>
-    <label class="arow"><input type="checkbox" data-as="wake" ${st.wake ? "checked" : ""}><span>Wake the copilot when a task is answered or a session needs you or finishes</span></label>
-    <label class="arow"><input type="checkbox" data-as="paused" ${st.paused ? "checked" : ""}><span><b>Pause everything</b>: no updates, nothing runs by itself</span></label>
+    <label class="arow"><input type="checkbox" data-as="wake" ${st.wake ? "checked" : ""}><span title="when a task is answered or a session needs you or finishes">Wake the copilot on events</span></label>
+    <label class="arow"><input type="checkbox" data-as="paused" ${st.paused ? "checked" : ""}><span title="no updates, nothing runs by itself">Pause everything</span></label>
     <div class="arow"><span>Quiet hours</span><input type="time" data-aq="quiet_from" value="${esc(st.quiet_from)}"><span>to</span><input type="time" data-aq="quiet_to" value="${esc(st.quiet_to)}"></div>
     <div class="arow"><span>Flag tasks with no progress for</span><input type="number" min="5" max="240" data-aq="stall_min" value="${st.stall_min}" style="width:52px"><span>min</span></div>
-    <div class="cth"><b>standing approvals</b><span>run after a ${L.undo} s undo window</span></div>
+    <div class="cth" title="Run after a ${L.undo} s undo window. Never automatic: merges, main, deploys, releases, force-push, production, deleting, secrets, migrations, permission prompts, new or closed sessions, busy or risky sessions."><b>standing approvals</b></div>
     ${Object.entries(AUTO.feed.classes).map(([k, d]) => `<label class="arow"><input type="checkbox" data-ac="${k}" ${st.classes[k] ? "checked" : ""}><span>${esc(d)}</span></label>`).join("")}
-    <div class="anote">Never automatic: anything mentioning merges, main, deploys, releases, force-push, production, deleting, secrets or migrations; permission prompts; new or closed sessions; sessions that are busy or working on something risky.
-      Limits: one update per ${L.gap / 60} min (${L.gap_ask / 60} min when a session needs you), ${L.per_hour}/hour, ${L.per_day}/day; ${L.acts_per_turn} automatic actions per update, ${L.acts_per_hour}/hour.</div>`;
+`;
 }
 async function autoSave(patch) { try { AUTO.feed.settings = (await api("/api/copilot/auto/settings", patch)).settings; } catch (e) { toast(e.message); } autoDraw(); poll(); }
 setInterval(() => $$("[data-due]").forEach(b => { b.textContent = Math.max(0, Math.round(+b.dataset.due - Date.now() / 1000)); }), 1000);
@@ -1124,8 +1123,7 @@ function cardHTML(c, mi, ci) {
     : c.do === "label" ? `<div class="cline">${esc(c.label || "(keep name)")} · group ${esc(c.group || "(keep)")}</div>`
     : c.do === "tab" || c.do === "layout" ? `<div class="cline">${tabCardText(c)}</div>`
     : c.do === "key" ? `<div class="cline">press <kbd>${esc(c.key)}</kbd>${s ? " → " + esc((s.options.find(o => o[0] === c.key) || [])[1] || "") : ""}</div>`
-    : c.do === "archive" ? `<div class="cline">hide it from tiles, tabs, inbox and notifications; it keeps running</div>`
-    : c.do === "unarchive" ? `<div class="cline">bring it back into lists, tabs and notifications</div>` : "");
+    : "");
   const st = c.auto === "queued" && !c.dismissed ? `<span class="cst auto">⚡ runs by itself in <b data-due="${c.due}">${Math.max(0, Math.round(c.due - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="undo" data-m="${mi}" data-c="${ci}">Undo</button>`
     : c.auto === "done" ? `<span class="cst ok">⚡ ✓ ${esc(c.done || "done")} automatically</span>`
     : c.auto === "undone" ? `<span class="cst">undone</span>`
@@ -1133,13 +1131,13 @@ function cardHTML(c, mi, ci) {
     : `${c.stale ? `<span class="cst bad">${esc(c.stale)}</span>` : ""}<button class="btn" data-cx="dismiss" data-m="${mi}" data-c="${ci}">Dismiss</button><button class="btn pri" data-cx="ok" data-m="${mi}" data-c="${ci}">${c.stale ? "Try again" : "Approve"}</button>`;
   const hl = !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && copSel === `${mi}:${ci}`;
   const whyNot = c.wake && c.why_not && !c.done && !c.dismissed && c.auto !== "queued" ? `<div class="cauto">not automatic: ${esc(named(c.why_not))}</div>` : "";
-  return `<div class="card ${c.done || c.dismissed || c.invalid ? "spent" : ""} ${hl ? "hl" : ""} k-${c.do}" data-card="${mi}:${ci}">${hl ? `<div class="chint">Enter approve · Esc dismiss · ↑↓</div>` : ""}<div class="ch"><b>${DO_LABEL[c.do] || c.do}</b><span>${who}</span>${c.goal && c.to ? `<span class="gtag">${esc(goalName(c.goal))}</span>` : ""}</div>${body}
+  return `<div class="card ${c.done || c.dismissed || c.invalid ? "spent" : ""} ${hl ? "hl" : ""} k-${c.do}" data-card="${mi}:${ci}"${hl ? ` title="Enter approve · Esc dismiss · ↑↓"` : ""}><div class="ch"><b>${DO_LABEL[c.do] || c.do}</b><span>${who}</span>${c.goal && c.to ? `<span class="gtag">${esc(goalName(c.goal))}</span>` : ""}</div>${body}
     ${c.why ? `<div class="cwhy">${esc(named(c.why))}</div>` : ""}${whyNot}<div class="cacts">${st}</div></div>`;
 }
 function copCtx() {
   const el = $("#copctx"); if (!el || !COP.open) return;
   const f = W().slots?.[W().focus], fs = f && byId(f.cur || f.pin);
-  const h = fs ? `focused: <b>${esc(nm(fs))}</b> <span class="small">${esc(fs.id)} · it sees this one's conversation</span>` : `<span class="small">no session focused</span>`;
+  const h = fs ? `focused: <b>${esc(nm(fs))}</b> <span class="small">${esc(fs.id)}</span>` : `<span class="small">no session focused</span>`;
   if (el.innerHTML !== h) el.innerHTML = h;
 }
 const copLogCard = (ev, c) => api("/api/copilot/log", Object.assign({ev, card: c}, c.wake ? {wake: c.wake, i: c.wi} : {})).catch(() => {});
@@ -1183,9 +1181,7 @@ function copDraw(live) {
   copTasks();
   const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
   copCtx();
-  el.innerHTML = !COP.items.length ? `<div class="cempty"><b>copilot</b><br>Ask about your sessions, think out loud, prepare prompts.<br><br>
-      <span class="small">It sees every session and the focused one's conversation, and can read or search the others.<br>It can't do anything itself: what it suggests comes as a card for you to approve.</span>
-      <div class="csug">${["What needs me right now, in order?", "Summarise what each working session is doing", "Split my sessions into tabs per project", "Draft a follow-up for the focused session"].map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`
+  el.innerHTML = !COP.items.length ? `<div class="cempty"><div class="csug">${["What needs me right now, in order?", "Summarise what each working session is doing", "Split my sessions into tabs per project", "Draft a follow-up for the focused session"].map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`
     : COP.items.map((it, mi) => it.k === "you" ? `<div class="cm you">${esc(it.t)}</div>`
       : it.k === "wake" ? `<div class="cm wake"><b>⚡ automatic update</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, "")).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
       : `<div class="cm ai"><div class="ctext">${md(copText(it.t, live && mi === COP.items.length - 1).trim()) || (it.status ? "" : "…")}</div>${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
@@ -1293,10 +1289,10 @@ function memDraw() {
   const T = ["user", "feedback", "project", "reference"];
   const form = m => `<div class="memf" data-old="${esc(m.name || "")}">
       <div class="memr"><input class="memn" placeholder="short-name" value="${esc(m.name || "")}"><select class="memt">${T.map(t => `<option ${t === (m.type || "feedback") ? "selected" : ""}>${t}</option>`).join("")}</select></div>
-      <input class="memd" placeholder="one-line description (optional)" value="${esc(m.description || "")}">
-      <textarea class="memx" rows="5" placeholder="What to remember. For feedback and project memories: a Why: line and a How to apply: line.">${esc(m.text || "")}</textarea>
+      <input class="memd" placeholder="description" value="${esc(m.description || "")}">
+      <textarea class="memx" rows="5" placeholder="What to remember" title="For feedback and project memories: a Why: line and a How to apply: line">${esc(m.text || "")}</textarea>
       <div class="cacts">${m.name ? `<button class="btn" data-mem="del">Delete</button>` : ""}<span class="sp"></span><button class="btn" data-mem="cancel">Cancel</button><button class="btn pri" data-mem="save">Save</button></div></div>`;
-  el.innerHTML = `<div class="cth"><b>memory</b><span>${MEM.list.length} kept across conversations</span><span class="sp"></span><button class="btn" data-mem="new">+ add</button></div>
+  el.innerHTML = `<div class="cth"><b>memory</b><span>${MEM.list.length}</span><span class="sp"></span><button class="btn" data-mem="new">+ add</button></div>
     ${MEM.edit === "" ? form({}) : ""}
     ${MEM.list.length ? MEM.list.map(m => MEM.edit === m.name ? form(m) : `<div class="mem" data-memgo="${esc(m.name)}"><span class="memty t-${esc(m.type)}">${esc(m.type)}</span><b>${esc(m.name)}</b><span class="memds">${esc(m.description)}</span></div>`).join("")
       : `<div class="memempty">Nothing yet. The copilot saves what it learns about you and your projects here; you can add, edit or delete any of it.</div>`}`;
@@ -1375,7 +1371,7 @@ async function goalCtl(b) {
   poll();
 }
 function copInit() {
-  $("#cop").innerHTML = `<div class="coph"><b>✦ copilot</b><span class="small">reads · suggests · you approve</span><span class="sp"></span>
+  $("#cop").innerHTML = `<div class="coph"><b>✦ copilot</b><span class="sp"></span>
       <button class="ib" id="copautob" title="Automatic mode">⚡</button><button class="ib" id="copmemb" title="Memory: what the copilot remembers about you and your projects">◉</button><button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
     <div class="copmem hidden" id="copmem"></div>
     <div class="copmem hidden" id="copauto"></div>
@@ -1383,7 +1379,7 @@ function copInit() {
     <div class="coptasks" id="coptasks"></div>
     <div class="coplog" id="coplog"></div>
     <div class="copf"><div class="copctx" id="copctx"></div><div class="att" data-att="copilot"></div>
-      <div class="cmp"><button class="attbtn" data-attach title="Attach a screenshot, photo or file: the copilot sees images">${ICON.clip}</button><textarea id="copin" rows="2" placeholder="Ask, plan, or say what to tell a session…  (↵ send · ⇧↵ new line)"></textarea>
+      <div class="cmp"><button class="attbtn" data-attach title="Attach a screenshot, photo or file: the copilot sees images">${ICON.clip}</button><textarea id="copin" rows="2" placeholder="Ask the copilot…" title="↵ send · ⇧↵ new line"></textarea>
       <button class="send" id="copgo" title="Send">↑</button></div></div>
     <div class="copgrip" id="copgrip" title="Drag to resize"></div>`;
   $("#copx").onclick = () => copToggle(false);
@@ -1937,7 +1933,7 @@ function tabMenu() {
   const groups = [...new Set(D.sessions.map(s => s.group || "Ungrouped"))].sort();
   const roots = {}; for (const s of D.sessions) { const r = s.cwd.split("/").slice(0, 3).join("/"); roots[r] = (roots[r] || 0) + 1; }
   const have = (k, r) => ws.tabs.some(t => t.kind === k && t.rule === r);
-  overlay(`<div class="form" style="padding-bottom:4px"><h2>New tab</h2><p class="hint2">A tab is its own set of tiles. Smart tabs fill themselves: new sessions in that group or project appear there on their own.</p></div>
+  overlay(`<div class="form" style="padding-bottom:4px"><h2>New tab</h2></div>
     <div class="menu">
       <button data-nt="empty">＋ Empty tab <small>open sessions into it yourself</small></button><hr>
       ${groups.map(g => `<button data-nt="group" data-r="${esc(g)}" ${have("group", g) ? "disabled" : ""}># ${esc(g)} <small>${D.sessions.filter(s => (s.group || "Ungrouped") === g).length} sessions${have("group", g) ? " · already a tab" : ""}</small></button>`).join("")}
@@ -2224,7 +2220,7 @@ function renderRail() {
   if (railView === "arch") {
     const A = (D.archived || []).filter(s => !query || (nm(s) + " " + s.cwd + " " + s.group).toLowerCase().includes(query.toLowerCase()));
     const html = `<div class="archhd">Archived sessions keep running in tmux. They stay out of tiles, tabs, the inbox, counts and notifications.</div>`
-      + (A.map(archRow).join("") || `<div class="empty" style="padding:40px 10px">Nothing archived.<br><span class="small">Archive a session from its ⋯ menu or a row's ⌫ button.</span></div>`);
+      + (A.map(archRow).join("") || `<div class="empty" style="padding:40px 10px">Nothing archived.</div>`);
     if ($("#rlist").dataset.h !== html) { $("#rlist").innerHTML = html; $("#rlist").dataset.h = html; }
     return;
   }
@@ -2288,7 +2284,7 @@ function renderWs(full) {
   } else if (auto) {
     if (!n) {
       el.style.gridTemplateColumns = "minmax(0,1fr)"; el.style.gridTemplateRows = "minmax(0,1fr)";
-      el.insertAdjacentHTML("beforeend", `<div class="tilehint"><div><b>[ no tiles ]</b><br>Click a session on the left to open it as a tile.<br>Each one you open adds a tile; they share the screen automatically.<br><span class="small">Alt+X closes a tile · Alt+1…9 moves between them · Alt+M maximises one</span></div></div>`);
+      el.insertAdjacentHTML("beforeend", `<div class="tilehint" title="Alt+X closes a tile · Alt+1…9 moves between them · Alt+M maximises one"><div><b>[ no tiles ]</b></div></div>`);
     } else {
       const rows = arrange(n, el.clientWidth - 8, el.clientHeight - 8), cols = rows.reduce((a, k) => a * k / gcd(a, k), 1);
       el.style.gridTemplateColumns = `repeat(${cols},minmax(0,1fr))`; el.style.gridTemplateRows = `repeat(${rows.length},minmax(0,1fr))`;
@@ -2347,7 +2343,7 @@ function patchHead(p, s, sl) {
 }
 function emptyHTML(i, term) {
   return `<div class="ph"><span class="no">${i + 1}</span><div class="ti"><div class="tl"><span class="x" style="color:var(--dim)">Auto</span></div>
-    <div class="sub">${term ? "Shows a session when there is one" : "Fills with the next session waiting for you"}</div></div></div>
+    <div class="sub"></div></div></div>
     <div class="empty"><div class="emptyinner"></div></div>`;
 }
 function emptyInner() {
@@ -2519,7 +2515,7 @@ function patchTile(p, sl, i) {
   const s = common(p, sl, i, (s, i) => headHTML(i, "chat") +
     `<div class="tb"><div class="scrwrap"><pre class="sbk"></pre><pre class="scr"></pre></div><div class="stale">connecting…</div>
        <textarea class="kin" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type into the terminal"></textarea>
-       <div class="hint">click to type</div></div>
+       </div>
      <div class="tkeys ${phone() ? "" : "hidden"}"><button class="tk attk" data-attach title="Attach a screenshot, photo or file">${ICON.clip}</button>${tkeys()}</div>`);
   if (!s) return;
   fsBar(p, s);
@@ -2609,8 +2605,6 @@ function drawScreen(p, id) {
   if (pre.dataset.fs !== String(fs)) { wrap.style.fontSize = fs + "px"; pre.dataset.fs = String(fs); }
   if (!$("pre.sbk", p).childNodes.length && SB[id] && !SB[id].busy) SB[id].hs = 0;   // a fresh panel needs the whole history
   syncHistory(id, scr.hs);
-  const hint = "scroll up to read back · click to type";
-  if ($(".hint", p).textContent !== hint) $(".hint", p).textContent = hint;
   // the cursor is always drawn; CSS shows it only while typing, so focusing or leaving a tile never redraws (a redraw would drop a selection being made)
   const L = ansiLines(scr.text, scr.cy, scr.cx), kids = pre.children;
   if (pre.dataset.h !== undefined) { pre.textContent = ""; delete pre.dataset.h; }
@@ -3013,7 +3007,7 @@ function drawer() {
     <div class="dl">${L.length ? L.map((n, k) => `<button class="ni ${n.read ? "" : "unread"}" data-k="${k}"><span class="d ${n.to}"></span>
       <span class="h">${esc(nm(byId(n.id) || n))}</span><span class="w">${dur(Date.now() / 1000 - n.t)} ago</span>
       <span class="b">${n.to === "ask" ? "needed you" : "finished · your move"}${byId(n.id) ? "" : " · ended"}</span></button>`).join("")
-      : `<div class="empty" style="padding:50px 10px">No notifications yet.<br><span class="small">You'll get one when a session finishes or needs you.</span></div>`}</div>
+      : `<div class="empty" style="padding:50px 10px">No notifications yet.</div>`}</div>
     <div class="set">
       <label class="tog"><input type="checkbox" data-s="pop" ${nset.pop ? "checked" : ""}> Pop-ups</label>
       <label class="tog"><input type="checkbox" data-s="sound" ${nset.sound ? "checked" : ""}> Sound</label>
@@ -3076,7 +3070,7 @@ function renderOverview() {
   </div>`;
   // accounts
   const tl = t => t > now ? dur(t - now) : "–";
-  h += `<h3>Accounts <span class="small" style="text-transform:none;letter-spacing:0;font-weight:500">5-hour and weekly usage, from tokenbaton</span></h3><div class="accts">` +
+  h += `<h3 title="5-hour and weekly usage, from tokenbaton">Accounts</h3><div class="accts">` +
     (ACCTS.length ? ACCTS.map(a => {
       const col = p => p >= 90 ? "var(--ask)" : p >= 70 ? "var(--idle)" : "var(--busy)";
       const users = S.filter(s => s.acct === "account " + a.n).length;
@@ -3098,7 +3092,7 @@ function renderOverview() {
     <div class="tline"><div class="ticks"><i></i><div>${ticks.map(t => `<span style="left:${(t - t0) / (now - t0) * 100}%">${new Date(t * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit", hour12: false})}</span>`).join("")}</div></div>
     ${lanes.length ? lanes.map(l => `<div class="lane" data-id="${esc(l.id)}"><span class="nm">${l.s ? `<i class="d ${l.s.state}" style="margin-right:7px"></i>` : ""}${esc(l.label)}</span><div class="tr">${
       l.xs.filter(x => x.to > t0).map(x => { const a = Math.max(x.from, t0); return `<i class="seg-${x.state}" style="left:${(a - t0) / (now - t0) * 100}%;width:${Math.max(.15, (x.to - a) / (now - t0) * 100)}%" title="${esc(TAG[x.state])} · ${dur(x.to - x.from)}"></i>`; }).join("")}</div></div>`).join("")
-      : `<div class="small" style="padding:14px 0">The timeline fills in as baton watches your sessions (it started recording today).</div>`}</div>`;
+      : `<div class="small" style="padding:14px 0">No timeline yet.</div>`}</div>`;
   // table
   const rows = S.map(s => {
     const w = today.filter(x => x.id === s.id), a = w.filter(x => x.answered).map(x => x.len).sort((p, q) => p - q);
@@ -3123,7 +3117,7 @@ const closeOv = () => { $("#ov").innerHTML = ""; };
 const dl = (id, xs) => `<datalist id="${id}">${xs.map(x => `<option value="${esc(x)}">`).join("")}</datalist>`;
 function palette() {
   let sel = 0;
-  overlay(`<div class="pal"><input id="pq" placeholder="Jump to a session, or type a command…" autocomplete="off" autofocus><div class="res" id="pres"></div></div>`, "");
+  overlay(`<div class="pal"><input id="pq" placeholder="Jump or command…" autocomplete="off" autofocus><div class="res" id="pres"></div></div>`, "");
   const cmds = [["＋ New session", () => newSession()], ["Terminals", () => setMode("term")], ["Waiting for you", () => setMode("inbox")], ["Overview", () => setMode("overview")],
     ["Notifications", () => drawer()], ["New tab…", () => tabMenu()], ...ws.tabs.map(t => ["Tab: " + t.name, () => { setMode("term"); switchTab(t.id); }]), ["Layout: auto-tile", () => setLayout("auto")], ["Close the focused tile", () => untile(W().focus)], ...Object.keys(LAYOUTS).map(k => [`Layout ${k.replace("x", "×")}`, () => setLayout(k)]),
     ["Toggle the session list", () => toggleRail()], ["Theme…", () => themePicker()], ["Copilot", () => copToggle(true)], ["Work: repos, worktrees, PRs", () => setMode("work")], ["Archived sessions", () => { railView = "arch"; if (!ws.rail) toggleRail(); renderRail(); }], ["Tiles: equal sizes", () => equalize()], ["Tiles: re-tile automatically", () => retile()], ...THEMES.map(([k, n]) => ["Theme: " + n, () => setTheme(k)]),
@@ -3154,19 +3148,19 @@ function palette() {
 let PROJ = null;
 function newSession(preset) {
   overlay(`<div class="launch">
-    <div class="lh"><b>new session</b><span>claude-go in a new tmux window · opens as a tile · tokenbaton picks the account</span></div>
-    <div class="lq"><span>project ›</span><input id="lq" placeholder="type to search your projects…" autocomplete="off" spellcheck="false" autofocus></div>
+    <div class="lh" title="claude-go in a new tmux window · opens as a tile · tokenbaton picks the account"><b>new session</b></div>
+    <div class="lq"><span>project ›</span><input id="lq" placeholder="Search projects" title="↑↓ pick project · Tab to prompt · Esc cancel" autocomplete="off" spellcheck="false" autofocus></div>
     <div class="lbody"><div class="llist" id="llist"><div class="small" style="padding:10px">loading projects…</div></div>
       <div class="lside" id="lside"></div></div>
-    <div class="lp"><div class="lpl"><span id="lpdir">~/Projects</span><span class="small">prompt · / for commands · ↵ start · ⇧↵ new line</span></div>
-      <div class="cmp"><textarea id="lpr" rows="3" placeholder="What should it work on? (optional: leave empty to just open Claude there)"></textarea></div>
+    <div class="lp"><div class="lpl"><span id="lpdir">~/Projects</span></div>
+      <div class="cmp"><textarea id="lpr" rows="3" placeholder="Prompt (optional)" title="/ for commands · ↵ start · ⇧↵ new line"></textarea></div>
       <div class="lchips" id="lchips"></div>
       <details class="lmore"><summary>name, group, tags, tmux session</summary>
-        <div class="r2"><div class="fld"><label>Name</label><input id="nn" placeholder="auto (Haiku names it)"></div>
+        <div class="r2"><div class="fld"><label>Name</label><input id="nn" placeholder="auto"></div>
           <div class="fld"><label>Group</label><input id="ng" list="dl2" placeholder="auto">${dl("dl2", D.groups)}</div>
           <div class="fld"><label>Tags</label><input id="nt" placeholder="a, b"></div>
           <div class="fld" style="flex:.6"><label>tmux</label><select id="nx">${D.tmux.map(t => `<option>${esc(t)}</option>`).join("")}</select></div></div></details>
-      <div class="acts"><span class="small" style="margin-right:auto">↑↓ pick project · Tab to prompt · Esc cancel</span><button class="btn" data-x="1">Cancel</button><button class="btn pri" id="ngo">Start ↵</button></div></div></div>`, "wide",
+      <div class="acts"><span style="margin-right:auto"></span><button class="btn" data-x="1">Cancel</button><button class="btn pri" id="ngo">Start ↵</button></div></div></div>`, "wide",
     async e => {
       const b = e.target.closest("button, .lrow"); if (!b) return;
       if (b.dataset.x) closeOv();
@@ -3189,7 +3183,7 @@ function newSession(preset) {
     const now = Date.now() / 1000;
     $("#llist").innerHTML = L.list.map((p, k) => `<div class="lrow ${k === L.sel ? "on" : ""}" data-k="${k}">
       <span class="ln">${esc(p.name)}</span><span class="lb">${p.worktree ? "⎇ " : ""}${esc(p.branch)}</span>
-      <span class="la">${p.sessions ? `<i class="d busy"></i>${p.sessions}` : ""} ${dur(now - p.active)}</span></div>`).join("") || `<div class="small" style="padding:10px">No project matches. Press ↵ to use the text as a folder path.</div>`;
+      <span class="la">${p.sessions ? `<i class="d busy"></i>${p.sessions}` : ""} ${dur(now - p.active)}</span></div>`).join("") || `<div class="small" style="padding:10px">No match · ↵ uses it as a folder path</div>`;
     $(`.lrow[data-k="${L.sel}"]`)?.scrollIntoView({block: "nearest"});
     side();
   }
@@ -3243,11 +3237,11 @@ function menu(s) {
         <div class="fld"><label>Tags</label><input id="mt" value="${esc(s.tags.join(", "))}" list="dl4" placeholder="a, b">${dl("dl4", D.tags)}</div></div>
       <div class="acts"><button class="btn pri" id="msave">Save</button></div></div>
     <div class="menu"><hr>
-      <button id="mauto">✨ Label it for me <small>Haiku names and groups it</small></button>
-      ${s.fullscreen ? `<button id="mrestart">↻ Restart with full scrollback <small>exits and resumes the same conversation</small></button>` : ""}
+      <button id="mauto" title="Haiku names and groups it">✨ Label it for me</button>
+      ${s.fullscreen ? `<button id="mrestart" title="exits and resumes the same conversation">↻ Restart with full scrollback</button>` : ""}
       ${cl.map(c => `<button data-tty="${esc(c.tty)}">${c.width < 90 ? "📱" : "🖥"} Show in tmux on ${esc(c.tty)} <small>${esc(c.size)}${c === cl[0] ? " · active last" : ""}</small></button>`).join("")}
-      <hr><button id="march">${s.archived ? "↩ Unarchive <small>back into lists, tabs and notifications</small>" : "⌫ Archive <small>keeps running; hidden from tiles, inbox, counts and notifications</small>"}</button>
-      <button class="danger" id="mclose">✕ Close session <small>ends Claude, closes its window; resumable</small></button></div>`, "", async e => {
+      <hr><button id="march">${s.archived ? "↩ Unarchive" : "⌫ Archive"}</button>
+      <button class="danger" id="mclose" title="ends Claude and closes its window; resumable">✕ Close session</button></div>`, "", async e => {
     const b = e.target.closest("button"); if (!b) return;
     try {
       if (b.id === "msave") {
