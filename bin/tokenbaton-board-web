@@ -214,10 +214,21 @@ def sessions(fresh=False):
         if fresh or time.time() - _cache_t > 1.0:
             _cache, _cache_t = board.scan(), time.time()
             for s_ in _cache:
-                s_.job = job_reason(s_)
-                if s_.job:
-                    s_.state = "job"
+                _with_job(s_)
         return _cache
+
+
+def _with_job(s_):
+    s_.job = job_reason(s_)
+    if s_.job:
+        s_.state = "job"
+    return s_
+
+
+def sessions_stale():
+    """the next sessions() looks again (after an action); nothing waits for that here"""
+    global _cache_t
+    _cache_t = 0.0
 
 
 def panes_info():
@@ -287,7 +298,11 @@ def recent_dirs(info):
 
 
 def find(pid):
-    return next((s for s in sessions(fresh=True) if s.id == pid), None)
+    """this one session as it is right now: a look at its pane only, not a scan of every pane"""
+    if not re.fullmatch(r"%\d+", str(pid or "")):
+        return None
+    s = next(iter(board.scan(only=pid)), None)
+    return _with_job(s) if s else None
 
 
 # ── automatic labels ────────────────────────────────────────────────────────
@@ -1510,6 +1525,38 @@ def type_text(s, text, enter):
         time.sleep(0.05)
         board.tmux("send-keys", "-t", s.id, "Enter")
     kick(s.id)
+
+
+# typing goes on after the reply: approving a card answers at once, and the keys follow (in order, per pane)
+_type_q, _type_lock = {}, threading.Lock()
+
+
+def type_soon(pid, text, enter):
+    with _type_lock:
+        q = _type_q.get(pid)
+        if q is None:
+            q = _type_q[pid] = []
+            threading.Thread(target=_type_run, args=(pid,), daemon=True).start()
+        q.append((text, enter))
+
+
+def _type_run(pid):
+    while True:
+        with _type_lock:
+            q = _type_q[pid]
+            if not q:
+                del _type_q[pid]
+                return
+            text, enter = q.pop(0)
+        try:
+            s = find(pid)                   # as it is now: an earlier send in this queue may have changed it
+            if s:
+                type_text(s, text, enter)
+            else:
+                print(f"type: {pid} is gone, dropped {text[:60]!r}", flush=True)
+        except Exception as e:              # noqa: BLE001  a typing failure must not kill the queue
+            print(f"type: {pid}: {e}", flush=True)
+        sessions_stale()
 
 
 def close_session(pid):
@@ -6050,7 +6097,7 @@ class H(BaseHTTPRequestHandler):
                 pid = new_session(req)
                 if TEST_MODE:
                     test_own(add=pid)
-                sessions(fresh=True)
+                sessions_stale()
                 if req.get("cop") and str(req.get("prompt", "")).strip():
                     cop_task_add(pid, str(req["prompt"]), req["cop"], t0)
                 return self.json({"ok": True, "id": pid})
@@ -6144,7 +6191,7 @@ class H(BaseHTTPRequestHandler):
                     if not text.strip():
                         raise ValueError("empty reply")
                     t0 = time.time()
-                    type_text(s, text, enter=True)
+                    type_soon(pid, text, enter=True)
                     if req.get("cop"):
                         cop_task_add(pid, text, req["cop"], t0)
                     else:
@@ -6153,7 +6200,9 @@ class H(BaseHTTPRequestHandler):
                             auto_grant(pid)        # the user set its direction themselves
                         beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(text), text=text[:300])
                 elif path == "/api/draft":
-                    type_text(s, str(req.get("text", "")).strip("\n"), enter=False)
+                    if s.state == "ask":
+                        raise ValueError("that session is showing a prompt; answer it first")
+                    type_soon(pid, str(req.get("text", "")).strip("\n"), enter=False)
                 elif path == "/api/archive":
                     on = bool(req.get("on", True))
                     if on:
@@ -6187,7 +6236,7 @@ class H(BaseHTTPRequestHandler):
         except ValueError as e:
             return self.json({"error": str(e)}, 400)
         if path != "/api/input":
-            sessions(fresh=True)
+            sessions_stale()                # the page's next poll looks again; this reply doesn't wait for a scan
         self.json({"ok": True})
 
 

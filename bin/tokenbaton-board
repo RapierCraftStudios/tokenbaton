@@ -139,7 +139,8 @@ def runs_claude(pid, depth=4):
     return False
 
 
-def scan():
+def scan(only=None):
+    """every session; only: just that pane (one capture instead of one per pane)"""
     out = []
     hooks = hook_states()
     multi = len(tmux("list-sessions", "-F", "x").split()) > 1
@@ -147,7 +148,7 @@ def scan():
           "#{window_index}.#{pane_index}\t#{b:pane_current_path}\t#{pane_pid}"
     for row in tmux("list-panes", "-a", "-F", fmt).splitlines():
         pid, loc, cwd, ppid = row.split("\t")
-        if pid == SELF:
+        if pid == SELF or (only is not None and pid != only):
             continue
         cap = tmux("capture-pane", "-p", "-e", "-S", "-120", "-t", pid).rstrip("\n").split("\n")
         styled_prompt = next((l for l in reversed(cap) if "❯" in l), "")

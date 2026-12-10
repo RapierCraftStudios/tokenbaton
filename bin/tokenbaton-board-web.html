@@ -1498,6 +1498,9 @@ async function copApprove(mi, ci, btn) {
   c.stale = "";
   if (c.do === "key" && s.state !== "ask") { c.invalid = "it isn't waiting on that prompt any more"; return copDraw(); }
   btn.disabled = true;
+  // the card shows it at once; the server answers as soon as it has checked the request (the typing follows)
+  const soon = {send: "sending…", draft: "typing…", key: "pressing " + c.key + "…", new: "starting…", archive: "archiving…", unarchive: "unarchiving…", label: "updating…"}[c.do];
+  if (soon) { c.done = soon; copDraw(); }
   let ask = ""; for (let i = mi; i >= 0; i--) if (COP.items[i].k === "you") { ask = COP.items[i].t; break; }
   const cop = {why: c.why || "", user: ask}; c.user = ask;            // recorded as an open copilot task until its answer is reported
   try {
@@ -1536,7 +1539,7 @@ async function copApprove(mi, ci, btn) {
     }
     if (moved && c.done) c.done += moved;
     copLogCard("approve", c);
-  } catch (e) { c.stale = e.message; btn.disabled = false; }
+  } catch (e) { if (soon && c.done === soon) c.done = ""; c.stale = e.message; btn.disabled = false; }
   copDraw(); setTimeout(poll, 400);
 }
 // ── copilot memory: list, edit, add, delete ──
