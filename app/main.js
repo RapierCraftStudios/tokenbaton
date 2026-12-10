@@ -52,9 +52,11 @@ function create() {
   });
 
   // links to anywhere else (GitHub, docs) open in your normal browser
-  win.webContents.setWindowOpenHandler(({url}) => { if (!url.startsWith(origin)) shell.openExternal(url); return {action: "deny"}; });
+  const ours = url => { try { return new URL(url).origin === origin; } catch (e) { return false; } };
+  const outside = url => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); };   // web links only: never file:, ms-…: or other handlers
+  win.webContents.setWindowOpenHandler(({url}) => { if (!ours(url)) outside(url); return {action: "deny"}; });
   win.webContents.on("will-navigate", (e, url) => {
-    if (!url.startsWith(origin)) { e.preventDefault(); shell.openExternal(url); }
+    if (!ours(url)) { e.preventDefault(); outside(url); }
   });
   win.webContents.on("console-message", (e, ...a) => {        // the update popup's buttons talk back this way
     const m = typeof e.message === "string" ? e.message : a[1];
@@ -123,8 +125,12 @@ async function install() {
 async function fullUpdate(b) {     // a new Electron runtime: fetch the whole app, swap it in once this one has quit, start the new one
   if (process.platform !== "win32" || !b.full) throw new Error("no full build");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "baton-update-")), zip = path.join(tmp, "baton.zip");
-  const r = await session.defaultSession.fetch(origin + b.full, {cache: "no-store"}); if (!r.ok) throw new Error("download failed");
-  fs.writeFileSync(zip, Buffer.from(await r.arrayBuffer()));
+  const u = new URL(b.full, origin);                 // only ever from baton itself
+  if (u.origin !== origin || !b.fullSha256) throw new Error("bad update address");
+  const r = await session.defaultSession.fetch(u.href, {cache: "no-store"}); if (!r.ok) throw new Error("download failed");
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (crypto.createHash("sha256").update(buf).digest("hex") !== b.fullSha256) throw new Error("download damaged");
+  fs.writeFileSync(zip, buf);
   const inst = path.dirname(process.execPath), cmd = path.join(tmp, "update.cmd");
   fs.writeFileSync(cmd, [
     "@echo off", `:wait`, `tasklist /FI "PID eq ${process.pid}" | find "${process.pid}" >nul && (timeout /t 1 >nul & goto wait)`,

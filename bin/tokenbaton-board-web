@@ -93,6 +93,21 @@ def tailnet_ip():
         return ""
 
 
+# ── which names this server answers to (DNS rebinding: a page whose name points at this IP gets nothing) ──
+HOSTS = set()
+
+
+def host_names(bind, port):
+    names = {bind, "localhost", "127.0.0.1"}
+    try:
+        me = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=5).stdout)["Self"]
+        names |= {me.get("HostName", ""), me.get("DNSName", "").rstrip(".")}
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        pass
+    names |= {h.strip() for h in os.environ.get("TOKENBATON_BOARD_HOSTS", "").split(",")}
+    return {f"{n.lower()}:{port}" for n in names if n} | ({n.lower() for n in names if n} if port == 80 else set())
+
+
 # ── names, groups and tags (per tmux pane) ──────────────────────────────────
 _meta_lock = threading.Lock()
 
@@ -755,7 +770,7 @@ def new_session(req):
     if prompt:
         cmd += " " + shlex.quote(prompt)
     time.sleep(0.3)                                 # let the shell start
-    board.tmux("send-keys", "-t", pid, "-l", cmd)
+    board.tmux("send-keys", "-t", pid, *board.lit(cmd))
     board.tmux("send-keys", "-t", pid, "Enter")
     tags = [t.strip() for t in str(req.get("tags") or "").split(",") if t.strip()][:8]
     meta_update(pid, label=name or None, auto=False if name else None,
@@ -785,7 +800,7 @@ def type_text(s, text, enter):
         board.tmux("paste-buffer", "-p", "-d", "-b", "tokenbaton-board", "-t", s.id)
         time.sleep(0.15)
     else:
-        board.tmux("send-keys", "-t", s.id, "-l", text)
+        board.tmux("send-keys", "-t", s.id, *board.lit(text))
     if enter:
         time.sleep(0.05)
         board.tmux("send-keys", "-t", s.id, "Enter")
@@ -1136,6 +1151,36 @@ def cop_actions(text):
     return out
 
 
+COP_TIMEOUT = 300                       # seconds one copilot answer may take
+
+
+def cop_read_stream(p, prompt, sid, emit):
+    """feed the prompt to claude -p and stream its answer to the page"""
+    p.stdin.write(prompt)
+    p.stdin.close()
+    text, new_sid, err = "", sid, ""
+    for line in p.stdout:
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if d.get("session_id"):
+            new_sid = d["session_id"]
+        if d.get("type") == "stream_event":
+            ev = d.get("event", {})
+            if ev.get("type") == "content_block_delta" and ev.get("delta", {}).get("type") == "text_delta":
+                t = ev["delta"]["text"]
+                text += t
+                emit({"t": "delta", "text": t})
+        elif d.get("type") == "result":
+            if d.get("is_error"):
+                err = str(d.get("result") or d.get("subtype"))
+            elif not text and d.get("result"):
+                text = d["result"]
+                emit({"t": "delta", "text": text})
+    return text, new_sid, err
+
+
 def cop_turn(msg, focus, tiles, emit, tabs=None):
     """one user turn, maybe with a few read rounds; emit(dict) streams events to the page"""
     st = cop_state()
@@ -1161,29 +1206,18 @@ def cop_turn(msg, focus, tiles, emit, tabs=None):
         cmd += ["--resume", sid] if sid else ["--session-id", str(uuid.uuid4())]
         p = subprocess.Popen(["nice", "-n5", *cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, text=True, cwd=COP_DIR)
-        p.stdin.write(prompt)
-        p.stdin.close()
-        text, new_sid, err = "", sid, ""
-        for line in p.stdout:
-            try:
-                d = json.loads(line)
-            except ValueError:
-                continue
-            if d.get("session_id"):
-                new_sid = d["session_id"]
-            if d.get("type") == "stream_event":
-                ev = d.get("event", {})
-                if ev.get("type") == "content_block_delta" and ev.get("delta", {}).get("type") == "text_delta":
-                    t = ev["delta"]["text"]
-                    text += t
-                    emit({"t": "delta", "text": t})
-            elif d.get("type") == "result":
-                if d.get("is_error"):
-                    err = str(d.get("result") or d.get("subtype"))
-                elif not text and d.get("result"):
-                    text = d["result"]
-                    emit({"t": "delta", "text": text})
-        p.wait()
+        killer = threading.Timer(COP_TIMEOUT, p.kill)    # a hung claude can't hold the copilot forever
+        killer.daemon = True
+        killer.start()
+        try:
+            text, new_sid, err = cop_read_stream(p, prompt, sid, emit)
+            p.wait(timeout=30)
+        except BaseException:                    # the page went away mid-answer (emit raised), or claude hung: no stray process
+            p.kill()
+            p.wait()
+            raise
+        finally:
+            killer.cancel()
         if err or (p.returncode and not text):
             if sid and not retried:              # a conversation that can't be resumed: start a fresh one once
                 retried = True
@@ -1478,6 +1512,14 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def foreign(self):
+        """refuse requests not addressed to this server by name (DNS rebinding), and API calls made by other sites"""
+        if HOSTS and (self.headers.get("Host") or "").lower() not in HOSTS:
+            return True
+        site = self.headers.get("Sec-Fetch-Site")
+        p = self.path.split("?")[0]
+        return bool(site) and site not in ("same-origin", "none") and (p.startswith("/api/") or p.startswith("/app/"))
+
     def authed(self):
         m = re.search(r"(?:^|;\s*)bt=([^;]+)", self.headers.get("Cookie", ""))
         if m and hmac.compare_digest(m.group(1), token()):
@@ -1501,6 +1543,8 @@ class H(BaseHTTPRequestHandler):
         self.reply(json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", code)
 
     def do_GET(self):
+        if self.foreign():
+            return self.reply("not here", "text/plain", 421 if HOSTS and (self.headers.get("Host") or "").lower() not in HOSTS else 403)
         u = urlparse(self.path)
         ua = self.headers.get("User-Agent", "")
         m = re.search(r"baton-app/([\d.]+)|\bbaton/([\d.]+).*Electron", ua)
@@ -1692,6 +1736,9 @@ class H(BaseHTTPRequestHandler):
             return
 
     def do_POST(self):
+        if self.foreign():
+            self.close_connection = True
+            return self.reply("not here", "text/plain", 403)
         # X-Board can't be sent cross-site without a CORS preflight, which is never allowed
         try:
             n = int(self.headers.get("Content-Length", "0"))
@@ -1772,7 +1819,7 @@ class H(BaseHTTPRequestHandler):
                 args = []
                 for item in req.get("keys", [])[:500]:
                     if "text" in item:
-                        args += ["send-keys", "-t", pid, "-l", str(item["text"]), ";"]
+                        args += ["send-keys", "-t", pid, *board.lit(item["text"]), ";"]
                     elif "paste" in item:
                         if args:
                             board.tmux(*args[:-1]); args = []
@@ -1860,6 +1907,9 @@ SERVER_VER = ui_version()
 APPS_SEEN = {}            # what this running server was started from
 
 
+_zip_sha = {}
+
+
 def app_bundle():
     """the desktop app's own code, which it installs over itself when the version is newer"""
     import base64, hashlib
@@ -1870,7 +1920,17 @@ def app_bundle():
         files[f] = base64.b64encode(b).decode()
         h.update(f.encode() + b"\0" + b)
     zipf = os.path.join(APP_DIR, "dist", "baton-win32-x64.zip")
-    return {"version": pkg["version"], "runtime": pkg.get("electron", ""), "files": files, "sha256": h.hexdigest(),
+    zsha = ""
+    if os.path.exists(zipf):
+        st = os.stat(zipf)
+        if _zip_sha.get("k") != (st.st_mtime, st.st_size):        # hash the 150 MB build once, not on every check
+            zh = hashlib.sha256()
+            with open(zipf, "rb") as fh:
+                while chunk := fh.read(1 << 20):
+                    zh.update(chunk)
+            _zip_sha.update(k=(st.st_mtime, st.st_size), v=zh.hexdigest())
+        zsha = _zip_sha["v"]
+    return {"fullSha256": zsha, "version": pkg["version"], "runtime": pkg.get("electron", ""), "files": files, "sha256": h.hexdigest(),
             "full": "/app/baton-win32-x64.zip" if os.path.exists(zipf) else ""}
 
 
@@ -1890,6 +1950,7 @@ def main():
         return
     if not bind or not (bind.startswith("100.") or bind in ("127.0.0.1", "::1")):
         sys.exit(f"refusing to serve on {bind!r}: give a tailnet (100.x) or loopback --bind")
+    HOSTS.update(host_names(bind, port))
     token()
     events_load()
     threading.Thread(target=monitor, daemon=True).start()

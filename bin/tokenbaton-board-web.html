@@ -649,6 +649,7 @@ svg.bars rect:hover{filter:brightness(1.25)}
 #updbar .x{color:var(--dim);font-size:15px;padding:2px 8px} #updbar .x:hover{color:var(--text)}
 a.ul{color:inherit;text-decoration:underline;text-decoration-color:oklch(from currentColor l c h / .5);text-underline-offset:2px;cursor:pointer} a.ul:hover{text-decoration-color:currentColor;color:var(--hl)}
 pre.scr .g,pre.sbk .g{display:inline-block;width:1ch;height:1.22em;line-height:1.22em;vertical-align:top;text-align:center;overflow:visible} pre.scr .g2,pre.sbk .g2{width:2ch}
+.panel:not(.typing) pre.scr .cur{background:none;color:inherit;animation:none}
 </style></head>
 <body>
 <div id="app">
@@ -1888,11 +1889,14 @@ function tileSize(p) {               // the cols × rows that fit this panel at 
   return cols >= 24 && rows >= 6 ? `${cols}x${rows}` : "";
 }
 const dirtyScr = new Set(); let drawRaf = 0;
+let selHold = null;                  // the tile you're dragging a selection in: its redraws wait until you let go
 function flushScreens() {
-  drawRaf = 0;
-  for (const id of dirtyScr) $$(`.panel.tile[data-key="${CSS.escape(id)}"]`).forEach(p => { if (p.style.display !== "none") drawScreen(p, id); });
-  dirtyScr.clear();
+  drawRaf = 0; const keep = [];
+  for (const id of dirtyScr) $$(`.panel.tile[data-key="${CSS.escape(id)}"]`).forEach(p => { if (p === selHold) keep.push(id); else if (p.style.display !== "none") drawScreen(p, id); });
+  dirtyScr.clear(); keep.forEach(id => dirtyScr.add(id));
 }
+document.addEventListener("mousedown", e => { if (e.button === 0 && e.target.closest?.("#ws pre.scr, #ws pre.sbk")) selHold = e.target.closest(".panel"); });
+addEventListener("mouseup", () => { if (!selHold) return; selHold = null; setTimeout(() => { if (dirtyScr.size && !drawRaf) drawRaf = requestAnimationFrame(flushScreens); }, 30); });
 function syncStream() {
   let ids = [];
   if (ws.mode === "term") {
@@ -2007,8 +2011,8 @@ function drawScreen(p, id) {
   syncHistory(id, scr.hs);
   const hint = "scroll up to read back · click to type";
   if ($(".hint", p).textContent !== hint) $(".hint", p).textContent = hint;
-  const focused = p.classList.contains("typing");
-  const L = ansiLines(scr.text, focused ? scr.cy : -1, scr.cx), kids = pre.children;
+  // the cursor is always drawn; CSS shows it only while typing, so focusing or leaving a tile never redraws (a redraw would drop a selection being made)
+  const L = ansiLines(scr.text, scr.cy, scr.cx), kids = pre.children;
   if (pre.dataset.h !== undefined) { pre.textContent = ""; delete pre.dataset.h; }
   let changed = false;
   for (let i = 0; i < L.length; i++) {
@@ -2670,9 +2674,9 @@ ws_.addEventListener("click", e => {
   }
   if (e.target.closest(".send")) send(p, $("textarea", p).value);
 });
-ws_.addEventListener("focusin", e => { if (e.target.classList.contains("kin")) { const p = e.target.closest(".panel"); p.classList.add("typing"); $(".typ", p)?.classList.remove("hidden"); readFor(p.dataset.key); const s = p.dataset.key; if (screens[s]) { $("pre.scr", p).dataset.h = ""; drawScreen(p, s); } } });
+ws_.addEventListener("focusin", e => { if (e.target.classList.contains("kin")) { const p = e.target.closest(".panel"); p.classList.add("typing"); $(".typ", p)?.classList.remove("hidden"); readFor(p.dataset.key); } });
 ws_.addEventListener("focusout", e => { if (e.target.tagName === "TEXTAREA") setTimeout(() => { if (AC.ta === e.target && document.activeElement !== e.target) AC.close(); }, 120); });
-ws_.addEventListener("focusout", e => { if (e.target.classList.contains("kin")) { const p = e.target.closest(".panel"); p.classList.remove("typing"); $(".typ", p)?.classList.add("hidden"); const s = p.dataset.key; if (screens[s]) { $("pre.scr", p).dataset.h = ""; drawScreen(p, s); } } });
+ws_.addEventListener("focusout", e => { if (e.target.classList.contains("kin")) { const p = e.target.closest(".panel"); p.classList.remove("typing"); $(".typ", p)?.classList.add("hidden"); } });
 ws_.addEventListener("input", e => {
   const t = e.target;
   if (t.classList.contains("kin")) { if (!e.isComposing && t.value) { queueKey(t.closest(".panel").dataset.key, {text: t.value}); t.value = ""; } return; }

@@ -68,6 +68,13 @@ def tmux(*args):
     return subprocess.run(["tmux", *args], capture_output=True, text=True).stdout
 
 
+def lit(text):
+    """send-keys arguments that type text exactly: "--" keeps "-x" from reading as a flag, and an argument
+    ending in ";" would otherwise be taken as a command separator"""
+    text = str(text)
+    return ["-l", "--", text[:-1] + "\\;" if text.endswith(";") else text]
+
+
 class Sess:
     def __init__(self, **kw):
         self.__dict__.update(kw)
@@ -163,7 +170,7 @@ def send(s, text):
         tmux("paste-buffer", "-p", "-d", "-b", "tokenbaton-board", "-t", s.id)
         time.sleep(0.15)
     else:
-        tmux("send-keys", "-t", s.id, "-l", text)
+        tmux("send-keys", "-t", s.id, *lit(text))
     tmux("send-keys", "-t", s.id, "Enter")
 
 
