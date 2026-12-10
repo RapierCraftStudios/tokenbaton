@@ -1026,7 +1026,7 @@ function actLine(it) {
 }
 const DO_LABEL = {archive: "Archive", unarchive: "Unarchive", send: "Send prompt", draft: "Draft into reply box", new: "Start session", open: "Open as tile", label: "Rename / regroup", key: "Answer prompt", tab: "Tabs", layout: "Tiles",
   goal: "New goal", spawn: "Start goal session", spawn_many: "Start sessions in parallel", stop: "Interrupt", close: "Close session",
-  retry: "Retry task", reassign: "Reassign task", answer: "Answer question", goal_done: "Goal done"};
+  retry: "Retry task", reassign: "Reassign task", answer: "Answer question", goal_done: "Goal done", watch: "Watch", unwatch: "Stop watching"};
 const GOAL_DO = new Set(["spawn", "spawn_many", "stop", "close", "retry", "reassign", "answer", "goal_done"]);
 const goalName = id => (D.goals || []).find(g => g.id === id)?.title || id;
 const money = v => "$" + (+v || 0).toFixed(2);
@@ -1144,10 +1144,12 @@ function copText(t, live) {      // the answer without its blocks: read requests
     .replace(/```baton-(read|action)[\s\S]*$/, live ? "\n\n_preparing…_" : "");
 }
 function cardHTML(c, mi, ci) {
-  const s = c.to ? byId(c.to) : null, who = c.do === "goal" ? "" : c.goal && !c.to ? `goal “${esc(goalName(c.goal))}”` : c.do === "tab" || c.do === "layout" ? "" : c.do === "new" ? esc(c.dir) : s ? `${esc(nm(s))} <span class="small">${TAG[s.state] || s.state}</span>` : esc(c.to || "");
+  const s = c.to ? byId(c.to) : null, who = c.do === "goal" ? "" : c.goal && !c.to ? `goal “${esc(goalName(c.goal))}”` : c.do === "tab" || c.do === "layout" || c.do === "watch" || c.do === "unwatch" ? "" : c.do === "new" ? esc(c.dir) : s ? `${esc(nm(s))} <span class="small">${TAG[s.state] || s.state}</span>` : esc(c.to || "");
   const left = (c.do === "send" || c.do === "draft") && s && s.draft && !c.done ? `<div class="cwarn">its input box has “${esc(s.draft.slice(0, 80))}”: this replaces it</div>` : "";
   const body = left + (c.do === "goal" || GOAL_DO.has(c.do) ? `<div class="gbody">${goalBody(c, s)}</div>` : c.do === "send" || c.do === "draft" ? `<textarea class="cbody" rows="${Math.min(8, 1 + (c.text.match(/\n/g) || []).length + Math.ceil(c.text.length / 60))}">${esc(c.text)}</textarea>`
     : c.do === "new" ? `<textarea class="cbody" rows="3">${esc(c.prompt)}</textarea>`
+    : c.do === "watch" ? `<div class="cline">${esc(c.shown || [c.kind, c.target, c.until].filter(Boolean).join(" "))}</div>`
+    : c.do === "unwatch" ? `<div class="cline">${esc(c.id)} ${esc(watchSum((D.watches || []).find(w => w.id === c.id)))}</div>`
     : c.do === "label" ? `<div class="cline">${esc(c.label || "(keep name)")} · group ${esc(c.group || "(keep)")}</div>`
     : c.do === "tab" || c.do === "layout" ? `<div class="cline">${tabCardText(c)}</div>`
     : c.do === "key" ? `<div class="cline">press <kbd>${esc(c.key)}</kbd>${s ? " → " + esc((s.options.find(o => o[0] === c.key) || [])[1] || "") : ""}</div>`
@@ -1250,6 +1252,12 @@ async function copSend(msg) {
 async function copApprove(mi, ci, btn) {
   const c = COP.items[mi].acts[ci], s = c.to ? byId(c.to) : null;
   const tb = btn.closest(".card").querySelector(".cbody"); if (tb) { if (c.do === "new") c.prompt = tb.value; else c.text = tb.value; }
+  if (c.do === "watch" || c.do === "unwatch") {          // watches: baton validates and runs them, read-only
+    btn.disabled = true;
+    try { const j = await api("/api/watch/approve", Object.assign({card: c}, c.wake ? {wake: c.wake, i: c.wi} : {})); c.done = j.done; if (!c.wake) copLogCard("approve", c); WB.open = true; }
+    catch (e) { c.stale = e.message; btn.disabled = false; }
+    copDraw(); setTimeout(poll, 400); return;
+  }
   if (c.do === "goal" || GOAL_DO.has(c.do)) {            // goals: the server checks scope and limits again
     btn.disabled = true;
     try {
@@ -1364,6 +1372,20 @@ function copTasks() {
     (CT_X ? `<div class="trlist">${[...ans, ...done.filter(t => CT_OPEN.has(t.id))].sort((a, b) => (b.ta || b.t) - (a.ta || a.t)).concat(asked.slice().reverse(), done.filter(t => !CT_OPEN.has(t.id)).reverse()).map(card).join("")}</div>` : "");
   if (el.innerHTML !== h) el.innerHTML = h;
 }
+// ── watches: what the copilot asked baton to keep an eye on; × cancels one ──
+const WB = {open: LS("baton.wbopen", false)};
+const watchSum = w => w ? `${w.kind} ${w.kind === "session" ? pidName(w.target) : w.target} until ${w.until}` : "";
+const untilT = t => { const s = t - Date.now() / 1000; return s <= 0 ? "now" : s < 3600 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(s < 36000 ? 1 : 0) + " h"; };
+function watchesDraw() {
+  const el = $("#copwatches"); if (!el || !COP.open) return;
+  const ws_ = D.watches || [], act = ws_.filter(w => w.state === "active"), ended = ws_.filter(w => w.state !== "active");
+  const row = w => `<div class="tr wr s-${w.state}"><div class="trh"><b>${esc(w.id)}</b><span class="trg">${esc(watchSum(w))}${w.status ? ` · <span class="small">${esc(w.status)}</span>` : ""}</span>
+      <small>${w.state === "active" ? "ends in " + untilT(w.expires) : esc(w.state === "done" ? w.outcome || "done" : w.state)}</small>
+      ${w.state === "active" ? `<button class="ib" data-wx="${esc(w.id)}" title="Cancel this watch">✕</button>` : ""}</div></div>`;
+  const h = !ws_.length ? "" : `<div class="cth trbar" data-wfold><b>${WB.open ? "▾" : "▸"} watches</b><span class="trn">${act.length}</span>${ended.length ? `<span>${ended.length} ended</span>` : ""}<span class="sp"></span></div>` +
+    (WB.open ? `<div class="trlist">${act.concat(ended.slice().reverse()).map(row).join("")}</div>` : "");
+  if (el.innerHTML !== h) el.innerHTML = h;
+}
 // ── goals board: each goal, its sub-tasks, its sessions, what it has spent ──
 const GB = {open: LS("baton.gbopen", true), x: new Set()};
 const GST = {active: "active", paused: "paused", done: "done", stopped: "stopped"};
@@ -1405,6 +1427,7 @@ function copInit() {
     <div class="copmem hidden" id="copauto"></div>
     <div class="coptasks" id="copgoals"></div>
     <div class="coptasks" id="coptasks"></div>
+    <div class="coptasks" id="copwatches"></div>
     <div class="coplog" id="coplog"></div>
     <div class="copf"><div class="copctx" id="copctx"></div><div class="att" data-att="copilot"></div>
       <div class="cmp"><button class="attbtn" data-attach title="Attach a screenshot, photo or file: the copilot sees images">${ICON.clip}</button><textarea id="copin" rows="2" placeholder="Ask the copilot…" title="↵ send · ⇧↵ new line"></textarea>
@@ -1435,6 +1458,12 @@ function copInit() {
     const o = e.target.closest("[data-cto]"); if (o) { place(o.dataset.cto); return; }
     const b = e.target.closest("[data-gc]"); if (b) { goalCtl(b); return; }
     const x = e.target.closest("[data-gx]"); if (x) { const id = x.dataset.gx; GB.x.has(id) ? GB.x.delete(id) : GB.x.add(id); goalsDraw(); }
+  });
+  $("#copwatches").addEventListener("click", async e => {
+    const x = e.target.closest("[data-wx]");
+    if (x) { e.stopPropagation(); if (!confirm(`Stop watching ${x.dataset.wx}?`)) return;
+      try { await api("/api/watch/cancel", {id: x.dataset.wx}); } catch (er) { toast(er.message); } poll(); return; }
+    if (e.target.closest("[data-wfold]")) { WB.open = !WB.open; localStorage.setItem("baton.wbopen", JSON.stringify(WB.open)); watchesDraw(); }
   });
   $("#coptasks").addEventListener("click", async e => {
     if (e.target.closest("[data-ctall]")) { ctRead((D.coptasks || []).filter(t => t.state === "answered").map(t => t.id)); copTasks(); return; }
@@ -1799,7 +1828,7 @@ async function poll() {
     if (!lastEv) lastEv = now;
     booted = true;
     if (pendingNew && byId(pendingNew)) { place(pendingNew, W().focus); pendingNew = null; }
-    render(); copTasks(); goalsDraw(); wsCheck(j.ws); copAutoCheck(j.copauto);
+    render(); copTasks(); goalsDraw(); watchesDraw(); wsCheck(j.ws); copAutoCheck(j.copauto);
   } catch (e) { $("#live").classList.add("off"); }
 }
 const byId = id => (D.all || D.sessions).find(s => s.id === id);
