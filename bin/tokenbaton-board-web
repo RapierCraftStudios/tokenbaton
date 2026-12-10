@@ -19,7 +19,7 @@ TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
 import sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 _loader = importlib.machinery.SourceFileLoader("board", os.path.join(HERE, "tokenbaton-board"))
@@ -600,7 +600,7 @@ def parse_term_ids(raw):
         if not re.fullmatch(r"%\d+", pid):
             continue
         ids.append(pid)
-        m = re.fullmatch(r"(\d+)x(\d+)", wh)
+        m = re.fullmatch(r"(\d{1,4})x(\d{1,4})", wh) if len(wh) <= 9 else None
         if m:
             sizes[pid] = (max(24, min(400, int(m[1]))), max(6, min(200, int(m[2]))))
     return ids, sizes
@@ -1546,16 +1546,16 @@ class H(BaseHTTPRequestHandler):
         if self.foreign():
             return self.reply("not here", "text/plain", 421 if HOSTS and (self.headers.get("Host") or "").lower() not in HOSTS else 403)
         u = urlparse(self.path)
-        ua = self.headers.get("User-Agent", "")
-        m = re.search(r"baton-app/([\d.]+)|\bbaton/([\d.]+).*Electron", ua)
+        ua = self.headers.get("User-Agent", "")[:400]
+        m = re.search(r"baton-app/([0-9.]{1,16})", ua) or ("Electron/" in ua and re.search(r"\bbaton/([0-9.]{1,16})", ua))
         if m:                                   # which desktop apps are out there, on which version (see /api/apps)
-            APPS_SEEN[self.client_address[0]] = {"version": m.group(1) or m.group(2), "t": int(time.time()), "path": u.path}
+            APPS_SEEN[self.client_address[0]] = {"version": m.group(1), "t": int(time.time()), "path": u.path[:100]}
         q = parse_qs(u.query)
         if u.path == "/" and "t" in q:
             if hmac.compare_digest(q["t"][0], token()):
                 return self.reply("", "text/plain", 303, [
                     ("Set-Cookie", f"bt={token()}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict"),
-                    ("Location", "/" + ("#" + q["h"][0] if "h" in q else ""))])
+                    ("Location", "/" + ("#" + quote(q["h"][0][:500], safe="=&;:,/%-_.~") if "h" in q else ""))])
             return self.reply(LOCKED, "text/html; charset=utf-8", 403)
         if u.path == "/manifest.json":
             return self.reply(MANIFEST, "application/manifest+json")
