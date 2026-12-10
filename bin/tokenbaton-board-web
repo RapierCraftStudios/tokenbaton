@@ -17,7 +17,7 @@ yourself; delete the token file to sign every device out.
 TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 """
 import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
-import sys, threading, time, uuid
+import datetime, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -340,6 +340,99 @@ def events_load():
             f.writelines(json.dumps(e) + "\n" for e in _events)
 
 
+# ── copilot tasks: what the copilot asked a session for the user, until the answer has been reported back ──
+COP_TASKS_F = os.path.join(ACC, "baton-cop-tasks.json")
+_ct_lock = threading.Lock()
+
+
+def cop_tasks(mut=None):
+    """all tasks, oldest first; with mut(list), change them under the lock and save"""
+    with _ct_lock:
+        try:
+            with open(COP_TASKS_F) as f:
+                tasks = json.load(f)
+        except (OSError, ValueError):
+            tasks = []
+        if mut:
+            mut(tasks)
+            tasks = tasks[-200:]
+            with open(COP_TASKS_F + ".tmp", "w") as f:
+                json.dump(tasks, f)
+            os.replace(COP_TASKS_F + ".tmp", COP_TASKS_F)
+        return tasks
+
+
+def cop_task_add(pid, text, cop):
+    if not isinstance(cop, dict):
+        return
+    e = meta_load()["panes"].get(pid, {})
+    s = find(pid)
+    label = e.get("label") or (s.title if s else "") or pid
+
+    def add(tasks):
+        n = max([int(t["id"][1:]) for t in tasks if t.get("id", "")[1:].isdigit()] or [0]) + 1
+        tasks.append({"id": f"t{n}", "to": pid, "label": str(label)[:80], "q": text[:4000],
+                      "why": str(cop.get("why", ""))[:300], "user": str(cop.get("user", ""))[:1000],
+                      "t": time.time(), "state": "asked"})
+    cop_tasks(add)
+
+
+def _iso(ts):
+    try:
+        return datetime.datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0
+
+
+def cop_task_answer(t):
+    """the session's reply to the task, once its turn is over: everything Claude said after the question"""
+    path = transcript_path(session_id_for(t["to"]))
+    if not path:
+        return None
+    after = [it for it in transcript_items(path) if _iso(it.get("ts")) >= t["t"] - 1]
+    you = max([i for i, it in enumerate(after) if it["k"] == "you"], default=-1)
+    reply = [it for it in after[you + 1:] if it["k"] in ("ai", "tool")]
+    if you < 0 or not reply or reply[-1]["k"] != "ai":
+        return None
+    return "\n\n".join(it["t"] for it in reply if it["k"] == "ai")[-3000:]
+
+
+def cop_tasks_check(ss):
+    """called by the monitor: an asked task becomes answered when its session has finished the turn"""
+    open_ = [t for t in cop_tasks() if t.get("state") == "asked"]
+    if not open_:
+        return
+    st = {s.id: s.state for s in ss}
+    found = {}
+    for t in open_:
+        state = st.get(t["to"])
+        if state is None:
+            found[t["id"]] = {"state": "answered", "answer": "(the session closed before it answered)"}
+        elif state == "idle" and time.time() - t["t"] > 4:
+            a = cop_task_answer(t)
+            if a is not None:
+                found[t["id"]] = {"state": "answered", "answer": a, "waiting": ""}
+        else:
+            w = "stopped on a prompt" if state == "ask" else ""
+            if w != t.get("waiting", ""):
+                found[t["id"]] = {"waiting": w}
+    if found:
+        def mark(tasks):
+            for t in tasks:
+                if t["id"] in found and t.get("state") == "asked":
+                    t.update(found[t["id"]])
+                    if t["state"] == "answered":
+                        t["ta"] = time.time()
+        cop_tasks(mark)
+
+
+def cop_tasks_public():
+    """open tasks, plus the ones closed in the last two hours, for the page"""
+    keep = lambda t: t["state"] in ("asked", "answered") or time.time() - t.get("tc", t["t"]) < 7200
+    return [{k: t.get(k) for k in ("id", "to", "label", "q", "why", "user", "t", "state", "answer", "ta", "tc", "waiting")}
+            for t in cop_tasks() if keep(t)][-30:]
+
+
 def monitor():
     """every few seconds: record each pane's state changes as events"""
     while True:
@@ -359,6 +452,10 @@ def monitor():
                 new.append({"t": time.time(), "id": pid, "from": _last_state[pid], "to": "gone",
                             "label": meta.get(pid, {}).get("label", pid), "group": ""})
                 _last_state[pid] = "gone"
+            try:
+                cop_tasks_check(ss)
+            except Exception as ex:
+                print("cop tasks:", ex, file=sys.stderr, flush=True)
             if new:
                 with _ev_lock:
                     _events.extend(new)
@@ -974,6 +1071,15 @@ happens. Allowed actions, exactly these:
    "reply box has"); mention it if that text looks like something the user meant to keep.
    For a reorganisation, propose one card per tab; the user can approve them all at once.
 
+Open tasks: when you send a session something (a "send", or a "new" session with a prompt), baton tracks it as a task
+until its answer has reached the user. The snapshot's OPEN TASKS section lists them. For every task marked ANSWERED,
+open your reply with what it found, in a line or two, naming the session, even if the user is asking about something
+else; then answer the user. After reporting it, add this block, once per task (the user never sees it):
+```baton-action
+{"do": "reported", "task": "t12"}
+```
+Only mark a task reported if you actually told the user its answer in this reply.
+
 Rules:
 - Never claim a session did or said something unless it is in the snapshot or in something you read. Name the
   session ("%54 Shadow rollout") whenever you state a fact about it. If you don't know, say so, or read first.
@@ -1017,6 +1123,21 @@ def cop_snapshot(focus="", tiles=(), tabs=None):
     ss = sessions()
     lines = [f"BATON SNAPSHOT {time.strftime('%Y-%m-%d %H:%M')} (focused: {focus or 'none'}; "
              f"on screen: {', '.join(tiles) or 'none'})"]
+    tasks = [t for t in cop_tasks() if t.get("state") in ("asked", "answered")]
+    if tasks:
+        lines += ["", "OPEN TASKS (questions or tasks you sent to sessions for the user):"]
+        for t in tasks:
+            sent = time.strftime("%H:%M", time.localtime(t["t"]))
+            wanted = t.get("why") or t.get("user") or "?"
+            if t["state"] == "answered":
+                lines += [f"- {t['id']} ANSWERED, REPORT THIS TO THE USER NOW: at {sent} you sent {t['to']} \"{t['label']}\" "
+                          f"this, because the user wanted: {wanted}",
+                          "    you sent: " + re.sub(r"\s+", " ", t["q"])[:400],
+                          "    its answer: " + t.get("answer", "")[:3000]]
+            else:
+                lines.append(f"- {t['id']} still open: {t['to']} \"{t['label']}\" "
+                             f"{t.get('waiting') or 'is still on it'}; sent at {sent}: " + re.sub(r"\s+", " ", t["q"])[:200])
+        lines.append("")
     for s in ss:
         d = ser(s, info, meta)
         name = d["label"] or d["title"] or d["dir"]
@@ -1252,6 +1373,20 @@ def cop_turn(msg, focus, tiles, emit, tabs=None):
         prompt = "BATON READ RESULTS (now answer the user):\n\n" + "\n\n".join(res)
         rnd += 1
     acts = cop_actions(full)
+    done_ids = set()
+    for kind, body in BLOCK_RE.findall(full):
+        try:
+            a = json.loads(body) if kind == "action" else {}
+        except ValueError:
+            continue
+        if isinstance(a, dict) and a.get("do") == "reported":
+            done_ids.add(str(a.get("task", "")))
+    if done_ids:
+        def rep_(tasks):
+            for t in tasks:
+                if t["id"] in done_ids and t.get("state") == "answered":
+                    t["state"], t["tc"] = "reported", time.time()
+        cop_tasks(rep_)
     cop_log(ev="turn", msg=msg[:2000], focus=focus, answer=full[-4000:], actions=acts)
     emit({"t": "done", "actions": acts})
 
@@ -1612,7 +1747,8 @@ class H(BaseHTTPRequestHandler):
                               "clients": clients(), "groups": groups, "tags": tags,
                               "dirs": recent_dirs(info),
                               "tmux": board.tmux("list-sessions", "-F", "#{session_name}").split(),
-                              "events": events_since(float(q.get("since", ["0"])[0] or 0))[-200:]})
+                              "events": events_since(float(q.get("since", ["0"])[0] or 0))[-200:],
+                              "coptasks": cop_tasks_public()})
         if u.path == "/api/events":
             return self.json({"events": events_since(float(q.get("since", ["0"])[0] or 0))[-2000:],
                               "now": time.time()})
@@ -1779,12 +1915,23 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/copilot/reset":
                 cop_state({}); cop_log(ev="reset")
                 return self.json({"ok": True})
+            if path == "/api/copilot/tasks/dismiss":
+                tid = str(req.get("id", ""))
+
+                def dis(tasks):
+                    for t in tasks:
+                        if t["id"] == tid and t.get("state") in ("asked", "answered"):
+                            t["state"], t["tc"] = "dismissed", time.time()
+                cop_tasks(dis)
+                return self.json({"ok": True})
             if path == "/api/copilot/log":
                 cop_log(ev=str(req.get("ev", ""))[:20], card=req.get("card"))
                 return self.json({"ok": True})
             if path == "/api/new":
                 pid = new_session(req)
                 sessions(fresh=True)
+                if req.get("cop") and str(req.get("prompt", "")).strip():
+                    cop_task_add(pid, str(req["prompt"]), req["cop"])
                 return self.json({"ok": True, "id": pid})
             pid = str(req.get("id", ""))
             if path == "/api/close":
@@ -1870,6 +2017,8 @@ class H(BaseHTTPRequestHandler):
                     if not text.strip():
                         raise ValueError("empty reply")
                     type_text(s, text, enter=True)
+                    if req.get("cop"):
+                        cop_task_add(pid, text, req["cop"])
                 elif path == "/api/draft":
                     type_text(s, str(req.get("text", "")).strip("\n"), enter=False)
                 elif path == "/api/archive":

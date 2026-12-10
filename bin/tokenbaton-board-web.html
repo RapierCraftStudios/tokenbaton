@@ -724,6 +724,15 @@ svg.bars{height:auto}
 @media (max-width:1700px){.md kbd{display:none} .cnt .cl{display:none}}
 @media (max-width:1700px){.top #fsz,.top .fsz{display:none}}
 @media (max-width:1500px){.logo .wm .rc{display:none}}
+.coptasks{max-height:38%;overflow-y:auto;border-bottom:1px solid var(--line2);flex-shrink:0}.coptasks:empty{display:none}
+.cth{display:flex;gap:8px;align-items:baseline;padding:6px 12px 2px;font-size:10.5px;color:var(--faint)}.cth b{letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+.ct{padding:5px 12px 6px;border-top:1px solid var(--line);font-size:12px}.ct.s-reported,.ct.s-dismissed{opacity:.55}
+.ctl{display:flex;gap:8px;align-items:center;cursor:pointer}.ctw{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text)}.ctl small{color:var(--faint)}
+.ctf{display:flex;gap:3px;align-items:center;font-size:10px}.ctf i{font-style:normal;padding:0 4px;color:var(--faint);border:1px solid var(--line2)}.ctf i.done{color:var(--dim);border-color:var(--line2)}
+.ctf i.on{color:var(--bg);background:var(--hl);border-color:var(--hl)}.ct.s-answered .ctf i.on{background:var(--idle);border-color:var(--idle)}.ctf em{font-style:normal;color:var(--faint)}
+.ctq{color:var(--text2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ctwait{color:var(--ask)}
+.ctmore{color:var(--hl);font-size:11px;margin-top:2px;cursor:pointer}.cta{margin-top:4px;padding:6px 8px;background:var(--panel2);max-height:240px;overflow-y:auto;font-size:12px}
+.copbtn.ctnew{position:relative}.copbtn.ctnew::after{content:attr(data-n);position:absolute;top:-6px;right:-6px;min-width:15px;height:15px;padding:0 3px;border-radius:8px;background:var(--idle);color:#000;font-size:10px;line-height:15px;text-align:center}
 </style></head>
 <body>
 <div id="app">
@@ -949,6 +958,7 @@ function copCtx() {
 }
 function copDraw(live) {
   const el = $("#coplog"); if (!el) return;
+  copTasks();
   const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
   copCtx();
   el.innerHTML = !COP.items.length ? `<div class="cempty"><b>copilot</b><br>Ask about your sessions, think out loud, prepare prompts.<br><br>
@@ -998,8 +1008,10 @@ async function copApprove(mi, ci, btn) {
   }
   if (c.do === "key" && s.state !== "ask") { c.invalid = "it isn't waiting on that prompt any more"; return copDraw(); }
   btn.disabled = true;
+  let ask = ""; for (let i = mi; i >= 0; i--) if (COP.items[i].k === "you") { ask = COP.items[i].t; break; }
+  const cop = {why: c.why || "", user: ask};            // recorded as an open copilot task until its answer is reported
   try {
-    if (c.do === "send") { await api("/api/send", {id: c.to, text: c.text}); c.done = "sent"; }
+    if (c.do === "send") { await api("/api/send", {id: c.to, text: c.text, cop}); c.done = "sent"; }
     else if (c.do === "draft") {
       await api("/api/draft", {id: c.to, text: c.text});           // typed into Claude's own input box, not sent
       drafts[c.to] = ""; saveDrafts();
@@ -1007,7 +1019,7 @@ async function copApprove(mi, ci, btn) {
       c.done = "typed into its input box, not sent";
     }
     else if (c.do === "archive" || c.do === "unarchive") { await archive(c.to, c.do === "archive"); c.done = c.do === "archive" ? "archived" : "unarchived"; }
-    else if (c.do === "new") { const j = await api("/api/new", {dir: c.dir, prompt: c.prompt, tmux: D.tmux[0]}); pendingNew = j.id; setTimeout(poll, 600); c.done = "started"; }
+    else if (c.do === "new") { const j = await api("/api/new", {dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}); pendingNew = j.id; setTimeout(poll, 600); c.done = "started"; }
     else if (c.do === "open") { place(c.to); c.done = "opened"; }
     else if (c.do === "label") { await api("/api/meta", Object.assign({id: c.to}, c.label ? {label: c.label} : {}, c.group ? {group: c.group} : {})); c.done = "updated"; }
     else if (c.do === "key") { await api("/api/key", {id: c.to, key: c.key}); c.done = "pressed " + c.key; }
@@ -1036,9 +1048,30 @@ async function copApprove(mi, ci, btn) {
   } catch (e) { c.stale = e.message; btn.disabled = false; }
   copDraw(); setTimeout(poll, 400);
 }
+// ── copilot tasks: asked → answered → reported (or dismissed) ──
+const CT_OPEN = new Set();
+function copTasks() {
+  const ts_ = (D.coptasks || []).filter(t => t.state === "asked" || t.state === "answered" || now - (t.tc || t.t) < 1800);
+  const ans = ts_.filter(t => t.state === "answered").length;
+  const b = $("#copbtn"); if (b) { b.classList.toggle("ctnew", ans > 0); b.dataset.n = ans || ""; }
+  const el = $("#coptasks"); if (!el || !COP.open) return;
+  const steps = ["asked", "answered", "reported"];
+  const h = !ts_.length ? "" : `<div class="cth"><b>tasks</b><span>${ts_.filter(t => t.state === "asked").length} asked · ${ans} answered, not reported yet</span></div>` +
+    ts_.slice().reverse().map(t => {
+      const i = t.state === "dismissed" ? -1 : steps.indexOf(t.state);
+      const flow = t.state === "dismissed" ? `<i class="on">dismissed</i>` : steps.map((x, k) => `<i class="${k < i ? "done" : k === i ? "on" : ""}">${x}</i>`).join("<em>→</em>");
+      const open = CT_OPEN.has(t.id);
+      return `<div class="ct s-${t.state}"><div class="ctl" data-ct="${t.id}"><span class="ctf">${flow}</span><span class="ctw">${esc(t.to)} ${esc(t.label || "")}</span><small>${age(t.t)}</small>
+          ${t.state === "asked" || t.state === "answered" ? `<button class="x" data-ctx="${t.id}" title="Dismiss: the copilot stops tracking it">✕</button>` : ""}</div>
+        <div class="ctq">${t.waiting ? `<b class="ctwait">${esc(t.waiting)}</b> · ` : ""}${esc(t.why || t.user || t.q)}</div>
+        ${t.answer ? (open ? `<div class="cta">${md(t.answer)}</div>` : `<div class="ctmore" data-ct="${t.id}">show the answer</div>`) : ""}</div>`;
+    }).join("");
+  if (el.innerHTML !== h) el.innerHTML = h;
+}
 function copInit() {
   $("#cop").innerHTML = `<div class="coph"><b>✦ copilot</b><span class="small">reads · suggests · you approve</span><span class="sp"></span>
       <button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
+    <div class="coptasks" id="coptasks"></div>
     <div class="coplog" id="coplog"></div>
     <div class="copf"><div class="copctx" id="copctx"></div>
       <div class="cmp"><textarea id="copin" rows="2" placeholder="Ask, plan, or say what to tell a session…  (↵ send · ⇧↵ new line)"></textarea>
@@ -1048,6 +1081,11 @@ function copInit() {
   $("#copnew").onclick = async () => { if (COP.busy) return; await api("/api/copilot/reset", {}); COP.items = []; copDraw(); toast("New copilot conversation"); };
   $("#copgo").onclick = () => copSend($("#copin").value);
   $("#copin").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); copSend($("#copin").value); } if (e.key === "Escape") { e.preventDefault(); copToggle(false); } });
+  $("#coptasks").addEventListener("click", async e => {
+    const x = e.target.closest("[data-ctx]");
+    if (x) { e.stopPropagation(); await api("/api/copilot/tasks/dismiss", {id: x.dataset.ctx}); const t = (D.coptasks || []).find(t => t.id === x.dataset.ctx); if (t) { t.state = "dismissed"; t.tc = now; } copTasks(); return; }
+    const r = e.target.closest("[data-ct]"); if (r) { const id = r.dataset.ct; CT_OPEN.has(id) ? CT_OPEN.delete(id) : CT_OPEN.add(id); copTasks(); }
+  });
   $("#coplog").addEventListener("click", e => {
     const q = e.target.closest("[data-q]"); if (q) { copSend(q.dataset.q); return; }
     const al = e.target.closest("[data-all]");
@@ -1389,7 +1427,7 @@ async function poll() {
     if (!lastEv) lastEv = now;
     booted = true;
     if (pendingNew && byId(pendingNew)) { place(pendingNew, W().focus); pendingNew = null; }
-    render();
+    render(); copTasks();
   } catch (e) { $("#live").classList.add("off"); }
 }
 const byId = id => (D.all || D.sessions).find(s => s.id === id);
