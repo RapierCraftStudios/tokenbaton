@@ -221,6 +221,34 @@ env -u CLAUDE_CONFIG_DIR PATH="$HOME/.tokenbaton/shim:$PATH" my-orchestrator ...
   In the `shell` case every process Claude started is stopped along with it, since the
   resumed conversation couldn't track them anyway.
 
+## baton: pages and sketches as tiles
+
+baton (the web console, `bin/tokenbaton-board-web`) tiles more than terminals. A **panel tile** sits in the same grid:
+it drags, resizes and snaps like a terminal tile, its place is kept per tab, and it counts toward the tab's 12 tiles.
+Kinds come from a small registry (`batonPanels.register(name, def)` in the page), so more can be added later:
+
+- **sketch**: a copilot drawing (a ```` ```baton-sketch ```` block). It opens as a tile in the tab on screen and is
+  redrawn in place when a new version with the same id arrives (e.g. a `live-board`). The tile has the version picker,
+  Edit, PNG, ⧉ (move it into a tab of its own, "Board") and ▤ (the old Sketch panel, which phones still use).
+- **web**: a page under `~/reports` (the report server on :7460), served by baton itself at `/r/<key>/...` so it works
+  over HTTPS too, sandboxed (an opaque origin with no way into baton's API). ⟳ reloads it, ↗ opens it full size.
+
+A session that made a page announces it on a line of its own in its reply:
+
+```
+BATON: ARTIFACT: ~/reports/my-report-2026-12-11/ | My report | tab: Reports
+```
+
+(a path under `~/reports`, a `http://<host>:7460/...` URL or another http(s) URL; the title and `| tab: <name>` are
+optional). baton opens it once as a web tile in that tab, made if missing (named after the title without `tab:`).
+Nothing is made per project by default. When the page is printed again or its file is rewritten, the tile gets an
+"updated" badge and its tab a dot. A tab or tile tied to a project folder shows the project's logo (`.baton/icon.svg`
+or `.png`, else `brand/logo*`, `assets/logo*`, `public/favicon*`, `web/public/favicon*`), else its initial on a
+colour of its own. The copilot sees the panel tiles and artifact tabs in its snapshot and can open one with
+`{"do": "open", "kind": "web" | "sketch", "target": ..., "tab": ...}`.
+
+Tests: `tests/panels.py` (server side) and `tests/panels/e2e.sh` (its own test instance; the browser runs on Legion).
+
 ## Caveats
 
 - The usage endpoint isn't a documented public API and may change; the status line

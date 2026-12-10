@@ -21,7 +21,7 @@ TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
 import datetime, glob, hashlib, sys, tempfile, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 _loader = importlib.machinery.SourceFileLoader("board", os.path.join(HERE, "tokenbaton-board"))
@@ -919,6 +919,10 @@ def monitor():
                 tc_scan(ss)
             except Exception as ex:
                 print("temp cleanup:", ex, file=sys.stderr, flush=True)
+            try:
+                art_scan(ss)
+            except Exception as ex:
+                print("artifact scan:", ex, file=sys.stderr, flush=True)
             for e in new:
                 try:
                     auto_event(e)
@@ -1056,6 +1060,242 @@ def unarchive_log(pid, ev, **kw):
             f.write(json.dumps({"t": time.time(), "id": pid, "ev": ev, **kw}) + "\n")
     except OSError:
         pass
+
+
+# ── panel tiles: web pages and project icons. Reports (~/reports, also served on :7460 over the tailnet) are served by
+# baton itself under /r/<key>/..., so a web tile works over HTTPS too. The key is in the path (an HMAC of the sign-in
+# token: frames and their subresources carry no cookie of ours), it only reads ~/reports, and every page is sandboxed
+# (an opaque origin: it can't reach baton's API even when opened in its own tab). ──
+REPORTS = os.path.realpath(os.path.expanduser(os.environ.get("TOKENBATON_REPORTS") or "~/reports"))
+REPORT_PORT = "7460"
+
+
+def rkey():
+    return hmac.new(token().encode(), b"baton-reports", hashlib.sha256).hexdigest()[:20]
+
+
+def web_target(s, cwd=""):
+    """(url baton can frame, '') or ('', why not). A :7460 URL or a path under ~/reports becomes /r/<key>/...;
+    any other http(s) URL is kept as it is (shown sandboxed)."""
+    s = str(s or "").strip().strip("<>\"'`")
+    if not s:
+        return "", "no URL or path"
+    m = re.match(r"^https?://[^/\s]+:" + REPORT_PORT + r"(/[^\s#]*)?(#\S*)?$", s)
+    if m:
+        rel = (m.group(1) or "/").split("?")[0]
+        f = os.path.realpath(os.path.join(REPORTS, unquote(rel).lstrip("/")))
+    elif re.match(r"^https?://[^\s]+$", s, re.I):
+        return s[:2000], ""
+    elif re.match(r"^[a-z][a-z0-9+.-]*:", s, re.I):
+        return "", "only http(s) URLs and report paths"
+    else:
+        p = os.path.expanduser(s)
+        if not os.path.isabs(p):
+            p = os.path.join(os.path.expanduser(cwd or HOME), p)
+        f = os.path.realpath(p)
+    if f != REPORTS and not f.startswith(REPORTS + os.sep):
+        return "", f"only pages under {REPORTS.replace(HOME, '~', 1)} (served on :{REPORT_PORT}) can be shown"
+    if not os.path.exists(f):
+        return "", "no such file: " + f.replace(HOME, "~", 1)
+    rel = os.path.relpath(f, REPORTS)
+    rel = "" if rel == "." else rel
+    url = f"/r/{rkey()}/" + quote(rel)
+    if os.path.isdir(f) and not url.endswith("/"):
+        url += "/"
+    return url, ""
+
+
+def report_file(url):
+    """the file behind a /r/<key>/... url (its index.html for a folder), or None"""
+    m = re.match(r"^/r/[0-9a-f]{20}/(.*)$", url or "")
+    if not m:
+        return None
+    f = os.path.realpath(os.path.join(REPORTS, unquote(m.group(1).split("?")[0])))
+    if f != REPORTS and not f.startswith(REPORTS + os.sep):
+        return None
+    return os.path.join(f, "index.html") if os.path.isdir(f) else f
+
+
+PROJ_ICON_GLOBS = [".baton/icon.svg", ".baton/icon.png", "brand/logo*", "assets/logo*", "public/favicon*", "web/public/favicon*"]
+PROJ_ICON_EXT = {".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                 ".webp": "image/webp", ".gif": "image/gif"}
+_pi_cache = {}
+
+
+def proj_root(d):
+    """the project folder a folder belongs to: the nearest one at or above it with .baton/ or .git, under home"""
+    p = os.path.realpath(os.path.expanduser(str(d or "")))
+    if not p.startswith(HOME + os.sep):
+        return None
+    cur = p
+    while cur.startswith(HOME + os.sep):
+        if os.path.isdir(os.path.join(cur, ".baton")) or os.path.exists(os.path.join(cur, ".git")):
+            return cur
+        cur = os.path.dirname(cur)
+    return p if os.path.isdir(p) else None
+
+
+def proj_icon(d):
+    """{root, name, icon: file or ''} for a folder (cached 60 s); None outside home"""
+    hit = _pi_cache.get(d)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    root, out = proj_root(d), None
+    if root:
+        icon = ""
+        for g in PROJ_ICON_GLOBS:
+            fs = sorted(glob.glob(os.path.join(root, g)), key=lambda f: (not f.endswith(".svg"), f))
+            fs = [f for f in fs if os.path.splitext(f)[1].lower() in PROJ_ICON_EXT and os.path.isfile(f)
+                  and os.path.getsize(f) <= 512 * 1024 and os.path.realpath(f).startswith(root + os.sep)]
+            if fs:
+                icon = fs[0]
+                break
+        out = {"root": root.replace(HOME, "~", 1), "name": os.path.basename(root), "icon": icon}
+    if len(_pi_cache) > 500:
+        _pi_cache.clear()
+    _pi_cache[d] = (time.time(), out)
+    return out
+
+
+# ── artifacts: a session that made a page prints "BATON: ARTIFACT: <url-or-path> | <title>" (optionally
+# "| tab: <name>") in its own reply (outside code blocks). baton keeps a list; the page opens each one as a web tile in a
+# tab of its own (or the named one), and shows a badge when it changes (printed again, or its file is rewritten). ──
+ART_RE = re.compile(r"^[ \t]*BATON: ARTIFACT:[ \t]*(\S[^\n]{0,800}?)[ \t]*$", re.M)
+ART_F = os.path.join(ACC, "baton-artifacts.json")
+ART_MAX = 100
+_art_lock = threading.Lock()
+_art_last, _art_sid = [0.0], {}
+
+
+def art_markers(text):
+    """[(target, title, tab)] of the marker lines in a reply, outside ``` code blocks"""
+    out = []
+    for body in ART_RE.findall(re.sub(r"```.*?(```|$)", "", str(text or ""), flags=re.S)):
+        parts = [x.strip() for x in body.split(" | ")]
+        target, title, tab = parts[0], "", ""
+        for x in parts[1:]:
+            m = re.match(r"(?i)^tab:\s*(.*)$", x)
+            if m:
+                tab = m.group(1).strip()
+            elif not title:
+                title = x
+        if target:
+            out.append((target, _sk_text(title, 80), _sk_text(tab, 40)))
+    return out
+
+
+def art_load():
+    try:
+        d = json.load(open(ART_F))
+        return {"items": list(d.get("items") or []), "seen": dict(d.get("seen") or {})}
+    except (OSError, ValueError, AttributeError):
+        return {"items": [], "seen": {}}
+
+
+def art_save(d):
+    d["items"] = d["items"][-ART_MAX:]
+    if len(d["seen"]) > 400:
+        d["seen"] = dict(sorted(d["seen"].items(), key=lambda kv: kv[1])[-300:])
+    with open(ART_F + ".tmp", "w") as f:
+        json.dump(d, f)
+    os.replace(ART_F + ".tmp", ART_F)
+
+
+def art_add(target, title, tab, pid="", sid="", cwd="", now=None):
+    """record one marker; the same page printed again is a new version of it. Returns (item, '') or (None, why)"""
+    now = now or time.time()
+    url, err = web_target(target, cwd)
+    if err:
+        return None, err
+    root = proj_root(cwd) if cwd else None
+    aid = hashlib.sha1(url.encode()).hexdigest()[:10]
+    with _art_lock:
+        d = art_load()
+        it = next((x for x in d["items"] if x["id"] == aid), None)
+        if it:
+            d["items"].remove(it)
+            it.update(p=it.get("p", 1) + 1, v=it.get("v", 1) + 1, ut=now, pt=now)
+            if title:
+                it["title"] = title
+            if tab:
+                it["tab"] = tab
+        else:
+            f = report_file(url)
+            it = {"id": aid, "url": url, "src": target[:2000], "title": title or os.path.basename(target.rstrip("/")) or "page",
+                  "tab": tab, "dir": root.replace(HOME, "~", 1) if root else "", "pid": pid, "sid": sid,
+                  "t": now, "ut": now, "pt": now, "p": 1, "v": 1, "mtime": os.path.getmtime(f) if f and os.path.exists(f) else 0}
+        d["items"].append(it)
+        art_save(d)
+    return it, ""
+
+
+def art_scan(ss, now=None):
+    """called by the monitor: new markers in the replies of live sessions, and rewritten report files"""
+    now = now or time.time()
+    if now - _art_last[0] < (1 if TEST_MODE else 8):
+        return
+    _art_last[0] = now
+    info = panes_info()
+    with _art_lock:
+        d = art_load()
+    seen, found = d["seen"], []
+    for s in ss:
+        if TEST_MODE and s.id not in test_own():
+            continue
+        c = _art_sid.get(s.id)                   # a session's id, looked up once a minute (none found: next time again)
+        if not c or not c[0] or now - c[1] > 60:
+            c = _art_sid[s.id] = (session_id_for(s.id), now)
+        sid = c[0]
+        if not sid:
+            continue
+        path = transcript_path(sid)
+        if TEST_MODE:
+            f = os.path.join(ACC, "test-transcripts", sid + ".jsonl")
+            path = f if os.path.exists(f) else path
+        if not path:
+            continue
+        if sid not in seen:                      # a session baton hasn't read yet: only what it says from now on
+            seen[sid] = now - (30 if TEST_MODE else 0)
+        new = [it for it in task_turns(path) if it["k"] == "ai" and it["ts"] > seen[sid]]
+        if not new:
+            continue
+        seen[sid] = new[-1]["ts"]
+        for it in new:
+            if "BATON: ARTIFACT:" in it["t"]:
+                for m in art_markers(it["t"]):
+                    found.append((m, s.id, sid, info.get(s.id, {}).get("cwd", "")))
+    changed = False
+    with _art_lock:
+        d2 = art_load()
+        d2["seen"].update(seen)
+        for it in d2["items"][-30:]:             # a report rewritten in place is a new version too
+            f = report_file(it["url"])
+            try:
+                m = os.path.getmtime(f) if f else 0
+            except OSError:
+                continue
+            if m and m > it.get("mtime", 0) + 0.5:
+                if it.get("mtime"):
+                    it.update(v=it.get("v", 1) + 1, ut=now)
+                it["mtime"] = m
+                changed = True
+        art_save(d2)
+    for (target, title, tab), pid, sid, cwd in found:
+        it, err = art_add(target, title, tab, pid, sid, cwd, now)
+        print(f"artifact from {pid}: {target[:200]} " + (f"→ {it['url']}" if it else f"refused: {err}"), file=sys.stderr, flush=True)
+    return changed or bool(found)
+
+
+def art_public():
+    d = art_load()
+    return [{k: it.get(k) for k in ("id", "url", "src", "title", "tab", "dir", "pid", "t", "ut", "pt", "p", "v")} for it in d["items"]]
+
+
+def art_stamp():
+    try:
+        return os.path.getmtime(ART_F)
+    except OSError:
+        return 0
 
 
 def events_since(t):
@@ -1817,7 +2057,13 @@ happens. Allowed actions, exactly these:
    "send": type the prompt into that session and press Enter.
    "draft": put the text in that session's reply box, unsent, for the user to edit ("to", "text").
    "new": start a session ("dir": "~/Projects/x", "prompt": "...").
-   "open": open that session as a tile ("id").
+   "open": open that session as a tile ("id"). Or open a panel tile (shown as a tile beside the terminals):
+     {"do": "open", "kind": "sketch", "target": "<sketch id>"}    one of your sketches
+     {"do": "open", "kind": "web", "target": "~/reports/x/" | "http://<host>:7460/x/", "title": "...", "tab": "Reports"}
+       a page under ~/reports (the report server on :7460; baton serves it itself), or another http(s) URL.
+     "tab" is optional: that tab (created if missing) instead of the one on screen. TABS lists the panel tiles each tab
+     holds (kind, id, title) and the artifact tabs. Sessions announce pages they made with a line
+     "BATON: ARTIFACT: <url-or-path> | <title> | tab: <name>"; baton opens those by itself (recent ones are listed under TABS).
    "label": rename or regroup ("id", "label", "group").
    "key": answer an on-screen prompt in a "needs you" session ("to", "key": "1".."9", "Enter" or "Escape");
    always say in "why" exactly what that option does.
@@ -1858,8 +2104,10 @@ then put each decision in its own ask block, then any background as plain text (
    click on that option runs that option's cards, and the other options' cards are dropped.
 
 Sketches: when a picture explains better than prose (options side by side, an architecture, a flow, a timeline),
-draw it. A ```baton-sketch``` block holds Excalidraw skeleton elements; baton draws it in a Sketch panel next to
-you as soon as the block closes, keeps every version, and links it from your reply. Give an ask "sketch": "<id>"
+draw it. A ```baton-sketch``` block holds Excalidraw skeleton elements; baton draws it as a tile in the tab on screen
+(on a phone: in a Sketch panel next to you) as soon as the block closes, keeps every version, and links it from your
+reply. A tile already showing that id is redrawn in place, so a fixed id such as "live-board" makes a board you keep
+updating; the user can move it into a tab of its own ("Board"). Give an ask "sketch": "<id>"
 to put a sketch button on the decision. The same id again redraws that sketch (a new version).
 ```baton-sketch
 {"id": "concepts", "title": "Ad concepts A, B, C", "elements": [
@@ -2126,7 +2374,17 @@ def cop_snapshot(focus="", tiles=(), tabs=None):
         lines += ["", "TABS (terminal view; * = the one on screen):"]
         for t in tabs[:30]:
             rule = f" fills itself from {t.get('kind')} {t.get('rule')}" if t.get("kind") in ("group", "project") else " manual"
-            lines.append(f"- {'*' if t.get('on') else ' '}{t.get('name')!s:.40}:{rule}; holds {', '.join(map(str, t.get('ids', [])[:12])) or 'nothing'}")
+            pts = [p for p in (t.get("panels") or []) if isinstance(p, dict)][:12]
+            ids = [i for i in map(str, t.get("ids", [])) if not i.startswith("@")][:12]
+            lines.append(f"- {'*' if t.get('on') else ' '}{t.get('name')!s:.40}:{rule}{' (artifact tab)' if t.get('art') else ''}; "
+                         f"holds {', '.join(ids) or ('no sessions' if pts else 'nothing')}"
+                         + ("; panel tiles: " + ", ".join(f'{p.get("kind")!s:.8} {p.get("id")!s:.200} "{p.get("title")!s:.60}"' for p in pts) if pts else ""))
+        arts = art_public()[-8:]
+        if arts:
+            lines.append("  recent artifacts (pages sessions announced; open one with {\"do\": \"open\", \"kind\": \"web\", \"target\": <its target>}):")
+            for a in reversed(arts):
+                lines.append(f"  - \"{a['title']!s:.60}\" target {a['src']!s:.200}" + (f" from {a['pid']}" if a.get("pid") else "")
+                             + f" · v{a.get('v', 1)} · {_ago(a.get('ut'))} ago")
     if focus and focus in {s.id for s in ss}:
         lines += ["", f"FOCUSED SESSION {focus}, recent conversation:", cop_read(focus)]
     return "\n".join(lines)
@@ -2402,6 +2660,8 @@ def _card_sum(c):
         what = " ".join(str(c.get(k)) for k in ("label", "group") if c.get(k))
     elif do == "watch":
         what = " ".join(str(c.get(k)) for k in ("kind", "target", "until") if c.get(k))
+    elif do == "open" and c.get("kind"):
+        what = f"{c['kind']} {c.get('title') or c.get('src') or c.get('target', '')}"[:120] + (f" in tab {c['tab']}" if c.get("tab") else "")
     else:
         what = c.get("op", "") or ""
     return tgt, what
@@ -2772,6 +3032,23 @@ def cop_card(a, live):
         return card
     if do == "new":
         card.update(dir=str(a.get("dir") or "~/Projects"), prompt=str(a.get("prompt", "")))
+        return card
+    if do == "open" and a.get("kind") in ("web", "sketch"):     # a panel tile, not a session
+        card.update(kind=a["kind"], target=str(a.get("target") or "")[:2000], tab=_sk_text(a.get("tab"), 40),
+                    title=_sk_text(a.get("title"), 80))
+        if a["kind"] == "sketch":
+            card["target"] = _sk_id(card["target"])
+            sk = sketch_get(card["target"])
+            if not sk:
+                card["invalid"] = f"no sketch {card['target'] or '(no id)'}"
+            else:
+                card["title"] = card["title"] or sk.get("title", "")
+        else:
+            url, err = web_target(card["target"])
+            if err:
+                card["invalid"] = err
+            else:
+                card.update(src=card["target"], target=url, title=card["title"] or card["target"].rstrip("/").split("/")[-1][:80])
         return card
     tgt = str(a.get("to") or a.get("id") or "")
     s = live.get(tgt)
@@ -6813,6 +7090,40 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def report(self, path):
+        """a file under ~/reports for a web tile: /r/<key>/<path>. Sandboxed (opaque origin, scripts allowed) and
+        framable by baton only; a folder serves its index.html"""
+        m = re.match(r"^/r/([0-9a-f]{20})(/.*)?$", path)
+        if not m or not hmac.compare_digest(m.group(1), rkey()):
+            return self.reply("not here", "text/plain", 404)
+        rel = unquote(m.group(2) or "/")
+        f = os.path.realpath(os.path.join(REPORTS, rel.lstrip("/")))
+        if f != REPORTS and not f.startswith(REPORTS + os.sep):
+            return self.reply("not here", "text/plain", 404)
+        if os.path.isdir(f):
+            if not path.endswith("/"):
+                return self.reply("", "text/plain", 301, [("Location", path + "/")])
+            f = os.path.join(f, "index.html")
+        if not os.path.isfile(f):
+            return self.reply("no such page", "text/plain", 404)
+        import mimetypes
+        ctype = mimetypes.guess_type(f)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
+            ctype += "; charset=utf-8"
+        body = open(f, "rb").read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox "
+                         "allow-modals allow-downloads; frame-ancestors 'self'")
+        self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
+        self.send_header("Cross-Origin-Embedder-Policy", "credentialless")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def voice_file(self, path):
         """voice dictation's own files: the page module and worker (bin/voice), and the runtime and models
         tokenbaton-stt-fetch put in ~/.cache/baton-stt. Only listed files; models only at their pinned revision."""
@@ -6869,6 +7180,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply(MANIFEST, "application/manifest+json")
         if u.path == "/icon.svg":
             return self.reply(ICON, "image/svg+xml")
+        if u.path.startswith("/r/"):              # reports: the key in the path is the permission (frames carry no cookie)
+            return self.report(u.path)
         if not self.authed():
             return self.reply(LOCKED, "text/html; charset=utf-8", 403)
         if u.path == "/":
@@ -6883,6 +7196,24 @@ class H(BaseHTTPRequestHandler):
             v = (q.get("v") or ["0"])[0]
             sk = sketch_get((q.get("id") or [""])[0], int(v) if v.isdigit() else 0)
             return self.json(sk) if sk else self.json({"error": "no such sketch"}, 404)
+        if u.path == "/api/artifacts":
+            return self.json({"artifacts": art_public(), "stamp": art_stamp(), "now": time.time()})
+        if u.path == "/api/projicon":
+            out = {}
+            for d in (q.get("dir") or [])[:40]:
+                pi = proj_icon(d)
+                out[d] = pi and {"root": pi["root"], "name": pi["name"],
+                                 "icon": f"/api/projicon.img?root={quote(pi['root'])}&m={int(os.path.getmtime(pi['icon']))}" if pi["icon"] else ""}
+            return self.json({"icons": out})
+        if u.path == "/api/projicon.img":
+            pi = proj_icon((q.get("root") or [""])[0])
+            if not pi or not pi["icon"]:
+                return self.reply("no icon", "text/plain", 404)
+            ext = os.path.splitext(pi["icon"])[1].lower()
+            # an SVG could carry script: as an image it never runs, and opened on its own it is sandboxed
+            return self.reply(open(pi["icon"], "rb").read(), PROJ_ICON_EXT[ext], extra=[
+                ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+                ("Cross-Origin-Resource-Policy", "same-origin"), ("X-Content-Type-Options", "nosniff")])
         if u.path == "/api/apps":
             return self.json(APPS_SEEN)
         if u.path == "/app/bundle.json":
@@ -6914,7 +7245,7 @@ class H(BaseHTTPRequestHandler):
                               "tmux": board.tmux("list-sessions", "-F", "#{session_name}").split(),
                               "events": events_since(float(q.get("since", ["0"])[0] or 0))[-200:],
                               "coptasks": cop_tasks_public(), "ws": ws_stamp(),
-                              "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(),
+                              "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(),
                               "watches": watches_public(), "trackers": trackers_public()})
         if u.path == "/api/copilot/memory":
             return self.json({"memories": mem_list(), "dir": COP_MEM})

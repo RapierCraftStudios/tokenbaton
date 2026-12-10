@@ -78,6 +78,7 @@ case "${1:-}" in
       -E TOKENBATON_HOME="$TEST" -E TOKENBATON_BOARD_TEST=1 -E TOKENBATON_TMUX_SOCKET="$SOCK" -E PATH="$PATH" \
       -E TOKENBATON_BOARD_UNTRUSTED="${TOKENBATON_BOARD_UNTRUSTED:-}" -E TOKENBATON_HUNG_MIN="${TOKENBATON_HUNG_MIN:-}" \
       -E TOKENBATON_COP_FAKE="${TOKENBATON_COP_FAKE:-}" -E FAKE_DELAY="${FAKE_DELAY:-}" \
+      -E TOKENBATON_REPORTS="${TOKENBATON_REPORTS:-}" \
       "$BIN/tokenbaton-board-web" --port "$port" "${front[@]}" 9>&-
     sleep 2
     if [[ -n "$https" ]]; then

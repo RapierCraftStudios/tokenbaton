@@ -1,4 +1,5 @@
 // baton's Sketch panel in a real browser, against a TEST instance only (tokenbaton-board-test), never the real baton.
+// Sketches open as tiles by default now; this pins the page to the panel (baton.sktile = false), which phones use.
 //   TOKENBATON_HOME=<the test's state dir> python3 tests/sketch/seed.py     (on the machine running the test baton)
 //   node tests/sketch/e2e.mjs http://<host>:<port>/?t=<token> [--shots <dir>] [--width 360]
 // A copilot answer is played into the page as a stream (fetch to /api/copilot is replaced; no copilot turn runs):
@@ -86,6 +87,7 @@ try {
   await cdp("Page.navigate", {url: base});
   await until(`typeof COP === "object" && typeof D === "object" && !!D.sessions`, 20000, 250);
   await sleep(800);
+  await ev(`localStorage.setItem("baton.sktile", "false"); true`);   // the Sketch panel, not a tile (tests/panels covers tiles)
   await ev(`copToggle(true)`); await sleep(500);
   await ev(STREAM);
 
