@@ -1178,8 +1178,13 @@ function wakeLines(t) { return String(t || "").split("\n").filter(l => /^- /.tes
 function copAutoAttach(w) {
   // the wake message and the reply after it carry this wake's cards
   let i = COP.items.findIndex(it => it.k === "wake" && it.id === w.id);
-  if (i < 0) { COP.items.push({k: "wake", id: w.id, t: "", lines: w.lines, at: w.t}); COP.items.push({k: "ai", t: w.text || (w.error ? "" : "…"), err: w.error, acts: []}); i = COP.items.length - 2; }
-  const wk = COP.items[i]; wk.lines = w.lines || wakeLines(wk.t); wk.at = w.t;
+  if (i < 0) {      // a safe temp cleanup isn't a copilot turn: it goes where it happened, between whole turns
+    let at = COP.items.length;
+    if (w.kind === "tempclean") { at = COP.items.findIndex(it => (it.at || 0) > w.t); if (at < 0) at = COP.items.length; else if (at > 0 && COP.items[at].k === "ai" && COP.items[at - 1].k !== "ai") at--; }
+    COP.items.splice(at, 0, {k: "wake", id: w.id, t: "", lines: w.lines, at: w.t, kind: w.kind}, Object.assign({k: "ai", t: w.text || (w.error ? "" : "…"), err: w.error, acts: []}, w.kind === "tempclean" ? {at: w.t} : {}));
+    i = at;
+  }
+  const wk = COP.items[i]; wk.lines = w.lines || wakeLines(wk.t); wk.at = w.t; wk.kind = w.kind;
   const ai = COP.items[i + 1]; if (!ai || ai.k !== "ai") return;
   const acts = (w.actions || []).map((c, ci) => Object.assign({}, c, {wake: w.id, wi: ci}));
   if (!ai.acts.length) ai.acts = acts;
@@ -1188,12 +1193,15 @@ function copAutoAttach(w) {
 async function copAutoSync(force, quiet) {
   let j; try { j = await api("/api/copilot/auto"); } catch (e) { return; }
   AUTO.feed = j; AUTO.v = j.v;
-  const fresh = j.wakes.filter(w => w.id > AUTO.seq);
-  if (COP.items) j.wakes.forEach(w => { if (COP.items.some(it => it.k === "wake" && it.id === w.id) || (AUTO.seq && w.id > AUTO.seq)) copAutoAttach(w); });
+  // ids can land out of order (a cleanup entry while a wake turn runs): anything this page hasn't seen yet is new
+  const unseen = w => w.id > AUTO.seq || (AUTO.known && !AUTO.known.has(w.id));
+  const fresh = j.wakes.filter(unseen);
+  if (COP.items) j.wakes.forEach(w => { if (COP.items.some(it => it.k === "wake" && it.id === w.id) || (AUTO.seq && unseen(w)) || w.kind === "tempclean") copAutoAttach(w); });
+  AUTO.known = new Set(j.wakes.map(w => w.id));
   if (fresh.length && !quiet && AUTO.seq) {
-    const w = fresh[fresh.length - 1], first = named((w.text || "").replace(/```[\s\S]*?```/g, "").trim().split("\n").find(l => l.trim()) || "");
+    const w = fresh[fresh.length - 1], first = named((w.text || "").replace(/```[\s\S]*?```/g, "").replace(/\*\*/g, "").trim().split("\n").find(l => l.trim()) || "");
     const el = document.createElement("div"); el.className = "note cop";
-    el.innerHTML = `<div class="h">⚡ copilot update</div><button>Open</button><div class="b">${esc(first.slice(0, 140))}</div>`;
+    el.innerHTML = `<div class="h">${w.kind === "tempclean" ? "🧹 safe temp cleanup" : "⚡ copilot update"}</div><button>Open</button><div class="b">${esc(first.slice(0, 140))}</div>`;
     el.onclick = () => { copToggle(true); el.remove(); }; $("#notes").prepend(el); setTimeout(() => el.remove(), 15000);
     if (nset.sound) chime(false);
     if (window.isSecureContext && "Notification" in window && Notification.permission === "granted" && document.hidden)
@@ -1541,7 +1549,7 @@ function copDraw(live) {
   copCtx();
   el.innerHTML = !COP.items.length ? `<div class="cempty"><div class="csug">${["What needs me right now, in order?", "Summarise what each working session is doing", "Split my sessions into tabs per project", "Draft a follow-up for the focused session"].map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`
     : COP.items.map((it, mi) => it.k === "you" ? `<div class="cm you${it.corr ? " corr" : ""}">${it.corr ? `<span class="ctag">correction</span>` : ""}${esc(it.t)}</div>`
-      : it.k === "wake" ? `<div class="cm wake"><b>⚡ automatic update</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, "")).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
+      : it.k === "wake" ? `<div class="cm wake"><b>${it.kind === "tempclean" ? "🧹 safe temp cleanup" : "⚡ automatic update"}</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, "")).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
       : `<div class="cm ai">${aiBody(it, mi, live)}${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
           ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${it.activity ? actLine(it) : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">◉ ${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.trk || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">⌖ ${n.op === "failed" ? "couldn't update tracker" : n.op} <b>${esc(named(n.title || n.id))}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => c.do === "ask" || c.q ? "" : cardHTML(c, mi, ci)).join("")}
           ${(it.acts || []).filter(c => !c.q && c.do !== "ask" && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length > 1 ? `<div class="cacts all"><button class="btn" data-all="dismiss" data-m="${mi}">Dismiss all</button><button class="btn pri" data-all="ok" data-m="${mi}">Approve all ${(it.acts || []).filter(c => !c.q && c.do !== "ask" && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length}</button></div>` : ""}</div>`).join("");

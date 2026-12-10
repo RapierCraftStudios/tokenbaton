@@ -27,6 +27,9 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 _loader = importlib.machinery.SourceFileLoader("board", os.path.join(HERE, "tokenbaton-board"))
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", _loader))
 _loader.exec_module(board)
+_tcl = importlib.machinery.SourceFileLoader("tempclean", os.path.join(HERE, "tokenbaton-tempclean"))
+tempclean = importlib.util.module_from_spec(importlib.util.spec_from_loader("tempclean", _tcl))
+_tcl.exec_module(tempclean)
 
 ACC = board.ACC
 TOKEN_F = os.path.join(ACC, "board-web.token")
@@ -912,6 +915,10 @@ def monitor():
                 unarchive_scan(ss)
             except Exception as ex:
                 print("unarchive scan:", ex, file=sys.stderr, flush=True)
+            try:
+                tc_scan(ss)
+            except Exception as ex:
+                print("temp cleanup:", ex, file=sys.stderr, flush=True)
             for e in new:
                 try:
                     auto_event(e)
@@ -3649,10 +3656,12 @@ def cop_history():
 AUTO_F = os.path.join(COP_DIR, "auto.json")              # the user's settings
 AUTO_FEED_F = os.path.join(COP_DIR, "auto-feed.json")    # recent wake turns, their cards and what became of them
 AUTO_DEFAULT = {"wake": True, "paused": False, "quiet_from": "23:00", "quiet_to": "08:00", "stall_min": 20,
-                "classes": {"status": False, "continue": False, "label": False, "archive": False}}
+                "classes": {"status": False, "continue": False, "label": False, "archive": False, "tempclean": True}}
 AUTO_CLASSES = {"status": "status questions to a session",
                 "continue": "short go-aheads to a session whose plan you approved (8 h, until it next needs you)",
-                "label": "renaming / regrouping a session", "archive": "archiving a session"}
+                "label": "renaming / regrouping a session", "archive": "archiving a session",
+                "tempclean": "safe temp cleanup: press 1 on Claude Code's “runs rm and could not be checked” when every rm only "
+                             "clears /tmp or the session's own scratchpad and nothing else is risky (20 s to undo)"}
 # every task answer and every "your move" reaches the copilot within a minute: events gather for 20 s (15 s when a
 # session needs you) into one update, updates are at least 40 s apart; the caps are only a runaway guard
 AUTO_T = {"goal_debounce": 60, "goal_gap": 120, "debounce": 20, "debounce_ask": 15, "gap": 40, "gap_ask": 40, "per_hour": 90, "per_day": 400,
@@ -3794,6 +3803,8 @@ def auto_event(e):
     pid, to = e.get("id"), e.get("to")
     if to == "ask":
         _grants.pop(pid, None)                   # a new question ends what the user approved
+        if pid in _tc_hold:                      # a safe temp cleanup baton has queued: nothing for the copilot to do
+            return
     # a turn end, whatever state it lands in: 'waiting on its own job' too (it may end with a real report).
     # Whether its final message is new is decided when the wake is built (auto_new_turns).
     if not (to == "ask" or (e.get("from") == "busy" and to in ("idle", "job"))):
@@ -3860,6 +3871,17 @@ def auto_stalls(st, ss):
 
 
 def auto_class(c):
+    if c.get("do") == "key":                      # the copilot's key card on a prompt the cleanup checker passes
+        if str(c.get("key")) != "1":
+            return None
+        s = find(c.get("to", ""))
+        if not s or (TEST_MODE and s.id not in test_own()):
+            return None
+        look = tc_look(s)
+        if look and look.get("ok"):
+            c["_tc"] = look
+            return "tempclean"
+        return None
     if c.get("do") == "send":
         k = send_kind(c.get("text", ""))
         if k == "status question":
@@ -3875,6 +3897,15 @@ def auto_block(c, st):
     cls = auto_class(c)
     if not cls:
         return "not a standing-approval type"
+    if cls == "tempclean":
+        look = c.pop("_tc", None)
+        if not st["classes"].get(cls):
+            return "standing approval off"
+        if c.get("to") in _tc_hold:
+            return "baton already queued this safe temp cleanup"
+        c["tc"] = tc_card_info(look)
+        c["why"] = (c.get("why") or "") + ("; " if c.get("why") else "") + "safe temp cleanup: " + look["reason"]
+        return ""
     if not st["classes"].get(cls):
         return "standing approval off"
     if c.get("invalid"):
@@ -3947,6 +3978,15 @@ def auto_execute():
     for wid, i in due:
         c = next(w for w in auto_feed()["wakes"] if w["id"] == wid)["actions"][i]
         if c.get("auto") != "queued":              # undone in the meantime
+            continue
+        if c.get("tc"):
+            res, state = tc_execute(c, wid)
+
+            def upd(feed, wid=wid, i=i, res=res, state=state):
+                for w in feed["wakes"]:
+                    if w["id"] == wid and w["actions"][i].get("auto") == "queued":
+                        w["actions"][i].update(auto=state, why_not=res if state != "done" else "", done=res if state == "done" else "")
+            auto_feed(upd)
             continue
         isaa = (c.get("aa") or {}).get("decision") == "approve"
         isgoal = bool(c.get("goal")) and not isaa
@@ -4068,6 +4108,9 @@ def auto_undo(wid, i):
                 w["actions"][i].update(auto="undone", dismissed=True)
                 ok.append(w["actions"][i])
     auto_feed(upd)
+    if ok and ok[0].get("tc"):
+        _tc_hold.pop(ok[0].get("to"), None)
+        aa_audit(ev="undone", wake=wid, by="owner", reason=ok[0]["tc"].get("reason", ""), **tc_audit(ok[0]))
     if ok:
         cop_log(ev="dismiss", card=ok[0], auto_undo=True)
         if (ok[0].get("aa") or {}).get("decision") == "approve":
@@ -4210,7 +4253,7 @@ def auto_wake(evs):
     standing = "STANDING APPROVALS (these card types run automatically after a 60 s undo window, unless they touch " \
                "merges, deploys, releases, production, deletion or secrets, or the session is busy):\n" + ("\n".join(on) or "- none: every card waits for the user") + ("\n- goal actions for active goals in GOALS (spawn, send, answer, retry, reassign, stop, archive, "
                  "goal_done; close only without unpushed work), within each goal's limits" if any(e.get("goal") for e in evs) else "")
-    wid = auto_feed().get("seq", 0) + 1
+    wid = auto_newid()
     msg = f"BATON WAKE w{wid}: automatic update, the user didn't write this.\nEVENTS since the last update:\n" + "\n".join(lines)
     ids = list(dict.fromkeys(e["id"] for e in evs if e["id"]))
     gids = list(dict.fromkeys(e["goal"] for e in evs if e.get("goal")))
@@ -4255,8 +4298,11 @@ def auto_wake(evs):
             continue
         why = auto_block(c, st)
         if not why and n < AUTO_T["acts_per_turn"]:
-            c.update(auto="queued", due=time.time() + auto_t("undo", st))
+            c.update(auto="queued", due=time.time() + (TC_UNDO if c.get("tc") else auto_t("undo", st)))
             n += 1
+            if c.get("tc"):
+                _tc_hold[c["to"]] = c["tc"]["tool"]
+                aa_audit(ev="decide", decision="approve", wake=wid, by="copilot card", reason=c["tc"]["reason"], **tc_audit(c))
         else:
             c.update(auto="needs you", why_not=why or "limit of automatic actions per update")
             pend.append(c)
@@ -4705,6 +4751,241 @@ def aa_public():
     return {"settings": st, "types": rows, "model": AA_MODEL, "undo": AA_UNDO, "min_conf": AA_MIN_CONF,
             "default_pct": AA_DEFAULT_PCT, "min_n": AA_MIN_N, "rules": [r[0] for r in AA_RULES] +
             ["question", "permission prompt", "unpushed work", "flagged risky", "always yours"], "recent": recent[::-1]}
+
+
+# ── safe temp cleanup ──
+# Claude Code stops on "This shell -c script runs rm and could not be checked" and blocks the call by itself after
+# ~90 s. When the command only clears /tmp (or the session's own scratchpad) and nothing else in it is destructive or
+# outward (bin/tokenbaton-tempclean decides, deny by default), baton presses 1 after a 20 s undo window. The command
+# checked is the session's pending Bash call from its transcript (exact text), and it must match what the pane shows.
+# Right before pressing, everything is checked again on the live screen. Every decision, run, hold and undo goes to
+# the auto-mode audit log (autoapprove.jsonl) with the command, the session and the reason; queued cleanups show in
+# the copilot panel as automatic updates. Standing approval "tempclean": on by default, off in the ⚡ panel.
+TC_UNDO = 20             # s: the owner's undo window (Claude Code's own block comes at ~90 s)
+TC_RETRY = 12            # s: a prompt whose call isn't in the transcript yet is looked at again for this long
+_tc_seen = {}            # pid -> {"fp", "t0", "done"}: the prompt on screen and whether it was decided
+_tc_hold = {}            # pid -> tool id of a queued cleanup (its ask event doesn't wake the copilot)
+_wid_lock = threading.Lock()
+_wid_hi = 0
+
+
+def auto_newid():
+    """the next automatic-update id: wake turns and cleanup entries never share one, even while a turn runs"""
+    global _wid_hi
+    with _wid_lock:
+        _wid_hi = max(_wid_hi, auto_feed().get("seq", 0)) + 1
+        return _wid_hi
+
+
+def _find_key(d, key, depth=0):
+    if depth > 6:
+        return None
+    if isinstance(d, dict):
+        if key in d:
+            return d[key]
+        for v in d.values():
+            r = _find_key(v, key, depth + 1)
+            if r is not None:
+                return r
+    elif isinstance(d, list):
+        for v in d:
+            r = _find_key(v, key, depth + 1)
+            if r is not None:
+                return r
+    return None
+
+
+def tc_transcripts(sid):
+    """the session's transcript (the test instance may use its own), then its subagents' active in the last 30 min"""
+    if not sid or not re.fullmatch(r"[0-9a-f-]{36}", sid):
+        return []
+    path = transcript_path(sid)
+    if TEST_MODE:
+        f = os.path.join(ACC, "test-transcripts", sid + ".jsonl")
+        path = f if os.path.exists(f) else path
+    if not path:
+        return []
+    out, now = [path], time.time()
+    for f in glob.glob(path[:-6] + "/subagents/**/*.jsonl", recursive=True)[:200]:
+        try:
+            if now - os.path.getmtime(f) < 1800:
+                out.append(f)
+        except OSError:
+            pass
+    return out
+
+
+def tc_pending(sid, tail=4 << 20):
+    """([(tool id, command)] of Bash calls with no result yet, the session's scratchpad folder or None)"""
+    uses, done, scratch = {}, set(), None
+    for k, path in enumerate(tc_transcripts(sid)):
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, 2)
+                size = f.tell()
+                f.seek(max(0, size - tail))
+                lines = f.read().split(b"\n")[1 if size > tail else 0:]
+        except OSError:
+            continue
+        for l in lines:
+            if b'"tool_use"' not in l and b'"tool_result"' not in l and b"scratchpadDirectory" not in l:
+                continue
+            try:
+                d = json.loads(l)
+            except ValueError:
+                continue
+            if k == 0 and b"scratchpadDirectory" in l:
+                sp = _find_key(d, "scratchpadDirectory")
+                scratch = sp if isinstance(sp, str) and sp.startswith("/tmp/") else scratch
+            c = (d.get("message") or {}).get("content") if isinstance(d, dict) else None
+            for b in c if isinstance(c, list) else []:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_use" and b.get("name") == "Bash" and isinstance((b.get("input") or {}).get("command"), str):
+                    uses[b.get("id")] = b["input"]["command"]
+                elif b.get("type") == "tool_result":
+                    done.add(b.get("tool_use_id"))
+    return [(i, c) for i, c in uses.items() if i not in done], scratch
+
+
+def tc_look(s, cap=None):
+    """None when the session isn't on that exact prompt; else what baton reads there:
+    {fp, shown, sid, ok, reason[, tool, cmd, scratch][, retry]}"""
+    if not s or s.state != "ask":
+        return None
+    if cap is None:
+        cap = board.tmux("capture-pane", "-p", "-S", "-300", "-t", s.id)
+    pp = tempclean.parse_pane(cap.split("\n"))
+    if not pp:
+        return None
+    out = {"fp": str(hash(pp["cmd"])), "shown": pp["cmd"][-4000:], "sid": session_id_for(s.id) or ""}
+    if not out["sid"]:
+        return {**out, "ok": False, "reason": "baton can't find this session's transcript", "retry": True}
+    pend, scratch = tc_pending(out["sid"])
+    m = tempclean.match_pending(pp["cmd"], pend)
+    if not m:
+        return {**out, "ok": False, "reason": "what the screen shows doesn't match exactly one pending command in the session's transcript", "retry": True}
+    r = tempclean.check(m[1], scratch)
+    return {**out, "tool": m[0], "cmd": m[1], "scratch": scratch or "", "ok": r["ok"], "reason": r["reason"]}
+
+
+def tc_card_info(look):
+    return {k: look.get(k, "") for k in ("tool", "cmd", "reason", "sid", "scratch", "fp")}
+
+
+def tc_name(pid):
+    s = find(pid)
+    return (meta_load()["panes"].get(pid, {}).get("label") or (s.title if s else "") or pid)[:80]
+
+
+def tc_audit(c):
+    """what every audit line about a cleanup carries: the command, the session and which call it was"""
+    t = c.get("tc") or {}
+    return {"type": "safe temp cleanup", "rule": "safe temp cleanup", "to": c.get("to", ""), "name": tc_name(c.get("to", "")),
+            "session": t.get("sid", ""), "tool": t.get("tool", ""), "command": str(t.get("cmd", ""))[:4000]}
+
+
+def tc_scan(ss):
+    """every few seconds (from the monitor): sessions on the prompt get looked at once per prompt"""
+    now = time.time()
+    for s in ss:
+        if s.state != "ask":
+            _tc_seen.pop(s.id, None)
+            continue
+        if TEST_MODE and s.id not in test_own():
+            continue
+        if not any("could not be checked" in l for l in s.body[-60:]):
+            continue
+        cap = board.tmux("capture-pane", "-p", "-S", "-300", "-t", s.id)
+        pp = tempclean.parse_pane(cap.split("\n"))
+        if not pp:
+            continue
+        fp, seen = str(hash(pp["cmd"])), _tc_seen.get(s.id)
+        if seen and seen["fp"] == fp and seen["done"]:
+            continue
+        if not seen or seen["fp"] != fp:
+            seen = _tc_seen[s.id] = {"fp": fp, "t0": now, "done": False}
+        look = tc_look(s, cap)
+        if look is None or (look.get("retry") and now - seen["t0"] <= TC_RETRY):
+            continue
+        seen["done"] = True
+        tc_decide(s, look)
+
+
+def tc_decide(s, look):
+    st = auto_settings()
+    c = {"do": "key", "to": s.id, "key": "1", "tc": tc_card_info(look)}
+    if not look.get("tool"):
+        c["tc"]["cmd"] = look.get("shown", "")
+    why = ("" if look["ok"] else look["reason"]) or ("" if st["classes"].get("tempclean") else "safe temp cleanup is switched off") or \
+          ("automatic mode is paused" if st["paused"] else "") or ("baton already queued it" if _tc_hold.get(s.id) == look.get("tool") else "")
+    if why:
+        aa_audit(ev="decide", decision="ask", reason=why, by="baton", **tc_audit(c))
+        return None
+    return tc_queue(s, c)
+
+
+def tc_queue(s, c):
+    """an automatic-update entry with one key card: shows in the copilot panel, runs after TC_UNDO unless undone"""
+    t = c["tc"]
+    wid, now, name = auto_newid(), time.time(), tc_name(s.id)
+    c.update(why="safe temp cleanup: " + t["reason"], auto="queued", due=now + TC_UNDO)
+    cmd = t["cmd"] if len(t["cmd"]) <= 1500 else t["cmd"][:1500] + "\n…"
+    text = (f"**Safe temp cleanup** · {s.id} stopped on Claude Code's “runs rm and could not be checked”. "
+            f"Baton presses 1 (Yes) in {TC_UNDO} s unless you undo it.\n\nWhy it passes: {t['reason']}.\n\n```\n{cmd.replace('```', '` ` `')}\n```")
+    entry = {"id": wid, "t": now, "kind": "tempclean", "events": [],
+             "lines": [f"- {time.strftime('%H:%M', time.localtime(now))} {s.id} \"{name}\" stopped on “runs rm and could not be checked”: safe temp cleanup"],
+             "actions": [c], "text": text, "error": ""}
+
+    def add(feed):
+        feed["seq"] = max(feed.get("seq", 0), wid)
+        feed["wakes"].append(entry)
+    _tc_hold[s.id] = t["tool"]
+    auto_feed(add)
+    aa_audit(ev="decide", decision="approve", wake=wid, by="baton", reason=t["reason"], due=round(now + TC_UNDO), **tc_audit(c))
+    with _auto_lock:                               # the ask event already queued for it needn't wake the copilot
+        _auto_q[:] = [e for e in _auto_q if not (e.get("kind") == "ask" and e.get("id") == s.id and not e.get("goal"))]
+    return wid
+
+
+def tc_recheck(c):
+    """right before pressing: the switch, the live screen, the same pending call, the checker again"""
+    st = auto_settings()
+    if not st["classes"].get("tempclean"):
+        return "safe temp cleanup was switched off"
+    if st["paused"]:
+        return "automatic mode is paused"
+    s = find(c.get("to", ""))
+    if not s:
+        return "the session is gone"
+    if TEST_MODE and s.id not in test_own():
+        return "test instance: not a test session"
+    look = tc_look(s)
+    if not look:
+        return "it isn't on that prompt any more"
+    if look.get("tool") != c["tc"].get("tool") or look.get("cmd") != c["tc"].get("cmd"):
+        return "a different command is on screen now"
+    if not look["ok"]:
+        return "it no longer passes: " + look["reason"]
+    return ""
+
+
+def tc_execute(c, wid):
+    """(result, state) for a due cleanup card; audited either way"""
+    try:
+        why = tc_recheck(c)
+        if why:
+            res, state = why, "needs you"
+        else:
+            board.tmux("send-keys", "-t", c["to"], "1")
+            kick(c["to"])
+            res, state = "pressed 1 (Yes)", "done"
+            cop_log(ev="approve", card={**c, "done": res}, auto=True)
+    except Exception as ex:
+        res, state = str(ex)[:200], "failed"
+    _tc_hold.pop(c.get("to"), None)
+    aa_audit(ev="run" if state == "done" else "held", wake=wid, by="baton", result=res, reason=c["tc"].get("reason", ""), **tc_audit(c))
+    return res, state
 
 
 # ── watches: the copilot asks baton to keep an eye on an outcome; each result becomes a wake event ──

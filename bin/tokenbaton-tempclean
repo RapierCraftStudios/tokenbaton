@@ -1,0 +1,1288 @@
+#!/usr/bin/python3 -I
+"""Safe temp cleanup: may baton press 1 for the owner on Claude Code's prompt
+"This shell -c script runs rm and could not be checked"?
+
+  tokenbaton-tempclean check '<command>' [--scratch DIR]   PASS or ASK, and why
+  tokenbaton-tempclean pane FILE                           the prompt and the command a pane capture shows
+
+A command passes only when
+  - every rm / rmdir / unlink target is a literal path under /tmp/ (in Claude's own /tmp/claude-<uid>/, only the
+    session's own scratchpad): no variables, command output, ~, .., ., braces, a .git part, a git checkout, a
+    symlink that leads out of /tmp, or a glob anywhere but inside a literal /tmp/<dir>/;
+  - every other command in it is one baton knows and reads as harmless: reading and searching, writes only under
+    /tmp (or /dev/null), read-only git and gh, curl GET, cd, test scripts run by path, legion-run and
+    ssh legion 'wsl.exe ... -- bash -lc "..."' (checked inside the same way). Never: git push/reset/clean/commit/...,
+    systemctl other than --user restart of a tokenbaton-board-test-* unit (or reading status), docker, sudo,
+    curl that sends data, deploys, releases, killing processes, eval/source, if/case/functions, unknown commands.
+Anything it can't read the same way bash would asks. Each "ask" names the first thing that failed.
+"""
+import glob as _glob, json, os, re, sys
+
+PROMPT = "This shell -c script runs rm and could not be checked"
+
+
+class Ask(Exception):
+    pass
+
+
+# ── lexing: words keep their literal text; expansions become \x00 and mark the word as dynamic ──
+OPS = ["&&", "||", ";;", ";&", "|&", "&>>", "&>", ">>", "<<<", "<<-", "<<", ">&", "<&", ">|", "<>",
+       ";", "|", "&", "(", ")", ">", "<"]
+META = set(" \t\n;&|()<>")
+
+
+class Word:
+    __slots__ = ("text", "dyn", "glob", "brace", "tilde", "quoted", "subs", "raw")
+
+    def __init__(self):
+        self.text, self.dyn, self.glob, self.brace, self.tilde, self.quoted, self.subs, self.raw = "", False, False, False, False, False, [], ""
+
+    def __repr__(self):
+        return f"W({self.raw!r})"
+
+
+def _close(s, i, open_, close_):
+    """index of the bracket closing the one just before s[i] (quotes and nesting respected)"""
+    depth, q = 1, None
+    while i < len(s):
+        c = s[i]
+        if q == "'":
+            if c == "'":
+                q = None
+        elif q == '"':
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                q = None
+        elif c == "\\":
+            i += 1
+        elif c in "'\"":
+            q = c
+        elif c == "`":
+            j = s.find("`", i + 1)
+            if j < 0:
+                raise Ask("unbalanced backtick")
+            i = j
+        elif s.startswith(open_, i):
+            depth += 1
+            i += len(open_) - 1
+        elif s.startswith(close_, i):
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise Ask(f"unbalanced {open_}")
+
+
+def _dollar(s, i, w):
+    """s[i] == '$': consume one expansion into w; returns the new index"""
+    nx = s[i + 1:i + 2]
+    if s.startswith("$((", i):
+        j = _close(s, i + 3, "(", ")")
+        if s[j + 1:j + 2] != ")":
+            raise Ask("arithmetic expansion baton can't read")
+        if "$(" in s[i + 3:j] or "`" in s[i + 3:j]:
+            raise Ask("a command inside arithmetic expansion")
+        w.text += "\x00"; w.dyn = True
+        return j + 2
+    if nx == "(":
+        j = _close(s, i + 2, "(", ")")
+        w.subs.append(s[i + 2:j]); w.text += "\x00"; w.dyn = True
+        return j + 1
+    if nx == "{":
+        j = _close(s, i + 2, "{", "}")
+        if "$(" in s[i + 2:j] or "`" in s[i + 2:j]:
+            raise Ask("a command inside ${...}")
+        w.text += "\x00"; w.dyn = True
+        return j + 1
+    if nx == "'":
+        raise Ask("$'...' quoting")
+    m = re.match(r"[A-Za-z_][A-Za-z0-9_]*|[@*#?$!0-9-]", s[i + 1:])
+    if m:
+        w.text += "\x00"; w.dyn = True
+        return i + 1 + m.end()
+    w.text += "$"
+    return i + 1
+
+
+def _backtick(s, i, w):
+    j = i + 1
+    while j < len(s) and s[j] != "`":
+        j += 2 if s[j] == "\\" else 1
+    if j >= len(s):
+        raise Ask("unbalanced backtick")
+    w.subs.append(re.sub(r"\\([`$\\])", r"\1", s[i + 1:j])); w.text += "\x00"; w.dyn = True
+    return j + 1
+
+
+def _word(s, i):
+    w, start = Word(), i
+    while i < len(s):
+        c = s[i]
+        if c in META:
+            break
+        if c == "'":
+            j = s.find("'", i + 1)
+            if j < 0:
+                raise Ask("unbalanced quote")
+            w.text += s[i + 1:j]; w.quoted = True
+            i = j + 1
+        elif c == '"' or (c == "$" and s[i + 1:i + 2] == '"'):
+            i += 2 if c == "$" else 1
+            w.quoted = True
+            while True:
+                if i >= len(s):
+                    raise Ask("unbalanced quote")
+                c = s[i]
+                if c == '"':
+                    i += 1
+                    break
+                if c == "\\" and s[i + 1:i + 2] in ("$", "`", '"', "\\", "\n"):
+                    if s[i + 1] != "\n":
+                        w.text += s[i + 1]
+                    i += 2
+                elif c == "$":
+                    i = _dollar(s, i, w)
+                elif c == "`":
+                    i = _backtick(s, i, w)
+                else:
+                    w.text += c; i += 1
+        elif c == "\\":
+            if s[i + 1:i + 2] == "\n":
+                i += 2
+                continue
+            if i + 1 >= len(s):
+                raise Ask("a trailing backslash")
+            w.text += s[i + 1]; w.quoted = True
+            i += 2
+        elif c == "$":
+            i = _dollar(s, i, w)
+        elif c == "`":
+            i = _backtick(s, i, w)
+        else:
+            if c in "*?[":
+                w.glob = True
+            elif c in "{}":
+                w.brace = True
+            elif c == "~" and not w.text and not w.quoted:
+                w.tilde = True; w.dyn = True
+            w.text += c; i += 1
+    w.raw = s[start:i]
+    return w, i
+
+
+def lex(s):
+    """[('w', Word) | ('op', str)]; heredoc bodies are consumed (and refused if they could run commands)"""
+    if "\x00" in s:
+        raise Ask("a NUL character")
+    out, i, pend = [], 0, []
+    while i < len(s):
+        c = s[i]
+        if c in " \t":
+            i += 1
+            continue
+        if c == "\\" and s[i + 1:i + 2] == "\n":
+            i += 2
+            continue
+        if c == "\n":
+            out.append(("op", "\n")); i += 1
+            for delim, strip, quoted in pend:
+                while True:
+                    if i >= len(s):
+                        raise Ask("a here-document that never ends")
+                    j = s.find("\n", i)
+                    line = s[i:] if j < 0 else s[i:j]
+                    i = len(s) if j < 0 else j + 1
+                    if (line.lstrip("\t") if strip else line) == delim:
+                        break
+                    if not quoted and ("$(" in line or "`" in line):
+                        raise Ask("a here-document that runs commands ($(...) in an unquoted here-document)")
+            pend = []
+            continue
+        if c == "#":
+            j = s.find("\n", i)
+            i = len(s) if j < 0 else j
+            continue
+        m = re.match(r"\d+(?=[<>])", s[i:])
+        fd = m.group(0) if m else ""
+        op = next((o for o in OPS if s.startswith(o, i + len(fd))), None)
+        if op and (fd == "" or op[0] in "<>"):
+            if op in ("<", ">") and s[i + len(fd) + 1:i + len(fd) + 2] == "(":
+                raise Ask("process substitution <(...) / >(...)")
+            i += len(fd) + len(op)
+            out.append(("op", fd + op))
+            if op in ("<<", "<<-"):
+                while i < len(s) and s[i] in " \t":
+                    i += 1
+                w, i = _word(s, i)
+                if not w.text or w.dyn:
+                    raise Ask("a here-document delimiter baton can't read")
+                out.append(("w", w))
+                pend.append((w.text, op == "<<-", w.quoted))
+            continue
+        w, i = _word(s, i)
+        out.append(("w", w))
+    if pend:
+        raise Ask("a here-document that never ends")
+    return out
+
+
+# ── parsing: a list of pipelines joined by connectors; ( ) subshells and { } groups nest ──
+CONNECT = {"&&", "||", ";", "&", "\n"}
+KEYWORDS = {"if", "then", "elif", "else", "fi", "while", "until", "do", "done", "for", "!"}
+NEVER_KW = {"case", "esac", "function", "select", "coproc", "in", "[[", "]]", ";;", ";&"}
+
+
+def parse(toks):
+    items, i = _plist(toks, 0, None)
+    if i != len(toks):
+        raise Ask("unexpected " + repr(toks[i][1]))
+    return items
+
+
+def _plist(toks, i, end):
+    """[(connector before it, node)] up to the end token; '&&' survives a following newline, anything else resets"""
+    items, conn = [], None
+    while i < len(toks):
+        k, v = toks[i]
+        if k == "op" and v == end:
+            return items, i
+        if k == "op" and v in CONNECT:
+            if not (conn == "&&" and v == "\n"):
+                conn = v
+            i += 1
+            continue
+        node, i = _pipeline(toks, i, end)
+        items.append((conn, node))
+        conn = None
+    if end:
+        raise Ask(f"missing {end}")
+    return items, i
+
+
+def _pipeline(toks, i, end):
+    cmds = []
+    while True:
+        node, i = _command(toks, i, end)
+        cmds.append(node)
+        if i < len(toks) and toks[i][0] == "op" and toks[i][1] in ("|", "|&"):
+            i += 1
+            continue
+        return ("pipe", cmds), i
+
+
+def _command(toks, i, end):
+    if i < len(toks) and toks[i] == ("op", "("):
+        body, i = _plist(toks, i + 1, ")")
+        reds, i = _reds(toks, i + 1)
+        return ("sub", body, reds), i
+    if i < len(toks) and toks[i][0] == "w" and toks[i][1].raw == "{":
+        body, j = _plist_brace(toks, i + 1)
+        reds, j = _reds(toks, j)
+        return ("group", body, reds), j
+    words, reds = [], []
+    while i < len(toks):
+        k, v = toks[i]
+        if k == "op":
+            if v in CONNECT or v in ("|", "|&", ")") or v == end:
+                break
+            if v == "(":
+                raise Ask("a function definition or a stray (")
+            if i + 1 >= len(toks) or toks[i + 1][0] != "w":
+                raise Ask(f"{v} needs a target")
+            reds.append((v, toks[i + 1][1]))
+            i += 2
+            continue
+        if v.raw == "}" and not words:
+            break
+        words.append(v)
+        i += 1
+    if not words and not reds:
+        raise Ask("an empty command")
+    return ("cmd", words, reds), i
+
+
+def _plist_brace(toks, i):
+    """{ list; } : the closing brace is a word"""
+    j, depth = i, 1
+    while j < len(toks):
+        if toks[j][0] == "w" and toks[j][1].raw == "{":
+            depth += 1
+        elif toks[j][0] == "w" and toks[j][1].raw == "}":
+            depth -= 1
+            if depth == 0:
+                body, _ = _plist(toks[i:j], 0, None)
+                return body, j + 1
+        j += 1
+    raise Ask("missing }")
+
+
+def _reds(toks, i):
+    reds = []
+    while i + 1 < len(toks) and toks[i][0] == "op" and toks[i][1].lstrip("0123456789") in (">", ">>", "<", ">|", "&>", "&>>", ">&", "<&", "<>") \
+            and toks[i + 1][0] == "w":
+        reds.append((toks[i][1], toks[i + 1][1]))
+        i += 2
+    return reds, i
+
+
+# ── paths ──
+TMP_PROTECT = re.compile(r"^(\..*|tmux-.*|systemd-private-.*|ssh-.*|snap-private-tmp|pulse-.*|krb5cc.*|xauth.*|"
+                         r"tokenbaton.*|baton-.*|dbus-.*|runtime-.*|gnupg.*|lost\+found)$")
+CLAUDE_TMP = re.compile(r"^claude(-\d+)?$")
+GLOB_CH = re.compile(r"[*?\[]")
+
+
+def _parts(p):
+    return [x for x in p.split("/") if x]
+
+
+def tmp_path(p, scratch, what):
+    """literal absolute path under /tmp that rm or a write may touch; raises Ask; returns the parts"""
+    if not p.startswith("/"):
+        raise Ask(f"{what} {p!r} is not an absolute path")
+    for x in p.split("/"):
+        if x in ("..", "."):
+            raise Ask(f"{what} {p!r} has a {x!r} part")
+    parts = _parts(p)
+    if not parts or parts[0] != "tmp" or len(parts) < 2:
+        raise Ask(f"{what} {p!r} is not inside /tmp/")
+    if GLOB_CH.search(parts[1]):
+        raise Ask(f"{what} {p!r}: a glob straight under /tmp/")
+    if any(x == ".git" or x.endswith(".git") for x in parts):
+        raise Ask(f"{what} {p!r} is in a .git folder")
+    if CLAUDE_TMP.match(parts[1]):
+        sp = _parts(scratch or "")
+        if not sp or parts[:len(sp)] != sp:
+            raise Ask(f"{what} {p!r} is in Claude's temp folder but not this session's own scratchpad")
+        if any(GLOB_CH.search(x) for x in parts[:len(sp)]):
+            raise Ask(f"{what} {p!r}: a glob in the scratchpad path")
+    elif TMP_PROTECT.match(parts[1]):
+        raise Ask(f"{what} {p!r}: /tmp/{parts[1]} belongs to the system or another program")
+    return parts
+
+
+def _under_tmp_real(p, scratch, what):
+    """on this machine: the folder the path is in, with every symlink resolved, must pass the same rules"""
+    real = os.path.realpath(p)
+    if real != "/tmp" and not real.startswith("/tmp/"):
+        raise Ask(f"{what} {p!r} leads out of /tmp (to {real})")
+    if real != "/tmp":
+        tmp_path(real, scratch and os.path.realpath(scratch), what)
+
+
+def _has_git(d, budget=3000):
+    """a .git anywhere inside (a checkout or worktree), up to a few thousand entries deep"""
+    n = 0
+    for root, dirs, files in os.walk(d, followlinks=False):
+        if ".git" in dirs or ".git" in files:
+            return os.path.join(root, ".git")
+        n += len(dirs) + len(files)
+        if n > budget:
+            return ""
+    return ""
+
+
+def check_delete(w, cwd, ctx, rep):
+    what = "rm target"
+    if w.dyn:
+        raise Ask(f"{what} {w.raw} is built from a variable or command output")
+    if w.brace:
+        raise Ask(f"{what} {w.raw} uses brace expansion")
+    p = w.text
+    if not p.startswith("/"):
+        if not cwd:
+            raise Ask(f"{what} {w.raw} is relative and the folder it runs in isn't known")
+        p = cwd.rstrip("/") + "/" + p
+    parts = tmp_path(p, ctx["scratch"], what)
+    gi = next((k for k, x in enumerate(parts) if GLOB_CH.search(x)), None) if w.glob else None
+    if gi is not None and any(parts[k].startswith(".") for k in range(gi, len(parts))):
+        raise Ask(f"{what} {w.raw}: a hidden-file glob")
+    if ctx["remote"] is None:
+        lit = "/" + "/".join(parts[:gi] if gi is not None else parts[:-1])
+        _under_tmp_real(lit, ctx["scratch"], what)
+        hits = _glob.glob(p) if gi is not None else [p]
+        for t in hits[:500]:
+            if gi is not None:
+                _under_tmp_real(os.path.dirname(t), ctx["scratch"], what)
+            if os.path.islink(t.rstrip("/")):
+                if t.endswith("/"):
+                    raise Ask(f"{what} {t!r} is a symlink given with a trailing slash")
+                continue
+            if os.path.isdir(t):
+                g = _has_git(t)
+                if g:
+                    raise Ask(f"{what} {t!r} holds a git checkout ({g})")
+        if len(hits) > 500:
+            raise Ask(f"{what} {w.raw} matches more than 500 paths")
+    rep["deletes"].append(("legion:" if ctx["remote"] else "") + "/" + "/".join(parts) + ("/" if p.endswith("/") else ""))
+
+
+def check_write(w, cwd, ctx, what="write"):
+    if w.dyn or w.glob or w.brace:
+        raise Ask(f"{what} to {w.raw}: built at run time")
+    p = w.text
+    if p in ("/dev/null", "/dev/stdout", "/dev/stderr", "-") or re.fullmatch(r"/dev/fd/[0-2]", p):
+        return
+    if not p.startswith("/"):
+        if not cwd:
+            raise Ask(f"{what} to {w.raw}: relative, and the folder isn't known")
+        p = cwd.rstrip("/") + "/" + p
+    tmp_path(p, ctx["scratch"], what + " to")
+    if ctx["remote"] is None:
+        _under_tmp_real(os.path.dirname(p.rstrip("/")) or "/", ctx["scratch"], what + " to")
+
+
+# ── the checker ──
+RISKY_RAW = re.compile(r"\bdeploy|\breleas(e|ing)\b|\bpublish|\bproduction\b|\bprod\b|tokenbaton-live|:7461\b|\bmarcode|"
+                       r"\bmigrat|\brollback\b|\bcutover\b", re.I)
+RISKY_SCRIPT = re.compile(r"deploy|releas|publish|\bprod|production|migrat|rollback|cutover|push|\blive\b|-live|marcode|"
+                          r"secret|wipe|purge|\bdrop\b|delet|clean|reset|destroy|uninstall", re.I)
+DANGER_ENV = re.compile(r"^(PATH|LD_\w+|BASH_ENV|ENV|BASH_FUNC_\w+|IFS|PS4|PROMPT_COMMAND|SHELLOPTS|BASHOPTS|CDPATH|HOME|"
+                        r"GIT_\w+|PYTHON\w*|NODE_OPTIONS|NODE_PATH|PERL5\w*|RUBY\w*|SSH_\w+|TMPDIR|GLOBIGNORE|PAGER|EDITOR|"
+                        r"LESS\w*|MANPAGER|BROWSER|SHELL|TERM|TZDIR|LANG|LC_\w+|XDG_\w+|DOCKER_\w+|KUBECONFIG|SUDO_\w+)$")
+TEST_UNIT = re.compile(r"^tokenbaton-board-test(-[A-Za-z0-9_.@-]+)?(\.service)?$")
+SAFE_READ = {"ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "wc", "echo", "printf", "cut", "tr", "basename",
+             "dirname", "realpath", "readlink", "pwd", "sleep", "true", "false", "test", "[", "stat", "file", "du", "df",
+             "diff", "cmp", "comm", "jq", "column", "nl", "od", "hexdump", "md5sum", "sha1sum", "sha256sum", "which",
+             "type", "id", "whoami", "uname", "uptime", "free", "nproc", "ps", "pgrep", "pidof", "ss", "printenv",
+             "seq", "tac", "rev", "fold", "paste", "join", "expand", "unexpand", "strings", "ffprobe", "identify",
+             "exit", "return", "wait", ":", "zcat", "base64", "tree", "less", "more", "unset", "lsof", "hostname"}
+DENY = {"sudo": "sudo", "doas": "sudo", "su": "su", "pkexec": "pkexec", "docker": "docker", "podman": "podman",
+        "docker-compose": "docker", "kubectl": "kubectl", "helm": "helm", "terraform": "terraform",
+        "scp": "copies to another machine", "rsync": "rsync", "sftp": "sftp", "rclone": "rclone", "dd": "dd",
+        "mkfs": "mkfs", "shred": "shred", "wipefs": "wipefs", "truncate": "truncate", "kill": "stops processes",
+        "pkill": "stops processes", "killall": "stops processes", "reboot": "reboot", "shutdown": "shutdown",
+        "poweroff": "poweroff", "halt": "halt", "crontab": "crontab", "at": "at", "eval": "eval", "exec": "exec",
+        "source": "runs a file in this shell", ".": "runs a file in this shell", "alias": "alias", "trap": "trap",
+        "xargs": "xargs runs commands from its input", "nohup": "nohup", "setsid": "setsid", "disown": "disown",
+        "chattr": "chattr", "mount": "mount", "umount": "umount", "iptables": "iptables", "nft": "nft",
+        "ufw": "ufw", "zsh": "zsh", "fish": "fish", "powershell": "powershell", "pwsh": "powershell", "make": "make",
+        "read": "read", "local": "local", "declare": "declare", "typeset": "typeset", "shopt": "shopt",
+        "pushd": "pushd", "popd": "popd", "tailscale": "tailscale", "gcloud": "gcloud", "aws": "aws",
+        "vercel": "vercel", "netlify": "netlify", "fly": "fly", "flyctl": "fly", "wrangler": "wrangler",
+        "stripe": "stripe", "psql": "psql", "mysql": "mysql", "redis-cli": "redis-cli", "sqlite3": "sqlite3",
+        "mongo": "mongo", "mongosh": "mongosh", "systemd-run": "systemd-run", "loginctl": "loginctl"}
+
+
+def check(cmd, scratch=None):
+    """{'ok': bool, 'reason': str, 'deletes': [...], 'scripts': [...], 'hops': [...]}"""
+    rep = {"deletes": [], "scripts": [], "hops": []}
+    try:
+        m = RISKY_RAW.search(cmd)
+        if m:
+            raise Ask(f"mentions “{m.group(0)}”")
+        _script(cmd, {"remote": None, "scratch": (scratch or "").rstrip("/") or None, "depth": 0}, None, rep)
+        if not rep["deletes"]:
+            raise Ask("baton found no rm in it to check")
+    except Ask as ex:
+        return {"ok": False, "reason": str(ex), **rep}
+    except (RecursionError, IndexError, ValueError) as ex:
+        return {"ok": False, "reason": f"couldn't read it ({type(ex).__name__})", **rep}
+    where = sorted({d for d in rep["deletes"]})
+    r = "every rm target is a literal path under /tmp: " + ", ".join(where[:6]) + (f" (+{len(where) - 6})" if len(where) > 6 else "")
+    if rep["hops"]:
+        r += "; runs on " + ", ".join(sorted(set(rep["hops"])))
+    if rep["scripts"]:
+        r += "; also runs " + ", ".join(dict.fromkeys(rep["scripts"]))
+    r += "; nothing else in it deletes, writes outside /tmp or sends anything out"
+    return {"ok": True, "reason": r, **rep}
+
+
+def _script(text, ctx, cwd, rep):
+    if ctx["depth"] > 6:
+        raise Ask("nested too deeply")
+    ctx = {**ctx, "depth": ctx["depth"] + 1}
+    _walk(parse(lex(text)), ctx, cwd, rep)
+
+
+def _walk(items, ctx, cwd, rep):
+    prev_after = cwd
+    for n, (conn, node) in enumerate(items):
+        here = cwd if n == 0 else (prev_after if conn == "&&" else None)
+        kind = node[0]
+        if kind == "pipe":
+            cmds = node[1]
+            if len(cmds) == 1:
+                after = _node(cmds[0], ctx, here, rep)
+            else:
+                for c in cmds:
+                    _node(c, ctx, here, rep)
+                after = here
+        else:
+            after = _node(node, ctx, here, rep)
+        prev_after = after
+
+
+def _node(node, ctx, cwd, rep):
+    kind = node[0]
+    if kind == "sub":
+        _check_reds(node[2], ctx, cwd)
+        _walk(node[1], ctx, cwd, rep)
+        return cwd
+    if kind == "group":
+        _check_reds(node[2], ctx, cwd)
+        _walk(node[1], ctx, cwd, rep)
+        return None
+    if kind == "pipe":
+        for c in node[1]:
+            _node(c, ctx, cwd, rep)
+        return cwd
+    _, words, reds = node
+    for w in words:
+        for sub in w.subs:
+            _script(sub, ctx, cwd, rep)
+    for _op, w in reds:
+        for sub in w.subs:
+            _script(sub, ctx, cwd, rep)
+    _check_reds(reds, ctx, cwd)
+    # leading keywords (if/then/while/do/for ...) are read through: every command in any branch must pass anyway
+    barrier = False
+    while words and not words[0].quoted and words[0].text in KEYWORDS:
+        kw = words[0].text
+        barrier = True
+        words = words[1:]
+        if kw == "for":
+            return None                  # "for NAME in words": only data; the body comes as its own commands
+    if words and not words[0].quoted and words[0].text in NEVER_KW:
+        raise Ask(f"{words[0].text} isn't checked: write it as plain commands")
+    while words and _assign(words[0]):
+        words = words[1:]
+    if not words:
+        return None if barrier else cwd
+    r = _argv(words, ctx, None if barrier else cwd, rep)
+    return None if barrier else r
+
+
+def _assign(w):
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=", w.raw)
+    if not m:
+        return False
+    if DANGER_ENV.match(m.group(1)):
+        raise Ask(f"sets {m.group(1)}")
+    return True
+
+
+def _check_reds(reds, ctx, cwd):
+    for op, w in reds:
+        base = op.lstrip("0123456789")
+        if base in (">&", "<&"):
+            if not re.fullmatch(r"\d+-?|-", w.text) or w.dyn:
+                if base == "<&":
+                    raise Ask(f"redirect {op}{w.raw}")
+                check_write(w, cwd, ctx, "redirect")
+        elif base in (">", ">>", ">|", "&>", "&>>", "<>"):
+            check_write(w, cwd, ctx, "redirect")
+        elif base in ("<", "<<", "<<-", "<<<"):
+            if base == "<" and w.dyn and not w.subs:
+                pass
+        else:
+            raise Ask(f"redirect {op}")
+
+
+def _lit(w, what):
+    if w.dyn or w.glob or w.brace:
+        raise Ask(f"{what} {w.raw} is built at run time")
+    return w.text
+
+
+def _opts_then(words, takes_value, allowed=None, name=""):
+    """skip options (and the values of those that take one); returns the index of the first positional"""
+    i = 0
+    while i < len(words):
+        t = words[i].text
+        if t == "--":
+            return i + 1
+        if not t.startswith("-") or t == "-":
+            return i
+        if allowed is not None and not re.fullmatch(allowed, t):
+            raise Ask(f"{name} {t}")
+        i += 2 if t in takes_value else 1
+    return i
+
+
+def _argv(words, ctx, cwd, rep):
+    """one simple command; returns the folder it leaves the shell in (cd), else cwd"""
+    w0 = words[0]
+    if w0.dyn or w0.glob or w0.brace:
+        raise Ask(f"the command name {w0.raw} is built at run time")
+    name, args = w0.text, words[1:]
+    if "/" in name:
+        if re.match(r"^/(usr/)?(local/)?s?bin/[^/]+$", name):
+            name = name.rsplit("/", 1)[1]
+        else:
+            return _run_script(w0, args, ctx, cwd, rep)
+    T = [a.text for a in args]
+    if name in DENY:
+        raise Ask(f"{name}: {DENY[name]}" if DENY[name] != name else name)
+    if name == "cd":
+        k = _opts_then(args, (), r"-[LP]", "cd")
+        if k >= len(args):
+            return None
+        d = args[k]
+        if d.dyn or d.glob or d.brace or d.text == "-":
+            return None
+        p = d.text if d.text.startswith("/") else (cwd.rstrip("/") + "/" + d.text if cwd else None)
+        if not p or any(x in ("..", ".") for x in p.split("/")):
+            return None
+        return "/" + "/".join(_parts(p))
+    if name in ("rm", "rmdir", "unlink"):
+        allowed = {"rm": r"-[rRfvdI]+|--(recursive|force|verbose|dir)", "rmdir": r"-[pv]+|--(parents|verbose|ignore-fail-on-non-empty)",
+                   "unlink": r"--?"}[name]
+        targets, opts_done = [], False
+        for a in args:
+            if not opts_done and a.text == "--":
+                opts_done = True
+                continue
+            if not opts_done and a.text.startswith("-") and a.text != "-":
+                if a.dyn or not re.fullmatch(allowed, a.text):
+                    raise Ask(f"{name} option {a.raw}")
+                continue
+            targets.append(a)
+        if not targets:
+            raise Ask(f"{name} with nothing to remove")
+        for t in targets:
+            check_delete(t, cwd, ctx, rep)
+        return cwd
+    if name in SAFE_READ:
+        if name == "hostname" and args:
+            raise Ask("hostname with arguments")
+        if name == "less" or name == "more":
+            raise Ask(f"{name} waits for input")
+        return cwd
+    if name == "sort":
+        for k, a in enumerate(args):
+            if a.text in ("-o", "--output") and k + 1 < len(args):
+                check_write(args[k + 1], cwd, ctx, "sort output")
+            elif a.text.startswith("--output="):
+                check_write(_sub_word(a, a.text.split("=", 1)[1]), cwd, ctx, "sort output")
+            elif re.fullmatch(r"-[a-zA-Z]*o.+", a.text):
+                raise Ask("sort -o in one word")
+        return cwd
+    if name == "uniq":
+        pos = [a for a in args if not a.text.startswith("-")]
+        if len(pos) > 1:
+            check_write(pos[1], cwd, ctx, "uniq output")
+        return cwd
+    if name == "tee":
+        for a in args:
+            if not a.text.startswith("-"):
+                check_write(a, cwd, ctx, "tee")
+        return cwd
+    if name == "date":
+        if any(t in ("-s", "--set") or t.startswith("--set=") or re.fullmatch(r"-[a-zA-Z]*s", t) for t in T):
+            raise Ask("date --set")
+        return cwd
+    if name == "sed":
+        if any(re.fullmatch(r"-[a-zA-Z]*i.*|--in-place.*", t) for t in T):
+            raise Ask("sed -i edits files in place")
+        for t in T:
+            if re.search(r"(^|[;}\n])\s*[wWe](\s|$)|/[gpiIM0-9]*[wWe](\s|;|$)|(^|[;}\n])\s*\d*,?\d*\s*[wW]\s", t):
+                raise Ask("a sed script that writes files or runs commands")
+        return cwd
+    if name in ("awk", "gawk", "mawk"):
+        if any(t in ("-i", "--include") or t.startswith("-i") for t in T):
+            raise Ask("awk -i")
+        for t in T:
+            if re.search(r"system|\|\s*\"|getline|>\s*\"|\bclose\(|fflush|print\w*\s*>", t):
+                raise Ask("an awk program that runs commands or writes files")
+        return cwd
+    if name in ("rg",):
+        if any(t.startswith("--pre") for t in T):
+            raise Ask("rg --pre runs a command")
+        return cwd
+    if name == "find":
+        for t in T:
+            if t in ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"):
+                raise Ask(f"find {t}")
+        return cwd
+    if name in ("mkdir", "touch", "chmod", "chown", "chgrp"):
+        pos, k, skip_first = [], 0, name in ("chmod", "chown", "chgrp")
+        vals = {"mkdir": ("-m", "--mode"), "touch": ("-r", "-d", "-t", "--reference", "--date"), "chmod": ("--reference",),
+                "chown": ("--reference", "--from"), "chgrp": ("--reference",)}[name]
+        while k < len(args):
+            t = args[k].text
+            if t in vals:
+                k += 2
+                continue
+            if t.startswith("-") and not (name == "chmod" and re.fullmatch(r"-[rwxXstugo]+", t)):
+                k += 1
+                continue
+            pos.append(args[k])
+            k += 1
+        if skip_first:
+            pos = pos[1:]
+        if not pos:
+            raise Ask(f"{name} with no path")
+        for a in pos:
+            check_write(a, cwd, ctx, name)
+        return cwd
+    if name in ("cp", "mv", "ln", "install"):
+        if name == "install":
+            raise Ask("install")
+        pos, dest, k = [], None, 0
+        while k < len(args):
+            t = args[k].text
+            if t in ("-t", "--target-directory"):
+                dest = args[k + 1] if k + 1 < len(args) else None
+                k += 2
+                continue
+            if t.startswith("--target-directory="):
+                dest = _sub_word(args[k], t.split("=", 1)[1])
+            elif t == "--":
+                pos += args[k + 1:]
+                break
+            elif t.startswith("-") and t != "-":
+                if re.fullmatch(r"-[a-zA-Z]*t", t):
+                    raise Ask(f"{name} {t} in one word")
+            else:
+                pos.append(args[k])
+            k += 1
+        if dest is None:
+            if len(pos) < (1 if name == "ln" else 2):
+                raise Ask(f"{name} with too few paths")
+            if name == "ln" and len(pos) == 1:
+                if not cwd:
+                    raise Ask("ln into an unknown folder")
+                w = Word(); w.text = w.raw = cwd
+                dest = w
+            else:
+                dest = pos.pop()
+        check_write(dest, cwd, ctx, f"{name} destination")
+        if name == "mv":
+            for a in pos:
+                check_write(a, cwd, ctx, "mv source")
+        return cwd
+    if name in ("timeout", "nice", "ionice", "time", "env", "stdbuf", "command"):
+        return _wrapper(name, args, ctx, cwd, rep)
+    if name in ("bash", "sh"):
+        return _shell(args, ctx, cwd, rep)
+    if name == "ssh":
+        return _ssh(args, ctx, cwd, rep)
+    if name == "legion-run":
+        if ctx["remote"]:
+            raise Ask("legion-run from Legion")
+        k = _opts_then(args, (), r"--(sync-only|no-sync)", "legion-run")
+        rep["hops"].append("Legion (legion-run)")
+        if k < len(args):
+            _argv(args[k:], {**ctx, "remote": "legion"}, None, rep)
+        return cwd
+    if name == "git":
+        _git(args)
+        return cwd
+    if name == "gh":
+        _gh(args)
+        return cwd
+    if name == "curl":
+        _curl(args, ctx, cwd)
+        return cwd
+    if name == "wget":
+        _wget(args, ctx, cwd)
+        return cwd
+    if name == "systemctl":
+        _systemctl(T)
+        return cwd
+    if name == "journalctl":
+        bad = [t for t in T if re.match(r"--(vacuum|rotate|flush|sync|relinquish|smart-relinquish|setup-keys|update-catalog)", t)]
+        if bad:
+            raise Ask(f"journalctl {bad[0]}")
+        return cwd
+    if name == "tmux":
+        k = _opts_then(args, ("-L", "-S", "-f"), None)
+        sub = T[k] if k < len(T) else ""
+        if sub not in ("capture-pane", "capturep", "list-panes", "lsp", "list-sessions", "ls", "list-windows", "lsw",
+                       "display-message", "display", "has-session", "has", "show-options", "show"):
+            raise Ask(f"tmux {sub or '(no command)'} changes sessions")
+        if sub in ("display-message", "display") and "-p" not in T:
+            raise Ask("tmux display without -p")
+        return cwd
+    if name == "set":
+        for t in T:
+            if not re.fullmatch(r"[-+][euxo]+|pipefail|errexit|nounset|xtrace", t):
+                raise Ask(f"set {t}")
+        return cwd
+    if name == "export":
+        for a in args:
+            if a.text.startswith("-"):
+                raise Ask(f"export {a.raw}")
+            n = a.raw.split("=", 1)[0]
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n) or DANGER_ENV.match(n):
+                raise Ask(f"export {n}")
+        return cwd
+    if name in ("node", "python3", "python", "pytest", "npm", "npx", "uv", "deno", "bun"):
+        return _interp(name, args, ctx, cwd, rep)
+    if name == "wsl.exe" or name == "wsl":
+        raise Ask("wsl.exe outside ssh legion")
+    raise Ask(f"{name} isn't one of the commands baton knows to be harmless")
+
+
+def _sub_word(w, text):
+    n = Word(); n.text = n.raw = text; n.dyn = w.dyn; n.glob = w.glob; n.brace = w.brace
+    return n
+
+
+def _wrapper(name, args, ctx, cwd, rep):
+    if name == "timeout":
+        k = _opts_then(args, ("-s", "-k", "--signal", "--kill-after"), r"-[sk]|--signal(=.*)?|--kill-after(=.*)?|--foreground|--preserve-status|-v|--verbose|-[sk]\w+", "timeout")
+        k += 1                                    # the duration
+    elif name == "nice":
+        k = _opts_then(args, ("-n", "--adjustment"), r"-n|-n-?\d+|-\d+|--adjustment(=-?\d+)?", "nice")
+    elif name == "ionice":
+        k = _opts_then(args, ("-c", "-n", "--class", "--classdata"), r"-[cn]|-[cn]\d+|-t|--class(=\w+)?|--classdata(=\d+)?", "ionice")
+    elif name == "time":
+        k = _opts_then(args, (), r"-p", "time")
+    elif name == "stdbuf":
+        k = _opts_then(args, (), r"-[ioe]\w+|--(input|output|error)=\w+", "stdbuf")
+    elif name == "command":
+        if args and args[0].text in ("-v", "-V"):
+            return cwd
+        raise Ask("command without -v")
+    else:                                         # env: assignments, then the command
+        k = 0
+        while k < len(args) and _assign(args[k]):
+            k += 1
+        if k < len(args) and args[k].text.startswith("-"):
+            raise Ask(f"env {args[k].raw}")
+    if k >= len(args):
+        return cwd
+    return _argv(args[k:], ctx, cwd, rep)
+
+
+def _shell(args, ctx, cwd, rep):
+    k, script = 0, None
+    while k < len(args):
+        t = args[k].text
+        if t in ("-o", "+o"):
+            if k + 1 >= len(args) or args[k + 1].text not in ("pipefail", "errexit", "nounset", "xtrace"):
+                raise Ask("bash -o with that option")
+            k += 2
+            continue
+        if t in ("--login", "--noprofile", "--norc"):
+            k += 1
+            continue
+        if re.fullmatch(r"-[lexuc]+", t):
+            k += 1
+            if "c" in t:
+                if k >= len(args):
+                    raise Ask("bash -c with no script")
+                script = args[k]
+                break
+            continue
+        if t.startswith("-"):
+            raise Ask(f"bash {t}")
+        break
+    if script is None:
+        if k >= len(args):
+            raise Ask("bash reading its script from input")
+        return _run_script(args[k], args[k + 1:], ctx, cwd, rep, via="bash")
+    if script.dyn:
+        raise Ask("the script given to bash -c is built at run time (a variable or $(...) in it)")
+    _script(script.text, ctx, cwd, rep)
+    return cwd
+
+
+SSH_OPT_OK = re.compile(r"(ConnectTimeout|BatchMode|LogLevel|ServerAliveInterval|ServerAliveCountMax|StrictHostKeyChecking)[= ]\S+", re.I)
+
+
+def _ssh(args, ctx, cwd, rep):
+    if ctx["remote"]:
+        raise Ask("ssh from another machine")
+    k = 0
+    while k < len(args):
+        t = args[k].text
+        if t == "-o":
+            if k + 1 >= len(args) or not SSH_OPT_OK.fullmatch(args[k + 1].text):
+                raise Ask(f"ssh -o {args[k + 1].raw if k + 1 < len(args) else ''}")
+            k += 2
+            continue
+        if t.startswith("-o") and len(t) > 2:
+            if not SSH_OPT_OK.fullmatch(t[2:]):
+                raise Ask(f"ssh {t}")
+            k += 1
+            continue
+        if re.fullmatch(r"-[Tqnt46Cx]+", t):
+            k += 1
+            continue
+        if t.startswith("-"):
+            raise Ask(f"ssh {t}")
+        break
+    if k >= len(args):
+        raise Ask("ssh with no host")
+    host = _lit(args[k], "ssh host")
+    if host != "legion":
+        raise Ask(f"ssh to {host}: only legion is checked")
+    rest = args[k + 1:]
+    if not rest:
+        raise Ask("an interactive ssh")
+    if any(w.dyn for w in rest):
+        raise Ask("the command sent to legion is built at run time")
+    remote = " ".join(w.text for w in rest)
+    bad = re.search(r"[$`%^\\!]", remote)
+    if bad:
+        raise Ask(f"the command for Legion has {bad.group(0)!r}, which its Windows shell reads differently")
+    items = parse(lex(remote))
+    if len(items) != 1 or items[0][1][0] != "pipe" or len(items[0][1][1]) != 1 or items[0][1][1][0][0] != "cmd":
+        raise Ask("ssh legion runs more than one wsl.exe command")
+    _, words, reds = items[0][1][1][0]
+    if reds:
+        raise Ask("a redirect in the Windows command for Legion")
+    for w in words:                     # cmd.exe and PowerShell agree only on plain words and one "double-quoted" string
+        if not (re.fullmatch(r"[\w./:@=+,-]+", w.raw) or re.fullmatch(r'"[^"]*"', w.raw)):
+            raise Ask(f"the Windows command for Legion quotes {w.raw[:40]!r} in a way its shell may read differently")
+    W = [w.text for w in words]
+    if not W or W[0] not in ("wsl.exe", "wsl"):
+        raise Ask("ssh legion runs something other than wsl.exe")
+    j = 1
+    while j < len(W) and W[j] != "--":
+        if W[j] in ("-d", "--distribution", "-u", "--user") and j + 1 < len(W) and re.fullmatch(r"[\w.-]+", W[j + 1]):
+            j += 2
+            continue
+        raise Ask(f"wsl.exe {W[j]}")
+    if j >= len(W) - 1:
+        raise Ask("wsl.exe with no command")
+    rep["hops"].append("Legion (ssh)")
+    _argv(words[j + 1:], {**ctx, "remote": "legion"}, None, rep)
+    return cwd
+
+
+GIT_READ = {"status", "log", "diff", "show", "fetch", "rev-parse", "ls-files", "ls-remote", "blame", "grep", "describe",
+            "shortlog", "rev-list", "cat-file", "for-each-ref", "merge-base", "name-rev", "count-objects", "check-ignore",
+            "show-ref", "var", "whatchanged", "help", "version"}
+
+
+def _git(args):
+    k = 0
+    while k < len(args):
+        t = args[k].text
+        if t == "-C":
+            k += 2
+            continue
+        if t in ("--no-pager", "-P", "--no-optional-locks"):
+            k += 1
+            continue
+        if t.startswith("-"):
+            raise Ask(f"git {t}")
+        break
+    if k >= len(args):
+        return
+    if args[k].dyn:
+        raise Ask("a git command built at run time")
+    sub, rest = args[k].text, [a.text for a in args[k + 1:]]
+    flags = [t for t in rest if t.startswith("-")]
+    pos = [t for t in rest if not t.startswith("-")]
+    if sub in GIT_READ:
+        if sub == "fetch" and any(t in ("--prune-tags",) for t in flags):
+            raise Ask("git fetch --prune-tags")
+        if sub == "diff" and any(t.startswith("--output") for t in flags):
+            raise Ask("git diff --output")
+        return
+    if sub == "branch":
+        if any(re.fullmatch(r"-[a-zA-Z]*[dDmMcCfu][a-zA-Z]*|--(delete|move|copy|force|set-upstream-to|unset-upstream|edit-description|track|no-track)(=.*)?", t) for t in flags):
+            raise Ask("git branch that changes branches")
+        if pos and not any(t in ("--list", "-l", "--contains", "--merged", "--no-merged", "--points-at") for t in flags):
+            raise Ask("git branch that creates a branch")
+        return
+    if sub == "tag":
+        if pos and not any(t in ("-l", "--list") for t in flags) or any(t not in ("-l", "--list", "-n") and not t.startswith("--sort") and not t.startswith("--format") for t in flags):
+            raise Ask("git tag that creates or deletes a tag")
+        return
+    if sub in ("stash", "worktree", "remote", "reflog", "config", "notes"):
+        ok = {"stash": ("list", "show"), "worktree": ("list",), "remote": ("show", "get-url"), "reflog": ("show",), "notes": ("list", "show")}
+        if sub == "config":
+            if not any(t in ("--get", "--get-all", "--list", "-l", "--get-regexp", "--show-origin") for t in flags) or \
+                    any(t in ("--add", "--unset", "--unset-all", "--replace-all", "--rename-section", "--remove-section", "-e", "--edit") for t in flags):
+                raise Ask("git config that writes")
+            return
+        if not pos and sub in ("remote", "reflog") or pos and pos[0] in ok[sub]:
+            if sub == "remote" and any(t not in ("-v", "--verbose") for t in flags):
+                raise Ask(f"git remote {flags[0]}")
+            return
+        raise Ask(f"git {sub} {pos[0] if pos else ''}".strip())
+    raise Ask(f"git {sub}")
+
+
+def _gh(args):
+    T = [a.text for a in args]
+    pos = [t for t in T if not t.startswith("-")]
+    if any(a.dyn for a in args[:2]):
+        raise Ask("a gh command built at run time")
+    ok = {("run", "view"), ("run", "list"), ("run", "watch"), ("pr", "view"), ("pr", "list"), ("pr", "checks"),
+          ("pr", "diff"), ("pr", "status"), ("issue", "view"), ("issue", "list"), ("issue", "status"), ("repo", "view"),
+          ("release", "view"), ("release", "list"), ("workflow", "view"), ("workflow", "list"), ("auth", "status"), ("search", "prs"),
+          ("search", "issues")}
+    if pos[:1] == ["api"]:
+        for k, t in enumerate(T):
+            if t in ("-X", "--method") and (k + 1 >= len(T) or T[k + 1].upper() != "GET") or \
+                    (t.startswith("--method=") and t.split("=", 1)[1].upper() != "GET") or re.fullmatch(r"-X(?!GET$).+", t):
+                raise Ask("gh api with a method other than GET")
+            if t in ("-f", "-F", "--field", "--raw-field", "--input") or re.match(r"--(field|raw-field|input)=", t):
+                raise Ask("gh api that sends fields (a POST)")
+        return
+    if tuple(pos[:2]) not in ok:
+        raise Ask(f"gh {' '.join(pos[:2])}")
+
+
+def _curl(args, ctx, cwd):
+    k = 0
+    while k < len(args):
+        t = args[k].text
+        nxt = args[k + 1] if k + 1 < len(args) else None
+        if t.startswith("--"):
+            n, _, v = t.partition("=")
+            if n in ("--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json", "--form",
+                     "--form-string", "--upload-file", "--config", "--remote-name", "--remote-name-all", "--remote-header-name",
+                     "--post301", "--post302", "--post303", "--ftp-create-dirs", "--mail-rcpt", "--mail-from") or n.startswith("--data"):
+                raise Ask(f"curl {n} (sends data or writes files)")
+            if n == "--request":
+                m = v or (nxt.text if nxt else "")
+                if m.upper() not in ("GET", "HEAD"):
+                    raise Ask(f"curl --request {m}")
+                k += 1 if v else 2
+                continue
+            if n in ("--output", "--cookie-jar", "--dump-header", "--trace", "--trace-ascii", "--stderr", "--output-dir", "--etag-save", "--libcurl", "--hsts", "--alt-svc"):
+                tgt = _sub_word(args[k], v) if v else nxt
+                if tgt is None:
+                    raise Ask(f"curl {n} with no file")
+                check_write(tgt, cwd, ctx, f"curl {n}")
+                k += 1 if v else 2
+                continue
+            if n in ("--header", "--user", "--user-agent", "--max-time", "--connect-timeout", "--retry", "--retry-delay",
+                     "--resolve", "--cacert", "--referer", "--write-out", "--proto", "--range", "--max-filesize", "--url",
+                     "--location-trusted", "--cookie", "--retry-max-time", "--speed-time", "--speed-limit", "--limit-rate", "--interface"):
+                k += 1 if v or n == "--location-trusted" else 2
+                continue
+            k += 1
+            continue
+        if t.startswith("-") and len(t) > 1:
+            letters = t[1:]
+            for j, ch in enumerate(letters):
+                if ch in "dFTKOJ":
+                    raise Ask(f"curl -{ch} (sends data or writes files)")
+                if ch in "XocDHuAemrwxEbYyzCPQtUbw":
+                    val = letters[j + 1:]
+                    if not val:
+                        val_w = nxt
+                        k += 1
+                    else:
+                        val_w = _sub_word(args[k], val)
+                    if val_w is None:
+                        raise Ask(f"curl -{ch} with no value")
+                    if ch == "X" and val_w.text.upper() not in ("GET", "HEAD"):
+                        raise Ask(f"curl -X {val_w.text}")
+                    if ch in "ocD":
+                        check_write(val_w, cwd, ctx, f"curl -{ch}")
+                    break
+            k += 1
+            continue
+        k += 1
+
+
+def _wget(args, ctx, cwd):
+    k, out, spider = 0, None, False
+    while k < len(args):
+        t = args[k].text
+        if t in ("-q", "--quiet", "-S", "--server-response", "-nv", "--no-verbose"):
+            pass
+        elif t == "--spider":
+            spider = True
+        elif t in ("-O", "-qO", "--output-document"):
+            out = args[k + 1] if k + 1 < len(args) else None
+            k += 1
+        elif t in ("-O-", "-qO-") or t.startswith("--output-document="):
+            out = _sub_word(args[k], t.split("=", 1)[1] if "=" in t else "-")
+        elif re.fullmatch(r"-T\d+|--timeout=\d+|-t\d+|--tries=\d+", t):
+            pass
+        elif t in ("-T", "-t", "--timeout", "--tries"):
+            k += 1
+        elif t.startswith("-"):
+            raise Ask(f"wget {t}")
+        k += 1
+    if out is None and not spider:
+        raise Ask("wget saving into the current folder")
+    if out is not None:
+        check_write(out, cwd, ctx, "wget -O")
+
+
+def _systemctl(T):
+    if "--user" not in T:
+        raise Ask("systemctl on system units")
+    rest = [t for t in T if t not in ("--user", "--no-pager", "-q", "--quiet", "--no-block", "--full", "-l")]
+    if not rest:
+        return
+    sub, units = rest[0], rest[1:]
+    if sub in ("status", "is-active", "is-failed", "is-enabled", "show", "list-units", "list-timers", "cat"):
+        return
+    if sub == "restart" and units and all(TEST_UNIT.match(u) for u in units):
+        return
+    raise Ask(f"systemctl --user {sub} {' '.join(units)}".strip() + (": only restarts of tokenbaton-board-test-* units pass" if sub == "restart" else ""))
+
+
+def _run_script(w, args, ctx, cwd, rep, via=""):
+    """a script run by path: baton can't read inside it, so its name and arguments must look harmless"""
+    p = _lit(w, "script")
+    bad = RISKY_SCRIPT.search(p) or next((m for a in args if (m := RISKY_SCRIPT.search(a.text))), None)
+    if bad:
+        raise Ask(f"runs {p} (“{bad.group(0)}”)")
+    rep["scripts"].append(((via + " ") if via else "") + p)
+    return cwd
+
+
+def _interp(name, args, ctx, cwd, rep):
+    T = [a.text for a in args]
+    if name in ("deno", "bun"):
+        raise Ask(name)
+    if name == "pytest":
+        return _run_script(_sub_word(Word(), "pytest"), args, ctx, cwd, rep)
+    if name == "npm":
+        if T[:1] in (["test"], ["t"]) or (T[:1] in (["run"], ["run-script"]) and len(T) > 1 and
+                                         re.fullmatch(r"(test|lint|typecheck|check|format:check)([:-][\w:-]+)?", T[1])):
+            if any(RISKY_SCRIPT.search(t) for t in T):
+                raise Ask("npm script with a risky name")
+            rep["scripts"].append("npm " + " ".join(T[:2]))
+            return cwd
+        raise Ask(f"npm {' '.join(T[:2])}")
+    if name == "npx":
+        k = 0
+        while k < len(T) and T[k] in ("-y", "--yes", "--no-install"):
+            k += 1
+        tool, rest = (T[k] if k < len(T) else ""), T[k + 1:]
+        if (tool == "playwright" and rest[:1] == ["test"]) or tool in ("vitest", "jest") and "--watch" not in rest or \
+                (tool == "tsc" and "--noEmit" in rest) or (tool == "eslint" and not any(t.startswith("--fix") for t in rest)) or \
+                (tool == "prettier" and "--check" in rest and not any(t in ("--write", "-w") for t in rest)):
+            rep["scripts"].append(f"npx {tool}")
+            return cwd
+        raise Ask(f"npx {tool}")
+    if name == "uv":
+        if T[:1] != ["run"]:
+            raise Ask(f"uv {T[0] if T else ''}")
+        k = 1
+        while k < len(T) and T[k].startswith("-"):
+            k += 2 if T[k] in ("--with", "--python", "--project", "--directory", "-p") else 1
+        if k >= len(T):
+            raise Ask("uv run with no command")
+        return _argv(args[k:], ctx, cwd, rep)
+    if name == "node":
+        k = 0
+        while k < len(T) and T[k].startswith("-"):
+            if not re.fullmatch(r"--test|--no-warnings|--enable-source-maps|--trace-warnings|--experimental-[\w-]+|--max-old-space-size=\d+|--test-reporter=\w+", T[k]):
+                raise Ask(f"node {T[k]}")
+            k += 1
+        if k >= len(T):
+            raise Ask("node reading code from input")
+        return _run_script(args[k], args[k + 1:], ctx, cwd, rep, via="node")
+    # python
+    k = 0
+    while k < len(T) and T[k].startswith("-") and T[k] != "-":
+        if T[k] in ("-c",):
+            raise Ask(f"{name} -c (inline code)")
+        if T[k] == "-m":
+            mod = T[k + 1] if k + 1 < len(T) else ""
+            if mod not in ("pytest", "unittest", "json.tool", "py_compile"):
+                raise Ask(f"{name} -m {mod}")
+            rep["scripts"].append(f"{name} -m {mod}")
+            if any(RISKY_SCRIPT.search(t) for t in T[k + 2:]):
+                raise Ask("a risky argument")
+            return cwd
+        if T[k] in ("-W", "-X"):
+            k += 2
+            continue
+        if not re.fullmatch(r"-[uBOIsEqS]+", T[k]):
+            raise Ask(f"{name} {T[k]}")
+        k += 1
+    if k >= len(T) or T[k] == "-":
+        raise Ask(f"{name} reading code from input")
+    return _run_script(args[k], args[k + 1:], ctx, cwd, rep, via=name)
+
+
+# ── the pane: Claude Code's prompt and the command it shows ──
+PROMPT_RE = re.compile(r"^\s*" + re.escape(PROMPT) + r"\s*$")
+SEP_RE = re.compile(r"^\s*[╌─┄┈━]{8,}\s*$")
+BOX_RE = re.compile(r"^\s*│ ?(.*?)\s*$")
+OPT_RE = re.compile(r"^\s*(?:❯\s*)?(\d+)\.\s+(.*?)\s*$")
+
+
+def parse_pane(lines):
+    """{'cmd', 'complete', 'options'} for the last prompt of that exact kind on screen, else None"""
+    lines = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", l).rstrip() for l in lines]
+    idx = next((k for k in range(len(lines) - 1, -1, -1) if PROMPT_RE.match(lines[k])), None)
+    if idx is None:
+        return None
+    after, opts, proceed, truncated = lines[idx + 1:idx + 14], [], False, False
+    for l in after:
+        if re.match(r"^\s*Do you want to proceed\?\s*$", l):
+            proceed = True
+            continue
+        m = OPT_RE.match(l)
+        if m and proceed:
+            opts.append((m.group(1), m.group(2)))
+        if "esc to cancel" in l:
+            break
+        if re.search(r"↑ \d+ more lines?|… \+\d+ lines", l):
+            truncated = True
+    if not proceed or [o[0] for o in opts] != ["1", "2"] or opts[0][1] != "Yes" or opts[1][1] != "No":
+        return None
+    k = idx - 1
+    while k >= 0 and not lines[k].strip():
+        k -= 1
+    if k < 0 or not SEP_RE.match(lines[k]):
+        return None
+    k -= 1
+    block = []
+    while k >= 0 and BOX_RE.match(lines[k]) and lines[k].lstrip().startswith("│"):
+        block.append(BOX_RE.match(lines[k]).group(1))
+        k -= 1
+    block.reverse()
+    if not block:
+        return None
+    top = lines[k] if k >= 0 else ""
+    complete = not truncated and bool(re.search(r"[╭┌]|Bash command|Bash\(", top))
+    return {"cmd": "\n".join(block), "complete": complete, "options": opts, "line": idx}
+
+
+def squash(s):
+    return re.sub(r"\s+", "", s or "")
+
+
+def match_pending(shown, pending):
+    """the one pending command the pane shows (whitespace and wrapping ignored), else None.
+    shown: the pane's text; pending: [(tool id, command)]. A title or description line above or below the command
+    in the box may be dropped (at most 3 above, 2 below); the transcript's command is always the one checked."""
+    L = shown.split("\n")
+    for a in range(0, min(4, len(L))):
+        for b in range(0, min(3, len(L) - a)):
+            r = _match1("\n".join(L[a:len(L) - b]), pending)
+            if r:
+                return r
+    return None
+
+
+def _match1(shown, pending):
+    sh = squash(shown).rstrip("…")
+    if len(sh) < 8:
+        return None
+    hits = {}
+    for tid, cmd in pending:
+        c = squash(cmd)
+        if c == sh or (sh in c and len(sh) >= min(60, len(c))):
+            hits.setdefault(cmd, tid)
+    if len(hits) != 1:
+        return None
+    cmd, tid = next(iter(hits.items()))
+    return tid, cmd
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[0] == "check":
+        scratch = argv[argv.index("--scratch") + 1] if "--scratch" in argv else None
+        r = check(argv[1], scratch)
+        print(("PASS " if r["ok"] else "ASK ") + r["reason"])
+        return 0 if r["ok"] else 1
+    if len(argv) == 2 and argv[0] == "pane":
+        print(json.dumps(parse_pane(open(argv[1]).read().split("\n")), indent=1))
+        return 0
+    print(__doc__.strip())
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
