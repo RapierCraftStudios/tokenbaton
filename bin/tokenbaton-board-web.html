@@ -982,6 +982,22 @@ body.vrec .vchip{color:#fff;background:oklch(0.6 0.2 25);border-color:oklch(0.6 
   .mdth{display:inline;color:var(--dim);font-weight:600} .mdth::after{content:": "}
   .mdt td:first-child .mdth{display:none}
 }
+/* perf readout and panel (the last <script>) */
+.perfro{font:500 11px var(--mono);color:var(--dim);background:none;border:1px solid transparent;border-radius:6px;padding:3px 7px;cursor:pointer;white-space:nowrap}
+.perfro:hover{border-color:var(--line2);color:var(--text2)} .perfro:empty{display:none}
+.perfro.amber{color:var(--idle);border-color:color-mix(in oklch,var(--idle) 45%,transparent)}
+.perfro.red{color:var(--ask);border-color:color-mix(in oklch,var(--ask) 55%,transparent)}
+#perfp{position:fixed;z-index:60;width:min(640px,calc(100vw - 16px));max-height:calc(100vh - 70px);overflow:auto;background:var(--panel);border:1px solid var(--line2);border-radius:10px;box-shadow:0 12px 40px var(--shadow);padding:12px 14px;font-size:12px;color:var(--body)}
+#perfp .pfh{display:flex;gap:10px;align-items:baseline;margin-bottom:8px} #perfp .pfh span{color:var(--dim);flex:1} #perfp .x{background:none;border:0;color:var(--dim);cursor:pointer}
+#perfp .pfk{display:flex;flex-wrap:wrap;gap:4px 16px;margin-bottom:10px;color:var(--text2)} #perfp .pfk b{color:var(--text)}
+#perfp .amber,#perfp .amber b{color:var(--idle)} #perfp .red,#perfp .red b{color:var(--ask)}
+#perfp .pft{width:100%;border-collapse:collapse;margin-bottom:10px;font:11px var(--mono)}
+#perfp .pft th{text-align:right;color:var(--dim);font-weight:500;padding:2px 6px;border-bottom:1px solid var(--line)} #perfp .pft th:first-child{text-align:left}
+#perfp .pft td{text-align:right;padding:2px 6px;white-space:nowrap} #perfp .pft td:first-child{text-align:left;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:pre}
+#perfp .pft tr.ov td:nth-child(4){color:var(--idle)}
+#perfp .pfsp{display:block;margin-left:auto;color:var(--text2)} #perfp .pfsp rect{fill:currentColor;opacity:.75} #perfp .pfsp rect.ov{fill:var(--idle);opacity:1}
+#perfp .pfsp line{stroke:var(--idle);stroke-dasharray:2 2;stroke-width:1}
+#perfp .pfn{color:var(--faint);font-size:11px}
 </style></head>
 <body>
 <div id="app">
@@ -996,6 +1012,7 @@ body.vrec .vchip{color:#fff;background:oklch(0.6 0.2 25);border-color:oklch(0.6 
     </div>
     <div class="counts" id="counts"></div>
     <div class="sp"></div>
+    <button class="perfro hide-m" id="perfro"></button>
     <button class="cmdk" id="cmdk">⌕ Jump to a session… <span class="sp"></span><kbd>Ctrl</kbd><kbd>K</kbd></button>
     <div class="fsz hide-m" id="fsz" title="Terminal text size (Alt + / Alt −)"><button data-fs="-1">A−</button><span id="fsv"></span><button data-fs="1">A+</button></div>
     <div class="layouts" id="layouts"></div>
@@ -4994,5 +5011,111 @@ document.addEventListener("click", e => {
   e.preventDefault(); voiceLoad().then(v => v.click(b, e)).catch(() => {});
 });
 voiceLoad().catch(() => {});      // always: its keys (hold Right Ctrl) must answer even when voice is off here, if only to say so
+</script>
+<script>
+// ── perf: baton's speed, live. The top bar's readout (/api/sessions over the last minute, load), amber over budget, red
+// when replies were aborted; a click opens 5-min sparklines per endpoint plus this page's own numbers: poll round-trip,
+// main-thread long tasks, click to feedback (Event Timing) and keystroke to screen in terminals. Read-only observers:
+// nothing here changes how the page polls or draws. ──
+const PF = {r: null, open: false, rtt: [], lt: [], clk: [], key: [], busy: false};
+const PF_SPAN = 300000;
+function pfPush(a, v) { const t = Date.now(); a.push([t, v]); while (a.length && (t - a[0][0] > PF_SPAN || a.length > 3000)) a.shift(); }
+function pfObs(type, fn, more = {}) { try { new PerformanceObserver(l => l.getEntries().forEach(fn)).observe({type, buffered: true, ...more}); } catch (e) {} }
+pfObs("resource", e => { if (/\/api\/sessions(\?|$)/.test(e.name)) pfPush(PF.rtt, e.duration); });
+pfObs("longtask", e => pfPush(PF.lt, e.duration));
+const pfIx = new Map();              // interactionId -> longest of its events: one click is one number
+pfObs("event", e => {
+  if (!e.interactionId || !/^(pointerdown|pointerup|click)$/.test(e.name)) return;
+  const prev = pfIx.get(e.interactionId);
+  if (prev) { if (e.duration > prev[1]) prev[1] = e.duration; return; }
+  const row = [Date.now(), e.duration]; pfIx.set(e.interactionId, row); PF.clk.push(row);
+  while (PF.clk.length && (Date.now() - PF.clk[0][0] > PF_SPAN || PF.clk.length > 3000)) PF.clk.shift();
+  if (pfIx.size > 500) pfIx.delete(pfIx.keys().next().value);
+}, {durationThreshold: 16});
+// a key typed into a terminal → the first change of that terminal's screen, painted (one at a time: the first key of a burst)
+let pfKeyW = null;
+document.addEventListener("keydown", e => {
+  const ta = e.target; if (pfKeyW || !ta?.classList?.contains("kin")) return;
+  const pre = ta.closest(".panel")?.querySelector("pre.scr"); if (!pre) return;
+  const t0 = performance.now();
+  const mo = new MutationObserver(() => { done(); requestAnimationFrame(() => setTimeout(() => pfPush(PF.key, performance.now() - t0))); });
+  const to = setTimeout(done, 5000);
+  function done() { mo.disconnect(); clearTimeout(to); pfKeyW = null; }
+  pfKeyW = mo; mo.observe(pre, {childList: true, subtree: true, characterData: true});
+}, true);
+const pfMs = v => v == null ? "–" : v >= 1000 ? (v / 1000).toFixed(1) + " s" : Math.round(v) + " ms";
+function pfPct(a, q) { if (!a.length) return null; const s = a.map(x => x[1]).sort((x, y) => x - y); return s[Math.max(0, Math.ceil(q * s.length / 100) - 1)]; }
+function pfBins(a, f = "p95") {      // 30 points of 10 s, oldest first
+  const now = Date.now(), b = Array.from({length: 30}, () => []);
+  for (const [t, v] of a) { const i = 29 - Math.floor((now - t) / 10000); if (i >= 0 && i < 30) b[i].push([t, v]); }
+  return b.map(x => !x.length ? null : f === "n" ? x.length : f === "sum" ? x.reduce((s, y) => s + y[1], 0) : pfPct(x, 95));
+}
+function pfSpark(pts, budget) {
+  const w = 150, h = 24, vals = pts.filter(v => v != null);
+  if (!vals.length) return `<svg class="pfsp" width="${w}" height="${h}"></svg>`;
+  const mx = Math.max(1, ...vals, budget || 0), bw = w / pts.length;
+  const bars = pts.map((v, i) => v == null ? "" : `<rect x="${(i * bw + .5).toFixed(1)}" y="${(h - Math.max(1, v / mx * h)).toFixed(1)}" width="${(bw - 1).toFixed(1)}" height="${Math.max(1, v / mx * h).toFixed(1)}"${budget && v > budget ? ' class="ov"' : ""}/>`).join("");
+  const bl = budget && budget <= mx ? `<line x1="0" x2="${w}" y1="${(h - budget / mx * h).toFixed(1)}" y2="${(h - budget / mx * h).toFixed(1)}"/>` : "";
+  return `<svg class="pfsp" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${bars}${bl}</svg>`;
+}
+function pfState(r) {
+  const s = r.recent.sessions.n ? r.recent.sessions : (r.endpoints["/api/sessions"] || {});
+  return {s, bad: r.recent.aborts > 0, over: (s.p95 ?? 0) > r.budget};
+}
+function pfReadout() {
+  const el = $("#perfro"), r = PF.r; if (!el || !r) return;
+  const {s, bad, over} = pfState(r);
+  el.textContent = `sessions ${pfMs(s.p50)} · p95 ${pfMs(s.p95)} · load ${Math.round(r.load[0])}`;
+  el.classList.toggle("amber", over && !bad); el.classList.toggle("red", bad);
+  el.title = `baton's speed, last minute: /api/sessions p50 ${pfMs(s.p50)}, p95 ${pfMs(s.p95)} (budget ${r.budget} ms)` +
+    `, ${r.recent.aborts} aborted repl${r.recent.aborts === 1 ? "y" : "ies"}, load ${r.load.join(" / ")} on ${r.cpus} threads. Click for details`;
+}
+function pfAge(s) { return s == null ? "?" : s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m` : `${s}s`; }
+function pfPanel() {
+  const el = $("#perfp"), r = PF.r; if (!el || !PF.open || !r) return;
+  const E = r.endpoints, first = ["/api/sessions", "/api/sessions·snapshot", "/api/sessions·build", "scan"];
+  const keys = [...first.filter(k => E[k]), ...Object.keys(E).filter(k => !first.includes(k)).sort((a, b) => (E[b].p95 ?? 0) - (E[a].p95 ?? 0))];
+  const label = {"/api/sessions": "/api/sessions · send", "/api/sessions·snapshot": "  · snapshot (scan + JSON)", "/api/sessions·build": "  · build (shared reply)", "scan": "background scan"};
+  const row = (name, st, spark, budget, n) => `<tr${budget && (st.p95 ?? 0) > budget ? ' class="ov"' : ""}><td title="${esc(name)}">${esc(name)}</td><td>${n ?? st.n}</td><td>${pfMs(st.p50)}</td><td>${pfMs(st.p95)}</td><td>${pfMs(st.max)}</td><td>${pfSpark(spark, budget)}</td></tr>`;
+  const cl = (a) => ({n: a.length, p50: pfPct(a, 50), p95: pfPct(a, 95), max: a.length ? Math.max(...a.map(x => x[1])) : null});
+  const lt = cl(PF.lt), ltSum = PF.lt.reduce((s, x) => s + x[1], 0), {bad, over} = pfState(r);
+  el.innerHTML = `<div class="pfh"><b>baton speed</b><span>last 5 min · ${new Date(r.now * 1000).toLocaleTimeString()}</span><button class="x" data-pfx>✕</button></div>
+    <div class="pfk">
+      <span class="${over ? "amber" : ""}">sessions p95 <b>${pfMs((r.recent.sessions.n ? r.recent.sessions : E["/api/sessions"] || {}).p95)}</b> (1 min; budget ${r.budget} ms)</span>
+      <span class="${bad ? "red" : ""}">aborted replies <b>${r.aborts.n}</b>${r.aborts.n ? ` (${Object.entries(r.aborts.by).map(([k, v]) => `${esc(k)} ${v}`).join(", ")})` : ""}</span>
+      <span>load <b>${r.load.map(x => x.toFixed(1)).join(" / ")}</b> on ${r.cpus} threads</span>
+      <span>up <b>${pfAge(r.starts.up)}</b> · ${r.starts.today} start${r.starts.today === 1 ? "" : "s"} today${r.starts.last30 > 1 ? ` · <b class="red">${r.starts.last30} in 30 min</b>` : ""}</span>
+      <span>live sessions <b>${r.sessions}</b> · test instances <b>${r.tests}</b></span>
+    </div>
+    <table class="pft"><thead><tr><th>server</th><th>n</th><th>p50</th><th>p95</th><th>max</th><th>p95 per 10 s</th></tr></thead><tbody>
+      ${keys.map(k => row(label[k] || k, E[k], E[k].spark, k === "/api/sessions" ? r.budget : 0)).join("")}
+      <tr><td>aborted replies</td><td>${r.aborts.n}</td><td></td><td></td><td></td><td>${pfSpark(r.aborts.spark.map(v => v || null))}</td></tr>
+    </tbody></table>
+    <table class="pft"><thead><tr><th>this page</th><th>n</th><th>p50</th><th>p95</th><th>max</th><th>p95 per 10 s</th></tr></thead><tbody>
+      ${row("poll round-trip", cl(PF.rtt), pfBins(PF.rtt), r.budget)}
+      ${row("click → feedback", cl(PF.clk), pfBins(PF.clk), 100)}
+      ${row("keystroke → screen", cl(PF.key), pfBins(PF.key), 100)}
+      ${row(`long tasks (${pfMs(ltSum)} blocked)`, lt, pfBins(PF.lt, "sum"), 0)}
+    </tbody></table>
+    <div class="pfn">Server numbers are /api/perf (every request baton answered, streams left out); page numbers are this tab's own. Long tasks: total blocked per 10 s.</div>`;
+}
+async function pfPoll() {
+  if (PF.busy || document.hidden) return; PF.busy = true;
+  try { const r = await fetch("/api/perf", {cache: "no-store"}); if (r.ok) { PF.r = await r.json(); pfReadout(); pfPanel(); } }
+  catch (e) {} finally { PF.busy = false; }
+}
+function pfToggle(on = !PF.open) {
+  PF.open = on; let el = $("#perfp");
+  if (!on) { el?.remove(); return; }
+  if (!el) { el = document.createElement("div"); el.id = "perfp"; document.body.appendChild(el); el.onclick = e => { if (e.target.closest("[data-pfx]")) pfToggle(false); }; }
+  const b = $("#perfro").getBoundingClientRect(); el.style.top = (b.bottom + 6) + "px"; el.style.right = Math.max(8, innerWidth - b.right) + "px";
+  if (PF.r) pfPanel(); else el.innerHTML = `<div class="pfh"><b>baton speed</b><span>loading…</span></div>`;
+  pfPoll();
+}
+$("#perfro")?.addEventListener("click", () => pfToggle());
+document.addEventListener("pointerdown", e => { if (PF.open && !e.target.closest("#perfp, #perfro")) pfToggle(false); });
+document.addEventListener("keydown", e => { if (PF.open && e.key === "Escape") pfToggle(false); });
+setInterval(pfPoll, 5000); document.addEventListener("visibilitychange", () => { if (!document.hidden) pfPoll(); });
+pfPoll();
 </script>
 </body></html>

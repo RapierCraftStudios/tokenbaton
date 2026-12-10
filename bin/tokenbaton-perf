@@ -1,0 +1,198 @@
+"""baton's speed, measured: rolling request timings, aborted replies, restarts and the box's load.
+Loaded by tokenbaton-board-web (GET /api/perf, the top bar's readout, the copilot's PERF line).
+
+Cheap by design: a request adds one (time, ms) pair to a bounded deque under a lock (a few microseconds);
+percentiles are only worked out when someone asks (/api/perf, the copilot snapshot, the 10 s budget check)."""
+import collections, json, os, re, threading, time
+
+WINDOW = 300          # seconds of history kept per endpoint
+BUCKET = 10           # seconds per sparkline point
+CAP = 6000            # samples kept per endpoint (a burst can't grow memory)
+MAX_KEYS = 80         # distinct endpoints; the rest are counted as /api/other
+BUDGET_MS = 200       # /api/sessions p95 over this is over budget (amber)
+HOLD_S = 120          # over budget this long wakes the copilot
+
+# replies that stay open (event streams, a copilot turn, big downloads): their length isn't speed
+STREAMS = {"/api/term", "/api/copilot/live", "/api/copilot"}
+STREAM_PREFIXES = ("/stt/", "/app/")
+
+
+def endpoint(path):
+    """the key a request is counted under; None for streams (not timed)"""
+    if path in STREAMS or path.startswith(STREAM_PREFIXES):
+        return None
+    if path.startswith("/api/"):
+        return path if re.fullmatch(r"/api/[a-z0-9/_.-]{1,40}", path) else "/api/other"
+    if path == "/":
+        return "page"
+    m = re.match(r"^/(sketch|voice|r)/", path)
+    return f"/{m.group(1)}/*" if m else "other"
+
+
+def pct(sorted_ms, q):
+    """nearest-rank percentile of an ascending list (q in 0..100); None if empty"""
+    if not sorted_ms:
+        return None
+    k = max(0, min(len(sorted_ms) - 1, int(-(-q * len(sorted_ms) // 100)) - 1))
+    return sorted_ms[k]
+
+
+def _r(x):
+    return None if x is None else round(x, 1)
+
+
+class Perf:
+    """rolling per-endpoint timings and aborted replies over the last WINDOW seconds"""
+
+    def __init__(self, window=WINDOW, cap=CAP, clock=time.time):
+        self.window, self.cap, self.clock = window, cap, clock
+        self.lock = threading.Lock()
+        self.s = {}                                       # key -> deque of (t, ms)
+        self.ab = collections.deque(maxlen=2000)          # (t, key) of replies the client hung up on
+
+    def add(self, key, ms, t=None):
+        t = self.clock() if t is None else t
+        with self.lock:
+            dq = self.s.get(key)
+            if dq is None:
+                if len(self.s) >= MAX_KEYS:
+                    key = "/api/other"
+                dq = self.s.setdefault(key, collections.deque(maxlen=self.cap))
+            dq.append((t, ms))
+
+    def abort(self, key, t=None):
+        with self.lock:
+            self.ab.append((self.clock() if t is None else t, key))
+
+    def _recent(self, key, now, span):
+        with self.lock:
+            dq = self.s.get(key)
+            return [x for x in dq if now - x[0] <= span] if dq else []
+
+    def stats(self, key, now=None, span=None):
+        """{n, p50, p95, max} over the last span seconds (default: the whole window)"""
+        now = self.clock() if now is None else now
+        ms = sorted(m for _, m in self._recent(key, now, span or self.window))
+        return {"n": len(ms), "p50": _r(pct(ms, 50)), "p95": _r(pct(ms, 95)), "max": _r(ms[-1] if ms else None)}
+
+    def spark(self, key, now=None, bucket=BUCKET):
+        """p95 per bucket, oldest first, over the window (None where nothing was asked)"""
+        now = self.clock() if now is None else now
+        nb = self.window // bucket
+        bins = [[] for _ in range(nb)]
+        for t, m in self._recent(key, now, self.window):
+            i = nb - 1 - int((now - t) // bucket)
+            if 0 <= i < nb:
+                bins[i].append(m)
+        return [_r(pct(sorted(b), 95)) for b in bins]
+
+    def aborts(self, now=None, span=None):
+        now = self.clock() if now is None else now
+        with self.lock:
+            return [(t, k) for t, k in self.ab if now - t <= (span or self.window)]
+
+    def keys(self):
+        with self.lock:
+            return list(self.s)
+
+    def report(self, now=None):
+        """every endpoint asked in the window: stats and sparkline; the aborted replies"""
+        now = self.clock() if now is None else now
+        eps = {}
+        for k in self.keys():
+            st = self.stats(k, now)
+            if st["n"]:
+                eps[k] = dict(st, spark=self.spark(k, now))
+        ab = self.aborts(now)
+        by = collections.Counter(k for _, k in ab)
+        return {"window": self.window, "bucket": BUCKET, "endpoints": eps,
+                "aborts": {"n": len(ab), "last": max((t for t, _ in ab), default=None), "by": dict(by),
+                           "spark": [sum(1 for t, _ in ab if self.window - BUCKET * (i + 1) < now - t <= self.window - BUCKET * i)
+                                     for i in range(self.window // BUCKET)]}}
+
+
+class Budget:
+    """over budget for HOLD_S straight (checked every few seconds) fires once; back under budget re-arms it"""
+
+    def __init__(self, budget=BUDGET_MS, hold=HOLD_S):
+        self.budget, self.hold, self.since, self.fired = budget, hold, None, False
+
+    def update(self, p95, now):
+        if p95 is None or p95 <= self.budget:
+            self.since, self.fired = None, False
+            return False
+        if self.since is None:
+            self.since = now
+        if not self.fired and now - self.since >= self.hold:
+            self.fired = True
+            return True
+        return False
+
+
+# ── restarts: one start time per process start, kept two days ──
+def record_start(path, now=None):
+    now = time.time() if now is None else now
+    starts = load_starts(path, now)
+    starts.append(now)
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(starts, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+    return starts
+
+
+def load_starts(path, now=None):
+    now = time.time() if now is None else now
+    try:
+        with open(path) as f:
+            return [float(t) for t in json.load(f) if now - float(t) < 2 * 86400]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def starts_summary(starts, now=None):
+    """{up: seconds since the last start, today: starts since local midnight, last30: starts in the last 30 min}"""
+    now = time.time() if now is None else now
+    lt = time.localtime(now)
+    midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+    return {"up": round(now - max(starts)) if starts else None,
+            "today": sum(1 for t in starts if t >= midnight),
+            "last30": sum(1 for t in starts if now - t <= 1800)}
+
+
+def test_instances(proc="/proc", me=None):
+    """running baton test instances (tokenbaton-board-web with TOKENBATON_BOARD_TEST=1), other than this one"""
+    me = os.getpid() if me is None else me
+    n = 0
+    for d in os.listdir(proc):
+        if not d.isdigit() or int(d) == me:
+            continue
+        try:
+            with open(f"{proc}/{d}/cmdline", "rb") as f:
+                if b"tokenbaton-board-web" not in f.read():
+                    continue
+            with open(f"{proc}/{d}/environ", "rb") as f:
+                if b"\0TOKENBATON_BOARD_TEST=1\0" in b"\0" + f.read():
+                    n += 1
+        except OSError:
+            continue
+    return n
+
+
+def perf_line(sess, aborts, load, starts):
+    """the copilot snapshot's one line"""
+    p95 = sess.get("p95")
+    r = (f"restarted {starts['last30']}x in 30 min" if starts.get("last30", 0) > 1 else
+         f"up {_dur(starts.get('up'))}, {starts.get('today', 0)} start(s) today")
+    return (f"PERF: /api/sessions p95 {'-' if p95 is None else f'{p95:.0f} ms'}"
+            f"{' (over the ' + str(BUDGET_MS) + ' ms budget)' if p95 is not None and p95 > BUDGET_MS else ''}, "
+            f"{aborts} abort{'' if aborts == 1 else 's'} in 5 min, load {load:.0f}, {r}")
+
+
+def _dur(s):
+    if s is None:
+        return "?"
+    return f"{s // 3600}h{s % 3600 // 60:02d}m" if s >= 3600 else f"{s // 60}m" if s >= 60 else f"{s}s"

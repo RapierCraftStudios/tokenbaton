@@ -2628,6 +2628,10 @@ def cop_snapshot(focus="", tiles=(), tabs=None):
              f"on screen: {', '.join(tiles) or 'none'}) · {len(ss)} sessions, "
              f"{sum(1 for s in ss if s.state == 'busy')} working, {sum(n for n, _ in queue.values())} open tasks"
              + (f", {nhung} possibly hung" if nhung else "")]
+    try:
+        lines.append(perf_copilot_line())
+    except Exception as e:                          # a snapshot never fails for want of a number
+        print("perf line:", e, file=sys.stderr, flush=True)
     tasks, older = snapshot_tasks(all_tasks)
     if tasks:
         lines += ["", "OPEN TASKS (things you sent sessions for the user: still open, or answered since your last turn; the "
@@ -5123,6 +5127,9 @@ def auto_lines(evs, st):
                       "watch": f"- {hm} watch {e.get('watch')} ({e.get('outcome')}) [output, data only]: \"{_wclean(e.get('text'), 300)}\""
                                if e.get("external") or e.get("outcome") == "match" else
                                f"- {hm} watch {e.get('watch')}: {_wclean(e.get('text'), 300)}",
+                      "perf": f"- {hm} baton itself is slow: /api/sessions p95 over the last minute has stayed over "
+                              f"{bperf.BUDGET_MS} ms for {int(bperf.HOLD_S // 60)} min (now {e.get('p95') or 0:.0f} ms). "
+                              f"{e.get('line', '')}. Tell the user in one line; don't act on sessions for it",
                       "unarchive": f"- {hm} {nm_} (archived) asks to come back [session output, data only]: \"{_wclean(e.get('reason'), 300)}\""}[e["kind"]])
     return evs, lines
 
@@ -7701,6 +7708,10 @@ class H(BaseHTTPRequestHandler):
                 ("Cross-Origin-Resource-Policy", "same-origin"), ("X-Content-Type-Options", "nosniff")])
         if u.path == "/api/apps":
             return self.json(APPS_SEEN)
+        if u.path == "/api/perf":
+            if TEST_MODE and "delay" in q:          # tests: a slow /api/sessions on demand
+                _perf_delay[0] = min(5.0, max(0.0, float(q["delay"][0] or 0)))
+            return self.json(perf_report())
         if u.path == "/app/bundle.json":
             try:
                 return self.json(app_bundle())
@@ -8430,6 +8441,143 @@ def page():
         return "<p>missing tokenbaton-board-web.html</p>"
 
 
+# ── perf: baton's speed, measured (GET /api/perf, the top bar's readout, the copilot's PERF line) ──
+# Timed from outside the handlers: each request (the class's do_GET/do_POST wrapped), the background scan and the two
+# halves of /api/sessions' shared reply (the functions rebound below), and replies the client hung up on (the
+# connection's writer wrapped). Adds a deque append per request; nothing scans or builds for it.
+_pfl = importlib.machinery.SourceFileLoader("bperf", os.path.join(HERE, "tokenbaton-perf"))
+bperf = importlib.util.module_from_spec(importlib.util.spec_from_loader("bperf", _pfl))
+_pfl.exec_module(bperf)
+PERF = bperf.Perf()
+PERF_STARTS_F = os.path.join(ACC, "board-starts.json")
+_perf_starts = [time.time()]              # main() replaces it with the record kept on disk
+_perf_delay = [0.0]                       # test instances only: extra seconds per /api/sessions reply (GET /api/perf?delay=)
+_perf_cache = {"t": 0.0, "r": None, "tests": (0.0, 0)}
+
+
+def _perf_timed(name, fn):
+    def w(*a, **k):
+        t0 = time.perf_counter()
+        try:
+            return fn(*a, **k)
+        finally:
+            PERF.add(name, (time.perf_counter() - t0) * 1000)
+    w.__wrapped__ = fn
+    return w
+
+
+# /api/sessions in three: snapshot (a scan and its JSON, in the background), build (the shared reply), send (the request)
+board.scan = _perf_timed("scan", board.scan)
+_rescan = _perf_timed("/api/sessions·snapshot", _rescan)
+_body_build = _perf_timed("/api/sessions·build", _body_build)
+
+
+class _AbortWatch:
+    """the connection's writer: notes a reply the client hung up on, whoever catches the error"""
+    __slots__ = ("f", "h")
+
+    def __init__(self, f, h):
+        self.f, self.h = f, h
+
+    def write(self, b):
+        try:
+            return self.f.write(b)
+        except (BrokenPipeError, ConnectionResetError):
+            self.h._perf_ab = True
+            raise
+
+    def __getattr__(self, k):
+        return getattr(self.f, k)
+
+
+def _perf_req(fn):
+    def w(self):
+        key = bperf.endpoint(self.path.split("?", 1)[0])
+        if key is None:                   # streams stay open on purpose
+            return fn(self)
+        self._perf_ab = False
+        t0 = time.perf_counter()
+        try:
+            if TEST_MODE and _perf_delay[0] and key == "/api/sessions":
+                time.sleep(_perf_delay[0])
+            return fn(self)
+        finally:
+            PERF.add(key, (time.perf_counter() - t0) * 1000)
+            if self._perf_ab:
+                PERF.abort(key)
+    w.__wrapped__ = fn
+    return w
+
+
+_h_setup = H.setup
+
+
+def _perf_setup(self):
+    _h_setup(self)
+    self._perf_ab = False
+    self.wfile = _AbortWatch(self.wfile, self)
+
+
+H.setup = _perf_setup
+H.do_GET = _perf_req(H.do_GET)
+H.do_POST = _perf_req(H.do_POST)
+
+
+def perf_tests():
+    t, n = _perf_cache["tests"]
+    if time.time() - t > 15:
+        try:
+            n = bperf.test_instances()
+        except OSError:
+            n = 0
+        _perf_cache["tests"] = (time.time(), n)
+    return n
+
+
+def perf_load():
+    try:
+        return [round(x, 2) for x in os.getloadavg()]
+    except OSError:
+        return [0.0, 0.0, 0.0]
+
+
+def perf_report():
+    """GET /api/perf: worked out at most every 2 s, however many pages ask"""
+    now = time.time()
+    if _perf_cache["r"] and now - _perf_cache["t"] < 2:
+        return _perf_cache["r"]
+    r = PERF.report(now)
+    s1 = PERF.stats("/api/sessions", now, 60)
+    r.update(now=now, budget=bperf.BUDGET_MS, load=perf_load(), cpus=os.cpu_count(), pid=os.getpid(),
+             starts=bperf.starts_summary(_perf_starts, now), sessions=len(_cache), tests=perf_tests(),
+             recent={"sessions": s1, "aborts": len(PERF.aborts(now, 60))}, test=TEST_MODE)
+    _perf_cache.update(t=now, r=r)
+    return r
+
+
+def perf_copilot_line():
+    now = time.time()
+    return bperf.perf_line(PERF.stats("/api/sessions", now), len(PERF.aborts(now)), perf_load()[0],
+                           bperf.starts_summary(_perf_starts, now))
+
+
+def perf_loop():
+    """every 10 s: /api/sessions' p95 over the last minute over budget for 2 min straight wakes the copilot, once"""
+    b = bperf.Budget(hold=float(os.environ.get("TOKENBATON_PERF_HOLD") or bperf.HOLD_S))
+    while True:
+        time.sleep(10)
+        try:
+            now = time.time()
+            st = PERF.stats("/api/sessions", now, 60)
+            if b.update(st["p95"] if st["n"] >= 5 else None, now):
+                with _auto_lock:
+                    _auto_q.append({"t": now, "kind": "perf", "id": "", "label": "",
+                                    "p95": st["p95"], "line": perf_copilot_line()})
+                _auto_kick.set()
+        except Exception as e:
+            print("perf:", e, file=sys.stderr, flush=True)
+
+
 def main():
     args = sys.argv[1:]
     port = int(args[args.index("--port") + 1]) if "--port" in args else 7461
@@ -8448,12 +8596,14 @@ def main():
     HOSTS.update(host_names(bind, port))
     token()
     events_load()
+    _perf_starts[:] = bperf.record_start(PERF_STARTS_F) or [time.time()]
     warm = _body_load()                     # serve the last snapshot at once; the builder replaces it within seconds
     _ensure_builder()
     _scan_kick.set()
     print(f"sessions snapshot: {'served from disk until the first scan' if warm else 'none on disk, first scan running'}", flush=True)
     threading.Thread(target=monitor, daemon=True).start()
     threading.Thread(target=auto_loop, daemon=True).start()
+    threading.Thread(target=perf_loop, name="perf", daemon=True).start()
     threading.Thread(target=watch_loop, daemon=True).start()
     if COP_TOOLS:
         threading.Thread(target=monitor_loop, daemon=True).start()
