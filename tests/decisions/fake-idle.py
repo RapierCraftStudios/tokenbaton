@@ -13,6 +13,6 @@ sys.stdout.write("● Ready for the next step.\n\n❯ "); sys.stdout.flush()
 for line in sys.stdin:                                 # cooked mode: C-u/BSpace from baton's clear_input edit the line
     line = line.rstrip("\n")
     if line.strip():
-        with open(out, "a") as o:
-            o.write(line + "\n")
+        with open(out, "a") as o:                    # FAKE_TS=1: each line prefixed with when it arrived (epoch ms)
+            o.write((f"{time.time() * 1000:.0f}\t" if os.environ.get("FAKE_TS") else "") + line + "\n")
     sys.stdout.write("❯ "); sys.stdout.flush()

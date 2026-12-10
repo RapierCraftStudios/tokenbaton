@@ -354,6 +354,15 @@ def sessions_last():
     return _cache or []
 
 
+def session_peek(pid, max_age=10.0):
+    """this session as the last scan saw it (the monitor rescans every few seconds), without a new look at its pane;
+    None when that scan is older than max_age or didn't have it. For checks a few seconds' staleness can't hurt"""
+    c, t = _cache, _cache_t
+    if not c or time.time() - t > max_age:
+        return None
+    return next((x for x in c if x.id == pid), None)
+
+
 def sessions_stale():
     """the next sessions() looks again (after an action); nothing waits for that here"""
     _ensure_builder()
@@ -620,12 +629,13 @@ def cop_tasks(mut=None):
         return tasks
 
 
-def cop_task_add(pid, text, cop, t0=None, late=False):
-    """record a task; t0 = when the send started (stamp it BEFORE typing: a long paste takes seconds)"""
+def cop_task_add(pid, text, cop, t0=None, late=False, s=None):
+    """record a task; t0 = when the send started (stamp it BEFORE typing: a long paste takes seconds). s: the session,
+    when the caller has just looked at it (a scan of its pane is slow on a loaded machine)"""
     if not isinstance(cop, dict):
         return
     e = meta_load()["panes"].get(pid, {})
-    s = find(pid)
+    s = s or find(pid)
     label = e.get("label") or (s.title if s else "") or pid
     t0 = float(t0) if t0 else time.time()
 
@@ -1978,13 +1988,15 @@ def type_text(s, text, enter):
 _type_q, _type_lock = {}, threading.Lock()
 
 
-def type_soon(pid, text, enter):
+def type_soon(pid, text, enter, done=None, s=None):
+    """queue typing for a pane (one thread per pane, in order); done(error or "") is called once it is typed.
+    s: the session as the caller just saw it, used instead of a fresh look when nothing was queued before it"""
     with _type_lock:
         q = _type_q.get(pid)
         if q is None:
             q = _type_q[pid] = []
             threading.Thread(target=_type_run, args=(pid,), daemon=True).start()
-        q.append((text, enter))
+        q.append((text, enter, done, s if not q else None))
 
 
 def _type_run(pid):
@@ -1994,16 +2006,179 @@ def _type_run(pid):
             if not q:
                 del _type_q[pid]
                 return
-            text, enter = q.pop(0)
+            text, enter, done, seen = q.pop(0)
+        err = ""
         try:
-            s = find(pid)                   # as it is now: an earlier send in this queue may have changed it
+            s = seen or find(pid)           # as it is now: an earlier send in this queue may have changed it
             if s:
                 type_text(s, text, enter)
             else:
+                err = "that session is gone"
                 print(f"type: {pid} is gone, dropped {text[:60]!r}", flush=True)
         except Exception as e:              # noqa: BLE001  a typing failure must not kill the queue
+            err = str(e)[:200]
             print(f"type: {pid}: {e}", flush=True)
         sessions_stale()
+        if done:
+            done(err)
+
+
+BATCH_DO = ("send", "draft", "key", "label", "archive", "unarchive", "new")
+
+
+def batch_card(c, seen=None):
+    """one approved card of an approve-all batch, carried out the way its single endpoint does; returns the result"""
+    do, pid = c.get("do"), str(c.get("to") or "")
+    cop = c.get("cop") if isinstance(c.get("cop"), dict) else None
+    if do == "new":
+        t0 = time.time()
+        nid = new_session({"dir": c.get("dir"), "prompt": c.get("prompt", ""), "tmux": c.get("tmux") or ""})
+        if TEST_MODE:
+            test_own(add=nid)
+        if cop and str(c.get("prompt", "")).strip():
+            cop_task_add(nid, str(c["prompt"]), cop, t0)
+        return {"done": "started", "id": nid}
+    if not test_may(pid):
+        raise ValueError("test instance: only sessions this test created")
+    # a send, draft, label or archive is checked against the last scan (no new look at the pane: slow under load);
+    # a key press looks now, since it must land on the prompt that is on screen
+    s = (None if do == "key" else seen or session_peek(pid)) or find(pid)
+    if not s:
+        raise ValueError("that session is gone")
+    if do in ("send", "draft"):
+        text = str(c.get("text", "")).strip("\n")
+        if do == "send" and not text.strip():
+            raise ValueError("empty reply")
+        if do == "draft" and s.state == "ask":
+            raise ValueError("that session is showing a prompt; answer it first")
+        t0 = time.time()
+        # checked and queued, as /api/send answers: the pane's typing thread types it next, after this session's
+        # earlier cards, while other sessions type in parallel
+        type_soon(pid, text, do == "send", s=s)
+        after = (lambda: cop_task_add(pid, text, cop, t0, s=s)) if do == "send" and cop else None
+        return {"done": "sent" if do == "send" else "typed into its input box, not sent", "s": s, "after": after}
+    if do == "key":
+        k = str(c.get("key", ""))
+        if k not in KEYS_OK:
+            raise ValueError("key not allowed")
+        if s.state != "ask":
+            raise ValueError("it isn't waiting on that prompt any more")
+        board.tmux("send-keys", "-t", s.id, k)
+        kick(s.id)
+        return {"done": "pressed " + k}
+    if do == "label":
+        kw = {}
+        if c.get("label"):
+            kw.update(label=str(c["label"]).strip()[:48], auto=False, noauto=False)
+        if c.get("group"):
+            kw["group"] = str(c["group"]).strip()[:24]
+        meta_update(pid, **kw)
+        return {"done": "updated"}
+    if do == "archive":
+        meta_update(pid, archived=True, archived_at=time.time(), unarchive_seen=time.time())
+        meta_pop(pid, "unarchive_req")
+        return {"done": "archived"}
+    if do == "unarchive":
+        meta_update(pid, archived=False)
+        meta_pop(pid, "archived_at", "unarchive_req", "unarchive_seen")
+        return {"done": "unarchived"}
+    raise ValueError(f"{do} cards don't run in a batch")
+
+
+_batch_seen, _batch_lock = {}, threading.Lock()       # card ids already run by approve-all (10 min): never twice
+
+
+def batch_claim(bid):
+    """True the first time this card id is seen; a second click, tab or retry gets False"""
+    if not bid:
+        return True
+    now = time.time()
+    with _batch_lock:
+        for k in [k for k, t in _batch_seen.items() if now - t > 600]:
+            del _batch_seen[k]
+        if bid in _batch_seen:
+            return False
+        _batch_seen[bid] = now
+        return True
+
+
+def cop_log_card(ev, c, wake=None, i=None):
+    """the owner approved or dismissed a card: the log (with the edit against what was proposed), its wake card's
+    state, the plan grant, and the copilot task a send or new session became"""
+    extra = {}
+    if ev == "approve" and c.get("do") in ("send", "draft", "new"):
+        f = "prompt" if c.get("do") == "new" else "text"
+        orig = cop_proposed(c, time.time())
+        if orig is not None and str(orig.get(f, "")).strip() != str(c.get(f, "")).strip():
+            import difflib
+            extra = {"edited": True, "diff": "\n".join(difflib.unified_diff(
+                str(orig.get(f, "")).splitlines(), str(c.get(f, "")).splitlines(), lineterm="", n=0))[:1500]}
+    if c.get("aauto") in ("running", "ran"):      # run by auto mode, not by the owner's hand
+        extra = {"auto": True, "aa": True}
+    cop_log(ev=ev, card=c, **extra)
+    if isinstance(wake, int) and isinstance(i, int):
+        auto_mark(wake, i, "dismiss" if ev == "dismiss" else c.get("done") or "approved")
+    if ev == "approve" and c.get("do") in ("send", "draft") and send_kind(c.get("text", "")) != "status question" \
+            and not extra.get("aa"):
+        auto_grant(str(c.get("to", "")))
+    # every page version logs its approvals, so tasks are recorded even by a page that predates them
+    if ev == "approve" and c.get("do") in ("send", "new"):
+        pid = str(c.get("to") or c.get("id") or "")
+        text = str(c.get("text") if c.get("do") == "send" else c.get("prompt") or "")
+        if c.get("do") == "new":
+            pid = str(c.get("newid", ""))
+        if re.fullmatch(r"%\d{1,6}", pid) and text.strip():
+            cop_task_add(pid, text, {"why": c.get("why", ""), "user": c.get("user", "")}, late=True)
+
+
+def batch_run(cards, emit):
+    """approve-all: every card at once, one worker per target session (a session's cards stay in their order);
+    emit({"i", "done"|"error"}) as each finishes"""
+    groups = {}
+    for c in cards:
+        groups.setdefault(str(c.get("to") or "") or f"new:{c.get('i')}", []).append(c)
+    lock = threading.Lock()
+
+    def work(cs):
+        seen, books = None, []
+        for c in cs:
+            if not batch_claim(str(c.get("bid") or "")[:40]):
+                r = {"i": c.get("i"), "dup": True}     # already run: nothing happens again
+                with lock:
+                    try:
+                        emit(r)
+                    except OSError:
+                        pass
+                continue
+            after = None
+            try:
+                r = {"i": c.get("i"), **batch_card(c, seen)}
+                seen = r.pop("s", None) or seen
+                after = r.pop("after", None)
+            except Exception as ex:                    # noqa: BLE001 — that card's error, the others go on
+                r = {"i": c.get("i"), "error": str(ex)[:200]}
+            with lock:                                 # the result first: the page shows it now
+                try:
+                    emit(r)
+                except OSError:                        # the page went away: the cards still run
+                    pass
+            if "error" not in r:
+                books.append((c, r, after))
+        for c, r, after in books:                      # then the bookkeeping: tasks, and the log (no request per card)
+            try:
+                if after:
+                    after()
+                if isinstance(c.get("card"), dict):
+                    card = dict(c["card"], done=r["done"] + str(c.get("moved") or ""), **({"newid": r["id"]} if r.get("id") else {}))
+                    cop_log_card("approve", card, c.get("wake"), c.get("wi"))
+            except Exception as ex:                    # noqa: BLE001 — bookkeeping never fails the card
+                print("batch log:", ex, file=sys.stderr, flush=True)
+    th = [threading.Thread(target=work, args=(cs,), daemon=True) for cs in groups.values()]
+    for t in th:
+        t.start()
+    for t in th:
+        t.join(120)
+    sessions_stale()
 
 
 def close_session(pid):
@@ -7802,6 +7977,20 @@ class H(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/ws" and not TEST_MODE and (headless(self.headers.get("User-Agent")) or self.headers.get("X-Baton-Test")):
             return self.json({"error": "a test browser can't change the shared layout; use the test instance"}, 403)
+        if TEST_MODE and os.environ.get("TOKENBATON_TEST_POST_DELAY"):   # tests: a slow server, every request
+            time.sleep(float(os.environ["TOKENBATON_TEST_POST_DELAY"]))
+        if path == "/api/copilot/batch":                # approve-all: one request, results stream back per card
+            cards = [c for c in (req.get("cards") or [])[:40] if isinstance(c, dict) and c.get("do") in BATCH_DO]
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
+            def emit(o):
+                self.wfile.write((json.dumps(o) + "\n").encode()); self.wfile.flush()
+            batch_run(cards, emit)
+            self.close_connection = True
+            return
         if TEST_MODE and path not in ("/api/copilot", "/api/copilot/reset", "/api/ws", "/api/copilot/log", "/api/copilot/memory",
                                       "/api/copilot/memory/delete", "/api/copilot/tasks/dismiss", "/api/new", "/api/fit",
                                       "/api/copilot/tasks/read", "/api/copilot/auto/settings", "/api/copilot/auto/undo",
@@ -7955,31 +8144,8 @@ class H(BaseHTTPRequestHandler):
                 cop_tasks(dis)
                 return self.json({"ok": True})
             if path == "/api/copilot/log":
-                c = req.get("card") if isinstance(req.get("card"), dict) else {}
-                extra = {}
-                if req.get("ev") == "approve" and c.get("do") in ("send", "draft", "new"):
-                    f = "prompt" if c.get("do") == "new" else "text"
-                    orig = cop_proposed(c, time.time())
-                    if orig is not None and str(orig.get(f, "")).strip() != str(c.get(f, "")).strip():
-                        import difflib
-                        extra = {"edited": True, "diff": "\n".join(difflib.unified_diff(
-                            str(orig.get(f, "")).splitlines(), str(c.get(f, "")).splitlines(), lineterm="", n=0))[:1500]}
-                if c.get("aauto") in ("running", "ran"):      # run by auto mode, not by the owner's hand
-                    extra = {"auto": True, "aa": True}
-                cop_log(ev=str(req.get("ev", ""))[:20], card=req.get("card"), **extra)
-                if isinstance(req.get("wake"), int) and isinstance(req.get("i"), int):
-                    auto_mark(req["wake"], req["i"], "dismiss" if req.get("ev") == "dismiss" else c.get("done") or "approved")
-                if req.get("ev") == "approve" and c.get("do") in ("send", "draft") and send_kind(c.get("text", "")) != "status question" \
-                        and not extra.get("aa"):
-                    auto_grant(str(c.get("to", "")))
-                # every page version logs its approvals, so tasks are recorded even by a page that predates them
-                if req.get("ev") == "approve" and c.get("do") in ("send", "new"):
-                    pid = str(c.get("to") or c.get("id") or "")
-                    text = str(c.get("text") if c.get("do") == "send" else c.get("prompt") or "")
-                    if c.get("do") == "new":
-                        pid = str(c.get("newid", ""))
-                    if re.fullmatch(r"%\d{1,6}", pid) and text.strip():
-                        cop_task_add(pid, text, {"why": c.get("why", ""), "user": c.get("user", "")}, late=True)
+                cop_log_card(str(req.get("ev", ""))[:20], req.get("card") if isinstance(req.get("card"), dict) else {},
+                             req.get("wake"), req.get("i"))
                 return self.json({"ok": True})
             if path == "/api/new":
                 t0 = time.time()

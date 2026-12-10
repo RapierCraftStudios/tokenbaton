@@ -2126,6 +2126,56 @@ async function copSend(msg, opt = {}) {
       q.map(x => "- " + (x.tag ? `[${x.tag}] ` : "") + x.text).join("\n"), {corr: true, shown: "⤷ steer: " + copQueueText(q), orig: COP.orig}), 300);
   } else copFlush();
 }
+// approve all: every card shows approved at once (straight into the DOM, in the click), then one request carries the
+// session cards to the server, which runs them in parallel (one worker per session, a session's cards in order) and
+// streams back each result. Page-only cards (tabs, layout, open, watches, goals) run alongside, not one after another
+const BATCH_DO = new Set(["send", "draft", "key", "label", "archive", "unarchive", "new"]);
+async function copApproveAll(mi, allBtn) {
+  const it = COP.items[mi], acts = it.acts;
+  const pick = acts.flatMap((c, ci) => c.q || c.do === "ask" || c.done || c.dismissed || c.invalid || c.auto === "queued" || aaBusy(c) ? [] : [ci]);
+  let ask = ""; for (let i = mi; i >= 0; i--) if (COP.items[i].k === "you") { ask = COP.items[i].t; break; }
+  const batch = [], local = [];
+  for (const ci of pick) {
+    const c = acts[ci], s = c.to ? byId(c.to) : null, el = $(`.card[data-card="${mi}:${ci}"]`);
+    const tb = el?.querySelector(".cbody"); if (tb) { if (c.do === "new") c.prompt = tb.value; else c.text = tb.value; }
+    if (!BATCH_DO.has(c.do)) { local.push(ci); continue; }
+    if (c.to && !s) { c.invalid = "that session is gone"; continue; }
+    if (c.do === "key" && s.state !== "ask") { c.invalid = "it isn't waiting on that prompt any more"; continue; }
+    c.moved = s && (s.state !== c.state || (c.since && s.since && s.since !== c.since)) ? ` (it had changed: was ${TAG[c.state] || c.state}, now ${TAG[s.state] || s.state})` : "";
+    c.stale = ""; c.done = "approved · queued"; c.user = ask; c.bid = c.bid || Math.random().toString(36).slice(2) + Date.now().toString(36);
+    batch.push({card: Object.assign({}, c, {done: ""}), moved: c.moved || "", ...(c.wake ? {wake: c.wake, wi: c.wi} : {}), i: ci, bid: c.bid, do: c.do, to: c.to || "", text: c.text, key: c.key, label: c.label, group: c.group, dir: c.dir, prompt: c.prompt, tmux: D.tmux?.[0] || "", cop: {why: c.why || "", user: ask}});
+    if (el) { el.classList.add("spent"); const a = el.querySelector(".cacts"); if (a) a.innerHTML = `<span class="cst ok">✓ approved · queued</span>`; }
+  }
+  const bar = allBtn?.closest(".cacts"); if (bar) bar.style.display = "none";
+  for (const ci of local) { const el = $(`.card[data-card="${mi}:${ci}"] .cacts`); if (el) el.innerHTML = `<span class="cst ok">✓ approved · running…</span>`; }
+  await new Promise(r => requestAnimationFrame(() => setTimeout(r)));     // the approval is painted before any work
+  // approve-all is the confirm for an outdated reply's cards: no second click per card
+  local.forEach(ci => { acts[ci].confirm = true; copApprove(mi, ci, $(`[data-cx="ok"][data-m="${mi}"][data-c="${ci}"]`) || null); });
+  if (!batch.length) return;
+  let redrawT = 0; const redraw = () => { if (!redrawT) redrawT = setTimeout(() => { redrawT = 0; copDraw(); }, 30); };
+  const got = new Set();
+  const take = r => {
+    const c = acts[r.i]; if (!c || got.has(r.i)) return; got.add(r.i);
+    if (r.dup) { if (c.done === "approved · queued") c.done = "already approved"; redraw(); return; }   // an earlier request ran it
+    if (r.error) { c.done = ""; c.stale = r.error; }
+    else {
+      c.done = r.done + (c.moved || "");
+      if (c.do === "draft") { drafts[c.to] = ""; saveDrafts(); $$(`.panel[data-key="${CSS.escape(c.to)}"] textarea:not(.kin)`).forEach(t => { t.value = ""; grow(t); }); }
+      if (c.do === "new" && r.id) pendingNew = c.newid = r.id;   // logged by the server with the batch
+    }
+    redraw();
+  };
+  try {
+    const res = await fetch("/api/copilot/batch", {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({cards: batch})});
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const rd = res.body.getReader(), dec = new TextDecoder(); let buf = "";
+    for (;;) { const {value, done} = await rd.read(); if (done) break;
+      buf += dec.decode(value, {stream: true}); let k;
+      while ((k = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); if (line.trim()) take(JSON.parse(line)); } }
+  } catch (e) { toast("approve all: " + e.message, true); }
+  for (const x of batch) if (!got.has(x.i)) { const c = acts[x.i]; c.done = ""; c.stale = "didn't go through: try again"; }   // no answer: Approve again
+  copDraw(); setTimeout(poll, 300);
+}
 async function copApprove(mi, ci, btn, pick) {
   const c = COP.items[mi].acts[ci], s = c.to ? byId(c.to) : null;
   // a question's option cards never run on their own (not by a click, a key, auto mode or approve-all): only the
@@ -2448,8 +2498,7 @@ function copInit() {
     if (al) {
       const mi = +al.dataset.m, acts = COP.items[mi].acts;
       if (al.dataset.all === "dismiss") { acts.forEach(c => { if (!c.q && c.do !== "ask" && !c.done && !c.invalid && !aaBusy(c)) c.dismissed = true; }); copDraw(); return; }
-      (async () => { for (let ci = 0; ci < acts.length; ci++) { const c = acts[ci]; if (c.q || c.do === "ask" || c.done || c.dismissed || c.invalid || c.auto === "queued" || aaBusy(c)) continue;
-        const b = $(`[data-cx="ok"][data-m="${mi}"][data-c="${ci}"]`); if (b) await copApprove(mi, ci, b); } })();
+      copApproveAll(mi, al);
       return;
     }
     const b = e.target.closest("[data-cx]"); if (!b) return;
