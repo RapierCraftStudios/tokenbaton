@@ -1505,7 +1505,9 @@ window.addEventListener("message", e => {
   if (e.origin !== location.origin || !e.data || e.data.src !== "baton-sketch") return;
   const tf = [...SKF.by.values(), ...SKF.pool].find(f => f.contentWindow === e.source);
   if (tf) {                                // a sketch tile's frame (or the one waiting for the next sketch)
-    const id = tf._id, m = e.data; if (!id) return;
+    const id = tf._id, m = e.data;
+    // the frame waiting for the next sketch: once Excalidraw is loaded, mounted and laid out, it goes to sleep (view.js)
+    if (!id) { if (m.t === "ready") setTimeout(() => { if (SKF.pool.includes(tf) && !tf._id) skfSleep(tf, true); }, 1500); return; }
     const er = $(`#ws > .panel[data-key="${CSS.escape(id)}"] .pterr`);
     if (m.t === "ready") skTilePost(id);
     else if (m.t === "shown") { PT.shown[id] = {id: m.id, v: m.v, n: m.n}; er?.classList.add("hidden"); }
@@ -1615,7 +1617,7 @@ function skfNew() {
 }
 function skfFor(id) {
   let f = SKF.by.get(id);
-  if (!f) { f = SKF.pool.shift() || skfNew(); f.style.visibility = ""; f.name = "pt-sketch-" + id.slice(8); f._id = id; SKF.by.set(id, f); (window.requestIdleCallback || setTimeout)(skfWarm, {timeout: 300}); }
+  if (!f) { f = SKF.pool.shift() || skfNew(); f.style.visibility = ""; f._sleep = undefined; f.name = "pt-sketch-" + id.slice(8); f._id = id; SKF.by.set(id, f); (window.requestIdleCallback || setTimeout)(skfWarm, {timeout: 300}); }
   return f;
 }
 function skfWarm() {                              // laid out off screen at a real size, so its first drawing is quick too
@@ -1627,11 +1629,14 @@ function skfSync() {                               // every frame over its tile'
     const p = ws.mode === "term" && !phone() ? $(`#ws > .panel.ptile[data-key="${CSS.escape(id)}"]`) : null, b = p && p.style.display !== "none" && !f._err ? $(".ptb", p) : null;
     const r = b?.getBoundingClientRect();
     if (r && r.width > 0 && r.height > 0) { const st = {display: "", left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px"};
-      if (Object.entries(st).some(([k, v]) => f.style[k] !== v)) Object.assign(f.style, st); continue; }
+      if (Object.entries(st).some(([k, v]) => f.style[k] !== v)) Object.assign(f.style, st); skfSleep(f, false); continue; }
     if (f.style.display !== "none") f.style.display = "none";
+    skfSleep(f, true);
     if (!ptHolders(id).length) { f.remove(); SKF.by.delete(id); delete PT.sk[id]; }   // no tab holds it any more
   }
 }
+// a frame off screen sleeps (Excalidraw's animation loop runs on the page's main thread even when hidden); on screen, awake
+function skfSleep(f, on) { if (f._sleep === on) return; f._sleep = on; f.contentWindow?.postMessage({src: "baton", t: "sleep", on}, location.origin); }
 const skfSoon = () => { if (!SKF.raf) SKF.raf = requestAnimationFrame(() => { SKF.raf = 0; skfSync(); }); };
 
 // sketch tiles: the copilot's drawings, drawn by the same self-hosted Excalidraw frame as the Sketch panel

@@ -73,6 +73,16 @@ a = bw.art_public()[0]
 check("a report rewritten in place is a new version (not a new print)", a["v"] == 3 and a["p"] == 2, a)
 st = bw.art_stamp()
 check("the stamp the poll carries changes with it", st > 0)
+# a scan that finds nothing new writes nothing, so the stamp (and the poll's ETag) stays put
+mt = os.path.getmtime(bw.ART_F)
+bw._art_last[0] = 0; bw.art_scan([])
+check("a scan with nothing new does not rewrite the file", os.path.getmtime(bw.ART_F) == mt)
+check("…and the stamp stays the same", bw.art_stamp() == st, (bw.art_stamp(), st))
+d = bw.art_load(); d["seen"]["some-session"] = 123.0; bw.art_save(d, items=False)
+check("baton's own bookkeeping (what it has read) does not change the stamp", bw.art_stamp() == st, (bw.art_stamp(), st))
+time.sleep(0.01); bw.art_add(f"{R}/demo/", "Demo", "Reports", "%5", "sid")
+check("a page printed again does", bw.art_stamp() > st)
+st = bw.art_stamp()
 
 # 4. a session's reply carries the marker: art_scan reads its transcript (the test instance's own)
 sid = "11111111-2222-4333-8444-000000000001"

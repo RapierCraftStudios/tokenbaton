@@ -1325,13 +1325,16 @@ def art_markers(text):
 def art_load():
     try:
         d = json.load(open(ART_F))
-        return {"items": list(d.get("items") or []), "seen": dict(d.get("seen") or {})}
+        return {"items": list(d.get("items") or []), "seen": dict(d.get("seen") or {}), **({"stamp": d["stamp"]} if "stamp" in d else {})}
     except (OSError, ValueError, AttributeError):
         return {"items": [], "seen": {}}
 
 
-def art_save(d):
+def art_save(d, items=True):
+    """items: the list changed (pages see a new stamp); False for baton's own bookkeeping (what it has read)"""
     d["items"] = d["items"][-ART_MAX:]
+    if items or "stamp" not in d:
+        d["stamp"] = time.time()
     if len(d["seen"]) > 400:
         d["seen"] = dict(sorted(d["seen"].items(), key=lambda kv: kv[1])[-300:])
     with open(ART_F + ".tmp", "w") as f:
@@ -1405,6 +1408,7 @@ def art_scan(ss, now=None):
     changed = False
     with _art_lock:
         d2 = art_load()
+        seen0 = dict(d2["seen"])
         d2["seen"].update(seen)
         for it in d2["items"][-30:]:             # a report rewritten in place is a new version too
             f = report_file(it["url"])
@@ -1417,7 +1421,8 @@ def art_scan(ss, now=None):
                     it.update(v=it.get("v", 1) + 1, ut=now)
                 it["mtime"] = m
                 changed = True
-        art_save(d2)
+        if changed or d2["seen"] != seen0:      # written only when something changed (not on every scan)
+            art_save(d2, items=changed)
     for (target, title, tab), pid, sid, cwd in found:
         it, err = art_add(target, title, tab, pid, sid, cwd, now)
         print(f"artifact from {pid}: {target[:200]} " + (f"→ {it['url']}" if it else f"refused: {err}"), file=sys.stderr, flush=True)
@@ -1430,10 +1435,18 @@ def art_public():
 
 
 def art_stamp():
+    """changes only when the list of pages does (the poll's ETag depends on it): the file's own stamp, read again only
+       when the file is rewritten"""
     try:
-        return os.path.getmtime(ART_F)
+        m = os.path.getmtime(ART_F)
     except OSError:
         return 0
+    if art_stamp.c[0] != m:
+        art_stamp.c = (m, art_load().get("stamp", m))
+    return art_stamp.c[1]
+
+
+art_stamp.c = (None, 0)
 
 
 def events_since(t):

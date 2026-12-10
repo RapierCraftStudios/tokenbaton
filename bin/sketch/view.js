@@ -2,6 +2,17 @@
 // Read-only unless the page turns editing on; edits stay in this frame. Everything is loaded from baton itself.
 // The scene background stays white: Excalidraw's dark theme draws it inverted (dark), and so does the PNG export.
 window.EXCALIDRAW_ASSET_PATH = "/sketch/vendor/";
+// Asleep (the page says so while this frame is off screen, or waiting for its first sketch): animation frames are held,
+// not run. A mounted Excalidraw keeps an animation loop going even when hidden, on the page's main thread (about 35 ms a
+// second); held, it costs nothing and Excalidraw stays mounted, so waking up and drawing stays quick.
+let asleep = false; const held = new Map(); let heldN = 0;
+const raf0 = window.requestAnimationFrame.bind(window), caf0 = window.cancelAnimationFrame.bind(window);
+window.requestAnimationFrame = cb => { if (!asleep) return raf0(cb); const k = -(++heldN); held.set(k, cb); return k; };
+window.cancelAnimationFrame = k => k < 0 ? held.delete(k) : caf0(k);
+function sleep(on) {
+  asleep = !!on; if (asleep) return;
+  const L = [...held.values()]; held.clear(); L.forEach(cb => raf0(cb));
+}
 const err = m => { document.getElementById("err").textContent = m || ""; };
 let X, view, api, elements = [], edit = false, theme = "dark", want = null;
 const post = m => parent.postMessage({src: "baton-sketch", ...m}, location.origin);
@@ -37,6 +48,8 @@ async function png(name) {
 window.addEventListener("message", e => {
   if (e.origin !== location.origin || e.source !== parent || !e.data || e.data.src !== "baton") return;
   const m = e.data;
+  if (m.t === "sleep") { sleep(m.on); return; }
+  sleep(false);                             // anything else is work: awake
   if (m.t === "show") { edit = !!m.edit; theme = m.theme === "light" ? "light" : "dark"; show(m.sketch); }
   else if (m.t === "edit" && X) { edit = !!m.on; document.body.classList.toggle("ro", !edit); view.render(props()); api?.updateScene({appState: {viewModeEnabled: !edit, zenModeEnabled: !edit}}); }
   else if (m.t === "png" && X) png(m.name).catch(e => post({t: "error", error: "export failed: " + e.message}));
