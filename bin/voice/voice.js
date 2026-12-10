@@ -4,8 +4,9 @@ import {correct, autoTerms} from "/voice/vocab.js";
 
 const H = window.batonVoiceHost;                // the page's side: targets, composers, send, toast (tokenbaton-board-web.html)
 const KEY = "baton.voice";
+const APP = /\bbaton-app\//.test(navigator.userAgent);  // the desktop app: built for voice (mic allowed), so on unless turned off
 const DEFAULTS = {
-  enabled: false,
+  enabled: APP,
   ptt: {code: "ControlRight", alt: false, shift: false, ctrl: false, meta: false},
   toggle: {code: "KeyV", alt: true, shift: true, ctrl: false, meta: false},
   mic: "default", model: "auto", twoPass: false, language: "auto", target: "auto",
@@ -39,7 +40,7 @@ export function blocker() {
 
 // ── the speech worker ──
 let worker = null, req = 0;
-const waiters = {}, progress = {};
+const waiters = {}, progress = {}, loadErr = {};
 let ready = {};                                  // model key → {device, ms}
 let onMsg = () => {};
 function W() {
@@ -47,15 +48,32 @@ function W() {
   worker = new Worker("/voice/stt-worker.js", {type: "module"});
   worker.onmessage = ({data: m}) => {
     if (m.req && waiters[m.req]) { waiters[m.req](m); delete waiters[m.req]; return; }
-    if (m.t === "progress") { progress[m.key] = progress[m.key] || {}; progress[m.key][m.file] = [m.loaded, m.total]; drawerUpdate(); }
-    if (m.t === "ready") { ready[m.key] = m; drawerUpdate(); }
+    if (m.t === "progress") { progress[m.key] = progress[m.key] || {}; progress[m.key][m.file] = [m.loaded, m.total]; drawerUpdate(); if (rec && rec.key === m.key) strip(); }
+    if (m.t === "ready") { ready[m.key] = m; delete loadErr[m.key]; drawerUpdate(); if (rec) strip(); }
+    if (m.t === "error" && !m.id && m.key) {      // the model didn't load (download, WebGPU, memory): never silently
+      loadErr[m.key] = m.msg; drawerUpdate();
+      H.toast(`Voice: the speech model (${m.key}) didn't load: ${m.msg}`, true);
+      if (rec && rec.key === m.key) { const r = rec; cancel(); if (r.partial) editor(r, r.partial, "The speech model stopped loading"); }
+      return;
+    }
     onMsg(m);
   };
-  worker.onerror = e => { H.toast("Voice: speech engine failed to start (" + (e.message || "error") + ")", true); worker = null; };
+  worker.onerror = e => { H.toast("Voice: speech engine failed to start (" + (e.message || "error") + ")", true); worker = null; if (rec) cancel(); };
   return worker;
 }
 const ask = m => new Promise(r => { const id = ++req; waiters[id] = r; W().postMessage({...m, req: id}); });
-export async function modelKey() { return (await ask({t: "resolve", choice: S.model, lang: S.language})).key; }
+export async function modelKey() {
+  const r = await Promise.race([ask({t: "resolve", choice: S.model, lang: S.language}), new Promise((_, no) => setTimeout(() => no(new Error("the speech engine didn't answer in 15 s")), 15000))]);
+  if (!r.key) throw new Error(r.msg || "no speech model for this device");
+  return r.key;
+}
+// how far the model download is: null when it's ready (or nothing has started)
+function loadPct(key) {
+  if (!key || ready[key]) return null;
+  const p = progress[key]; if (!p) return 0;
+  let l = 0, t = 0; for (const [a, b] of Object.values(p)) { l += a || 0; t += b || 0; }
+  return t ? Math.min(99, Math.floor(l / t * 100)) : 0;
+}
 
 // ── one clip: target locked at press, mic → worklet → worker → partials → final ──
 let rec = null;                                  // {id, target, mode, stream, ctx, node, level, partial, state}
@@ -67,7 +85,10 @@ async function openMic() {
   closeMic(true);
   const audio = {channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true};
   if (S.mic && S.mic !== "default") audio.deviceId = {exact: S.mic};
-  const stream = await navigator.mediaDevices.getUserMedia({audio});
+  let timer;
+  const stream = await Promise.race([navigator.mediaDevices.getUserMedia({audio}),
+    new Promise((_, no) => timer = setTimeout(() => no(Object.assign(new Error("the microphone didn't open within 10 s (in use by another app, or blocked in Windows: Settings → Privacy → Microphone)"), {name: "TimeoutError"})), 10000))])
+    .finally(() => clearTimeout(timer));
   let ctx;
   try { ctx = new AudioContext({sampleRate: 16000}); } catch (e) { ctx = new AudioContext(); }
   await ctx.audioWorklet.addModule("/voice/capture-worklet.js");
@@ -89,14 +110,15 @@ export async function start(mode) {
   if (rec) return;
   const why = blocker();
   if (why) { H.toast(why, true); return; }
-  if (!S.enabled) { openDrawer(); return; }
+  if (!S.enabled) { H.toast("Voice dictation is off on this device: turn it on here, then hold " + keyName(S.ptt) + " again", true); openDrawer(); return; }
   const target = H.target(S.target);                         // locked now: moving focus later can't redirect the text
   const id = ++clipN;
   rec = {id, target, mode, level: 0, partial: "", state: "starting"};
   ui();
   try {
     const key = await modelKey();
-    if (!ready[key]) { rec.state = "loading"; ui(); }
+    if (!rec || rec.id !== id) return;
+    rec.key = key;
     W().postMessage({t: "load", key});
     const mic = await openMic();
     if (!rec || rec.id !== id) return closeMic();
@@ -110,8 +132,9 @@ export async function start(mode) {
     };
     rec.state = "listening"; ui();
   } catch (e) {
-    const msg = e.name === "NotAllowedError" ? "Microphone access was refused. Allow it for this page, then try again."
-      : e.name === "NotFoundError" || e.name === "OverconstrainedError" ? "That microphone isn't available. Pick another in Voice settings." : "Voice: " + (e.message || e);
+    const msg = e.name === "NotAllowedError" ? "Microphone access was refused" + (APP ? " (check Windows: Settings → Privacy → Microphone → let desktop apps use it)." : ". Allow it for this page, then try again.")
+      : e.name === "NotFoundError" || e.name === "OverconstrainedError" ? "No microphone found (or that one isn't available). Pick another in Voice settings."
+      : e.name === "NotReadableError" ? "The microphone is in use or blocked by the system: " + (e.message || e.name) : "Voice: " + (e.message || e);
     H.toast(msg, true); rec = null; closeMic(true); ui();
   }
 }
@@ -250,19 +273,38 @@ function ui() {
   if (on && rec.target) H.anchor(rec.target)?.classList.add("vtarget");
   strip();
 }
+// what the clip is doing, in a few words, for the strip and the badge: [text, busy (spinner)]
+function phase() {
+  const pct = loadPct(rec.key), model = pct === null ? "" : `loading model ${pct}%`;
+  if (rec.state === "starting") return [model || "starting the mic…", true];
+  if (rec.state === "finishing") return [model ? `transcribing… (${model})` : "transcribing…", true];
+  return [model ? `listening · ${model}` : "listening", false];
+}
+function badge() {
+  let b = $("#vbadge");
+  if (!rec) { b?.remove(); return; }
+  if (!b) { b = el("div", "vbadge", ""); b.id = "vbadge"; document.body.appendChild(b); }
+  const [txt, busy] = phase();
+  b.className = "vbadge" + (busy ? " busy" : "");
+  b.innerHTML = `${busy ? `<span class="vspin"></span>` : `<span class="vdot"></span>`}<span>${H.esc(txt)}</span>`;
+  const r = (rec.target && H.composer(rec.target) || rec.target && H.anchor(rec.target) || $("#micbtn"))?.getBoundingClientRect();
+  if (r && r.width) { b.style.left = Math.max(8, r.right - b.offsetWidth - 6) + "px"; b.style.top = Math.max(8, r.top - b.offsetHeight / 2) + "px"; b.style.transform = ""; }
+  else { b.style.left = "50%"; b.style.transform = "translateX(-50%)"; b.style.top = "12px"; }
+}
 function meter() {
   const v = Math.min(1, (rec?.level || 0) * 12);
   document.documentElement.style.setProperty("--vlevel", v.toFixed(2));
 }
 function strip() {
+  badge();
   let s = $("#vstrip");
   if (!rec) { s?.remove(); return; }
   if (!s) { s = el("div", "vstrip", ""); s.id = "vstrip"; document.body.appendChild(s); }
-  const st = {starting: "Starting the mic…", loading: "Loading the speech model (first time on this device)…", listening: "", finishing: ""}[rec.state];
+  const [what, busy] = phase(), cap = what[0].toUpperCase() + what.slice(1);
   const words = rec.partial.split(" "), tail = words.splice(-3).join(" ");
-  s.innerHTML = `<span class="vdot"></span><span class="vt">${st ? `<i>${st}</i>` : rec.partial
-    ? `${H.esc(words.join(" "))} <i>${H.esc(tail)}</i>${rec.state === "finishing" ? " <i>…</i>" : ""}` : `<i>${rec.state === "finishing" ? "Finishing…" : "Listening…"}</i>`}</span>
-    <span class="vk">${rec.target ? "→ " + H.esc(H.targetName(rec.target)) + " · " : ""}${rec.mode === "ptt" ? "release to finish" : keyName(S.toggle) + " to finish"} · Esc cancels</span>`;
+  s.innerHTML = `${busy ? `<span class="vspin"></span>` : `<span class="vdot"></span>`}<span class="vt">${rec.partial
+    ? `${H.esc(words.join(" "))} <i>${H.esc(tail)}</i>${busy ? ` <i>· ${H.esc(what)}</i>` : ""}` : `<i>${H.esc(cap)}${what === "listening" ? "…" : ""}</i>`}</span>
+    <span class="vk">${rec.target ? "→ " + H.esc(H.targetName(rec.target)) + " · " : ""}${rec.state === "finishing" ? "" : rec.mode === "ptt" ? "release to finish · " : H.esc(keyName(S.toggle)) + " or the mic to finish · "}Esc cancels</span>`;
   place(s, rec.target && H.anchor(rec.target));
 }
 
@@ -270,7 +312,8 @@ function strip() {
 let pttTimer = null, pttDown = false;
 addEventListener("keydown", e => {
   if (rec && e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); cancel(); return; }
-  if (!S.enabled || e.repeat || keyCapture) return;
+  if (e.repeat || keyCapture) return;
+  if (!S.enabled && e.code !== S.ptt.code) return;               // off: only the hold-to-talk key, to say it's off
   if (matches(e, S.toggle)) { e.preventDefault(); e.stopImmediatePropagation(); rec ? stop() : start("toggle"); return; }
   if (e.code === S.ptt.code && !rec) {
     pttDown = true; clearTimeout(pttTimer);
@@ -289,9 +332,11 @@ const lost = () => { clearTimeout(pttTimer); pttDown = false; if (rec && rec.mod
 addEventListener("blur", lost);                                            // the key-up may never come: keep the text, never auto-send
 document.addEventListener("visibilitychange", () => { if (document.hidden) lost(); });
 
-export function click(b) {                       // a mic button (top bar, a composer): the page forwards its clicks here
-  if (blocker() || !S.enabled || b.id === "micbtn" && !rec) return openDrawer();
-  if (rec) return stop();
+export function click(b, e) {                    // a mic button (top bar, a composer): click starts / stops, Shift+click is settings
+  if (e?.shiftKey || !S.enabled) return openDrawer();
+  const why = blocker();
+  if (why) { H.toast(why, true); return openDrawer(); }
+  if (rec) return rec.state === "listening" ? stop() : cancel();
   const p = b.closest(".panel, #cop");
   if (p) H.focusFor(p);
   start("toggle");
@@ -318,8 +363,8 @@ async function drawerDraw() {
     ${why ? `<div class="vwarn">${H.esc(why)}${H.httpsHint ? "<br>" + H.httpsHint() : ""}</div>` : ""}
     <label class="tog"><input type="checkbox" id="ven" ${S.enabled ? "checked" : ""} ${why ? "disabled" : ""}> Voice dictation on this device</label>
     <div class="vsec">Keys</div>
-    <div class="vrow"><span>Hold to talk</span><button class="btn vkey" data-k="ptt">${keyName(S.ptt)}</button></div>
-    <div class="vrow"><span>Start / stop</span><button class="btn vkey" data-k="toggle">${keyName(S.toggle)}</button></div>
+    <div class="vrow"><span>Hold to talk</span><button class="btn vkey" data-k="ptt">${H.esc(keyName(S.ptt))}</button></div>
+    <div class="vrow"><span>Start / stop</span><button class="btn vkey" data-k="toggle">${H.esc(keyName(S.toggle))}</button></div>
     <div class="vrow small">Esc cancels. Keys only work while baton has focus.</div>
     <div class="vsec">Microphone</div>
     <div class="vrow"><select id="vmic">${opt("default", "System default", S.mic)}${mics.filter(m => m.deviceId && m.deviceId !== "default").map(m => opt(m.deviceId, m.label || "Microphone", S.mic)).join("")}</select>
@@ -366,6 +411,7 @@ async function drawerDraw() {
 }
 function modelState(key) {
   if (!key) return "";
+  if (loadErr[key]) return `<b>${key}</b> didn't load: ${H.esc(loadErr[key])}. Press Download now to retry.`;
   if (ready[key]) return `Ready: <b>${key}</b> on ${ready[key].device === "webgpu" ? "the GPU" : `the CPU (${ready[key].threads} thread${ready[key].threads > 1 ? "s" : ""})`}.`;
   const p = progress[key];
   if (p) { let l = 0, t = 0; for (const [a, b] of Object.values(p)) { l += a || 0; t += b || 0; } return `Downloading <b>${key}</b>: ${Math.round(l / 1e6)} / ${Math.round(t / 1e6)} MB…`; }

@@ -144,5 +144,5 @@ onmessage = async ({data: m}) => {
       const t1 = performance.now(); const text = await run(m.key, m.pcm, m.lang, m.pcm.length > 28 * SR);
       postMessage({t: "benched", req: m.req, key: m.key, text, loadMs: Math.round(loadMs), ms: Math.round(performance.now() - t1), sec: m.pcm.length / SR});
     }
-  } catch (e) { postMessage({t: "error", id: m.id, req: m.req, msg: String(e.message || e)}); }
+  } catch (e) { postMessage({t: "error", id: m.id, req: m.req, key: m.key, msg: String(e.message || e)}); }
 };
