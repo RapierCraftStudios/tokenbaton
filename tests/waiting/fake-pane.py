@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""A stand-in Claude session for the Waiting view tests: draws one screen the way Claude Code does and waits.
+   fake-pane.py <spec.json>   spec: {"state": "ask"|"idle"|"busy", "said": [paragraphs], "question": str,
+   "options": [str], "title": str, "acct": n}. A line sent to it shows up as your message, the way Claude shows it."""
+import json, sys, time
+
+sp = json.load(open(sys.argv[1]))
+W = 100
+
+
+def draw():
+    out = []
+    for p in sp.get("said", []):
+        out += ["", "● " + p]
+    for p in sp.get("got", []):            # what you sent, as Claude shows it
+        out += ["", "❯ " + p]
+    if sp["state"] == "ask":
+        out += ["", "╭" + "─" * (W - 2) + "╮", "│ " + sp.get("tool", "Bash command").ljust(W - 4) + " │",
+                "│   " + sp.get("cmd", "").ljust(W - 6) + " │", "╰" + "─" * (W - 2) + "╯", "",
+                " " + sp.get("question", "Do you want to proceed?")]
+        for i, o in enumerate(sp.get("options", ["Yes", "No"]), 1):
+            out.append((" ❯ " if i == 1 else "   ") + f"{i}. {o}")
+        out += ["", " Esc to cancel · Tab to amend", "", f"  account {sp.get('acct', 1)} · 5h 20% · 7d 41%",
+                "  ⏵⏵ bypass permissions on (shift+tab to cycle)"]
+    elif sp["state"] == "busy":
+        out += ["", "✢ Thinking… (2m 10s · ↓ 3.1k tokens)", "", "─" * W, "❯ ", "─" * W,
+                f"  account {sp.get('acct', 1)} · 5h 20% · 7d 41%", "  ⏵⏵ bypass permissions on · esc to interrupt"]
+    else:
+        out += ["", "─" * (W - 20) + f" {sp.get('title', 'session')} ─", "❯ ", "─" * W,
+                f"  account {sp.get('acct', 1)} · 5h 20% · 7d 41%", "  ⏵⏵ bypass permissions on (shift+tab to cycle)"]
+    print("\x1b[2J\x1b[H" + "\n".join(out), end="", flush=True)
+
+
+draw()
+for line in sys.stdin:                     # a reply from baton: shown above the prompt, as Claude shows what you sent
+    sp.setdefault("got", []).append("GOT " + line.rstrip())
+    draw()
+time.sleep(1e9)
