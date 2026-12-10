@@ -4,12 +4,13 @@
   tokenbaton-stt-fetch [--only best,fast,...]   fetch what bin/voice/models.json lists (skips files already there and valid)
   tokenbaton-stt-fetch --check                   verify what's there, download nothing
 
-Everything goes to $BATON_STT_DIR (default ~/.cache/baton-stt): vendor/ (transformers.js, onnxruntime wasm)
-and models/<repo>/ (the Hugging Face layout transformers.js expects). Model files are checked against the
-pinned revision (LFS sha256, or the git blob id for small files); npm tarballs against their pinned sha256.
+Everything goes to $BATON_STT_DIR (default ~/.cache/baton-stt): vendor/ (transformers.js, onnxruntime wasm, the
+sherpa-onnx streaming runtime), models/<repo>/ (the Hugging Face layout transformers.js expects) and stream/<key>/
+(the live streaming models). Model files are checked against the pinned revision (LFS sha256, or the git blob id
+for small files); npm and release tarballs against their pinned sha256.
 This is a one-time weights download. Transcription never leaves the device that records.
 """
-import hashlib, io, json, os, sys, tarfile, urllib.request
+import hashlib, io, json, os, re, sys, tarfile, tempfile, urllib.request
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 CONF = json.load(open(os.path.join(HERE, "voice", "models.json")))
@@ -55,6 +56,38 @@ def valid(path, sib):
     return blob_id(open(path, "rb").read()) == sib.get("blobId")
 
 
+def tarball(url, sha, files, dest_dir, patch=None):
+    """a pinned release tarball (.tar.bz2): download to a temp file, check it, extract only the listed files"""
+    os.makedirs(dest_dir, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=dest_dir, suffix=".part") as tmp:
+        h = hashlib.sha256()
+        with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r:
+            while chunk := r.read(1 << 20):
+                tmp.write(chunk); h.update(chunk)
+        tmp.flush()
+        if h.hexdigest() != sha:
+            sys.exit(f"checksum mismatch: {url}")
+        with tarfile.open(tmp.name, "r:*") as t:
+            for src, dst in files.items():
+                b = t.extractfile(src).read()
+                if patch:
+                    b = patch(dst, b)
+                with open(os.path.join(dest_dir, dst) + ".part", "wb") as f:
+                    f.write(b)
+                os.replace(os.path.join(dest_dir, dst) + ".part", os.path.join(dest_dir, dst))
+
+
+def no_data_package(dst, b):
+    """the sherpa-onnx wasm glue loads a bundled model (.data, 190 MB) at start: drop that call, the worker writes
+    its own model files into the wasm file system instead"""
+    if not dst.endswith("-main-asr.js"):
+        return b
+    out, n = re.subn(rb'loadPackage\(\{files:\[.*?\],remote_package_size:\d+\}\)', b"void 0", b, count=1)
+    if n != 1:
+        sys.exit("sherpa-onnx glue: the bundled-model loader wasn't where expected (new version?)")
+    return out
+
+
 def model_files(m):
     files = list(CONF["common"])
     for part, dt in m["dtype"].items():
@@ -74,6 +107,10 @@ def main():
             continue
         if check:
             print(f"missing: vendor {name}"); bad += 1; continue
+        if v.get("url"):
+            print(f"vendor {name} {v['url'].rsplit('/', 1)[-1]}", flush=True)
+            tarball(v["url"], v["sha256"], v["files"], vdir, no_data_package if v.get("patch") == "no-data-package" else None)
+            continue
         url = f"https://registry.npmjs.org/{v['npm']}/-/{v['npm'].split('/')[-1]}-{v['version']}.tgz"
         print(f"vendor {v['npm']}@{v['version']}", flush=True)
         tgz = get(url)
@@ -84,6 +121,16 @@ def main():
             for src, dst in v["files"].items():
                 with open(targets[dst], "wb") as f:
                     f.write(t.extractfile(src).read())
+    for key, m in CONF.get("stream", {}).items():
+        if only and key not in only:
+            continue
+        sdir = os.path.join(OUT, "stream", key)
+        if all(os.path.exists(os.path.join(sdir, f)) for f in m["files"].values()):
+            continue
+        if check:
+            print(f"missing: stream model {key}"); bad += 1; continue
+        print(f"stream model {key}: {m['url'].rsplit('/', 1)[-1]}", flush=True)
+        tarball(m["url"], m["sha256"], m["files"], sdir)
     done = set()
     for key, m in CONF["models"].items():
         if only and key not in only:

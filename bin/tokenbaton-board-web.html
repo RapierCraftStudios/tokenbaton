@@ -893,6 +893,15 @@ body.vrec .vtarget{outline:2px solid oklch(0.62 0.2 25);outline-offset:1px;borde
 .vstrip .vt i{color:var(--dim)}
 .vdot{width:10px;height:10px;border-radius:50%;flex:none;background:oklch(0.62 0.2 25);transform:scale(calc(0.8 + var(--vlevel,0) * .6))}
 .vk{color:var(--faint);font-size:12px;white-space:nowrap}
+.vlvl{width:46px;height:6px;flex:none;border-radius:3px;background:oklch(0.5 0 0 / .35);overflow:hidden}
+.vlvl i{display:block;height:100%;width:calc(var(--vlevel,0) * 100%);background:oklch(0.72 0.17 150);transition:width 60ms linear}
+.vbadge .vlvl{background:oklch(1 0 0 / .3)}.vbadge .vlvl i{background:#fff}
+.vstrip.slim{padding:5px 10px;font-size:13px}
+[data-mic]{touch-action:none;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}
+.vchip{position:fixed;z-index:2147483000;width:26px;height:26px;display:grid;place-items:center;border-radius:50%;border:1px solid var(--line2);
+  background:var(--rail);color:var(--dim);cursor:pointer;padding:0;box-shadow:0 2px 8px var(--shadow)}
+.vchip:hover{color:var(--text)}
+body.vrec .vchip{color:#fff;background:oklch(0.6 0.2 25);border-color:oklch(0.6 0.2 25);box-shadow:0 0 0 calc(2px + var(--vlevel,0) * 6px) oklch(0.6 0.2 25 / .35)}
 .veditor{position:fixed;z-index:71;background:var(--rail);border:1px solid var(--line2);border-radius:10px;padding:8px;box-shadow:0 10px 40px var(--shadow);display:flex;flex-direction:column;gap:6px}
 .veditor .vh,.veditor .vf{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text2)} .veditor .sp,.vrow .sp{flex:1}
 .veditor .vn{color:var(--ask)}

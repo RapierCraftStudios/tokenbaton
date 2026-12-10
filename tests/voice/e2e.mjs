@@ -8,7 +8,7 @@ import {join, dirname} from "node:path";
 import {fileURLToPath} from "node:url";
 
 const base = process.argv[2];
-if (!base || /:7461\b/.test(base) || !/:746[24]\b/.test(base)) { console.error("give the test instance's address (:7462 / :7464), never the real baton"); process.exit(2); }
+if (!base || /:(7461|7465)\b/.test(base) || !/:(746[2-46-9])\b/.test(base)) { console.error("give the test instance's address (:7462 / :7464), never the real baton"); process.exit(2); }
 const benchArg = process.argv.includes("--bench") ? process.argv[process.argv.indexOf("--bench") + 1] : "";
 const benchOnly = process.argv.includes("--bench-only");
 const token = process.env.BATON_TEST_TOKEN || "";          // for devices baton doesn't let in by tailnet identity (Legion)
@@ -73,7 +73,7 @@ try {
       if (v && (v.ready || v.err)) return v; await sleep(100); } throw new Error("the voice model never got ready"); })();
     results[pass] = {...st, wallMs: Date.now() - t0};
     console.log(`model load (${pass}): ${st.key} on ${st.device} · worker ${st.ms} ms · page open → ready ${Date.now() - t0} ms${st.err ? " · ERROR " + st.err : ""}`);
-    check(`default model loads in the background (${pass})`, st.ready && /^tiny-en-(gpu|cpu)$/.test(st.key), st.err || st.key);
+    check(`default model loads in the background (${pass})`, st.ready && st.key === "live-en", st.err || st.key);
     if (pass === "first") check("its progress shows next to the mic", sawPill);
     check(`no progress pill once ready (${pass})`, !(await ev("!!document.getElementById('vmodelpill')")));
   }

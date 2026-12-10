@@ -7208,7 +7208,7 @@ class H(BaseHTTPRequestHandler):
         ctype = {".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm",
                  ".html": "text/html; charset=utf-8", ".wav": "audio/wav"}.get(ext, "application/octet-stream")
         hdrs = list(ISOLATED)
-        if path == "/voice/stt-worker.js":                 # the worker that holds the audio can only talk to baton
+        if path in ("/voice/stt-worker.js", "/voice/stream-worker.js"):   # the workers that hold the audio can only talk to baton
             hdrs.append(("Content-Security-Policy", "connect-src 'self'"))
         if path.startswith("/stt/"):                       # pinned versions: cache them for good on each device
             size = os.path.getsize(f)
@@ -7958,10 +7958,13 @@ def voice_files():
     if _vf.get("mt") == mt:
         return _vf["map"]
     conf = json.load(open(mf))
-    m = {f"/voice/{n}": os.path.join(VOICE_DIR, n) for n in ("voice.js", "vocab.js", "stt-worker.js", "capture-worklet.js", "models.json", "bench.html", "bench.js", "clips/jfk.wav")}
+    m = {f"/voice/{n}": os.path.join(VOICE_DIR, n) for n in ("voice.js", "vocab.js", "stt-worker.js", "stream-worker.js", "capture-worklet.js", "models.json", "bench.html", "bench.js", "clips/jfk.wav")}
     for v in conf["vendor"].values():
         for dst in v["files"].values():
             m[f"/stt/vendor/{dst}"] = os.path.join(STT_DIR, "vendor", dst)
+    for key, md in conf.get("stream", {}).items():
+        for dst in md["files"].values():
+            m[f"/stt/stream/{key}/{dst}"] = os.path.join(STT_DIR, "stream", key, dst)
     for md in conf["models"].values():
         files = list(conf["common"]) + [f"onnx/{part}{conf['suffix'][dt]}.onnx" for part, dt in md["dtype"].items()]
         for fn in files:
@@ -7978,7 +7981,7 @@ def ui_version():
     """changes whenever the page or this server changes on disk"""
     try:
         return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web",
-                                                                                   "voice/voice.js", "voice/vocab.js", "voice/stt-worker.js",
+                                                                                   "voice/voice.js", "voice/vocab.js", "voice/stt-worker.js", "voice/stream-worker.js",
                                                                                    "voice/capture-worklet.js", "voice/models.json")) * 1000)
     except OSError:
         return "0"

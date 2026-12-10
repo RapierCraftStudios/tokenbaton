@@ -44,6 +44,17 @@ lock_take() {
   mkdir -p "$(dirname "$LOCK")"
   printf 'owner=%s\nstart=%s\nexpires=%s\n' "$OWNER" "$now" "$(( now + ${HOURS%.*} * 3600 ))" > "$LOCK.$$" && mv -f "$LOCK.$$" "$LOCK"
 }
+SERVED="$LOCK.https"      # "port front" of the tailscale serve entry this instance made (start --https), so stop removes only that
+# does :$1 still proxy to this instance's front port (127.0.0.1:$2)? Other instances (TOKENBATON_TEST_UNIT) share the
+# machine's serve config: never take down an entry that isn't ours
+serve_ours() {
+  tailscale serve status --json 2>/dev/null | python3 -c '
+import json, sys
+port, front = sys.argv[1], sys.argv[2]
+web = (json.load(sys.stdin) or {}).get("Web") or {}
+sys.exit(0 if any(k.endswith(":" + port) and ((v.get("Handlers") or {}).get("/") or {}).get("Proxy") == "http://127.0.0.1:" + front
+                  for k, v in web.items()) else 1)' "$1" "$2"
+}
 SOCK="${TOKENBATON_TEST_TMUX:-baton-test}"
 HTTPS_PORT="${TOKENBATON_TEST_HTTPS_PORT:-7464}" FRONT="${TOKENBATON_TEST_FRONT:-7472}"   # the test's HTTPS address; 7465/7471 are kept for the real baton
 [[ -z "$SOCK" || "$SOCK" == default ]] && { echo "the test tmux server must not be the default one" >&2; exit 1; }
@@ -83,6 +94,7 @@ case "${1:-}" in
     sleep 2
     if [[ -n "$https" ]]; then
       sudo tailscale serve --bg --https="$HTTPS_PORT" "http://127.0.0.1:$FRONT" >/dev/null
+      echo "$HTTPS_PORT $FRONT" > "$SERVED"
       name="$(tailscale status --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
       echo "https://$name:$HTTPS_PORT/   (tailnet devices that are yours get in without the link)"
     fi
@@ -96,8 +108,14 @@ case "${1:-}" in
     fi
     rm -f "$LOCK"
     systemctl --user stop "$UNIT" 2>/dev/null || true
-    if tailscale serve status 2>/dev/null | grep -q ":$HTTPS_PORT "; then
-      sudo tailscale serve --https="$HTTPS_PORT" off >/dev/null || echo "couldn't remove the :$HTTPS_PORT serve entry (sudo tailscale serve --https=$HTTPS_PORT off)" >&2
+    # only the entry this instance made, and only while it still points at this instance (another test instance may
+    # have taken the port since): a stop must never cut off someone else's HTTPS test address
+    if [[ -r "$SERVED" ]]; then
+      read -r sp sf < "$SERVED" || true
+      if [[ -n "${sp:-}" && -n "${sf:-}" ]] && serve_ours "$sp" "$sf"; then
+        sudo tailscale serve --https="$sp" off >/dev/null || echo "couldn't remove the :$sp serve entry (sudo tailscale serve --https=$sp off)" >&2
+      fi
+      rm -f "$SERVED"
     fi
     tmux -L "$SOCK" kill-server 2>/dev/null || true    # every test session goes with its tmux server
     rm -rf "$TEST"; echo "stopped" ;;

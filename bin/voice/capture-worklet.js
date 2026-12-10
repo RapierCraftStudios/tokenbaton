@@ -1,10 +1,11 @@
-// baton voice: mic frames → 16 kHz mono Float32 chunks (about 0.1 s each) plus a level, posted to the page.
+// baton voice: mic frames → 16 kHz mono Float32 chunks (50 ms each) plus a level, posted to the page.
 // Audio stays in memory: nothing here records, encodes or stores anything.
 class Capture extends AudioWorkletProcessor {
   constructor() {
     super();
     this.ratio = sampleRate / 16000;          // 1 when the AudioContext already runs at 16 kHz
-    this.buf = new Float32Array(1600); this.n = 0; this.pos = 0;
+    this.buf = new Float32Array(800); this.n = 0; this.pos = 0;
+    this.port.onmessage = () => { this.n = 0; this.pos = 0; };   // "reset": a new clip on the kept graph starts clean
   }
   process(inputs) {
     const ch = inputs[0];
@@ -18,7 +19,7 @@ class Capture extends AudioWorkletProcessor {
       if (this.n === this.buf.length) {
         let s = 0; for (const v of this.buf) s += v * v;
         this.port.postMessage({pcm: this.buf, rms: Math.sqrt(s / this.buf.length)}, [this.buf.buffer]);
-        this.buf = new Float32Array(1600); this.n = 0;
+        this.buf = new Float32Array(800); this.n = 0;
       }
     }
     return true;
