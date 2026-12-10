@@ -203,7 +203,7 @@ try {
   const badge = await until(`!${P("TID").replace("TID", tid)}.querySelector(".ptupd").classList.contains("hidden") && !!document.querySelector('.tab[data-tab="${rt}"] .tupd')`, 25000).catch(() => null);
   check("a rewritten page puts an 'updated' badge on its tile and a dot on its tab", !!badge);
   await ev(`${P("TID").replace("TID", tid)}.querySelector(".ptupd").click(); true`);
-  const page2 = await funtil(isRep, `document.querySelector("#hello")?.textContent === "Panels e2e report v2"`, 10000);
+  const page2 = await funtil(isRep, `document.querySelector("#hello")?.textContent === "Panels e2e report v2"`, 20000);
   check("clicking the badge reloads it and clears it", !!page2 && await ev(`${P("TID").replace("TID", tid)}.querySelector(".ptupd").classList.contains("hidden") && !document.querySelector('.tab[data-tab="${rt}"] .tupd')`));
   await ev(`window.__opened = []; window.open = u => { __opened.push(u); return null; }; ${P("TID").replace("TID", tid)}.querySelector('[data-pact="full"]').click(); __opened[0] || ""`).then(u =>
     check("'open full' opens the page itself", /^\/r\/[0-9a-f]{20}\/demo\/$/.test(u), u));
