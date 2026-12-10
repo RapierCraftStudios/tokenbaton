@@ -829,24 +829,45 @@ if (!ws.tabs) {                       // tabs: each one is its own set of tiles;
   ws.tabs = [{id: "t1", name: "Main", kind: "manual", layout: ws.term.layout, slots: ws.term.slots || [], focus: ws.term.focus || 0, max: null, cols: ws.term.cols || {}}];
   ws.tab = "t1"; localStorage.setItem("baton.ws3", JSON.stringify(ws));
 }
-// the layout is kept on the server too: a device that opens with (almost) nothing takes the tabs you use elsewhere
+// one layout for every device, kept on the server: open baton anywhere and it resumes where you left off.
+// The view mode and the sidebar stay per device.
+const WS_LOCAL = ["mode", "rail"];
+const DEV = LS("baton.dev", null) || (() => { const d = Math.random().toString(36).slice(2, 10); localStorage.setItem("baton.dev", JSON.stringify(d)); return d; })();
+let wsT = LS("baton.wst", 0), wsPush = 0, wsSynced = false, wsBusy = false;
 const wsScore = w => (w?.tabs || []).reduce((n, t) => n + 1 + (t.slots || []).filter(sl => sl.pin).length + (t.kind && t.kind !== "manual" ? 2 : 0), 0);
-let wsPush = 0, wsSynced = false;
+const wsShared = () => Object.fromEntries(Object.entries(ws).filter(([k]) => !WS_LOCAL.includes(k)));
 const saveWs = () => {
   localStorage.setItem("baton.ws3", JSON.stringify(ws));
-  if (wsSynced) { clearTimeout(wsPush); wsPush = setTimeout(() => api("/api/ws", {ws}).catch(() => {}), 800); }
+  if (!wsSynced || wsBusy) return;
+  clearTimeout(wsPush);
+  wsPush = setTimeout(async () => {
+    try { const j = await api("/api/ws", {ws: wsShared(), dev: DEV}); wsT = j.t; localStorage.setItem("baton.wst", JSON.stringify(wsT)); } catch (e) {}
+  }, 700);
 };
+function wsAdopt(w, t) {
+  wsBusy = true;
+  for (const k of Object.keys(ws)) if (!WS_LOCAL.includes(k) && !(k in w)) delete ws[k];
+  Object.assign(ws, Object.fromEntries(Object.entries(w).filter(([k]) => !WS_LOCAL.includes(k))));
+  wsT = t; localStorage.setItem("baton.wst", JSON.stringify(wsT)); localStorage.setItem("baton.ws3", JSON.stringify(ws));
+  try { render(true); } finally { wsBusy = false; }
+}
 async function wsSync() {
   try {
     const j = await api("/api/ws");
-    if (j.ws && (ws.tabs || []).length <= 1 && wsScore(j.ws) > wsScore(ws)) {
-      Object.assign(ws, j.ws); localStorage.setItem("baton.ws3", JSON.stringify(ws));
-      render(true); toast("Loaded your tabs from your other devices");
-    }
+    const first = !wsT;
+    if (j.ws && j.t > wsT && !(first && wsScore(ws) > wsScore(j.ws))) {
+      wsAdopt(j.ws, j.t); if (first) toast("Resumed your tabs from your other devices");
+    } else { wsSynced = true; saveWs(); }
   } catch (e) {}
-  wsSynced = true; saveWs();
+  wsSynced = true;
 }
-setTimeout(wsSync, 1500);
+function wsCheck(stamp) {                         // from each poll: another device changed the layout
+  if (!WS_SYNC || !wsSynced || !stamp || stamp.t <= wsT || stamp.dev === DEV) return;
+  if (document.querySelector(".dragging, .selhold")) return;          // not in the middle of a drag
+  wsSynced = false; wsSync();
+}
+const WS_SYNC = !new URLSearchParams(location.search).has("nosync");        // ?nosync: test pages keep their layout to themselves
+if (WS_SYNC) setTimeout(wsSync, 1200);
 const IN_APP = /baton-app/.test(navigator.userAgent);
 if (IN_APP && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
 document.addEventListener("keydown", e => {          // Ctrl+W deletes a word in text boxes too (the app lets it through)
@@ -1501,7 +1522,7 @@ async function poll() {
     if (!lastEv) lastEv = now;
     booted = true;
     if (pendingNew && byId(pendingNew)) { place(pendingNew, W().focus); pendingNew = null; }
-    render(); copTasks();
+    render(); copTasks(); wsCheck(j.ws);
   } catch (e) { $("#live").classList.add("off"); }
 }
 const byId = id => (D.all || D.sessions).find(s => s.id === id);
