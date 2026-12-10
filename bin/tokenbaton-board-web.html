@@ -1126,7 +1126,7 @@ function cardHTML(c, mi, ci) {
     : c.auto === "done" ? `<span class="cst ok">⚡ ✓ ${esc(c.done || "done")} automatically</span>`
     : c.auto === "undone" ? `<span class="cst">undone</span>`
     : c.done ? `<span class="cst ok">✓ ${esc(c.done)}</span>` : c.dismissed ? `<span class="cst">dismissed</span>` : c.invalid ? `<span class="cst bad">✕ ${esc(c.invalid)}</span>`
-    : `${c.stale ? `<span class="cst bad">${esc(c.stale)}</span>` : ""}<button class="btn" data-cx="dismiss" data-m="${mi}" data-c="${ci}">Dismiss</button><button class="btn pri" data-cx="ok" data-m="${mi}" data-c="${ci}">${c.stale ? "Approve anyway" : "Approve"}</button>`;
+    : `${c.stale ? `<span class="cst bad">${esc(c.stale)}</span>` : ""}<button class="btn" data-cx="dismiss" data-m="${mi}" data-c="${ci}">Dismiss</button><button class="btn pri" data-cx="ok" data-m="${mi}" data-c="${ci}">${c.stale ? "Try again" : "Approve"}</button>`;
   const hl = !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && copSel === `${mi}:${ci}`;
   const whyNot = c.wake && c.why_not && !c.done && !c.dismissed && c.auto !== "queued" ? `<div class="cauto">not automatic: ${esc(named(c.why_not))}</div>` : "";
   return `<div class="card ${c.done || c.dismissed || c.invalid ? "spent" : ""} ${hl ? "hl" : ""} k-${c.do}" data-card="${mi}:${ci}">${hl ? `<div class="chint">Enter approve · Esc dismiss · ↑↓</div>` : ""}<div class="ch"><b>${DO_LABEL[c.do] || c.do}</b><span>${who}</span>${c.goal && c.to ? `<span class="gtag">${esc(goalName(c.goal))}</span>` : ""}</div>${body}
@@ -1233,10 +1233,9 @@ async function copApprove(mi, ci, btn) {
     copDraw(); setTimeout(poll, 400); return;
   }
   if (c.to && !s) { c.invalid = "that session is gone"; return copDraw(); }
-  // the world may have moved since the card was written: a changed session needs a second, deliberate click
-  if (!c.stale && s && (s.state !== c.state || (c.since && s.since && s.since !== c.since))) {
-    c.stale = `changed since: was ${TAG[c.state] || c.state}, now ${TAG[s.state] || s.state}`; return copDraw();
-  }
+  // your click always approves: if the session moved on since the card was written, the card just says so afterwards
+  const moved = s && (s.state !== c.state || (c.since && s.since && s.since !== c.since)) ? ` (it had changed: was ${TAG[c.state] || c.state}, now ${TAG[s.state] || s.state})` : "";
+  c.stale = "";
   if (c.do === "key" && s.state !== "ask") { c.invalid = "it isn't waiting on that prompt any more"; return copDraw(); }
   btn.disabled = true;
   let ask = ""; for (let i = mi; i >= 0; i--) if (COP.items[i].k === "you") { ask = COP.items[i].t; break; }
@@ -1275,6 +1274,7 @@ async function copApprove(mi, ci, btn) {
       }
       if (c.op !== "create" && ws.tabs.some(t => t.id === cur)) switchTab(cur);
     }
+    if (moved && c.done) c.done += moved;
     copLogCard("approve", c);
   } catch (e) { c.stale = e.message; btn.disabled = false; }
   copDraw(); setTimeout(poll, 400);
