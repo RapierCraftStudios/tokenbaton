@@ -775,6 +775,10 @@ svg.bars{height:auto}
 .cst.auto{color:var(--hl)}.cauto{font-size:10.5px;color:var(--faint);padding:0 10px 4px}.cpm{font-size:10.5px;color:var(--faint);margin-top:4px}
 .arow{display:flex;gap:8px;align-items:center;padding:4px 12px;font-size:12px;color:var(--text2)}.arow input[type=time],.arow input[type=number]{background:var(--panel2);color:var(--text);border:1px solid var(--line2);font:inherit;padding:1px 4px}
 .anote{padding:6px 12px 8px;font-size:10.5px;color:var(--faint);line-height:1.5}
+#coptasks{max-height:none;overflow:visible;display:flex;flex-direction:column}#coptasks:empty{display:none}#coptasks.ctx{max-height:30%}
+#coptasks .trbar{padding:5px 12px;cursor:pointer;gap:7px;flex-shrink:0;border-left:2px solid transparent}#coptasks.hot .trbar{border-left-color:var(--idle);background:var(--panel2)}
+.trbar .trn{color:var(--dim);font-variant-numeric:tabular-nums}.trnew{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text2);text-transform:none;letter-spacing:0}.trnew b{color:var(--text);letter-spacing:0;text-transform:none;cursor:inherit}
+.trlist{overflow-y:auto;min-height:0}#coptasks .tr{padding:4px 12px}#coptasks .trh{align-items:baseline}#coptasks .trh b{flex:0 1 auto;max-width:40%}#coptasks .trh .trg{flex:1;min-width:0;margin:0}#coptasks .tr.open .trh .trg{color:var(--dim)}#coptasks .tr.open{opacity:1}
 .coph{flex-wrap:nowrap}.coph .small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.trbar .ib.tx{white-space:nowrap}
 #copautob.on{color:var(--hl)}#copautob.off{color:var(--faint)}.note.cop{border-left-color:var(--hl)}
 </style></head>
@@ -1313,21 +1317,27 @@ async function memAct(b) {
 
 // ── copilot tasks: asked → answered → reported (or dismissed) ──
 const CT_OPEN = new Set();
-let CT_FOLD = LS("baton.ctfold", false);
+let CT_X = LS("baton.ctopen", false);   // task-results strip expanded? per browser; collapsed by default, a new result never opens it
 const gist = t => { const l = String(t || "").replace(/```[\s\S]*?```/g, " ").split("\n").map(x => x.replace(/^[#>*\-\s]+/, "").replace(/[*_`]/g, "").trim()).find(x => x.length > 2) || ""; return l.length > 150 ? l.slice(0, 147) + "…" : l; };
 function copTasks() {
   const ts_ = (D.coptasks || []).filter(t => t.state === "asked" || t.state === "answered" || (t.state === "reported" && now - (t.tc || t.t) < 1800));
   const ans = ts_.filter(t => t.state === "answered"), asked = ts_.filter(t => t.state === "asked"), done = ts_.filter(t => t.state === "reported");
   const b = $("#copbtn"); if (b) { b.classList.toggle("ctnew", ans.length > 0); b.dataset.n = ans.length || ""; }
   const el = $("#coptasks"); if (!el || !COP.open) return;
-  const card = t => { const open = CT_OPEN.has(t.id), nmT = esc(byId(t.to) ? nm(byId(t.to)) : t.label || "a session");
-    return `<div class="tr s-${t.state}"><div class="trh" data-ct="${t.id}"><b>${nmT}</b><small>${age(t.ta || t.t)}</small><span class="sp"></span>
+  const line = t => t.state === "asked" ? (t.waiting ? esc(t.waiting) + " · " : "working on it · ") + esc(named(t.why || t.q).slice(0, 120)) : esc(named(gist(t.answer)));
+  const who = t => esc(byId(t.to) ? nm(byId(t.to)) : t.label || "a session");
+  // one line per task: session · gist · time; a click opens the full answer under it
+  const card = t => { const open = CT_OPEN.has(t.id);
+    return `<div class="tr s-${t.state}${open ? " open" : ""}"><div class="trh" data-ct="${t.id}"><b>${who(t)}</b><span class="trg${t.state === "asked" ? " ask" : ""}">${line(t)}</span><small>${age(t.ta || t.t)}</small>
         ${byId(t.to) ? `<button class="ib" data-cto="${esc(t.to)}" title="Open the session">↗</button>` : ""}<button class="ib" data-ctx="${t.id}" title="${t.state === "answered" ? "Mark read" : "Stop tracking"}">✕</button></div>
-      ${t.state === "asked" ? `<div class="trg ask">${t.waiting ? `<b class="ctwait">${esc(t.waiting)}</b> · ` : "working on it · "}${esc(named(t.why || t.q).slice(0, 120))}</div>`
-        : open ? `<div class="trq">asked: ${esc(named(t.why || t.q).slice(0, 200))}</div><div class="cta">${md(named(t.answer || ""))}</div>`
-        : `<div class="trg" data-ct="${t.id}">${esc(named(gist(t.answer)))}</div>`}</div>`; };
-  const h = !ts_.length ? "" : `<div class="cth trbar"><b data-ctfold>${CT_FOLD ? "▸" : "▾"} task results</b><span>${ans.length ? `<em>${ans.length} new</em>` : ""}${asked.length ? ` · ${asked.length} in progress` : ""}</span><span class="sp"></span>${ans.length ? `<button class="ib tx" data-ctall>mark all read</button>` : ""}</div>` +
-    (CT_FOLD ? "" : [...ans.slice().reverse(), ...asked.slice().reverse(), ...done.slice().reverse()].map(card).join(""));
+      ${open ? `<div class="trq">asked: ${esc(named(t.why || t.q).slice(0, 200))}</div>${t.state === "asked" ? "" : `<div class="cta">${md(named(t.answer || ""))}</div>`}` : ""}</div>`; };
+  // collapsed (default): one slim row with the count, what's new, and the newest result's gist
+  const newest = [...ans, ...done].sort((a, b) => (b.ta || b.t) - (a.ta || a.t))[0] || asked[asked.length - 1];
+  el.classList.toggle("ctx", CT_X); el.classList.toggle("hot", ans.length > 0);
+  const h = !ts_.length ? "" : `<div class="cth trbar" data-ctfold title="${CT_X ? "Collapse" : "Show every task"}"><b>${CT_X ? "▾" : "▸"} tasks</b><span class="trn">${ts_.length}</span>${ans.length ? `<em>${ans.length} new</em>` : ""}${asked.length ? `<span>${asked.length} running</span>` : ""}` +
+      (CT_X ? `<span class="sp"></span>` : newest ? `<span class="trnew"><b>${who(newest)}</b> ${line(newest)}</span>` : `<span class="sp"></span>`) +
+      `${ans.length && CT_X ? `<button class="ib tx" data-ctall>mark all read</button>` : ""}</div>` +
+    (CT_X ? `<div class="trlist">${[...ans, ...done.filter(t => CT_OPEN.has(t.id))].sort((a, b) => (b.ta || b.t) - (a.ta || a.t)).concat(asked.slice().reverse(), done.filter(t => !CT_OPEN.has(t.id)).reverse()).map(card).join("")}</div>` : "");
   if (el.innerHTML !== h) el.innerHTML = h;
 }
 // ── goals board: each goal, its sub-tasks, its sessions, what it has spent ──
@@ -1403,8 +1413,8 @@ function copInit() {
     const x = e.target.closest("[data-gx]"); if (x) { const id = x.dataset.gx; GB.x.has(id) ? GB.x.delete(id) : GB.x.add(id); goalsDraw(); }
   });
   $("#coptasks").addEventListener("click", async e => {
-    if (e.target.closest("[data-ctfold]")) { CT_FOLD = !CT_FOLD; localStorage.setItem("baton.ctfold", JSON.stringify(CT_FOLD)); copTasks(); return; }
     if (e.target.closest("[data-ctall]")) { ctRead((D.coptasks || []).filter(t => t.state === "answered").map(t => t.id)); copTasks(); return; }
+    if (e.target.closest("[data-ctfold]")) { CT_X = !CT_X; localStorage.setItem("baton.ctopen", JSON.stringify(CT_X)); copTasks(); return; }
     const o = e.target.closest("[data-cto]"); if (o) { e.stopPropagation(); place(o.dataset.cto); return; }
     const x = e.target.closest("[data-ctx]");
     if (x) { e.stopPropagation(); const t = (D.coptasks || []).find(t => t.id === x.dataset.ctx);
