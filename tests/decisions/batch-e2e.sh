@@ -46,6 +46,21 @@ for p in "${PANES[@]}"; do
   ok '[[ "$got" == "$want" ]]' "session $p received each of its cards exactly once, in order"
   [[ "$got" == "$want" ]] || { echo "     got:"; sed 's/^/       /' <<<"$got"; echo "     want:"; sed 's/^/       /' <<<"$want"; }
 done
+# each card logged as approved once, and one copilot task each (the server logs them with the batch)
+sleep 3
+read -r na nt < <(python3 - "$H" <<'PY'
+import json, os, sys
+h = sys.argv[1]
+log = [json.loads(l) for l in open(os.path.join(h, "copilot", "log.jsonl")) if l.strip()] if os.path.exists(os.path.join(h, "copilot", "log.jsonl")) else []
+ap = [d for d in log if d.get("ev") == "approve" and "-E2E card" in str((d.get("card") or {}).get("text", ""))]
+tf = os.path.join(h, "baton-cop-tasks.json")
+ts = json.load(open(tf)) if os.path.exists(tf) else []
+ts = ts.get("tasks", ts) if isinstance(ts, dict) else ts
+print(len(ap), len([t for t in ts if "-E2E card" in t.get("q", "")]))
+PY
+)
+echo "   logged approvals $na, copilot tasks $nt"
+ok '[[ $na == 14 && $nt == 14 ]]' "each card logged as approved once, with one task each"
 # when the text actually landed in the panes (the page's clicks are in epoch ms, from Legion's clock)
 python3 - "$O" <<'PY'
 import glob, sys

@@ -2102,13 +2102,13 @@ def batch_claim(bid):
         return True
 
 
-def cop_log_card(ev, c, wake=None, i=None):
+def cop_log_card(ev, c, wake=None, i=None, turns=None, task=True):
     """the owner approved or dismissed a card: the log (with the edit against what was proposed), its wake card's
     state, the plan grant, and the copilot task a send or new session became"""
     extra = {}
     if ev == "approve" and c.get("do") in ("send", "draft", "new"):
         f = "prompt" if c.get("do") == "new" else "text"
-        orig = cop_proposed(c, time.time())
+        orig = cop_proposed(c, time.time(), turns)
         if orig is not None and str(orig.get(f, "")).strip() != str(c.get(f, "")).strip():
             import difflib
             extra = {"edited": True, "diff": "\n".join(difflib.unified_diff(
@@ -2122,7 +2122,7 @@ def cop_log_card(ev, c, wake=None, i=None):
             and not extra.get("aa"):
         auto_grant(str(c.get("to", "")))
     # every page version logs its approvals, so tasks are recorded even by a page that predates them
-    if ev == "approve" and c.get("do") in ("send", "new"):
+    if task and ev == "approve" and c.get("do") in ("send", "new"):
         pid = str(c.get("to") or c.get("id") or "")
         text = str(c.get("text") if c.get("do") == "send" else c.get("prompt") or "")
         if c.get("do") == "new":
@@ -2137,7 +2137,13 @@ def batch_run(cards, emit):
     groups = {}
     for c in cards:
         groups.setdefault(str(c.get("to") or "") or f"new:{c.get('i')}", []).append(c)
-    lock = threading.Lock()
+    lock, turns = threading.Lock(), []
+
+    def log_turns():                                   # the copilot log, read once for the whole batch
+        with lock:
+            if not turns:
+                turns.append(cop_turns(time.time()))
+            return turns[0]
 
     def work(cs):
         seen, books = None, []
@@ -2170,7 +2176,8 @@ def batch_run(cards, emit):
                     after()
                 if isinstance(c.get("card"), dict):
                     card = dict(c["card"], done=r["done"] + str(c.get("moved") or ""), **({"newid": r["id"]} if r.get("id") else {}))
-                    cop_log_card("approve", card, c.get("wake"), c.get("wi"))
+                    # a card sent with its copilot context has its task recorded already (batch_card): not again here
+                    cop_log_card("approve", card, c.get("wake"), c.get("wi"), turns=log_turns(), task=not c.get("cop"))
             except Exception as ex:                    # noqa: BLE001 — bookkeeping never fails the card
                 print("batch log:", ex, file=sys.stderr, flush=True)
     th = [threading.Thread(target=work, args=(cs,), daemon=True) for cs in groups.values()]
@@ -2928,10 +2935,16 @@ def _jsonl(path, since):
         return
 
 
-def cop_proposed(card, before):
-    """the card as the copilot first proposed it: the latest turn before this approval with the same action"""
+def cop_turns(before):
+    """the day of copilot turns before this time (one read of the log, for a batch of cards)"""
+    return [d for d in _jsonl(COP_LOG, before - 86400) if d.get("ev") == "turn" and d["t"] <= before]
+
+
+def cop_proposed(card, before, turns=None):
+    """the card as the copilot first proposed it: the latest turn before this approval with the same action.
+    turns: cop_turns(), read once for many cards"""
     best = None
-    for d in _jsonl(COP_LOG, before - 86400):
+    for d in (_jsonl(COP_LOG, before - 86400) if turns is None else turns):
         if d.get("ev") != "turn" or d["t"] > before:
             continue
         for a in d.get("actions") or []:
