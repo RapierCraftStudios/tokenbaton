@@ -179,6 +179,9 @@ JOB_ASK_RE = re.compile(r"\?\s*$|\b(?:your (?:call|go|approval|decision|OK)|let 
 JOB_FOOT_RE = re.compile(r"\b\d+ (?:shells?|background|monitors?|bash)\b|← \d+ agents?|\bmonitor\b", re.I)
 
 
+JOB_DONE_RE = re.compile(r"^\s*[✻✳✶✽✢·*]\s+\w+ for \d")
+
+
 def job_reason(s):
     """the line saying what a finished session waits on, when that is its own job (not you); else ''"""
     if s.state != "idle":
@@ -188,6 +191,8 @@ def job_reason(s):
         if not l.strip():
             if seen:
                 break
+            continue
+        if not seen and JOB_DONE_RE.match(l):        # Claude Code's "✻ Worked for 10s · done 9:08 PM" line
             continue
         seen = True
         para.insert(0, l.strip().lstrip("●⎿ ").strip())

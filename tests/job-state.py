@@ -24,6 +24,7 @@ def check(name, text, want, foot=""):
 
 
 # waiting on its own job
+check("status line after the reply (seen live)", "● Pushed the fix to branch demo-ci.\n  Waiting on the CI run to finish before merging.\n\n✻ Brewed for 10s · done 9:08 PM", True)
 check("waiting for CI", "● Pushed the fix to #44080. Waiting for CI to finish; I'll report back when the checks pass.", True)
 check("monitor armed", "● The monitor is running: it will wake me when the deploy lands.", True)
 check("background run", "● Started the test suite in the background. I'll check the results once it finishes.", True)
