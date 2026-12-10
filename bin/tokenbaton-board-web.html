@@ -2368,8 +2368,35 @@ function tequalWeights(n) {                  // equal size per tile: a branch's 
 }
 function equalize() { const w = W(); if (!isAuto() || !w.tree) return; tequalWeights(w.tree); saveWs(); layoutTree(); afterResize(); toast("Equal sizes"); }
 function retile() { const w = W(); if (!isAuto()) return; w.custom = false; saveWs(); render(true); afterResize(); toast("Re-tiled automatically"); }
-let afterT = 0;
-function afterResize() { clearTimeout(afterT); afterT = setTimeout(() => { redrawAll(); syncStream(); }, 120); }
+// resizing tiles: the text is fitted to each panel on the spot (next frame, no redraw); tmux is told the new
+// cols × rows once the resizing has stopped for 150 ms, and only if they changed (syncStream compares)
+let afterT = 0, fitRaf = 0, resizing = false, winRz = false, wasPhone = false;
+function afterResize() { resizing = true; fitSoon(); clearTimeout(afterT); afterT = setTimeout(settled, 150); }
+function settled() {
+  resizing = false;
+  if (winRz) { winRz = false; const ph = phone(); render(ph !== wasPhone); wasPhone = ph; }   // the window: full only when phone/desktop flips
+  fitAll(true); syncStream();
+}
+function fitSoon() { if (!fitRaf) fitRaf = requestAnimationFrame(() => { fitRaf = 0; fitAll(false); }); }
+// final: set each tile's font size so its screen fits (that re-lays out all its text, scrollback included, so only once
+// it settles). Not final: while dragging, shrink what would overflow with a scale instead, which costs no layout at all.
+// Either way all sizes are read first and then all writes made, so it is one layout, not one per tile.
+function fitAll(final) {
+  if (!charW) measure();
+  const fs0 = termFs(), ps = $$("#ws > .panel.tile").filter(p => p.style.display !== "none");
+  const av = ps.map(p => { const w = $(".scrwrap", p); return w ? w.clientWidth - 22 : 0; });
+  ps.forEach((p, i) => {
+    const scr = screens[p.dataset.key], wrap = $(".scrwrap", p), pre = $("pre.scr", p);
+    if (!scr || !wrap || !pre || av[i] <= 0) return;
+    const fs = +Math.max(7, Math.min(fs0, av[i] / (scr.w * charW))).toFixed(2);
+    if (final) { liveScale(wrap, 1); if (pre.dataset.fs !== String(fs)) { wrap.style.fontSize = fs + "px"; pre.dataset.fs = String(fs); } }
+    else liveScale(wrap, Math.min(1, fs / (+pre.dataset.fs || fs0)));
+  });
+}
+function liveScale(wrap, k) {
+  const t = k < 0.999 ? `scale(${k.toFixed(3)})` : "";
+  for (const x of wrap.children) if (x.tagName === "PRE" && x.style.transform !== t) { x.style.transform = t; x.style.transformOrigin = t ? "0 0" : ""; }
+}
 
 // draw: panels and dividers are absolutely placed in #ws, so no element moves (focus, scroll and typing survive)
 function layoutTree() {
@@ -2382,11 +2409,17 @@ function layoutTree() {
     if (!b) { p.style.display = "none"; continue; }
     Object.assign(p.style, {display: "", left: b.x + "px", top: b.y + "px", width: b.w + "px", height: b.h + "px"});
   }
-  $$(":scope > .tdiv", el).forEach(g => g.remove());
-  if (maxId) return;
-  el.insertAdjacentHTML("beforeend", divs.map((g, k) => g.d === "h"
-    ? `<div class="tdiv h" data-k="${k}" style="left:${g.at - 1}px;top:${g.y}px;height:${g.h}px"></div>`
-    : `<div class="tdiv v" data-k="${k}" style="top:${g.at - 1}px;left:${g.x}px;width:${g.w}px"></div>`).join(""));
+  const have = $$(":scope > .tdiv", el);
+  if (maxId) { have.forEach(g => g.remove()); return; }
+  const same = have.length === divs.length && divs.every((g, k) => have[k].classList.contains(g.d));
+  if (same) divs.forEach((g, k) => Object.assign(have[k].style, g.d === "h"     // dragging: the same dividers, moved
+    ? {left: g.at - 1 + "px", top: g.y + "px", height: g.h + "px"} : {top: g.at - 1 + "px", left: g.x + "px", width: g.w + "px"}));
+  else {
+    have.forEach(g => g.remove());
+    el.insertAdjacentHTML("beforeend", divs.map((g, k) => g.d === "h"
+      ? `<div class="tdiv h" data-k="${k}" style="left:${g.at - 1}px;top:${g.y}px;height:${g.h}px"></div>`
+      : `<div class="tdiv v" data-k="${k}" style="top:${g.at - 1}px;left:${g.x}px;width:${g.w}px"></div>`).join(""));
+  }
   el._divs = divs;
 }
 function dragDivider(e, g) {
@@ -2395,13 +2428,16 @@ function dragDivider(e, g) {
   const n = tnode(w.tree, dv.path), i = dv.i, tot = n.s.reduce((a, b) => a + b, 0);
   const along = (dv.d === "h" ? dv.w : dv.h) - TGAP * (n.k.length - 1), pair = n.s[i] + n.s[i + 1], start = dv.d === "h" ? e.clientX : e.clientY;
   const a0 = along * n.s[i] / tot, pairPx = along * pair / tot, min = dv.d === "h" ? TMINW : TMINH;
-  const mv = ev => {
-    const a = Math.max(min, Math.min(pairPx - min, a0 + (dv.d === "h" ? ev.clientX : ev.clientY) - start));
+  let at = null, raf = 0;
+  const step = () => {                 // at most once a frame, however many pointer moves came in
+    raf = 0; if (at === null) return;
+    const a = Math.max(min, Math.min(pairPx - min, a0 + at - start));
     n.s[i] = pair * a / pairPx; n.s[i + 1] = pair - n.s[i]; w.custom = true; layoutTree();
-    const g2 = $(`.tdiv[data-k="${g.dataset.k}"]`); g2?.classList.add("on");
-    redrawAll();
+    $(`.tdiv[data-k="${g.dataset.k}"]`)?.classList.add("on");
+    resizing = true; fitAll(false); clearTimeout(afterT);    // tmux hears about it once the drag ends
   };
-  const up = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); document.body.classList.remove("resizing", "h", "v"); saveWs(); afterResize(); };
+  const mv = ev => { at = dv.d === "h" ? ev.clientX : ev.clientY; if (!raf) raf = requestAnimationFrame(step); };
+  const up = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); cancelAnimationFrame(raf); step(); document.body.classList.remove("resizing", "h", "v"); saveWs(); afterResize(); };
   addEventListener("pointermove", mv); addEventListener("pointerup", up);
 }
 // where would a drop land: the middle of a tile swaps, its edges split it, the outer rim of the screen splits everything
@@ -2598,6 +2634,8 @@ function renderWs(full) {
     el.insertAdjacentHTML("beforeend", [...Array(c - 1)].map((_, k) => `<div class="gutter" data-g="${k}"></div>`).join(""));
   }
   w.slots.forEach((sl, i) => (kind === "term" ? patchTile : patchPanel)(order[i], sl, i));
+  if (treeOn) layoutTree();            // again: fresh panels only now carry their session (data-key), which places them
+  if (kind === "term") fitAll(!resizing);
   if (!isAuto() && $(".gutter", el)) { cancelAnimationFrame(gutRaf); gutRaf = requestAnimationFrame(placeGutters); }  // measure after the frame, not mid-update
 }
 let gutRaf = 0;
@@ -2787,8 +2825,9 @@ function tileSize(p) {               // the cols × rows that fit this panel at 
 const dirtyScr = new Set(); let drawRaf = 0;
 let selHold = null;                  // the tile you're dragging a selection in: its redraws wait until you let go
 function flushScreens() {
-  drawRaf = 0; const keep = [];
-  for (const id of dirtyScr) $$(`.panel.tile[data-key="${CSS.escape(id)}"]`).forEach(p => { if (p === selHold) keep.push(id); else if (p.style.display !== "none") drawScreen(p, id); });
+  drawRaf = 0; const keep = [], list = [];
+  for (const id of dirtyScr) $$(`.panel.tile[data-key="${CSS.escape(id)}"]`).forEach(p => { if (p === selHold) keep.push(id); else if (p.style.display !== "none") list.push([p, id]); });
+  drawMany(list);
   dirtyScr.clear(); keep.forEach(id => dirtyScr.add(id));
 }
 document.addEventListener("mousedown", e => { if (e.button === 0 && e.target.closest?.("#ws pre.scr, #ws pre.sbk")) selHold = e.target.closest(".panel"); });
@@ -2895,14 +2934,16 @@ const takesMouse = p => !!screens[p?.dataset.key]?.mouse;
 function follow(id) {
   $$(`.panel.tile[data-key="${CSS.escape(id)}"] .scrwrap`).forEach(w => { w.dataset.follow = "1"; w.scrollTop = w.scrollHeight; });
 }
-function drawScreen(p, id) {
+function drawScreen(p, id, width, later) {     // width: the .scrwrap's clientWidth, if the caller measured it; later: collects scrolls
   const scr = screens[id]; if (!scr) return;
   const pre = $("pre.scr", p), wrap = $(".scrwrap", p); if (!pre) return;
   $(".stale", p)?.remove();
   if (!charW) measure();
-  const avail = wrap.clientWidth - 22;               // the window is sized to the panel; if it can't be (split window), shrink to fit
+  const avail = (width ?? wrap.clientWidth) - 22;     // the window is sized to the panel; if it can't be (split window), shrink to fit
   const fs = +Math.max(7, Math.min(termFs(), avail / (scr.w * charW))).toFixed(2);
-  if (pre.dataset.fs !== String(fs)) { wrap.style.fontSize = fs + "px"; pre.dataset.fs = String(fs); }
+  if (avail <= 0) {}                                  // not laid out yet (a fresh panel): fitted once it is
+  else if (resizing) liveScale(wrap, Math.min(1, fs / (+pre.dataset.fs || fs)));   // mid-resize: keep the font, scale
+  else if (pre.dataset.fs !== String(fs)) { liveScale(wrap, 1); wrap.style.fontSize = fs + "px"; pre.dataset.fs = String(fs); }
   if (!$("pre.sbk", p).childNodes.length && SB[id] && !SB[id].busy) SB[id].hs = 0;   // a fresh panel needs the whole history
   syncHistory(id, scr.hs);
   // the cursor is always drawn; CSS shows it only while typing, so focusing or leaving a tile never redraws (a redraw would drop a selection being made)
@@ -2918,7 +2959,13 @@ function drawScreen(p, id) {
   }
   while (kids.length > L.length) { pre.lastChild.remove(); changed = true; }
   wheelMode(p, !!scr.mouse);
-  if (changed && wrap.dataset.follow !== "0") wrap.scrollTop = wrap.scrollHeight;
+  if (changed && wrap.dataset.follow !== "0") { if (later) later.push(wrap); else wrap.scrollTop = wrap.scrollHeight; }
+}
+// draw these tiles together: measure all, write all, then scroll all (one layout instead of two per tile)
+function drawMany(list) {
+  const wd = list.map(([p]) => $(".scrwrap", p)?.clientWidth || 0), later = [];
+  list.forEach(([p, id], i) => drawScreen(p, id, wd[i], later));
+  later.forEach(w => { w.scrollTop = w.scrollHeight; });
 }
 // SGR → HTML
 const PAL16 = ["oklch(0.2 0 0)","oklch(0.68 0.17 18)","oklch(0.76 0.15 142)","oklch(0.8 0.12 85)","oklch(0.7 0.12 255)","oklch(0.72 0.13 300)","oklch(0.78 0.1 220)","oklch(0.8 0 0)",
@@ -3782,8 +3829,9 @@ ws_.addEventListener("mousedown", e => {
     const fr = [...widths]; fr[k] = a; fr[k + 1] = total - a;
     w.cols[w.layout] = fr.map(x => +(x / 100).toFixed(3));
     ws_.style.gridTemplateColumns = w.cols[w.layout].map(v => "minmax(0," + v + "fr)").join(" "); placeGutters();
+    resizing = true; fitSoon(); clearTimeout(afterT);
   };
-  const up = () => { g.classList.remove("on"); removeEventListener("mousemove", mv); removeEventListener("mouseup", up); saveWs(); redrawAll(); syncStream(); };
+  const up = () => { g.classList.remove("on"); removeEventListener("mousemove", mv); removeEventListener("mouseup", up); saveWs(); afterResize(); };
   addEventListener("mousemove", mv); addEventListener("mouseup", up);
 });
 ws_.addEventListener("dblclick", e => {
@@ -3791,7 +3839,8 @@ ws_.addEventListener("dblclick", e => {
   const h = e.target.closest(".ph"); if (h && !e.target.closest("button")) { const w = W(), i = +h.closest(".panel").dataset.slot; w.max = w.max === i ? null : i; saveWs(); render(); setTimeout(redrawAll, 30); }
 });
 function redrawAll() {
-  syncStream(); $$(".panel.tile").forEach(p => { const pre = $("pre.scr", p); if (pre) { pre.dataset.h = ""; pre.dataset.fs = ""; } drawScreen(p, p.dataset.key); }); }
+  syncStream(); const ps = $$(".panel.tile"); ps.forEach(p => { const pre = $("pre.scr", p); if (pre) { pre.dataset.h = ""; pre.dataset.fs = ""; } });
+  drawMany(ps.map(p => [p, p.dataset.key])); }
 function wheelMode(p, on) {            // a non-passive wheel listener only where it's needed (it makes scrolling wait)
   const tb = $(".tb", p); if (!tb || !!tb._wh === on) return;
   if (on) {
@@ -3858,7 +3907,8 @@ addEventListener("keydown", e => {
   else if (e.key === "[") toggleRail();
   else if (e.key === "Enter" || e.key === "i") { e.preventDefault(); focusInput(W().focus); }
 });
-addEventListener("resize", () => { clearTimeout(window.rz); window.rz = setTimeout(() => { render(true); redrawAll(); syncStream(); }, 250); });
+wasPhone = phone();
+addEventListener("resize", () => { winRz = true; afterResize(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
 setInterval(() => { if (!document.hidden) poll(); }, 2500);
 setInterval(() => { if (ws.mode === "overview" && !document.hidden) loadStats(); }, 15000);

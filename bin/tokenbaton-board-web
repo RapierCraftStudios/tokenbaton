@@ -221,11 +221,11 @@ def sessions(fresh=False):
 
 
 def panes_info():
-    fmt = "#{pane_id}\t#{pane_current_path}\t#{session_name}\t#{window_name}\t#{window_panes}\t#{alternate_on}"
+    fmt = "#{pane_id}\t#{pane_current_path}\t#{session_name}\t#{window_name}\t#{window_panes}\t#{alternate_on}\t#{window_width}\t#{window_height}"
     out = {}
     for row in board.tmux("list-panes", "-a", "-F", fmt).splitlines():
-        pid, cwd, sess, win, n, alt = row.split("\t")
-        out[pid] = {"cwd": cwd, "session": sess, "window": win, "npanes": int(n), "alt": alt == "1"}
+        pid, cwd, sess, win, n, alt, ww, wh = row.split("\t")
+        out[pid] = {"cwd": cwd, "session": sess, "window": win, "npanes": int(n), "alt": alt == "1", "size": (int(ww), int(wh))}
     return out
 
 
@@ -1235,38 +1235,53 @@ FITS = {}                 # pane id -> [(stream token, (cols, rows))], newest la
 _fit_lock = threading.Lock()
 
 
-def _fit_apply(pid):
+def _fit_cmd(pid, info):
+    """the tmux command that puts this pane's window at its newest hold (or back with the clients); None: nothing to do"""
     if not test_may(pid):
-        return
-    info = panes_info().get(pid)
+        return None
+    info = info.get(pid)
     if not info or info["npanes"] != 1:      # split windows keep their layout; the page scales the font
-        return
+        return None
     holds = FITS.get(pid)
     if holds:
         w, h = holds[-1][1]
-        board.tmux("resize-window", "-t", pid, "-x", str(w), "-y", str(h))
-    else:
-        board.tmux("resize-window", "-A", "-t", pid, ";", "set-option", "-wu", "-t", pid, "window-size")
+        if info["size"] == (w, h):           # already that size: no resize, so no redraw in the program either
+            return None
+        return ["resize-window", "-t", pid, "-x", str(w), "-y", str(h)]
+    return ["resize-window", "-A", "-t", pid, ";", "set-option", "-wu", "-t", pid, "window-size"]
+
+
+def _fit_apply(*pids):
+    """one look at the panes for all of them, then every resize at once (each in its own tmux call, so one
+    window that vanished meanwhile can't stop the others)"""
+    info = panes_info()
+    cmds = [c for c in (_fit_cmd(pid, info) for pid in pids) if c]
+    procs = [subprocess.Popen(["tmux", *board.TMUX_ARGS, *c], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for c in cmds]
+    for pr in procs:
+        pr.wait()
 
 
 def fit_hold(tok, sizes):
     with _fit_lock:
         for pid, wh in sizes.items():
             FITS.setdefault(pid, []).append((tok, wh))
-            _fit_apply(pid)
+        _fit_apply(*sizes)
 
 
 def fit_release(tok):
     with _fit_lock:
+        again = []
         for pid in list(FITS):
             before = FITS[pid]
             FITS[pid] = [x for x in before if x[0] != tok]
             if len(FITS[pid]) != len(before):
                 if FITS[pid]:
-                    _fit_apply(pid)
+                    again.append(pid)
                 else:                        # a panel resizing reconnects at once: give it a moment first
                     del FITS[pid]
                     threading.Timer(2.0, _fit_release_late, [pid]).start()
+        if again:
+            _fit_apply(*again)
 
 
 def _fit_release_late(pid):
@@ -5760,12 +5775,12 @@ class H(BaseHTTPRequestHandler):
         if sizes:
             fit_hold(tok, sizes)
         try:
-            self._stream_terms(ids)
+            self._stream_terms(ids, resized=bool(sizes))
         finally:
             if sizes:
                 fit_release(tok)
 
-    def _stream_terms(self, ids):
+    def _stream_terms(self, ids, resized=False):
         self.close_connection = True
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -5773,6 +5788,8 @@ class H(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         last, beat, seen, burst = {}, time.time(), time.time(), []
+        if resized:                             # the programs redraw at their new size within moments: look soon, not in 0.4 s
+            burst = [beat + x for x in ECHO_TIMES]
         try:
             while True:
                 snap = capture_many(ids)
