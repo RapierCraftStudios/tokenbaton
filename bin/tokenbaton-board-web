@@ -1611,7 +1611,7 @@ COP_TOOLS = os.environ.get("TOKENBATON_COPILOT_TOOLS", "1") != "0"
 COP_TOOL_LOG = os.path.join(COP_DIR, "tool-log.jsonl")
 COP_GH_TOKEN_F = os.path.join(COP_DIR, "gh-token")      # a read-only fine-grained token, only in the copilot's env
 COP_MAX_CALLS = 12
-COP_ACTIONS = {"send", "draft", "new", "open", "label", "key", "tab", "layout", "archive", "unarchive",
+COP_ACTIONS = {"send", "draft", "new", "open", "label", "key", "tab", "layout", "archive", "unarchive", "ask",
                "goal", "spawn", "spawn_many", "stop", "close", "retry", "reassign", "answer", "goal_done",
                "watch", "unwatch"}
 COP_KEYS = {"Escape", "Enter", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
@@ -1689,6 +1689,23 @@ happens. Allowed actions, exactly these:
    "send" and "draft" replace whatever is already typed in that session's input box (the snapshot shows it as
    "reply box has"); mention it if that text looks like something the user meant to keep.
    For a reorganisation, propose one card per tab; the user can approve them all at once.
+
+Decision items: when the user has to decide something (several questions at once, or a session's own question
+such as a "needs you" prompt with options on screen), don't bury it in prose. Start the reply with a one-line TL;DR,
+then put each decision in its own ask block, then any background as plain text (the panel folds it under FYI):
+```baton-action
+{"do": "ask", "id": "q1", "title": "Merge #44037 now?", "context": "2-3 lines: what it is and what's at stake",
+ "recommend": "Squash-merge after CI", "options": ["Squash-merge", "Wait for review"], "to": "%38",
+ "cards": [{"do": "send", "to": "%38", "text": "Squash-merge #44037 once CI is green.", "for": "Squash-merge"}]}
+```
+   One ask per decision, short ids (q1, q2…). "cards" are the ordinary cards that carry an option out; "for" ties a
+   card to the option it performs (the user's click on that option approves it). For a session's on-screen question,
+   use its options and "key" cards ({"do": "key", "to": "%N", "key": "2", "for": "<that option>"}). The user answers
+   each item on its own, in any order; an answer comes back as a message starting with ANSWER [q1]. Open ones are in
+   PENDING QUESTIONS: never ask them again. Plain answers without decisions need no ask.
+
+Corrections: a message starting with CORRECTION(S) was typed while you were answering. It overrides your previous
+answer where they conflict; cards from that answer may be outdated, so re-propose the ones that still apply.
 
 Open tasks: when you send a session something (a "send", or a "new" session with a prompt), baton tracks it as a task.
 Answers appear to the user as cards in the panel's Task results strip, so never restate an answer; at most say in a few
@@ -2492,6 +2509,195 @@ def cop_patterns(days=30):
     return "\n".join(out)
 
 
+def cop_card(a, live):
+    """one action block (a dict) as a card, checked; None when it isn't a card"""
+    do = a.get("do")
+    if do not in COP_ACTIONS or do == "ask":
+        return None
+    card = {"do": do, "why": str(a.get("why", ""))[:240]}
+    if a.get("goal"):
+        card["goal"] = str(a["goal"])[:12]
+    if do == "goal":
+        card.update(title=str(a.get("title", ""))[:80], text=str(a.get("text", ""))[:3000],
+                    tasks=[{"id": str(t.get("id", ""))[:12], "text": str(t.get("text", ""))[:400]} for t in a.get("tasks") or [] if isinstance(t, dict)][:30],
+                    limits={k: v for k, v in (a.get("limits") or {}).items() if k in GOAL_DEFAULT})
+        if not card["title"] or not card["text"]:
+            card["invalid"] = "a goal needs a title and a description"
+        return card
+    if do in ("spawn", "spawn_many", "goal_done") or (do in ("retry", "reassign") and not (a.get("to") or a.get("id"))):
+        items = [a] if do == "spawn" else [i for i in (a.get("items") or []) if isinstance(i, dict)][:6]
+        card.update(task=str(a.get("task", ""))[:12], text=str(a.get("text", ""))[:3000], report=str(a.get("report", ""))[:4000])
+        if do in ("spawn", "spawn_many", "reassign"):
+            card["items"] = [{"task": str(i.get("task", ""))[:12], "dir": str(i.get("dir") or "~/Projects")[:200],
+                              "account": str(i.get("account") or "")[:2], "prompt": str(i.get("prompt", ""))[:6000],
+                              "name": str(i.get("name", ""))[:48]} for i in items]
+            if do in ("spawn", "reassign"):
+                card.update(card["items"][0] if card["items"] else {})
+                if do == "spawn":
+                    card.pop("items", None)
+            if do != "reassign" and not all(i["prompt"].strip() for i in (card.get("items") or [card])):
+                card["invalid"] = "a session needs a prompt"
+        if not card.get("goal") or not goal_get(card["goal"]):
+            card["invalid"] = "no such goal"
+        return card
+    if do == "layout":
+        card["op"] = a.get("op") if a.get("op") in ("equalize", "retile") else ""
+        if not card["op"]:
+            card["invalid"] = "unknown layout op"
+        return card
+    if do == "tab":
+        op = a.get("op")
+        card.update(op=op, name=str(a.get("name", ""))[:40], tab=str(a.get("tab", ""))[:40], kind=a.get("kind", "manual"),
+                    rule=str(a.get("rule", ""))[:200], ids=[i for i in map(str, a.get("ids") or []) if i in live][:12],
+                    id=str(a.get("id", "")))
+        if op not in ("create", "move", "rename", "close"):
+            card["invalid"] = "unknown tab op"
+        elif op == "create" and card["kind"] not in ("group", "project", "manual"):
+            card["invalid"] = "unknown tab kind"
+        elif op == "create" and card["kind"] != "manual" and not card["rule"]:
+            card["invalid"] = "a smart tab needs a rule"
+        elif op == "move" and card["id"] not in live:
+            card["invalid"] = f"no live session {card['id']}"
+        return card
+    if do in ("watch", "unwatch"):
+        if do == "unwatch":
+            card["id"] = str(a.get("id", ""))[:8]
+            if not any(w["id"] == card["id"] and w["state"] == "active" for w in watches()["watches"]):
+                card["invalid"] = f"no active watch {card['id']}"
+        else:
+            spec, err = watch_spec(a)
+            card.update(kind=str(a.get("kind", ""))[:12], target=str(a.get("target", ""))[:300],
+                        until=str(a.get("until", ""))[:200], expires=str(a.get("expires", ""))[:40])
+            if spec:
+                card["shown"] = f"{spec['kind']} {spec['target']} until {spec['until']} · expires " + \
+                    time.strftime("%a %H:%M", time.localtime(spec["expires"]))
+            if err:
+                card["invalid"] = err
+            elif sum(1 for w in watches()["watches"] if w["state"] == "active") >= WATCH_MAX:
+                card["invalid"] = f"{WATCH_MAX} watches are already active"
+        return card
+    if do == "new":
+        card.update(dir=str(a.get("dir") or "~/Projects"), prompt=str(a.get("prompt", "")))
+        return card
+    tgt = str(a.get("to") or a.get("id") or "")
+    s = live.get(tgt)
+    card.update(to=tgt, state=s.state if s else "", since=int(s.since.timestamp()) if s and s.since else None,
+                boxed=(s.draft or "") if s else "")
+    if s and do in ("archive", "unarchive"):
+        arch = bool(meta_load()["panes"].get(tgt, {}).get("archived"))
+        if arch == (do == "archive"):
+            card["invalid"] = "already archived" if arch else "isn't archived"
+    if not s:
+        card["invalid"] = f"no live session {tgt}"
+    if do in ("send", "draft"):
+        card["text"] = str(a.get("text", ""))
+        if not card["text"].strip():
+            card["invalid"] = "empty prompt"
+    elif do == "label":
+        card.update(label=str(a.get("label", ""))[:48], group=str(a.get("group", ""))[:24])
+    elif do == "answer":
+        card["key"] = str(a.get("key", ""))
+        if s and s.state != "ask":
+            card["invalid"] = "that session isn't asking anything"
+    elif do in ("retry", "reassign"):
+        card.update(task=str(a.get("task", ""))[:12], text=str(a.get("text", ""))[:3000])
+    elif do == "key":
+        card["key"] = str(a.get("key", ""))
+        if card["key"] not in COP_KEYS:
+            card["invalid"] = "key not allowed"
+        elif s and s.state != "ask":
+            card["invalid"] = "that session isn't waiting on a prompt"
+    return card
+
+
+# ── decision items: the copilot's "ask" puts one question to the user (often a session's own question), with a
+# recommendation, options, and the cards that would carry each answer out; it stays pending until answered ──
+COP_Q_F = os.path.join(COP_DIR, "questions.json")
+_q_lock = threading.Lock()
+
+
+def cop_questions(mut=None):
+    with _q_lock:
+        try:
+            qs = json.load(open(COP_Q_F))
+        except (OSError, ValueError):
+            qs = []
+        if mut:
+            mut(qs)
+            qs = [q for q in qs if q.get("state") == "open" or time.time() - q.get("tc", q["t"]) < 86400][-60:]
+            os.makedirs(COP_DIR, exist_ok=True)
+            with open(COP_Q_F + ".tmp", "w") as f:
+                json.dump(qs, f)
+            os.replace(COP_Q_F + ".tmp", COP_Q_F)
+        return qs
+
+
+def cop_ask(a, live):
+    """an ask block: the question card, then its own cards (each tagged with the question, and with the option it
+    carries out when "for" names one)"""
+    qid = re.sub(r"[^A-Za-z0-9_-]", "", str(a.get("id") or ""))[:16] or "q"
+    opts = [str(o)[:120] for o in (a.get("options") or []) if str(o).strip()][:6]
+    q = {"do": "ask", "q": qid, "title": str(a.get("title", ""))[:120], "context": str(a.get("context", ""))[:600],
+         "recommend": str(a.get("recommend", ""))[:300], "options": opts, "to": str(a.get("to") or "")[:8],
+         "why": str(a.get("why", ""))[:240]}
+    if not q["title"]:
+        q["invalid"] = "a question needs a title"
+    out = [q]
+    for c in (a.get("cards") or [])[:6]:
+        if isinstance(c, dict) and c.get("do") != "ask":
+            card = cop_card(c, live)
+            if card:
+                card["q"] = qid
+                if str(c.get("for") or "") in opts:
+                    card["for"] = str(c["for"])
+                out.append(card)
+    return out
+
+
+def cop_questions_add(acts, aid):
+    """record the asks of a finished turn; an id still open gets a suffix so answers never mix"""
+    asks = [c for c in acts if c.get("do") == "ask" and not c.get("invalid")]
+    if not asks:
+        return
+
+    def add(qs):
+        open_ids = {x["id"] for x in qs if x.get("state") == "open"}
+        for c in asks:
+            qid, n = c["q"], 2
+            while qid in open_ids:
+                qid, n = f"{c['q']}-{n}", n + 1
+            if qid != c["q"]:
+                for k in acts:
+                    if k.get("q") == c["q"]:
+                        k["q"] = qid
+            open_ids.add(qid)
+            qs.append({"id": qid, "t": time.time(), "state": "open", "turn": aid, "title": c["title"], "context": c["context"],
+                       "recommend": c["recommend"], "options": c["options"], "to": c.get("to", ""),
+                       "cards": [{k: x.get(k) for k in ("do", "to", "key", "text", "for")} for x in acts if x.get("q") == qid and x is not c]})
+    cop_questions(add)
+
+
+def cop_question_close(qid, state, answer=""):
+    def m(qs):
+        for q in qs:
+            if q["id"] == qid and q.get("state") == "open":
+                q.update(state=state, answer=str(answer)[:1000], tc=time.time())
+    cop_questions(m)
+
+
+def cop_questions_section():
+    qs = [q for q in cop_questions() if q.get("state") == "open"]
+    if not qs:
+        return ""
+    lines = ["PENDING QUESTIONS (decision items you put to the user, not answered yet; don't ask them again, refer to them "
+             "by id; an answer arrives as a message starting with ANSWER [id]):"]
+    for q in qs:
+        lines.append(f"- {q['id']} ({_ago(q['t'])} ago){' about ' + q['to'] if q.get('to') else ''}: {q['title']}"
+                     + (f" · options: {' | '.join(q['options'])}" if q.get("options") else "")
+                     + (f" · you recommended: {q['recommend']}" if q.get("recommend") else ""))
+    return "\n".join(lines)
+
+
 def cop_actions(text):
     live = {s.id: s for s in sessions()}
     out = []
@@ -2502,108 +2708,14 @@ def cop_actions(text):
             a = json.loads(body)
         except ValueError:
             continue
-        do = a.get("do")
-        if do not in COP_ACTIONS:
+        if not isinstance(a, dict):
             continue
-        card = {"do": do, "why": str(a.get("why", ""))[:240]}
-        if a.get("goal"):
-            card["goal"] = str(a["goal"])[:12]
-        if do == "goal":
-            card.update(title=str(a.get("title", ""))[:80], text=str(a.get("text", ""))[:3000],
-                        tasks=[{"id": str(t.get("id", ""))[:12], "text": str(t.get("text", ""))[:400]} for t in a.get("tasks") or [] if isinstance(t, dict)][:30],
-                        limits={k: v for k, v in (a.get("limits") or {}).items() if k in GOAL_DEFAULT})
-            if not card["title"] or not card["text"]:
-                card["invalid"] = "a goal needs a title and a description"
+        if a.get("do") == "ask":
+            out += cop_ask(a, live)
+            continue
+        card = cop_card(a, live)
+        if card:
             out.append(card)
-            continue
-        if do in ("spawn", "spawn_many", "goal_done") or (do in ("retry", "reassign") and not (a.get("to") or a.get("id"))):
-            items = [a] if do == "spawn" else [i for i in (a.get("items") or []) if isinstance(i, dict)][:6]
-            card.update(task=str(a.get("task", ""))[:12], text=str(a.get("text", ""))[:3000], report=str(a.get("report", ""))[:4000])
-            if do in ("spawn", "spawn_many", "reassign"):
-                card["items"] = [{"task": str(i.get("task", ""))[:12], "dir": str(i.get("dir") or "~/Projects")[:200],
-                                  "account": str(i.get("account") or "")[:2], "prompt": str(i.get("prompt", ""))[:6000],
-                                  "name": str(i.get("name", ""))[:48]} for i in items]
-                if do in ("spawn", "reassign"):
-                    card.update(card["items"][0] if card["items"] else {})
-                    if do == "spawn":
-                        card.pop("items", None)
-                if do != "reassign" and not all(i["prompt"].strip() for i in (card.get("items") or [card])):
-                    card["invalid"] = "a session needs a prompt"
-            if not card.get("goal") or not goal_get(card["goal"]):
-                card["invalid"] = "no such goal"
-            out.append(card)
-            continue
-            card["op"] = a.get("op") if a.get("op") in ("equalize", "retile") else ""
-            if not card["op"]:
-                card["invalid"] = "unknown layout op"
-            out.append(card)
-            continue
-        if do == "tab":
-            op = a.get("op")
-            card.update(op=op, name=str(a.get("name", ""))[:40], tab=str(a.get("tab", ""))[:40], kind=a.get("kind", "manual"),
-                        rule=str(a.get("rule", ""))[:200], ids=[i for i in map(str, a.get("ids") or []) if i in live][:12],
-                        id=str(a.get("id", "")))
-            if op not in ("create", "move", "rename", "close"):
-                card["invalid"] = "unknown tab op"
-            elif op == "create" and card["kind"] not in ("group", "project", "manual"):
-                card["invalid"] = "unknown tab kind"
-            elif op == "create" and card["kind"] != "manual" and not card["rule"]:
-                card["invalid"] = "a smart tab needs a rule"
-            elif op == "move" and card["id"] not in live:
-                card["invalid"] = f"no live session {card['id']}"
-            out.append(card)
-            continue
-        if do in ("watch", "unwatch"):
-            if do == "unwatch":
-                card["id"] = str(a.get("id", ""))[:8]
-                if not any(w["id"] == card["id"] and w["state"] == "active" for w in watches()["watches"]):
-                    card["invalid"] = f"no active watch {card['id']}"
-            else:
-                spec, err = watch_spec(a)
-                card.update(kind=str(a.get("kind", ""))[:12], target=str(a.get("target", ""))[:300],
-                            until=str(a.get("until", ""))[:200], expires=str(a.get("expires", ""))[:40])
-                if spec:
-                    card["shown"] = f"{spec['kind']} {spec['target']} until {spec['until']} · expires " + \
-                        time.strftime("%a %H:%M", time.localtime(spec["expires"]))
-                if err:
-                    card["invalid"] = err
-                elif sum(1 for w in watches()["watches"] if w["state"] == "active") >= WATCH_MAX:
-                    card["invalid"] = f"{WATCH_MAX} watches are already active"
-            out.append(card)
-            continue
-        if do == "new":
-            card.update(dir=str(a.get("dir") or "~/Projects"), prompt=str(a.get("prompt", "")))
-            out.append(card)
-            continue
-        tgt = str(a.get("to") or a.get("id") or "")
-        s = live.get(tgt)
-        card.update(to=tgt, state=s.state if s else "", since=int(s.since.timestamp()) if s and s.since else None,
-                    boxed=(s.draft or "") if s else "")
-        if s and do in ("archive", "unarchive"):
-            arch = bool(meta_load()["panes"].get(tgt, {}).get("archived"))
-            if arch == (do == "archive"):
-                card["invalid"] = "already archived" if arch else "isn't archived"
-        if not s:
-            card["invalid"] = f"no live session {tgt}"
-        if do in ("send", "draft"):
-            card["text"] = str(a.get("text", ""))
-            if not card["text"].strip():
-                card["invalid"] = "empty prompt"
-        elif do == "label":
-            card.update(label=str(a.get("label", ""))[:48], group=str(a.get("group", ""))[:24])
-        elif do == "answer":
-            card["key"] = str(a.get("key", ""))
-            if s and s.state != "ask":
-                card["invalid"] = "that session isn't asking anything"
-        elif do in ("retry", "reassign"):
-            card.update(task=str(a.get("task", ""))[:12], text=str(a.get("text", ""))[:3000])
-        elif do == "key":
-            card["key"] = str(a.get("key", ""))
-            if card["key"] not in COP_KEYS:
-                card["invalid"] = "key not allowed"
-            elif s and s.state != "ask":
-                card["invalid"] = "that session isn't waiting on a prompt"
-        out.append(card)
     return out
 
 
@@ -2919,6 +3031,9 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     acts_sec = cop_actions_section()
     if acts_sec:
         extra.append(acts_sec)
+    q_sec = cop_questions_section()
+    if q_sec:
+        extra.insert(0, q_sec)
     gsec = goals_section()
     if gsec:
         extra.insert(0, gsec)
@@ -2930,6 +3045,8 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     if pat:
         extra.append(pat)
     prompt = cop_snapshot(focus, tiles, tabs) + "\n\n" + "\n\n".join(extra) + "\n\n---\nUSER: " + msg
+    for qid, ans in re.findall(r"^ANSWER \[([A-Za-z0-9_-]{1,20})\][^:\n]*:\s*(.*)$", msg, re.M):
+        cop_question_close(qid, "answered", ans)
     wk = re.match(r"BATON WAKE w(\d+)", msg)
     rec = {"id": uuid.uuid4().hex[:12], "t": time.time(), "msg": msg[:300], "wake": int(wk.group(1)) if wk else 0,
            "snap_tok": len(prompt) // 4, "sections": [[k, v // 4] for k, v in cop_sections(prompt)], "reads": [],
@@ -3033,6 +3150,10 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     goal_notes = goal_apply(full, True)
     rec["watches"] = cop_watch_apply(full, rec["id"])
     cop_log(ev="turn", msg=msg[:2000], focus=focus, answer=full[-4000:], actions=acts)
+    try:
+        cop_questions_add(acts, rec["id"])
+    except (OSError, ValueError) as ex:
+        print("questions:", ex, file=sys.stderr, flush=True)
     rec.update(rounds=rnd, mem=mem_notes, cards=[{**{k: c.get(k) for k in ("do", "to", "id", "goal", "text", "prompt", "name", "title")},
                                                   "what": str(c.get("why") or c.get("text") or c.get("prompt") or "")[:120]} for c in acts])
     try:
@@ -3086,12 +3207,12 @@ def cop_history():
             if m:
                 out.append({"k": "wake", "id": int(m.group(1)), "t": t})
                 continue
-            out.append({"k": "you", "t": t})
+            out.append({"k": "you", "t": t, **({"corr": True} if re.match(r"(\[[^\]]*\] )?CORRECTIONS? \(", t) else {})})
         elif it["k"] == "ai":
             if out and out[-1]["k"] == "ai":
                 out[-1]["t"] += "\n\n" + t
             else:
-                out.append({"k": "ai", "t": t, **({"act": pend["id"]} if pend else {})})
+                out.append({"k": "ai", "t": t, "at": _iso(it.get("ts", "")), **({"act": pend["id"]} if pend else {})})
                 pend = None
     out = out[-60:]
     want = {it["act"] for it in out if it.get("act")}
@@ -3647,6 +3768,9 @@ def auto_wake(evs):
     for c in acts:
         if c.get("do") == "goal":
             c.update(auto="needs you", why_not="a new goal is always yours to approve")
+            continue
+        if c.get("do") == "ask" or c.get("q"):
+            c.update(auto="needs you", why_not="part of a question for you")
             continue
         if goal_tag(c) and (c.get("do") in GOAL_ACTS or c.get("do") in ("send", "archive", "label")):
             why = goal_block(c, st)
@@ -5527,6 +5651,8 @@ class H(BaseHTTPRequestHandler):
             return self.json(aa_public())
         if u.path == "/api/copilot/history":
             return self.json({"items": cop_history()})
+        if u.path == "/api/copilot/questions":
+            return self.json({"questions": [q for q in cop_questions() if q.get("state") == "open"]})
         if u.path == "/api/copilot/activity":
             aid = (parse_qs(u.query).get("id") or [""])[0]
             rec = next((a for a in reversed(cop_acts_load(2000)) if a.get("id") == aid), None)
@@ -5721,7 +5847,7 @@ class H(BaseHTTPRequestHandler):
                                       "/api/copilot/auto/inject", "/api/goal/approve", "/api/goal/act", "/api/goal/ctl",
                                       "/api/watch", "/api/watch/result", "/api/watch/cancel", "/api/watch/approve",
                                       "/api/copilot/aa/settings", "/api/copilot/aa/check", "/api/copilot/aa/log",
-                                      "/api/copilot/aa/claim"):
+                                      "/api/copilot/aa/claim", "/api/copilot/question"):
             if not test_may(str(req.get("id", ""))):
                 return self.json({"error": "test instance: only sessions this test created"}, 403)
         if path == "/api/copilot":
@@ -5759,6 +5885,13 @@ class H(BaseHTTPRequestHandler):
                 mem_delete(str(req.get("name", "")))
                 cop_log(ev="memory-delete", name=mem_slug(req.get("name", "")))
                 return self.json({"ok": True, "memories": mem_list()})
+            if path == "/api/copilot/question":
+                qid = str(req.get("id", ""))[:20]
+                if req.get("op") == "dismiss":
+                    cop_question_close(qid, "dismissed")
+                elif req.get("op") == "answer":                # also closed when the ANSWER turn reaches the copilot
+                    cop_question_close(qid, "answered", str(req.get("text", "")))
+                return self.json({"ok": True, "questions": [q for q in cop_questions() if q.get("state") == "open"]})
             if path == "/api/copilot/tasks/read":
                 ids = {str(x) for x in req.get("ids", [])} if isinstance(req.get("ids"), list) else set()
 
@@ -5822,7 +5955,7 @@ class H(BaseHTTPRequestHandler):
                 return self.json(aa_public())
             if path == "/api/copilot/aa/check":            # right before the page runs an auto-approved card
                 c = req.get("card") if isinstance(req.get("card"), dict) else {}
-                return self.json({"why": aa_recheck(c) if c else "no card"})
+                return self.json({"why": "part of a question for you" if c.get("q") or c.get("do") == "ask" else aa_recheck(c) if c else "no card"})
             if path == "/api/copilot/aa/claim":
                 return self.json({"ok": bool(aa_claim(int(req.get("wake", -1)), int(req.get("i", -1))))})
             if path == "/api/copilot/aa/log":              # the page ran, undid or held back an auto-approved card

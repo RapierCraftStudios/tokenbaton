@@ -773,6 +773,14 @@ svg.bars{height:auto}
 .trbar{align-items:center;min-width:0}.trbar .ib.tx{width:auto;padding:0 6px}.gtk>div{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.trbar>span:not(.sp){white-space:nowrap}.trbar b{cursor:pointer}.trbar em{font-style:normal;color:var(--idle)}.trbar .sp{flex:1}.ib.tx{font-size:10.5px;color:var(--hl);letter-spacing:0;text-transform:none}
 .cm.wake{font-size:11.5px;color:var(--dim);border-left:2px solid var(--hl);padding:4px 10px;margin:10px 0 4px}.cm.wake b{color:var(--hl);font-weight:600}
 .cst.auto{color:var(--hl)}.cauto{font-size:10.5px;color:var(--faint);padding:0 10px 4px}.cpm{font-size:10.5px;color:var(--faint);margin-top:4px}
+.dq{margin:8px 0;padding:7px 9px;border:1px solid var(--line,rgba(127,127,127,.3));border-left:3px solid var(--ask);border-radius:6px;display:grid;gap:4px}
+.dq.done{border-left-color:var(--faint);opacity:.75}.dqh{display:flex;align-items:center;gap:4px}.dqc{font-size:12px;color:var(--faint)}
+.dqr{font-size:12px}.dqo{display:flex;flex-wrap:wrap;gap:4px}.dqt{display:flex;gap:4px}.dqt textarea{flex:1;font:inherit;font-size:12px;resize:vertical;padding:3px 5px;border-radius:4px;border:1px solid var(--line,rgba(127,127,127,.3));background:transparent;color:inherit}
+.ctl{font-weight:600}.cfyi summary{cursor:pointer;font-size:11px;color:var(--faint)}.cqs:empty{display:none}.cqs .dq{margin:4px 0}
+.cq:empty{display:none}.cq{padding:6px 10px;border-top:1px dashed var(--line,rgba(127,127,127,.3));display:grid;gap:4px;font-size:12px}
+.cqh{display:flex;align-items:center;gap:6px;color:var(--faint);font-size:11px}.cqh .sp{flex:1}
+.cqi{display:flex;gap:4px;align-items:flex-start}.cqi textarea{flex:1;font:inherit;font-size:12px;resize:vertical;padding:3px 5px;border-radius:4px;border:1px solid var(--line,rgba(127,127,127,.3));background:transparent;color:inherit}
+.ctag{display:inline-block;font-size:9.5px;text-transform:uppercase;letter-spacing:.04em;padding:0 5px;margin-right:5px;border-radius:3px;background:oklch(from var(--ask) l c h / .18);color:var(--ask)}
 .cact{font-size:10.5px;color:var(--faint);margin-top:5px;border-top:1px dashed var(--line,rgba(127,127,127,.25));padding-top:3px}
 .cacth{cursor:pointer}.cact .cactb{margin-top:3px;display:grid;gap:3px}
 .cactr{max-height:220px;overflow:auto;white-space:pre-wrap;font-size:10.5px;margin:0;padding:4px 6px;background:rgba(127,127,127,.08);border-radius:4px}
@@ -1098,7 +1106,9 @@ function copToggle(on = !COP.open) {
 }
 async function copLoad() {
   COP.items = [];
-  try { COP.items = (await api("/api/copilot/history")).items.map(it => ({k: it.k, t: it.t, id: it.id, lines: it.k === "wake" ? wakeLines(it.t) : undefined, acts: [], activity: it.activity})); } catch (e) {}
+  try { COP.items = (await api("/api/copilot/history")).items.map(it => ({k: it.k, t: it.t, id: it.id, lines: it.k === "wake" ? wakeLines(it.t) : undefined, acts: [], activity: it.activity, at: it.at, corr: it.corr}));
+    COP.items.forEach((it, i) => { if (it.k === "ai" && COP.items[i + 1]?.corr) it.corrected = true; }); } catch (e) {}
+  copQsLoad();
   await Promise.all([copAutoSync(true, true), aaLoad()]);
   copDraw();
 }
@@ -1175,8 +1185,74 @@ function copText(t, live) {      // the answer without its blocks: read requests
     .replace(/```baton-watch\s*\n([\s\S]*?)```/g, (_, b) => { try { const j = JSON.parse(b); return j.cancel ? `\n\n_↳ stop watch ${j.cancel}_\n\n` : `\n\n_↳ start watch: ${(j.script || "").split("/").pop()} every ${j.every || 60} s_\n\n`; } catch (e) { return ""; } })
     .replace(/```baton-(read|action|watch)[\s\S]*$/, live ? "\n\n_preparing…_" : "");
 }
+// ── decision items: a reply with "ask" blocks reads as a TL;DR, one item per question, then a folded FYI ──
+COP.qs = [];                              // open questions from the server (they outlive the page)
+function aiBody(it, mi, live) {
+  const txt = copText(it.t, live && mi === COP.items.length - 1).trim(), asks = (it.acts || []).map((c, ci) => ({c, ci})).filter(x => x.c.do === "ask");
+  if (!asks.length) return `<div class="ctext">${md(txt) || (it.status ? "" : "…")}</div>`;
+  const paras = txt.split(/\n\s*\n/), tl = paras.shift() || "", fyi = paras.join("\n\n").trim();
+  return `<div class="ctext ctl">${md(tl)}</div>${asks.map(x => askHTML(x.c, mi, x.ci, it)).join("")}${fyi ? `<details class="cfyi"><summary>FYI</summary><div class="ctext">${md(fyi)}</div></details>` : ""}`;
+}
+function askHTML(q, mi, ci, it) {
+  const sv = COP.qs.find(x => x.id === q.q), closed = q.answered || q.qdismissed || (COP.qsLoaded && !sv && !q.invalid && it);
+  const cards = (it?.acts || []).map((c, i) => ({c, i})).filter(x => x.c.q === q.q && x.c.do !== "ask");
+  const s = q.to ? byId(q.to) : null;
+  return `<div class="dq ${closed ? "done" : ""}" data-qid="${esc(q.q)}" data-m="${mi}" data-c="${ci}">
+    <div class="dqh"><span class="ctag">${esc(q.q)}</span><b>${esc(named(q.title))}</b>${s ? ` <span class="small">${esc(nm(s))}</span>` : ""}</div>
+    ${q.context ? `<div class="dqc">${esc(named(q.context))}</div>` : ""}${q.recommend ? `<div class="dqr">Recommended: ${esc(named(q.recommend))}</div>` : ""}
+    ${q.answered ? `<div class="cst ok">✓ answered: ${esc(q.answered)}</div>` : q.qdismissed ? `<div class="cst">dismissed</div>` : closed ? `<div class="cst">answered or dismissed</div>`
+      : `<div class="dqo">${(q.options || []).map((o, oi) => `<button class="btn ${o === q.recommend || q.recommend?.startsWith(o) ? "pri" : ""}" data-qo="${oi}">${esc(o)}${cards.some(x => x.c.for === o) ? " ↵" : ""}</button>`).join("")}</div>
+         <div class="dqt"><textarea rows="1" placeholder="Or answer in your own words…" data-qtxt></textarea><button class="btn" data-qsend>Send</button><button class="btn" data-qdis title="Drop this question">Dismiss</button></div>`}
+    ${cards.map(x => cardHTML(x.c, mi, x.i)).join("")}</div>`;
+}
+async function copAnswer(qid, title, text, card) {      // one item at a time, in any order; queued while the copilot is busy
+  if (card) { const b = $(`[data-cx="ok"][data-m="${card.mi}"][data-c="${card.ci}"]`); if (b) await copApprove(card.mi, card.ci, b); }
+  api("/api/copilot/question", {id: qid, op: "answer", text}).then(j => { COP.qs = j.questions || []; copQsDraw(); }).catch(() => {});
+  const msg = `ANSWER [${qid}] ${title}: ${text}${card ? " (I approved the card for it)" : ""}`;
+  if (COP.busy) copQueue(msg, "answer " + qid); else copSend(msg);
+}
+async function copQsLoad() { try { COP.qs = (await api("/api/copilot/questions")).questions || []; COP.qsLoaded = true; } catch (e) {} copQsDraw(); }
+function copQsDraw() {                    // open questions not shown in a reply on this page (after a reload, older turns)
+  const el = $("#copqs"); if (!el) return;
+  const inline = new Set(COP.items?.flatMap(it => (it.acts || []).filter(c => c.do === "ask").map(c => c.q)) || []);
+  const L = COP.qs.filter(q => !inline.has(q.id));
+  el.innerHTML = !L.length ? "" : `<div class="cth"><b>Pending questions</b> <span class="small">${L.length}</span></div>` +
+    L.map(q => askHTML({do: "ask", q: q.id, title: q.title, context: q.context, recommend: q.recommend, options: q.options, to: q.to}, -1, -1, null)).join("");
+}
+function copQClick(e) {
+  const box = e.target.closest(".dq"); if (!box) return false;
+  const qid = box.dataset.qid, mi = +box.dataset.m, ci = +box.dataset.c;
+  const q = mi >= 0 ? COP.items[mi].acts[ci] : (() => { const x = COP.qs.find(x => x.id === qid); return x && {q: x.id, title: x.title, options: x.options}; })();
+  if (!q) return false;
+  const done = how => { if (mi >= 0) { if (how === "dismiss") q.qdismissed = true; else q.answered = how; } copDraw(); copQsDraw(); };
+  const o = e.target.closest("[data-qo]");
+  if (o) {
+    const opt = q.options[+o.dataset.qo], it = mi >= 0 ? COP.items[mi] : null;
+    const ci2 = it ? it.acts.findIndex(c => c.q === qid && c.for === opt && !c.done && !c.dismissed) : -1;
+    copAnswer(qid, q.title, opt, ci2 >= 0 ? {mi, ci: ci2} : null); done(opt); return true;
+  }
+  if (e.target.closest("[data-qsend]")) {
+    const t = box.querySelector("[data-qtxt]").value.trim(); if (!t) return true;
+    copAnswer(qid, q.title, t, null); done(t); return true;
+  }
+  if (e.target.closest("[data-qdis]")) {
+    api("/api/copilot/question", {id: qid, op: "dismiss"}).then(j => { COP.qs = j.questions || []; copQsDraw(); }).catch(() => {});
+    done("dismiss"); return true;
+  }
+  return false;
+}
+// a card may be outdated: the user corrected the turn that wrote it, or it is older than 15 min; approving it then
+// takes a second click (a 25-minute-old card approved late once started duplicate work)
+const CARD_OLD = 900;
+function cardOutdated(mi) {
+  const it = COP.items?.[mi]; if (!it) return "";
+  if (it.corrected) return "you corrected this turn after it was written";
+  if (it.at && Date.now() / 1000 - it.at > CARD_OLD) return `written ${age(it.at)} ago`;
+  return "";
+}
 function cardHTML(c, mi, ci) {
   const s = c.to ? byId(c.to) : null, who = c.do === "goal" ? "" : c.goal && !c.to ? `goal “${esc(goalName(c.goal))}”` : c.do === "tab" || c.do === "layout" || c.do === "watch" || c.do === "unwatch" ? "" : c.do === "new" ? esc(c.dir) : s ? `${esc(nm(s))} <span class="small">${TAG[s.state] || s.state}</span>` : esc(c.to || "");
+  const od = !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" ? cardOutdated(mi) : "";
   const left = (c.do === "send" || c.do === "draft") && s && s.draft && !c.done ? `<div class="cwarn">its input box has “${esc(s.draft.slice(0, 80))}”: this replaces it</div>` : "";
   const body = left + (c.do === "goal" || GOAL_DO.has(c.do) ? `<div class="gbody">${goalBody(c, s)}</div>` : c.do === "send" || c.do === "draft" ? `<textarea class="cbody" rows="${Math.min(8, 1 + (c.text.match(/\n/g) || []).length + Math.ceil(c.text.length / 60))}">${esc(c.text)}</textarea>`
     : c.do === "new" ? `<textarea class="cbody" rows="3">${esc(c.prompt)}</textarea>`
@@ -1192,7 +1268,7 @@ function cardHTML(c, mi, ci) {
     : c.auto === "done" ? `<span class="cst ok">⚡ ✓ ${esc(c.done || "done")} automatically</span>`
     : c.auto === "undone" ? `<span class="cst">undone</span>`
     : c.done ? `<span class="cst ok">✓ ${esc(c.done)}</span>` : c.dismissed ? `<span class="cst">dismissed</span>` : c.invalid ? `<span class="cst bad">✕ ${esc(c.invalid)}</span>`
-    : `${c.stale ? `<span class="cst bad">${esc(c.stale)}</span>` : ""}<button class="btn" data-cx="dismiss" data-m="${mi}" data-c="${ci}">Dismiss</button><button class="btn pri" data-cx="ok" data-m="${mi}" data-c="${ci}">${c.stale ? "Try again" : "Approve"}</button>`;
+    : `${c.stale ? `<span class="cst bad">${esc(c.stale)}</span>` : ""}${od ? `<span class="cst bad" title="${esc(od)}">may be outdated${c.confirm ? ": click again to approve" : ""}</span>` : ""}<button class="btn" data-cx="dismiss" data-m="${mi}" data-c="${ci}">Dismiss</button><button class="btn pri" data-cx="ok" data-m="${mi}" data-c="${ci}">${c.stale ? "Try again" : od && c.confirm ? "Approve anyway" : "Approve"}</button>`;
   const hl = !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && copSel === `${mi}:${ci}`;
   const whyNot = (c.wake && c.why_not && !c.done && !c.dismissed && c.auto !== "queued" ? `<div class="cauto">not automatic: ${esc(named(c.why_not))}</div>` : "") + aaLine(c);
   return `<div class="card ${c.done || c.dismissed || c.invalid ? "spent" : ""} ${hl ? "hl" : ""} k-${c.do}" data-card="${mi}:${ci}"${hl ? ` title="Enter approve · Esc dismiss · ↑↓"` : ""}><div class="ch"><b>${DO_LABEL[c.do] || c.do}</b><span>${who}</span>${c.goal && c.to ? `<span class="gtag">${esc(goalName(c.goal))}</span>` : ""}</div>${body}
@@ -1221,7 +1297,7 @@ function aaLine(c) {
 }
 function aaSet(c, a) {
   c.aa = a;
-  if (a.decision === "approve" && AA.on && !c.done && !c.dismissed && !c.invalid && !c.wake) { c.aauto = "queued"; c.adue = Date.now() / 1000 + AA.undo; }
+  if (a.decision === "approve" && AA.on && !c.done && !c.dismissed && !c.invalid && !c.wake && !c.q && c.do !== "ask") {   // a question's cards wait for your answer c.aauto = "queued"; c.adue = Date.now() / 1000 + AA.undo; }
 }
 const aaLog = (ev, c, result) => api("/api/copilot/aa/log", Object.assign({ev, card: c, result: result || ""}, c.wake ? {wake: c.wake, i: c.wi} : {})).catch(() => {});
 async function aaRun(mi, ci) {
@@ -1262,7 +1338,7 @@ function aaDraw() {
 
 // ── approve with the keyboard: Enter approves the highlighted card, Esc dismisses it, ↑↓ move the highlight ──
 let copSel = null, copArmed = true;               // copArmed: Enter must be released before it can approve again
-const pendingCards = () => COP.items.flatMap((it, mi) => (it.acts || []).map((c, ci) => ({c, mi, ci}))).filter(x => !x.c.done && !x.c.dismissed && !x.c.invalid && x.c.auto !== "queued" && !aaBusy(x.c));
+const pendingCards = () => COP.items.flatMap((it, mi) => (it.acts || []).map((c, ci) => ({c, mi, ci}))).filter(x => x.c.do !== "ask" && !x.c.done && !x.c.dismissed && !x.c.invalid && x.c.auto !== "queued" && !aaBusy(x.c));
 function copHl() {
   const P = pendingCards(); if (!P.length) { copSel = null; return null; }
   let x = P.find(p => `${p.mi}:${p.ci}` === copSel); if (!x) { x = P[0]; copSel = `${x.mi}:${x.ci}`; }
@@ -1300,22 +1376,51 @@ function copDraw(live) {
   const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
   copCtx();
   el.innerHTML = !COP.items.length ? `<div class="cempty"><div class="csug">${["What needs me right now, in order?", "Summarise what each working session is doing", "Split my sessions into tabs per project", "Draft a follow-up for the focused session"].map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`
-    : COP.items.map((it, mi) => it.k === "you" ? `<div class="cm you">${esc(it.t)}</div>`
+    : COP.items.map((it, mi) => it.k === "you" ? `<div class="cm you${it.corr ? " corr" : ""}">${it.corr ? `<span class="ctag">correction</span>` : ""}${esc(it.t)}</div>`
       : it.k === "wake" ? `<div class="cm wake"><b>⚡ automatic update</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, "")).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
-      : `<div class="cm ai"><div class="ctext">${md(copText(it.t, live && mi === COP.items.length - 1).trim()) || (it.status ? "" : "…")}</div>${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
-          ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${it.activity ? actLine(it) : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">◉ ${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => cardHTML(c, mi, ci)).join("")}
-          ${(it.acts || []).filter(c => !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length > 1 ? `<div class="cacts all"><button class="btn" data-all="dismiss" data-m="${mi}">Dismiss all</button><button class="btn pri" data-all="ok" data-m="${mi}">Approve all ${(it.acts || []).filter(c => !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length}</button></div>` : ""}</div>`).join("");
+      : `<div class="cm ai">${aiBody(it, mi, live)}${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
+          ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${it.activity ? actLine(it) : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">◉ ${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => c.do === "ask" || c.q ? "" : cardHTML(c, mi, ci)).join("")}
+          ${(it.acts || []).filter(c => !c.q && c.do !== "ask" && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length > 1 ? `<div class="cacts all"><button class="btn" data-all="dismiss" data-m="${mi}">Dismiss all</button><button class="btn pri" data-all="ok" data-m="${mi}">Approve all ${(it.acts || []).filter(c => !c.q && c.do !== "ask" && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length}</button></div>` : ""}</div>`).join("");
   if (atEnd || live) el.scrollTop = el.scrollHeight;
 }
-async function copSend(msg) {
-  msg = msg.trim(); if (!msg || COP.busy) return;
-  COP.busy = true; $("#copin").value = ""; $("#copgo").disabled = true;
+// messages sent while the copilot is answering wait under the turn (editable, removable), then go in as one turn
+// marked as corrections; "Steer now" stops the turn and restarts it with the original message plus the correction
+COP.queue = [];
+function copQueue(text, tag = "") {
+  text = text.trim(); if (!text) return;
+  COP.queue.push({text, tag}); $("#copin").value = ""; copQueueDraw();
+}
+function copQueueDraw() {                 // its own box above the input: the log redraws while streaming, this doesn't
+  const el = $("#copq"); if (!el) return;
+  el.innerHTML = !COP.queue.length ? "" : `<div class="cqh">${COP.busy ? "Queued: sent as a correction when this answer ends" : "Queued"}<span class="sp"></span>${COP.busy && COP.ctrl ? `<button class="btn" data-qsteer title="Stop the answer now and restart it with your original message plus this">Steer now</button>` : ""}</div>` +
+    COP.queue.map((x, i) => `<div class="cqi">${x.tag ? `<span class="ctag">${esc(x.tag)}</span>` : ""}<textarea rows="${Math.min(4, 1 + Math.ceil(x.text.length / 50))}" data-qi="${i}">${esc(x.text)}</textarea><button class="ib" data-qx="${i}" title="Remove">✕</button></div>`).join("");
+}
+function copQueueText(q) { return q.map(x => (x.tag ? `[${x.tag}] ` : "") + x.text).join("\n"); }
+function copFlush() {                     // the turn ended: send what queued up as one corrections turn
+  if (COP.busy || !COP.queue.length) return;
+  const q = COP.queue.splice(0); copQueueDraw();
+  const ans = q.filter(x => x.tag?.startsWith("answer")), rest = q.filter(x => !x.tag?.startsWith("answer"));
+  if (rest.length) { const last = [...COP.items].reverse().find(it => it.k === "ai"); if (last) last.corrected = true; }
+  const parts = ans.map(x => x.text);
+  if (rest.length) parts.push(`CORRECTION${rest.length > 1 ? "S" : ""} (sent while you were answering; where ${rest.length > 1 ? "they conflict" : "it conflicts"} with what you just said, ${rest.length > 1 ? "they win" : "it wins"}):\n` +
+    rest.map(x => "- " + x.text).join("\n"));
+  copSend(parts.join("\n"), {corr: !!rest.length, shown: copQueueText(q)});
+}
+function copSteer() {                     // stop now, restart with the original message plus the correction
+  if (!COP.busy || !COP.queue.length || !COP.ctrl) return;
+  COP.steer = COP.queue.splice(0); copQueueDraw(); COP.ctrl.abort();
+}
+async function copSend(msg, opt = {}) {
+  msg = msg.trim(); if (!msg) return;
+  if (COP.busy) { copQueue(msg); return; }
+  COP.busy = true; $("#copin").value = "";
+  COP.ctrl = new AbortController(); COP.orig = opt.orig || msg; copQueueDraw();
   const images = (ATTS.copilot || []).filter(c => c.kind === "image" && c.path).map(c => c.path); attClear("copilot");
   const f = W().slots?.[W().focus], focus = f ? (f.cur || f.pin || "") : "";
   const tiles = (W().slots || []).map(sl => sl.cur || sl.pin).filter(Boolean);
-  COP.items.push({k: "you", t: msg}); const a = {k: "ai", t: "", acts: [], status: "thinking…"}; COP.items.push(a); copDraw(true);
+  COP.items.push({k: "you", t: opt.shown || msg, corr: !!opt.corr}); const a = {k: "ai", t: "", acts: [], status: "thinking…", at: Date.now() / 1000}; COP.items.push(a); copDraw(true);
   try {
-    const r = await fetch("/api/copilot", {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({msg, focus, tiles, images,
+    const r = await fetch("/api/copilot", {method: "POST", signal: COP.ctrl.signal, headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({msg, focus, tiles, images,
       tabs: ws.tabs.map(t => ({name: t.name, kind: t.kind, rule: t.rule || "", on: t.id === curTab().id, ids: tabIds(t)}))})});
     if (!r.ok) { let j = {}; try { j = await r.json(); } catch (e) {} throw new Error(j.error || "HTTP " + r.status); }
     const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "", last = 0;
@@ -1337,11 +1442,17 @@ async function copSend(msg) {
       }
       if (Date.now() - last > 60) { last = Date.now(); copDraw(true); }
     }
-  } catch (e) { a.err = e.message; a.status = ""; }
-  COP.busy = false; $("#copgo").disabled = false; copDraw(true);
+  } catch (e) { if (e.name === "AbortError") { a.err = "stopped to steer"; a.corrected = true; } else a.err = e.message; a.status = ""; }
+  COP.busy = false; COP.ctrl = null; copDraw(true); copQueueDraw(); if (a.acts.some(c => c.do === "ask")) copQsLoad();
+  if (COP.steer) {                         // restart: the original message plus the correction
+    const q = COP.steer; COP.steer = null;
+    setTimeout(() => copSend(COP.orig + "\n\nCORRECTION (I stopped your previous answer to add this; it wins where it conflicts):\n" +
+      q.map(x => "- " + (x.tag ? `[${x.tag}] ` : "") + x.text).join("\n"), {corr: true, shown: "⤷ steer: " + copQueueText(q), orig: COP.orig}), 300);
+  } else copFlush();
 }
 async function copApprove(mi, ci, btn) {
   const c = COP.items[mi].acts[ci], s = c.to ? byId(c.to) : null;
+  if (cardOutdated(mi) && !c.confirm) { c.confirm = true; copDraw(); return; }   // outdated: the first click only asks
   const tb = btn.closest(".card").querySelector(".cbody"); if (tb) { if (c.do === "new") c.prompt = tb.value; else c.text = tb.value; }
   if (c.do === "watch" || c.do === "unwatch") {          // watches: baton validates and runs them, read-only
     btn.disabled = true;
@@ -1517,16 +1628,23 @@ function copInit() {
     <div class="copmem hidden" id="copmem"></div>
     <div class="copmem hidden" id="copauto"></div>
     <div class="coptasks" id="copgoals"></div>
+    <div class="coptasks cqs" id="copqs"></div>
     <div class="coptasks" id="coptasks"></div>
     <div class="coptasks" id="copwatches"></div>
     <div class="coplog" id="coplog"></div>
     <div class="copf"><div class="copctx" id="copctx"></div><div class="att" data-att="copilot"></div>
+      <div class="cq" id="copq"></div>
       <div class="cmp"><button class="attbtn" data-attach title="Attach a screenshot, photo or file: the copilot sees images">${ICON.clip}</button><button class="attbtn micb" data-mic title="Dictate (hold Right Ctrl · Alt+Shift+V)">${ICON.mic}</button><textarea id="copin" rows="2" placeholder="Ask the copilot…" title="↵ send · ⇧↵ new line"></textarea>
       <button class="send" id="copgo" title="Send">↑</button></div></div>
     <div class="copgrip" id="copgrip" title="Drag to resize"></div>`;
   $("#copx").onclick = () => copToggle(false);
   $("#copnew").onclick = async () => { if (COP.busy) return; await api("/api/copilot/reset", {}); COP.items = []; copDraw(); toast("New copilot conversation"); };
   $("#copgo").onclick = () => copSend($("#copin").value);
+  $("#copq").addEventListener("input", e => { const t = e.target.closest("[data-qi]"); if (t && COP.queue[+t.dataset.qi]) COP.queue[+t.dataset.qi].text = t.value; });
+  $("#copq").addEventListener("click", e => {
+    const x = e.target.closest("[data-qx]"); if (x) { COP.queue.splice(+x.dataset.qx, 1); copQueueDraw(); return; }
+    if (e.target.closest("[data-qsteer]")) copSteer();
+  });
   $("#cop").addEventListener("keydown", e => { copCardKey(e); }, true);   // first, so the input's own Enter/Esc don't also fire
   $("#coplog").tabIndex = -1;                     // clicking a card puts focus on the cards
   $("#copin").addEventListener("keydown", e => { if (e.defaultPrevented) return; if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); copSend($("#copin").value); } if (e.key === "Escape") { e.preventDefault(); copToggle(false); } });
@@ -1573,7 +1691,9 @@ function copInit() {
       if (CT_OPEN.has(id)) CT_OPEN.delete(id); else { CT_OPEN.add(id); if (t?.state === "answered") ctRead([id]); }   // opening it is reading it
       copTasks(); }
   });
+  $("#copqs").addEventListener("click", e => { copQClick(e); });
   $("#coplog").addEventListener("click", e => {
+    if (copQClick(e)) return;
     const q = e.target.closest("[data-q]"); if (q) { copSend(q.dataset.q); return; }
     const ac = e.target.closest("[data-act]");
     if (ac) {
