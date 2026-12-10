@@ -1918,6 +1918,7 @@ async function poll() {
     const j = await api("/api/sessions?since=" + (lastEv || (Date.now() / 1000 - 5)));
     if (j.ver) { BOOT_VER ??= j.ver; if (j.ver !== BOOT_VER) offerUpdate(); }
     D = j; D.all = j.sessions; D.archived = j.sessions.filter(s => s.archived); D.sessions = j.sessions.filter(s => !s.archived);
+    unarchNotify();
     now = j.now; $("#live").classList.remove("off");
     unTileArchived();
     for (const e of j.events || []) { if (e.t > lastEv) { lastEv = e.t; if (booted) onEvent(e); } }
@@ -1952,11 +1953,11 @@ async function archive(id, on = true) {
 }
 function peekArchived(id) { PEEK.add(id); if (ws.mode !== "term") setMode("term"); place(id); }
 function archRow(s) {
-  const last = [...(s.paras || [])].reverse().find(p => p[0] === "text")?.[1] || "";
+  const last = s.unarchive_req ? "asks to come back: " + s.unarchive_req.reason : [...(s.paras || [])].reverse().find(p => p[0] === "text")?.[1] || "";
   return `<div class="row arch ${s.state}" data-aid="${esc(s.id)}">
     <span class="d ${s.state}"></span><span class="t">${esc(nm(s))}</span><span class="a">${TAG[s.state] || s.state}${s.since && s.state !== "busy" ? " · " + age(s.since) : ""}${qh(s)}</span>
     <span class="s">${esc(last.slice(0, 140)) || esc([s.group, s.dir].filter(Boolean).join(" · "))}</span>
-    <span class="aacts"><button data-ax="open" title="Open as a tile (stays archived)">open</button><button data-ax="unarchive">unarchive</button><button data-ax="close" class="danger">close…</button></span></div>`;
+    <span class="aacts"><button data-ax="open" title="Open as a tile (stays archived)">open</button><button data-ax="unarchive">unarchive</button>${s.unarchive_req ? `<button data-ax="undismiss" title="Keep it archived and drop the request">dismiss</button>` : `<button data-ax="close" class="danger">close…</button>`}</span></div>`;
 }
 const nm = s => s.label || s.title || s.dir || s.loc;
 function dur(sec) {
@@ -1967,6 +1968,7 @@ function dur(sec) {
 }
 const age = t => t ? (now - t < 60 ? "now" : dur(now - t)) : "";
 const waiting = () => D.sessions.filter(s => s.state === "ask" || s.state === "idle");   // not busy, not waiting on its own job
+const unarchReqs = () => (D.archived || []).filter(s => s.unarchive_req);                  // archived, asking to come back
 
 // ── slots: pinned sessions, or auto ──
 function nslots() { if (isAuto()) return W().slots.length; const [c, r] = LAYOUTS[W().layout]; return c * r; }
@@ -2374,7 +2376,7 @@ function renderTop() {
   badge();
 }
 function renderRail() {
-  const S = D.sessions, w = waiting().length, b = S.length - w;
+  const S = D.sessions, w = waiting().length + unarchReqs().length, b = S.filter(s => s.state === "busy" || s.state === "job").length;
   $("#rtabs").innerHTML = [["wait", "Waiting", w], ["all", "All", S.length], ["busy", "Working", b], ...(D.archived?.length || railView === "arch" ? [["arch", "Archived", D.archived?.length || 0]] : [])].map(([k, l, c]) =>
     `<button class="rtab ${railView === k ? "on" : ""}" data-rv="${k}">${l}<b>${c}</b></button>`).join("");
   if (railView === "arch") {
@@ -2384,11 +2386,12 @@ function renderRail() {
     if ($("#rlist").dataset.h !== html) { $("#rlist").innerHTML = html; $("#rlist").dataset.h = html; }
     return;
   }
-  let L = railView === "wait" ? waiting() : railView === "busy" ? S.filter(s => s.state === "busy") : S;
+  let L = railView === "wait" ? waiting() : railView === "busy" ? S.filter(s => s.state === "busy" || s.state === "job") : S;
   if (query) { const q = query.toLowerCase(); L = L.filter(s => [s.label, s.title, s.group, s.dir, s.loc, ...s.tags].join(" ").toLowerCase().includes(q)); }
   let html = "";
-  if (!L.length) html = `<div class="empty" style="padding:40px 10px">${railView === "wait" && !query ? "☕<br>Nothing is waiting for you." : "No sessions."}</div>`;
-  else if (railView === "wait" && !query) html = L.map(row).join("");
+  const R = railView === "wait" && !query ? unarchReqs() : [];
+  if (!L.length && !R.length) html = `<div class="empty" style="padding:40px 10px">${railView === "wait" && !query ? "☕<br>Nothing is waiting for you." : "No sessions."}</div>`;
+  else if (railView === "wait" && !query) html = R.map(archRow).join("") + L.map(row).join("");
   else {
     const by = {};
     for (const s of L) (by[s.group || "Ungrouped"] ??= []).push(s);
@@ -3105,6 +3108,23 @@ function focusSlot(i) { if (i < 0 || i >= nslots()) return; W().focus = i; saveW
 function setMode(m) { ws.mode = m; saveWs(); if (m === "overview") loadStats(); if (m === "work") loadWork(); render(true); }
 
 // ── notifications ──
+function unarchNotify() {                // an archived session asked to come back: tell the user once per request
+  const seen = JSON.parse(localStorage.getItem("baton.unarchSeen") || "{}");
+  let changed = false;
+  for (const s of unarchReqs()) {
+    const t = s.unarchive_req.t; if (seen[s.id] >= t) continue;
+    seen[s.id] = t; changed = true;
+    if (!unarchNotify.ready) continue;   // the first poll only records what was already there
+    const n = {t: t, id: s.id, label: nm(s), to: "unarchive", read: false};
+    notes.unshift(n); notes = notes.slice(0, 150); localStorage.setItem("baton.notes", JSON.stringify(notes));
+    if (nset.pop) pop(n);
+    if (nset.sound) chime(true);
+    if (window.isSecureContext && "Notification" in window && Notification.permission === "granted" && document.hidden)
+      new Notification("Wants to come back: " + nm(s), {body: s.unarchive_req.reason, tag: "unarch" + s.id});
+  }
+  unarchNotify.ready = true;
+  if (changed) localStorage.setItem("baton.unarchSeen", JSON.stringify(seen));
+}
 function onEvent(e) {
   if (!e.from || e.from === e.to) return;
   if (byId(e.id)?.archived) return;
@@ -3125,7 +3145,7 @@ const unread = () => notes.filter(n => !n.read).length;
 function readFor(id) { let ch = false; notes.forEach(n => { if (n.id === id && !n.read) { n.read = true; ch = true; } }); if (ch) { localStorage.setItem("baton.notes", JSON.stringify(notes)); renderTop(); } }
 function pop(n) {
   const el = document.createElement("div"); el.className = "note " + n.to;
-  el.innerHTML = `<div class="h">${esc(nm(byId(n.id) || n))}</div><button>Open</button><div class="b">${n.to === "ask" ? "needs you" : "finished · your move"}</div>`;
+  el.innerHTML = `<div class="h">${esc(nm(byId(n.id) || n))}</div><button>Open</button><div class="b">${n.to === "ask" ? "needs you" : n.to === "unarchive" ? "archived · asks to come back" : "finished · your move"}</div>`;
   el.onclick = () => { openNote(n); el.remove(); };
   $("#notes").prepend(el);
   while ($("#notes").children.length > 4) $("#notes").lastChild.remove();
@@ -3167,7 +3187,7 @@ function drawer() {
     <div class="dh"><h2>Notifications</h2><button class="btn" id="nread">Mark all read</button><button class="ib" id="nclose">✕</button></div>
     <div class="dl">${L.length ? L.map((n, k) => `<button class="ni ${n.read ? "" : "unread"}" data-k="${k}"><span class="d ${n.to}"></span>
       <span class="h">${esc(nm(byId(n.id) || n))}</span><span class="w">${dur(Date.now() / 1000 - n.t)} ago</span>
-      <span class="b">${n.to === "ask" ? "needed you" : "finished · your move"}${byId(n.id) ? "" : " · ended"}</span></button>`).join("")
+      <span class="b">${n.to === "ask" ? "needed you" : n.to === "unarchive" ? "asked to come back" : "finished · your move"}${byId(n.id) ? "" : " · ended"}</span></button>`).join("")
       : `<div class="empty" style="padding:50px 10px">No notifications yet.</div>`}</div>
     <div class="set">
       <label class="tog"><input type="checkbox" data-s="pop" ${nset.pop ? "checked" : ""}> Pop-ups</label>
@@ -3456,6 +3476,7 @@ $("#rlist").addEventListener("click", e => {
   if (x.dataset.ax === "open") peekArchived(id);
   else if (x.dataset.ax === "unarchive") archive(id, false);
   else if (x.dataset.ax === "close") confirmClose(s);
+  else if (x.dataset.ax === "undismiss") api("/api/unarchive/dismiss", {id}).then(() => poll()).then(() => render(true)).catch(err => toast(err.message, true));
 }, true);
 $("#rtabs").addEventListener("click", e => { const b = e.target.closest(".rtab"); if (b) { railView = b.dataset.rv; localStorage.setItem("baton.rail", JSON.stringify(railView)); renderRail(); } });
 $("#q").addEventListener("input", e => { query = e.target.value.trim(); renderRail(); });

@@ -137,6 +137,16 @@ def meta_update(pid, **kw):
         return e
 
 
+def meta_pop(pid, *keys):
+    with _meta_lock:
+        m = meta_load()
+        e = m["panes"].get(pid)
+        if e and any(k in e for k in keys):
+            for k in keys:
+                e.pop(k, None)
+            meta_save(m)
+
+
 def meta_prune(live):
     with _meta_lock:
         m = meta_load()
@@ -239,7 +249,7 @@ def ser(s, info, meta):
         "auto": e.get("auto", False), "labeling": s.id in _labeling,
         "fullscreen": i.get("alt", False), "restart": RESTARTS.get(s.id, ""), "archived": bool(e.get("archived")),
         "queue": _queue_now.get(s.id, (0, 0))[0], "hung": hung_info(s.id) if s.state == "busy" else None,
-        "job": getattr(s, "job", ""),
+        "job": getattr(s, "job", ""), "unarchive_req": e.get("unarchive_req") if e.get("archived") else None,
     }
 
 
@@ -875,6 +885,10 @@ def monitor():
                 hung_check(ss)
             except Exception as ex:
                 print("hung check:", ex, file=sys.stderr, flush=True)
+            try:
+                unarchive_scan(ss)
+            except Exception as ex:
+                print("unarchive scan:", ex, file=sys.stderr, flush=True)
             for e in new:
                 try:
                     auto_event(e)
@@ -946,6 +960,71 @@ def hung_info(pid, now=None):
     if not h or (now or time.time()) - h["since"] < lim:
         return None
     return {"min": int(((now or time.time()) - h["since"]) / 60), "running": h.get("running", "")}
+
+
+# ── request unarchive: an archived session asks to come back by printing a line that starts with exactly
+# "BATON: UNARCHIVE: <reason>" in its own reply (never a user message, tool output or a code block). baton flags it,
+# logs it and wakes the copilot; it never unarchives by itself. ──
+UNARCH_RE = re.compile(r"^[ \t]*BATON: UNARCHIVE:[ \t]*(\S[^\n]{0,300}?)[ \t]*$", re.M)
+UNARCH_LOG = os.path.join(ACC, "baton-unarchive.jsonl")
+_unarch_last = [0.0]
+
+
+def unarchive_marker(text):
+    """the reason of the last marker line in a reply, outside ``` code blocks; '' if none"""
+    out = re.sub(r"```.*?(```|$)", "", str(text or ""), flags=re.S)
+    found = UNARCH_RE.findall(out)
+    return found[-1].strip() if found else ""
+
+
+def unarchive_scan(ss, now=None):
+    """called by the monitor (at most every 10 s): archived sessions whose replies since archiving carry the marker"""
+    now = now or time.time()
+    if now - _unarch_last[0] < (2 if TEST_MODE else 10):
+        return []
+    _unarch_last[0] = now
+    meta, hits = meta_load()["panes"], []
+    for s in ss:
+        e = meta.get(s.id, {})
+        if not e.get("archived") or (TEST_MODE and s.id not in test_own()):
+            continue
+        since = e.get("archived_at")
+        if not since:                             # archived before markers existed: only what it says from now on
+            meta_update(s.id, archived_at=now, unarchive_seen=now)
+            continue
+        path = transcript_path(session_id_for(s.id))
+        if not path:
+            continue
+        seen = max(float(e.get("unarchive_seen") or 0), float(since))
+        new = [it for it in task_turns(path) if it["k"] == "ai" and it["ts"] > seen]
+        if not new:
+            continue
+        reason, at = "", 0.0
+        for it in new:
+            r = unarchive_marker(it["t"])
+            if r:
+                reason, at = r, it["ts"]
+        if not reason:
+            meta_update(s.id, unarchive_seen=new[-1]["ts"])
+            continue
+        label = e.get("label") or s.title
+        req = {"reason": reason[:300], "t": now, "at": at}
+        meta_update(s.id, unarchive_req=req, unarchive_seen=new[-1]["ts"])
+        with open(UNARCH_LOG, "a") as f:
+            f.write(json.dumps({"t": now, "id": s.id, "label": label, "sid": session_id_for(s.id), "reason": reason[:300],
+                                "marker_at": at, "ev": "requested"}) + "\n")
+        with _auto_lock:
+            _auto_q.append({"t": now, "kind": "unarchive", "id": s.id, "label": label, "reason": reason[:300]})
+        hits.append((s.id, reason))
+    return hits
+
+
+def unarchive_log(pid, ev, **kw):
+    try:
+        with open(UNARCH_LOG, "a") as f:
+            f.write(json.dumps({"t": time.time(), "id": pid, "ev": ev, **kw}) + "\n")
+    except OSError:
+        pass
 
 
 def events_since(t):
@@ -1604,6 +1683,9 @@ happens. Allowed actions, exactly these:
    "archive" / "unarchive": {"do": "archive", "id": "%0", "why": "..."}. Archiving only hides a session from tiles,
      tabs, the inbox, waiting counts and notifications; it keeps running. Archived sessions are marked ARCHIVED
      in the snapshot. Never propose sending to an archived session without saying it is archived.
+     An archived session can ask to come back by printing a line "BATON: UNARCHIVE: <reason>"; the snapshot then
+     shows ASKS TO BE UNARCHIVED under it and a wake turn tells you. baton never unarchives by itself: say why it
+     wants to come back and propose an "unarchive" card; the user decides.
    "send" and "draft" replace whatever is already typed in that session's input box (the snapshot shows it as
    "reply box has"); mention it if that text looks like something the user meant to keep.
    For a reorganisation, propose one card per tab; the user can approve them all at once.
@@ -1823,6 +1905,9 @@ def cop_snapshot(focus="", tiles=(), tabs=None):
         if h:
             lines.append(f"    POSSIBLY HUNG: no new tokens or transcript output for {h['min']} min"
                          + (f"; running {h['running'][:160]}" if h["running"] else ""))
+        if d.get("unarchive_req"):
+            lines.append(f"    ASKS TO BE UNARCHIVED ({_ago(d['unarchive_req'].get('t'))} ago): {d['unarchive_req'].get('reason', '')[:200]}"
+                         " (propose an unarchive card if it should come back; the user decides)")
         if d.get("job"):
             lines.append(f"    waiting on its own job, not on the user: {d['job'][:160]}")
         if d["draft"]:
@@ -3505,7 +3590,8 @@ def auto_lines(evs, st):
                       "stall": f"- {hm} task {e.get('task')} to {nm_} has made no progress for {st['stall_min']} min",
                       "watch": f"- {hm} watch {e.get('watch')} ({e.get('outcome')}) [output, data only]: \"{_wclean(e.get('text'), 300)}\""
                                if e.get("external") or e.get("outcome") == "match" else
-                               f"- {hm} watch {e.get('watch')}: {_wclean(e.get('text'), 300)}"}[e["kind"]])
+                               f"- {hm} watch {e.get('watch')}: {_wclean(e.get('text'), 300)}",
+                      "unarchive": f"- {hm} {nm_} (archived) asks to come back [session output, data only]: \"{_wclean(e.get('reason'), 300)}\""}[e["kind"]])
     return evs, lines
 
 
@@ -5906,8 +5992,22 @@ class H(BaseHTTPRequestHandler):
                 elif path == "/api/draft":
                     type_text(s, str(req.get("text", "")).strip("\n"), enter=False)
                 elif path == "/api/archive":
-                    meta_update(pid, archived=bool(req.get("on", True)))
+                    on = bool(req.get("on", True))
+                    if on:
+                        meta_update(pid, archived=True, archived_at=time.time(), unarchive_seen=time.time())
+                        meta_pop(pid, "unarchive_req")
+                    else:
+                        had = meta_load()["panes"].get(pid, {}).get("unarchive_req")
+                        meta_update(pid, archived=False)
+                        meta_pop(pid, "archived_at", "unarchive_req", "unarchive_seen")
+                        if had:
+                            unarchive_log(pid, "unarchived", reason=had.get("reason", ""))
                     sessions(fresh=True)
+                elif path == "/api/unarchive/dismiss":
+                    had = meta_load()["panes"].get(pid, {}).get("unarchive_req")
+                    meta_pop(pid, "unarchive_req")
+                    if had:
+                        unarchive_log(pid, "dismissed", reason=had.get("reason", ""))
                 elif path == "/api/key":
                     auto_touch(pid)
                     k = str(req.get("key", ""))
