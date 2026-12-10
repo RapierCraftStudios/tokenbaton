@@ -21,6 +21,10 @@ TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
 import datetime, glob, gzip, hashlib, sys, tempfile, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+try:
+    from compression import zstd             # Python 3.14+
+except ImportError:
+    zstd = None
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -1531,12 +1535,14 @@ KEY_RE = re.compile(r"^((C|M|S)-)*([A-Za-z0-9]|Enter|BSpace|Tab|BTab|Escape|Up|D
                     r"PPage|NPage|DC|IC|Space|F[0-9]{1,2})$")
 
 
-def capture_many(ids):
+def capture_many(ids, checked=False):
     """{id: {w, h, cx, cy, text}} for these panes, in one tmux call"""
-    live = set(board.tmux("list-panes", "-a", "-F", "#{pane_id}").split())
-    ids = [i for i in ids if i in live]
+    # one tmux call, not two: a pane that is gone resolves to some other pane, whose block is dropped below by its id.
+    # Should one go missing anyway (a tmux that stops at the bad target), look which are alive and ask again for those.
+    ids = [i for i in ids if re.fullmatch(r"%\d+", i)]
     if not ids:
         return {}
+    want = set(ids)
     args = []
     for i in ids:
         args += ["display", "-p", "-t", i, "\x01#{pane_id} #{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{history_size} #{alternate_on} #{mouse_sgr_flag}",
@@ -1544,13 +1550,23 @@ def capture_many(ids):
     out, cur = {}, None
     for line in board.tmux(*args[:-1]).split("\n"):
         if line.startswith("\x01"):
-            pid, w, h, cx, cy, hs, alt, mouse = line[1:].split()
-            cur = out[pid] = {"w": int(w), "h": int(h), "cx": int(cx), "cy": int(cy), "hs": int(hs),
-                              "alt": alt == "1", "mouse": mouse == "1", "lines": []}
+            f = line[1:].split()
+            if len(f) != 8:                 # a target tmux couldn't resolve: nothing of it is kept
+                cur = None
+                continue
+            pid, w, h, cx, cy, hs, alt, mouse = f
+            cur = {"w": int(w), "h": int(h), "cx": int(cx), "cy": int(cy), "hs": int(hs),
+                   "alt": alt == "1", "mouse": mouse == "1", "lines": []}
+            if pid in want:
+                out[pid] = cur
         elif cur is not None:
             cur["lines"].append(line)
     for v in out.values():
         v["text"] = "\n".join(v.pop("lines")[: v["h"]])
+    if not checked and len(out) < len(want):
+        live = set(board.tmux("list-panes", "-a", "-F", "#{pane_id}").split())
+        if (want & live) - set(out):
+            return capture_many([i for i in ids if i in live], True)
     return out
 
 
@@ -7719,16 +7735,62 @@ class H(BaseHTTPRequestHandler):
 
     def reply(self, body, ctype, code=200, extra=(), cache="no-store"):
         b = body if isinstance(body, bytes) else body.encode()
+        enc = ""
+        done = any(k.lower() == "content-encoding" for k, _ in extra)      # already compressed (the shared /api/sessions body)
+        if not done and len(b) >= GZ_MIN and code < 300 and ctype.split(";")[0] in GZ_TYPES:
+            # a 240 kB poll is ~70 kB on the wire. zstd (browsers offer it over HTTPS) costs ~3 ms of CPU for that,
+            # gzip at level 1 ~5 ms; higher gzip levels double the CPU for 15% less
+            if zstd and self.takes("zstd"):
+                b, enc = zstd.compress(b, 3), "zstd"
+            elif self.takes("gzip"):
+                b, enc = gzip.compress(b, 1, mtime=0), "gzip"
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", cache)
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        if enc:
+            self.send_header("Content-Encoding", enc)
+            self.send_header("Vary", "Accept-Encoding")
         for k, v in extra:
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
+
+    def takes(self, enc):
+        """does the browser accept this Content-Encoding (and not with q=0)?"""
+        for part in self.headers.get("Accept-Encoding", "").split(","):
+            name, _, q = part.strip().partition(";")
+            if name.strip() == enc:
+                return q.strip().replace(" ", "") not in ("q=0", "q=0.0", "q=0.00", "q=0.000")
+        return False
+
+    def static(self, path, ctype, cache="no-cache", extra=()):
+        """a file of baton's own, compressed once per version (brotli when the browser takes it, else gzip) and
+        revalidated with its ETag: an unchanged page or script costs a 304, not its bytes"""
+        v = static_variants(path)
+        if v is None:
+            return self.reply("not here", "text/plain", 404)
+        hdrs = [("Cache-Control", cache), ("ETag", v["etag"]), ("Vary", "Accept-Encoding"), ("X-Frame-Options", "DENY"),
+                ("Referrer-Policy", "no-referrer"), *extra]
+        if v["etag"] in [t.strip() for t in self.headers.get("If-None-Match", "").split(",")]:
+            self.send_response(304)
+            for k, val in hdrs:
+                self.send_header(k, val)
+            self.end_headers()
+            return
+        enc = "br" if v.get("br") and self.takes("br") else "gzip" if self.takes("gzip") else ""
+        body = v[enc] if enc else v["raw"]
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        if enc:
+            self.send_header("Content-Encoding", enc)
+        for k, val in hdrs:
+            self.send_header(k, val)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def sketch_file(self, path):
         """the Sketch panel's frame (bin/sketch/view.*) and the self-hosted Excalidraw bundle (bin/sketch/vendor).
@@ -7834,7 +7896,7 @@ class H(BaseHTTPRequestHandler):
                 while chunk := fh.read(1 << 20):
                     self.wfile.write(chunk)
             return
-        return self.reply(open(f, "rb").read(), ctype, extra=hdrs)
+        return self.static(f, ctype, extra=hdrs)
 
     def json(self, obj, code=200):
         self.reply(json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", code)
@@ -7863,7 +7925,7 @@ class H(BaseHTTPRequestHandler):
         if not self.authed():
             return self.reply(LOCKED, "text/html; charset=utf-8", 403)
         if u.path == "/":
-            return self.reply(page(), "text/html; charset=utf-8", extra=ISOLATED)
+            return self.static(os.path.join(HERE, "tokenbaton-board-web.html"), "text/html; charset=utf-8", extra=ISOLATED)
         if u.path.startswith("/voice/") or u.path.startswith("/stt/"):
             return self.voice_file(u.path)
         if u.path.startswith("/sketch/"):
@@ -8725,11 +8787,32 @@ def app_bundle():
             "full": "/app/baton-win32-x64.zip" if os.path.exists(zipf) else ""}
 
 
-def page():
+GZ_MIN = 1400
+GZ_TYPES = {"application/json", "text/html", "text/plain", "text/javascript", "text/css", "application/manifest+json", "image/svg+xml"}
+_static = {}
+
+
+def static_variants(path):
+    """{raw, gzip, br?, etag} for one of baton's files, rebuilt when it changes on disk"""
     try:
-        return open(os.path.join(HERE, "tokenbaton-board-web.html")).read()
+        st = os.stat(path)
     except OSError:
-        return "<p>missing tokenbaton-board-web.html</p>"
+        return None
+    key = (st.st_mtime_ns, st.st_size)
+    v = _static.get(path)
+    if v and v["key"] == key:
+        return v
+    raw = open(path, "rb").read()
+    v = {"key": key, "raw": raw, "gzip": gzip.compress(raw, 9, mtime=0),
+         "etag": '"%s"' % hashlib.sha256(raw).hexdigest()[:20]}
+    try:      # brotli is ~20% smaller than gzip; browsers ask for it over HTTPS only
+        r = subprocess.run(["brotli", "-c", "-q", "11"], input=raw, capture_output=True, timeout=20)
+        if r.returncode == 0 and r.stdout:
+            v["br"] = r.stdout
+    except (OSError, subprocess.SubprocessError):
+        pass
+    _static[path] = v
+    return v
 
 
 # ── perf: baton's speed, measured (GET /api/perf, the top bar's readout, the copilot's PERF line) ──
@@ -8904,6 +8987,7 @@ def main():
     threading.Thread(target=lambda: [time.sleep(600) or meta_prune(set(panes_info())) for _ in iter(int, 1)],
                      daemon=True).start()
     threading.Thread(target=work_cached, daemon=True).start()     # warm the Work view so its first open is instant
+    threading.Thread(target=lambda: static_variants(os.path.join(HERE, "tokenbaton-board-web.html")), daemon=True).start()   # the page, compressed before anyone asks
     threading.Thread(target=usage_loop, daemon=True).start()     # token use and spend, scanned in its own niced process
     if "--https-front" in args:
         front, public = int(args[args.index("--https-front") + 1]), int(args[args.index("--https-port") + 1])

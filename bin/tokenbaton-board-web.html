@@ -1054,8 +1054,10 @@ addEventListener("error", e => { const t = document.getElementById("toast"); if 
 addEventListener("unhandledrejection", e => { const t = document.getElementById("toast"); if (t) { t.textContent = "Page error: " + (e.reason?.stack || e.reason); t.className = "toast err"; } });
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const setText = (el, t) => { t = String(t); if (el && el.textContent !== t) el.textContent = t; };
+const setHTML = (el, h) => { if (el && el._h !== h) { el.innerHTML = h; el._h = h; } };   // rewrite only when it changed
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const phone = () => matchMedia("(max-width:820px)").matches;
+const PHONE_MQ = matchMedia("(max-width:820px)"), phone = () => PHONE_MQ.matches;   // one query, not a new one per call
 const TAG = {ask: "needs you", idle: "your move", busy: "working", job: "waiting on job", gone: "closed"};
 // copilot tasks still open to a session, and a working session with no progress for a while
 const qh = s => (s.queue ? ` · ${s.queue} queued` : "") + (s.hung ? ` · possibly hung ${s.hung.min}m` : "");
@@ -1092,8 +1094,14 @@ let wsT = LS("baton.wst", 0), wsPush = 0, wsSynced = false, wsBusy = false, wsLa
 const wsScore = w => (w?.tabs || []).reduce((n, t) => { const live = (t.slots || []).filter(sl => sl.pin && (byId(sl.pin) || isPt(sl.pin))).length, proj = t.kind && t.kind !== "manual";
   return n + (live || proj ? 1 + live + (proj ? 2 : 0) : 0); }, 0);
 const wsShared = () => Object.fromEntries(Object.entries(ws).filter(([k]) => !WS_LOCAL.includes(k)));
+let wsLocalT = 0, wsLocal = "";
+function wsFlush() {
+  clearTimeout(wsLocalT); wsLocalT = 0;
+  const j = JSON.stringify(ws); if (j !== wsLocal) { localStorage.setItem("baton.ws3", j); wsLocal = j; }
+}
+addEventListener("pagehide", wsFlush);
 const saveWs = () => {
-  localStorage.setItem("baton.ws3", JSON.stringify(ws));
+  if (!wsLocalT) wsLocalT = setTimeout(wsFlush, 250);     // renders call this all the time: write once things settle
   if (!wsSynced || wsBusy) return;
   clearTimeout(wsPush);
   wsPush = setTimeout(async () => {
@@ -1280,6 +1288,11 @@ function tabCardText(c) {
   if (c.op === "rename") return `rename tab <b>${esc(c.tab)}</b> to <b>${esc(c.name)}</b>`;
   if (c.op === "close") return `close tab <b>${esc(c.tab)}</b>`;
   return "";
+}
+// a click or key: the button answers in this frame, the panel (and the tiles making room for it) in the next
+function copToggleSoon(on = !$("#copbtn").classList.contains("on")) {    // the button shows what's asked for, even mid-way
+  $("#copbtn").classList.toggle("on", on); const tok = copToggleSoon.t = (copToggleSoon.t || 0) + 1;
+  requestAnimationFrame(() => setTimeout(() => { if (tok === copToggleSoon.t && COP.open !== on) copToggle(on); }));
 }
 function copToggle(on = !COP.open) {
   COP.open = on; localStorage.setItem("baton.cop", JSON.stringify(on));
@@ -2042,8 +2055,18 @@ function copDraw(live) {
   copHl();
   copTasks(); trackDraw();
   copCtx();
-  el.innerHTML = !COP.items.length ? `<div class="cempty"><div class="csug">${["What needs me right now, in order?", "Summarise what each working session is doing", "Split my sessions into tabs per project", "Draft a follow-up for the focused session"].map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`
-    : COP.items.map((it, mi) => copItemHTML(it, mi, live)).join("");
+  if (!COP.items.length) el.innerHTML = `<div class="cempty"><div class="csug">${["What needs me right now, in order?", "Summarise what each working session is doing", "Split my sessions into tabs per project", "Draft a follow-up for the focused session"].map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`;
+  else {   // only the messages whose markup changed are replaced: a card's click redraws its card, not the whole log
+    const hs = COP.items.map((it, mi) => copItemHTML(it, mi, live)), kids = el.children;
+    let same = kids.length === hs.length;
+    for (let i = 0; same && i < hs.length; i++) {
+      if (kids[i]._h === hs[i]) continue;
+      const t = document.createElement("template"); t.innerHTML = hs[i];
+      if (t.content.children.length !== 1) { same = false; break; }
+      const n = t.content.firstElementChild; n._h = hs[i]; kids[i].replaceWith(n);
+    }
+    if (!same) { el.innerHTML = hs.join(""); if (kids.length === hs.length) hs.forEach((h, i) => kids[i]._h = h); }
+  }
   if (COP.stick) el.scrollTop = el.scrollHeight;
 }
 function copItemHTML(it, mi, live) {
@@ -2052,6 +2075,29 @@ function copItemHTML(it, mi, live) {
       : `<div class="cm ai">${aiBody(it, mi, live)}${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
           ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${it.activity ? actLine(it) : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">◉ ${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.trk || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">⌖ ${n.op === "failed" ? "couldn't update tracker" : n.op} <b>${esc(named(n.title || n.id))}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => c.do === "ask" || c.q ? "" : cardHTML(c, mi, ci)).join("")}
           ${(it.acts || []).filter(c => !c.q && c.do !== "ask" && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length > 1 ? `<div class="cacts all"><button class="btn" data-all="dismiss" data-m="${mi}">Dismiss all</button><button class="btn pri" data-all="ok" data-m="${mi}">Approve all ${(it.acts || []).filter(c => !c.q && c.do !== "ask" && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length}</button></div>` : ""}</div>`;
+}
+// one message's cards changed (a click on one): redraw that message, and those the card highlight left and moved to
+function copRedraw(mi) {
+  const el = $("#coplog"); if (!el || el.children.length !== COP.items.length) return copDraw();
+  const was = copSel; copHl();
+  for (const i of new Set([mi, ...[was, copSel].filter(Boolean).map(k => +k.split(":")[0])])) {
+    const it = COP.items[i], node = el.children[i]; if (!it || !node) continue;
+    const h = copItemHTML(it, i); if (node._h === h) continue;
+    const t = document.createElement("template"); t.innerHTML = h;
+    if (t.content.children.length !== 1) return copDraw();
+    const n = t.content.firstElementChild; n._h = h; node.replaceWith(n);
+  }
+}
+// the last n items are new: add just them (a full copDraw rebuilds every message's markup to compare it)
+function copAppend(n) {
+  const el = $("#coplog"); if (!el) return;
+  if (el.children.length !== COP.items.length - n || $(".cempty", el)) return copDraw(true);
+  const t = document.createElement("template"), base = COP.items.length - n;
+  const hs = COP.items.slice(base).map((it, k) => copItemHTML(it, base + k, true)); t.innerHTML = hs.join("");
+  if (t.content.children.length !== n) return copDraw(true);
+  [...t.content.children].forEach((c, k) => c._h = hs[k]);
+  el.append(t.content); copCtx();
+  if (COP.stick) el.scrollTop = el.scrollHeight;
 }
 // a streaming answer redraws only its own item, at most every 50 ms; the log follows it only while you're at the end
 function copLive(it) {
@@ -2116,7 +2162,7 @@ async function copSend(msg, opt = {}) {
   const f = W().slots?.[W().focus], focus = f && !isPt(f.cur || f.pin) ? (f.cur || f.pin || "") : "";
   const tiles = (W().slots || []).map(sl => sl.cur || sl.pin).filter(id => id && !isPt(id));
   COP.items.push({k: "you", t: opt.shown || msg, corr: !!opt.corr}); const a = {k: "ai", t: "", acts: [], status: "thinking…", at: Date.now() / 1000, live: true}; COP.items.push(a);
-  COP.stick = true; copDraw(true);
+  COP.stick = true; copAppend(2);
   try {
     const r = await fetch("/api/copilot", {method: "POST", signal: COP.ctrl.signal, headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({msg, focus, tiles, images,
       tabs: ws.tabs.map(t => ({name: t.name, kind: t.kind, rule: t.rule || "", on: t.id === curTab().id, ids: tabIds(t).filter(id => !isPt(id)), panels: ptOf(t), art: !!t.art}))})});
@@ -2225,7 +2271,7 @@ async function copApprove(mi, ci, btn, pick) {
   btn.disabled = true;
   // the card shows it at once; the server answers as soon as it has checked the request (the typing follows)
   const soon = {send: "sending…", draft: "typing…", key: "pressing " + c.key + "…", new: "starting…", archive: "archiving…", unarchive: "unarchiving…", label: "updating…"}[c.do];
-  if (soon) { c.done = soon; copDraw(); }
+  if (soon) { c.done = soon; copRedraw(mi); }
   let ask = ""; for (let i = mi; i >= 0; i--) if (COP.items[i].k === "you") { ask = COP.items[i].t; break; }
   const cop = {why: c.why || "", user: ask}; c.user = ask;            // recorded as an open copilot task until its answer is reported
   try {
@@ -2522,7 +2568,7 @@ function copInit() {
     const c = COP.items[+b.dataset.m].acts[+b.dataset.c];
     if (b.dataset.cx === "aundo") { if (c.aauto === "queued") { c.aauto = "undone"; aaLog("undone", c); } copDraw(); return; }
     if (b.dataset.cx === "undo") { b.disabled = true; api("/api/copilot/auto/undo", {wake: c.wake, i: c.wi}).then(j => { if (j.ok) { c.auto = "undone"; c.dismissed = true; } else toast("too late: it already ran"); copAutoSync(true); }); return; }
-    if (b.dataset.cx === "dismiss") { c.dismissed = true; copLogCard("dismiss", c); copDraw(); }
+    if (b.dataset.cx === "dismiss") { c.dismissed = true; copLogCard("dismiss", c); copRedraw(+b.dataset.m); }
     else copApprove(+b.dataset.m, +b.dataset.c, b);
   });
   $("#copgrip").addEventListener("pointerdown", e => {
@@ -2840,25 +2886,54 @@ function offerUpdate() {
   document.body.appendChild(d);
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden && updLater) { saveWs(); $$(".panel").forEach(saveDraft); location.reload(); } });
-// one poll at a time: a slow reply never stacks retries (a poll asked for meanwhile runs once when it ends); a poll
-// that takes over 20 s is dropped and the last good data stays on screen. The server answers from a shared
-// snapshot with an ETag, so an unchanged list is a 304 and "now" comes from the reply's Date header.
-let pollBusy = false, pollAgain = false;
-async function poll() {
-  if (pollBusy) { pollAgain = true; return; }
-  pollBusy = true;
+// one poll at a time: a slow answer never stacks up more requests behind it. A poll asked for while one is out
+// (after an action) runs once it is back; the routine 2.5 s tick just skips. One that takes over 20 s is dropped and
+// the last good data stays on screen. The server answers from a shared snapshot with an ETag (unchanged: a 304, which
+// the browser hands back as the same body), and "now" comes from the reply's Date header.
+let pollP = null, pollAgain = false, pollSig = "", pollDrawn = 0;
+function poll(routine) {
+  if (pollP) { if (routine !== true) pollAgain = true; return pollP; }
+  pollP = (async () => { try { do { pollAgain = false; await poll1(); } while (pollAgain); } finally { pollP = null; } })();
+  return pollP;
+}
+// the last answer, kept on this device: a fresh page shows it at once (marked offline) instead of a blank screen
+// until the first poll is back
+let snapT = 0, snapTxt = "";
+function snapSave(force) {
+  if (!snapTxt || (!force && Date.now() - snapT < 15000)) return;
+  snapT = Date.now(); try { localStorage.setItem("baton.snap", snapTxt); } catch (e) {}
+}
+addEventListener("pagehide", () => snapSave(true));
+function snapBoot() {
+  if (booted) return;
+  let j; try { j = JSON.parse(localStorage.getItem("baton.snap") || "null"); } catch (e) {}
+  if (!j?.sessions) return;
+  j.events = []; D = j; D.all = j.sessions; D.archived = j.sessions.filter(s => s.archived); D.sessions = j.sessions.filter(s => !s.archived);
+  now = j.now; $("#live").classList.add("off");      // not live until the first poll is back
+  render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw();
+}
+async function poll1() {
   const ac = new AbortController(), to = setTimeout(() => ac.abort(), 20000);
   try {
     const r = await fetch("/api/sessions", {cache: "no-cache", signal: ac.signal});
     if (r.status === 403) { location.reload(); throw new Error("locked"); }
     if (!r.ok) throw new Error("HTTP " + r.status);
-    const j = await r.json();
-    const hd = Date.parse(r.headers.get("Date") || ""); if (hd) j.now = Math.max(j.now || 0, Math.floor(hd / 1000));
+    // the build time and the artifacts stamp (its file is rewritten on every scan) aren't news; artCheck looks at the stamp
+    const txt = await r.text(), sig = txt.replace(/^\{"now": [\d.]+, /, "").replace(/"arts": [\d.]+/, ""), hd = Date.parse(r.headers.get("Date") || "");
+    $("#live").classList.remove("off");
+    if (COP.qsT && Date.now() - COP.qsT > 10000) copQsLoad(true);   // questions a wake turn raised while the page sat open
+    if (booted && sig === pollSig && Date.now() - pollDrawn < 15000) {     // nothing new: no parse, no render (ages redraw every 15 s)
+      now = Math.max(now, +(txt.match(/^\{"now": ([\d.]+)/) || [])[1] || 0, hd ? Math.floor(hd / 1000) : 0);
+      const arts = txt.match(/"arts": ([\d.]+)/); if (arts) artCheck(+arts[1]);
+      return;
+    }
+    const j = JSON.parse(txt);
+    if (hd) j.now = Math.max(j.now || 0, Math.floor(hd / 1000));
+    pollSig = sig; pollDrawn = Date.now(); snapTxt = txt; snapSave();
     if (j.ver) { BOOT_VER ??= j.ver; if (j.ver !== BOOT_VER) offerUpdate(); }
     D = j; D.all = j.sessions; D.archived = j.sessions.filter(s => s.archived); D.sessions = j.sessions.filter(s => !s.archived);
     unarchNotify();
-    if (COP.qsT && Date.now() - COP.qsT > 10000) copQsLoad(true);   // questions a wake turn raised while the page sat open
-    now = j.now; $("#live").classList.remove("off");
+    now = j.now;
     unTileArchived();
     for (const e of j.events || []) { if (e.t > lastEv) { lastEv = e.t; if (booted) onEvent(e); } }
     if (!lastEv) lastEv = now;
@@ -2867,7 +2942,7 @@ async function poll() {
     if (pendingNew && byId(pendingNew)) { place(pendingNew, W().focus); pendingNew = null; }
     render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); skCheck(j.sketch); artCheck(j.arts);
   } catch (e) { $("#live").classList.add("off"); }
-  finally { clearTimeout(to); pollBusy = false; if (pollAgain) { pollAgain = false; setTimeout(poll, 100); } }
+  finally { clearTimeout(to); }
 }
 const byId = id => (D.all || D.sessions).find(s => s.id === id);
 // ── archive: hidden everywhere (tiles, tabs, inbox, counts, notifications) but still running ──
@@ -2958,7 +3033,7 @@ function assign() {
   }
   saveWs();
 }
-function place(id, i) {
+function place(id, i, soon) {          // soon (a click in the list): the row lights up now, the tile comes in the next frame
   if (phone()) { openMobile(id); return; }
   if (ws.mode === "overview") setMode("term");
   const w = W(); assign();
@@ -2968,8 +3043,9 @@ function place(id, i) {
       if (w.slots.length >= MAX_TILES) { toast(`${MAX_TILES} tiles at most: close one (Alt+X) first`, true); return; }
       w.slots.push({pin: id, cur: id}); k = w.slots.length - 1;
     }
-    w.focus = k; w.max = null; saveWs(); render();
-    setTimeout(() => focusInput(k), 30); return;
+    w.focus = k; w.max = null; saveWs();
+    if (soon) { $$(`#rlist .row[data-id="${CSS.escape(id)}"]`).forEach(r => r.classList.add("on")); renderSoon(false, () => setTimeout(() => focusInput(k), 30)); return; }
+    render(); setTimeout(() => focusInput(k), 30); return;
   }
   i = i ?? w.focus ?? 0;
   const vis = w.slots.findIndex(sl => sl.pin === id);
@@ -3020,7 +3096,10 @@ function renderSub() {
   }).join("") + `<span class="sp"></span><span class="thint">click: show in the focused pane · auto-tile shows them all</span>`;
   if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
 }
-function switchTab(id) { if (!ws.tabs.some(t => t.id === id) || ws.tab === id) return; ws.tab = id; saveWs(); render(true); }
+function switchTab(id, soon) {      // soon (a click or key): the tab lights up in this frame, its tiles come in the next
+  if (!ws.tabs.some(t => t.id === id) || ws.tab === id) return; ws.tab = id; saveWs();
+  if (soon) { renderTabs(); renderSoon(true); } else render(true);
+}
 function addTab(t) {
   const id = "t" + Date.now().toString(36);
   ws.tabs.push(Object.assign({id, kind: "manual", layout: "auto", slots: [], focus: 0, max: null, cols: {}}, t, {id}));
@@ -3180,7 +3259,7 @@ function afterResize() { resizing = true; fitSoon(); clearTimeout(afterT); after
 function settled() {
   resizing = false;
   if (winRz) { winRz = false; const ph = phone(); render(ph !== wasPhone); wasPhone = ph; }   // the window: full only when phone/desktop flips
-  fitAll(true); syncStream();
+  syncStream(); fitAll(true);     // the stream measures first: after fitAll's writes it would force a second layout
 }
 function fitSoon() { if (!fitRaf) fitRaf = requestAnimationFrame(() => { fitRaf = 0; fitAll(false); }); }
 // final: set each tile's font size so its screen fits (that re-lays out all its text, scrollback included, so only once
@@ -3204,9 +3283,16 @@ function liveScale(wrap, k) {
 }
 
 // draw: panels and dividers are absolutely placed in #ws, so no element moves (focus, scroll and typing survive)
+// the tiling area's inner size (less its 4 px gutters), as its ResizeObserver last saw it: rendering never forces a
+// layout just to learn it. Read directly only before the first observation, or while it was hidden (0 × 0).
+let WSBOX = null;
+function wsBox() {
+  if (WSBOX && WSBOX[0] > 0 && WSBOX[1] > 0) return [WSBOX[0] - 8, WSBOX[1] - 8];
+  const el = $("#ws"); return [el.clientWidth - 8, el.clientHeight - 8];
+}
 function layoutTree() {
   const el = $("#ws"), w = W(); if (!w.tree) return;
-  const W_ = el.clientWidth - 8, H_ = el.clientHeight - 8, r = {}, divs = [];
+  const [W_, H_] = wsBox(), r = {}, divs = [];
   trects(w.tree, 4, 4, W_, H_, r, divs);
   const maxId = w.max !== null ? w.slots[w.max]?.pin : null;
   for (const p of $$(":scope > .panel", el)) {
@@ -3281,7 +3367,7 @@ function dropTile(z, id) {                     // id: the session being dropped 
   } else {
     if (z.target === id) return;
     if (!w.slots.some(sl => sl.pin === id)) { if (w.slots.length >= MAX_TILES) return toast(`${MAX_TILES} tiles at most`, true); w.slots.push({pin: id, cur: id}); }
-    const el = $("#ws"); tsync(w, w.slots.map(sl => sl.pin), el.clientWidth - 8, el.clientHeight - 8);
+    tsync(w, w.slots.map(sl => sl.pin), ...wsBox());
     w.tree = tinsert(tremove(w.tree, id), z.target, id, z.side); w.custom = true;
     w.focus = w.slots.findIndex(sl => sl.pin === id);
   }
@@ -3295,7 +3381,20 @@ function focusInput(i) {
 }
 
 // ── render ──
+// what you clicked answers in the frame it is clicked in; the view it opens is built right after that frame is shown.
+// Any render in between (a poll, another click) does it instead, full if this one was to be.
+let rsTok = 0, rsFull = false, rsAfter = [];
+function renderSoon(full, after) {    // after: runs once that render is done (focus a new tile…)
+  rsFull = rsFull || !!full; if (after) rsAfter.push(after); const tok = ++rsTok;
+  requestAnimationFrame(() => setTimeout(() => { if (tok === rsTok) render(); }));
+}
 function render(full) {
+  if (rsFull) full = true;
+  rsFull = false; rsTok++;
+  const after = rsAfter.splice(0);
+  try { render0(full); } finally { after.forEach(f => f()); }
+}
+function render0(full) {
   renderTop();
   const ov = ws.mode === "overview" || ws.mode === "work";
   $("#bodyel").classList.toggle("full", ov && !phone());
@@ -3307,19 +3406,23 @@ function render(full) {
   assign(); renderRail();
   if (wlOn()) renderWaitList();
   else { $("#bodyel").classList.remove("wlm"); $("#ws").classList.remove("wl"); phone() ? renderMobile() : renderWs(full); }
-  syncStream();
+  syncStreamSoon();
 }
+// after the frame is painted: what's on screen first, then the measuring and the new stream
+let streamSoon = 0;
+function syncStreamSoon() { if (!streamSoon) streamSoon = requestAnimationFrame(() => setTimeout(() => { streamSoon = 0; syncStream(); })); }
 // bottom key bar: what the keys do right now, htop style; every hint is also clickable
 const KB = {
   palette: ["^K", "jump", () => palette()], type: ["↵", "type here", () => focusInput(W().focus)],
   panel: ["M-1…9", "panel", null], max: ["M-m", "max", () => { const w = W(); w.max = w.max === w.focus ? null : w.focus; saveWs(); render(); setTimeout(redrawAll, 30); }],
-  untile: ["M-x", "close tile", () => untile(W().focus)], tabs: ["M-[ ]", "tabs", null], cop: ["M-c", "copilot", () => copToggle()], eq: ["M-e", "equal", () => equalize()],
+  untile: ["M-x", "close tile", () => untile(W().focus)], tabs: ["M-[ ]", "tabs", null], cop: ["M-c", "copilot", () => copToggleSoon()], eq: ["M-e", "equal", () => equalize()],
   pin: ["M-p", "pin", () => $(`.panel[data-slot="${W().focus}"] [data-act="pin"]`)?.click()],
   modes: ["M-t/w/o", "modes", null], neu: ["n", "new", () => newSession()], filter: ["/", "filter", () => (wlOn() ? $("#wlq") : $("#q")).focus()],
   list: ["[", "list", () => toggleRail()], size: ["M-±", "text size", null], bell: ["", "", null],
   esc: ["Esc", "to Claude", null], out: ["click outside", "stop typing", null], scroll: ["S-PgUp", "scroll", null],
   tab: ["Tab", "take 💡", null], wjk: ["j k", "move", null], wopen: ["↵", "open row", null], wreply: ["r", "reply", null], wterm: ["t", "terminal", null], send: ["↵", "send", null], clear: ["Esc", "clear", null],
 };
+const HHMM = new Intl.DateTimeFormat([], {hour: "2-digit", minute: "2-digit", hour12: false});   // one formatter, not one per call
 function renderKeybar() {
   const a = document.activeElement, typingTerm = a?.classList?.contains("kin"), typingChat = a?.tagName === "TEXTAREA" && !typingTerm;
   let label, keys;
@@ -3330,31 +3433,31 @@ function renderKeybar() {
   else { label = isAuto() ? "TILE" : "NAV"; keys = ["palette", "type", "panel", "cop", ...(ws.mode === "term" ? ["tabs", ...(isAuto() ? ["eq"] : [])] : []), "max", isAuto() ? "untile" : "pin", "modes", "neu", "filter", "list", ...(ws.mode === "term" ? ["size"] : [])]; }
   const w = waiting().length, html = `<span class="mode-l ${["NAV", "VIEW", "TILE", "LIST"].includes(label) ? "nav" : ""}">${label}</span>`
     + keys.map(k => `<span class="k" data-kb="${k}"><b>${KB[k][0]}</b>${KB[k][1]}</span>`).join("")
-    + `<span class="sp"></span><span class="r">${w} waiting · ${D.sessions.length} sessions</span><span class="r ${$("#live").classList.contains("off") ? "" : "on"}">${$("#live").classList.contains("off") ? "○ offline" : "● live"}</span><span class="r">${new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false})}</span>`;
+    + `<span class="sp"></span><span class="r">${w} waiting · ${D.sessions.length} sessions</span><span class="r ${$("#live").classList.contains("off") ? "" : "on"}">${$("#live").classList.contains("off") ? "○ offline" : "● live"}</span><span class="r">${HHMM.format(new Date())}</span>`;
   const kb = $("#keybar"); if (kb.dataset.h !== html) { kb.innerHTML = html; kb.dataset.h = html; }
 }
 const QORD = {ask: 0, idle: 1, busy: 2, job: 3, gone: 4};
 function renderTop() {
   renderKeybar();
   const n = st => D.sessions.filter(s => s.state === st).length, w = n("ask") + n("idle");
-  document.title = (unread() ? `(${unread()}) ` : w ? `· ${w} ` : "") + "RapierCraft TokenBaton";
+  const title = (unread() ? `(${unread()}) ` : w ? `· ${w} ` : "") + "RapierCraft TokenBaton"; if (document.title !== title) document.title = title;
   $$(".md,.mtabs button").forEach(b => b.classList.toggle("on", b.dataset.mode === ws.mode));
-  $("#mwait").textContent = w || ""; $("#mwait").className = n("ask") ? "ask" : "";
-  $("#counts").innerHTML = `<span class="cnt"><span class="d ask"></span><b>${n("ask")}</b><i class="cl"> need you</i></span>
+  setText($("#mwait"), w || ""); $("#mwait").classList.toggle("ask", !!n("ask"));
+  setHTML($("#counts"), `<span class="cnt"><span class="d ask"></span><b>${n("ask")}</b><i class="cl"> need you</i></span>
     <span class="cnt" title="your move"><span class="d idle"></span><b>${n("idle")}</b><i class="cl"> your move</i></span>
     <span class="cnt" title="working"><span class="d busy"></span><b>${n("busy")}</b><i class="cl"> working</i></span>`
-    + (D.sessions.length ? `<span class="qpips" title="one pip per session: needs you · your move · working · waiting on its job">${D.sessions.slice().sort((a, b) => QORD[a.state] - QORD[b.state]).slice(0, 24).map(s => `<i class="${s.state}"></i>`).join("")}</span>` : "");
+    + (D.sessions.length ? `<span class="qpips" title="one pip per session: needs you · your move · working · waiting on its job">${D.sessions.slice().sort((a, b) => QORD[a.state] - QORD[b.state]).slice(0, 24).map(s => `<i class="${s.state}"></i>`).join("")}</span>` : ""));
   const ico = (c, r) => `<svg viewBox="0 0 16 12">${[...Array(c * r)].map((_, k) => {
     const w = (16 - (c - 1) * 1.5) / c, h = (12 - (r - 1) * 1.5) / r, x = (k % c) * (w + 1.5), y = Math.floor(k / c) * (h + 1.5);
     return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1.2" fill="currentColor"/>`; }).join("")}</svg>`;
   $("#layouts").classList.toggle("hidden", ws.mode === "overview" || ws.mode === "work");
-  $("#fsz").classList.toggle("hidden", ws.mode !== "term"); $("#fsv").textContent = termFs();
-  $("#layouts").innerHTML = `<button class="lay ${isAuto() ? "on" : ""}" data-lay="auto" title="Auto-tile: each session you open adds a tile">`
+  $("#fsz").classList.toggle("hidden", ws.mode !== "term"); setText($("#fsv"), termFs());
+  setHTML($("#layouts"), `<button class="lay ${isAuto() ? "on" : ""}" data-lay="auto" title="Auto-tile: each session you open adds a tile">`
     + `<svg viewBox="0 0 16 12"><rect x="0" y="0" width="7.25" height="12" rx="1.2" fill="currentColor"/><rect x="8.75" y="0" width="7.25" height="5.25" rx="1.2" fill="currentColor"/><rect x="8.75" y="6.75" width="3" height="5.25" rx="1" fill="currentColor"/><rect x="13" y="6.75" width="3" height="5.25" rx="1" fill="currentColor"/></svg></button>`
     + Object.entries(LAYOUTS).map(([k, [c, r]]) =>
     `<button class="lay ${W().layout === k ? "on" : ""}" data-lay="${k}" title="${c}×${r}">${ico(c, r)}</button>`).join("")
-    + (isAuto() && ws.mode === "term" ? `<span class="laysep"></span><button class="lay txt" data-tact="eq" title="Equal size for every tile (Alt+E, or double-click a divider)">=</button><button class="lay txt ${W().custom ? "" : "on"}" data-tact="re" title="Re-tile automatically, forgetting your resizing (Alt+R)">⟲</button>` : "");
-  $("#bellc").textContent = unread() || "";
+    + (isAuto() && ws.mode === "term" ? `<span class="laysep"></span><button class="lay txt" data-tact="eq" title="Equal size for every tile (Alt+E, or double-click a divider)">=</button><button class="lay txt ${W().custom ? "" : "on"}" data-tact="re" title="Re-tile automatically, forgetting your resizing (Alt+R)">⟲</button>` : ""));
+  setText($("#bellc"), unread() || "");
   badge();
 }
 function renderRail() {
@@ -3406,18 +3509,22 @@ function renderWs(full) {
   el.classList.toggle("maxed", w.max !== null && w.max < n);
   el.classList.toggle("tiling", auto);
   if (full || el.dataset.kind !== kind || el.dataset.lay !== w.layout) {
-    el.dataset.kind = kind; el.dataset.lay = w.layout; el.innerHTML = "";
+    // terminal tiles stay put from terminals to terminals (another tab or layout picks what it needs from them below,
+    // and the rest wait aside in TILES); everything else starts over
+    const stay = kind === "term" && el.dataset.kind === "term";
+    for (const c of [...el.children]) if (!(stay && c.classList.contains("tile"))) tileKeep(c) || c.remove();
+    el.dataset.kind = kind; el.dataset.lay = w.layout;
   }
   // keep each session's panel element (its screen, scroll, typing) and only add, drop and reorder
   const old = $$(":scope > .panel", el), byKey = new Map(), empties = [];
   for (const p of old) { const k = p.dataset.key; if (k && k !== "empty" && !byKey.has(k)) byKey.set(k, p); else empties.push(p); }
   const order = w.slots.map(sl => {
     let p = sl.cur && byKey.get(sl.cur);
-    if (p) byKey.delete(sl.cur); else p = empties.shift();
+    if (p) byKey.delete(sl.cur); else p = (kind === "term" && sl.cur && tileTake(sl.cur)) || empties.shift();
     if (!p) { p = document.createElement("section"); p.className = "panel fresh"; setTimeout(() => p.classList.remove("fresh"), 400); }
     return p;
   });
-  [...byKey.values(), ...empties].forEach(p => p.remove());
+  [...byKey.values(), ...empties].forEach(p => tileKeep(p) || p.remove());
   $$(":scope > .gutter, :scope > .tilehint", el).forEach(g => g.remove());
   order.forEach((p, i) => {                 // move an element only if it is out of place (moving drops focus and scroll)
     p.dataset.slot = i;
@@ -3430,14 +3537,14 @@ function renderWs(full) {
   if (treeOn) {
     el.style.gridTemplateColumns = el.style.gridTemplateRows = "";
     order.forEach(p => { p.style.gridRow = ""; p.style.gridColumn = ""; });
-    tsync(w, w.slots.map(sl => sl.cur || sl.pin), el.clientWidth - 8, el.clientHeight - 8);
+    tsync(w, w.slots.map(sl => sl.cur || sl.pin), ...wsBox());
     layoutTree();
   } else if (auto) {
     if (!n) {
       el.style.gridTemplateColumns = "minmax(0,1fr)"; el.style.gridTemplateRows = "minmax(0,1fr)";
       el.insertAdjacentHTML("beforeend", `<div class="tilehint" title="Alt+X closes a tile · Alt+1…9 moves between them · Alt+M maximises one"><div><b>[ no tiles ]</b></div></div>`);
     } else {
-      const rows = arrange(n, el.clientWidth - 8, el.clientHeight - 8), cols = rows.reduce((a, k) => a * k / gcd(a, k), 1);
+      const rows = arrange(n, ...wsBox()), cols = rows.reduce((a, k) => a * k / gcd(a, k), 1);
       el.style.gridTemplateColumns = `repeat(${cols},minmax(0,1fr))`; el.style.gridTemplateRows = `repeat(${rows.length},minmax(0,1fr))`;
       let i = 0;
       rows.forEach((k, r) => { for (let j = 0; j < k; j++, i++) { const p = order[i]; p.style.gridRow = `${r + 1}`; p.style.gridColumn = `${j * cols / k + 1} / span ${cols / k}`; } });
@@ -3454,6 +3561,25 @@ function renderWs(full) {
   if (kind === "term") fitAll(!resizing);
   skfSync();
   if (!isAuto() && $(".gutter", el)) { cancelAnimationFrame(gutRaf); gutRaf = requestAnimationFrame(placeGutters); }  // measure after the frame, not mid-update
+}
+// terminal tiles that left the screen (another tab, the Waiting view, a closed tile) are kept, detached, for a while:
+// coming back shows them at once, with their screen and scrollback, instead of rebuilding and refetching everything
+const TILES = new Map(), TILES_MAX = 24;
+function tileKeep(p) {
+  const k = p.dataset.key;
+  if (!p.classList.contains("tile") || !k || k === "empty" || isPt(k)) return false;
+  if (document.activeElement && p.contains(document.activeElement)) document.activeElement.blur();
+  p.remove(); TILES.delete(k); TILES.set(k, p);
+  while (TILES.size > TILES_MAX) TILES.delete(TILES.keys().next().value);
+  return true;
+}
+function tileTake(id) {
+  const p = TILES.get(id); if (!p) return null;
+  TILES.delete(id);
+  if (!byId(id)) return null;
+  const sbk = $("pre.sbk", p);            // scrollback that moved on (shown elsewhere meanwhile, or cleared): fetched again whole
+  if (sbk && sbk._hs !== SB[id]?.hs) { sbk.textContent = ""; sbk._hs = undefined; if (SB[id]) SB[id].hs = 0; }
+  return p;
 }
 let gutRaf = 0;
 function placeGutters() {
@@ -3776,6 +3902,7 @@ async function syncHistory(id, hs) {
         let total = 0; for (const x of pre.children) total += x._n || 0;
         while (total > 20000 && pre.children.length > 1) { total -= pre.firstElementChild._n || 0; pre.firstElementChild.remove(); }
       }
+      pre._hs = j.hs;                      // what it holds: a kept tile (TILES) that missed some is refilled
       const w = $(".scrwrap", p); if (w.dataset.follow !== "0") w.scrollTop = w.scrollHeight;
     });
     H.hs = j.hs;
@@ -4156,6 +4283,7 @@ function renderWaitList() {
   el.style.gridTemplateColumns = el.style.gridTemplateRows = "";
   if (el.dataset.kind !== "wl" || !$(".wlv", el)) {
     el.dataset.kind = "wl"; el.dataset.lay = "";
+    $$(":scope > .panel", el).forEach(tileKeep);   // the terminal tiles wait aside for the way back
     el.innerHTML = `<div class="wlv"><div class="wlh"><b>Waiting on you</b><span class="wlc"></span><input id="wlq" type="search" placeholder="/ filter" autocomplete="off" spellcheck="false"></div><div class="wll"></div></div>`;
     $("#wlq", el).value = WL.q;
   }
@@ -4364,7 +4492,10 @@ function toast(msg, err, ms) {
   clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.add("hidden"), ms || 2400);
 }
 function focusSlot(i) { if (wlOn() || i < 0 || i >= nslots()) return; W().focus = i; saveWs(); render(); focusInput(i); }
-function setMode(m) { ws.mode = m; saveWs(); if (m === "overview") loadStats(); if (m === "work") loadWork(); render(true); }
+function setMode(m, soon) {          // soon (a click or key): the button lights up in this frame, the view comes in the next
+  ws.mode = m; saveWs(); if (m === "overview") loadStats(); if (m === "work") loadWork();
+  if (soon) { renderTop(); renderSoon(true); } else render(true);
+}
 
 // ── notifications ──
 function unarchNotify() {                // an archived session asked to come back: tell the user once per request
@@ -4783,8 +4914,8 @@ function setLayout(k) {
 function toggleRail() { ws.rail = !ws.rail; $("#bodyel").classList.toggle("norail", !ws.rail); saveWs(); setTimeout(() => render(true), 30); }
 
 // ── events ──
-$("#modes").addEventListener("click", e => { const b = e.target.closest(".md"); if (b) setMode(b.dataset.mode); });
-$("#mtabs").addEventListener("click", e => { const b = e.target.closest("button"); if (b) setMode(b.dataset.mode); });
+$("#modes").addEventListener("click", e => { const b = e.target.closest(".md"); if (b) setMode(b.dataset.mode, true); });
+$("#mtabs").addEventListener("click", e => { const b = e.target.closest("button"); if (b) setMode(b.dataset.mode, true); });
 function bumpFs(d) { ws.term.fs = Math.max(9, Math.min(20, termFs() + d)); saveWs(); renderTop(); redrawAll(); syncStream(); }
 $("#fsz").addEventListener("click", e => { const b = e.target.closest("[data-fs]"); if (b) bumpFs(+b.dataset.fs); });
 $("#layouts").addEventListener("click", e => { const b = e.target.closest(".lay"); if (b) setLayout(b.dataset.lay); });
@@ -4803,19 +4934,19 @@ $("#rlist").addEventListener("click", e => {
   const g = e.target.closest(".gh"); if (g) { shut[g.dataset.g] = !shut[g.dataset.g]; localStorage.setItem("baton.shut", JSON.stringify(shut)); renderRail(); return; }
   const r = e.target.closest(".row"); if (!r) return;
   const i = slotOf(r.dataset.id);
-  if (i >= 0 && !phone()) focusSlot(i); else place(r.dataset.id, W().focus);
+  if (i >= 0 && !phone()) focusSlot(i); else place(r.dataset.id, W().focus, true);
 });
 $("#keybar").addEventListener("mousedown", e => e.preventDefault());   // keep focus where it is
 $("#keybar").addEventListener("click", e => { const k = e.target.closest("[data-kb]"); const f = k && KB[k.dataset.kb][2]; if (f) f(); });
 document.addEventListener("focusin", renderKeybar); document.addEventListener("focusout", () => setTimeout(renderKeybar, 0));
 $("#themebtn").onclick = themePicker;
 $("#layouts").addEventListener("click", e => { const b = e.target.closest("[data-tact]"); if (!b) return; e.stopPropagation(); b.dataset.tact === "eq" ? equalize() : retile(); }, true);
-$("#copbtn").onclick = () => copToggle();
+$("#copbtn").onclick = () => copToggleSoon();
 copInit();
 $("#tabs").addEventListener("click", e => {
   const x = e.target.closest("[data-tx]"); if (x) { e.stopPropagation(); closeTab(x.dataset.tx); return; }
   if (e.target.closest("#tadd")) { tabMenu(); return; }
-  const t = e.target.closest(".tab"); if (t) switchTab(t.dataset.tab);
+  const t = e.target.closest(".tab"); if (t) switchTab(t.dataset.tab, true);
 });
 $("#subtabs").addEventListener("click", e => { const b = e.target.closest("[data-sub]"); if (b) place(b.dataset.sub, W().focus); });
 $("#subtabs").addEventListener("dragstart", e => { const b = e.target.closest("[data-sub]"); if (b) drag = {id: b.dataset.sub}; });
@@ -4961,7 +5092,8 @@ ws_.addEventListener("change", e => {                // a sketch tile's version 
   const id = sel.closest(".panel").dataset.key, vs = PT.sk[id]?.cur?.versions || [], v = +sel.value;
   skTileLoad(id, v === vs[vs.length - 1]?.v ? 0 : v);
 });
-new ResizeObserver(() => { if (ws_.classList.contains("tree")) { layoutTree(); afterResize(); } skfSoon(); }).observe(ws_);
+new ResizeObserver(() => { const b = [ws_.clientWidth, ws_.clientHeight], ch = !WSBOX || b[0] !== WSBOX[0] || b[1] !== WSBOX[1]; WSBOX = b;
+  if (ch && ws_.classList.contains("tree")) { layoutTree(); afterResize(); } skfSoon(); }).observe(ws_);
 addEventListener("resize", skfSoon);
 ws_.addEventListener("mousedown", e => {
   const g = e.target.closest(".gutter"); if (!g) return;
@@ -4983,8 +5115,8 @@ ws_.addEventListener("dblclick", e => {
   const g = e.target.closest(".gutter"); if (g) { delete W().cols[W().layout]; saveWs(); render(); redrawAll(); return; }
   const h = e.target.closest(".ph"); if (h && !e.target.closest("button")) { const w = W(), i = +h.closest(".panel").dataset.slot; w.max = w.max === i ? null : i; saveWs(); render(); setTimeout(redrawAll, 30); }
 });
-function redrawAll() {
-  syncStream(); const ps = $$(".panel.tile"); ps.forEach(p => { const pre = $("pre.scr", p); if (pre) { pre.dataset.h = ""; pre.dataset.fs = ""; } });
+function redrawAll() {      // sizes changed: every tile's font is worked out again; only lines that differ are redrawn (a theme change clears them itself)
+  syncStream(); const ps = $$(".panel.tile"); ps.forEach(p => { const pre = $("pre.scr", p); if (pre) pre.dataset.fs = ""; });
   drawMany(ps.map(p => [p, p.dataset.key])); }
 function wheelMode(p, on) {            // a non-passive wheel listener only where it's needed (it makes scrolling wait)
   const tb = $(".tb", p); if (!tb || !!tb._wh === on) return;
@@ -5035,17 +5167,17 @@ addEventListener("keydown", e => {
   if (e.altKey && !e.shiftKey && /^[a-z]$/i.test(e.key) && e.target.classList?.contains("kin")) return;   // typing in a tile: Alt+letter is Claude's
   if (e.altKey && e.key.toLowerCase() === "m") { e.preventDefault(); const w = W(); w.max = w.max === w.focus ? null : w.focus; saveWs(); render(); setTimeout(redrawAll, 30); return; }
   if (e.altKey && (e.key === "=" || e.key === "+" || e.key === "-")) { e.preventDefault(); bumpFs(e.key === "-" ? -1 : 1); return; }
-  if (e.altKey && (e.key === "[" || e.key === "]") && ws.mode === "term") { e.preventDefault(); const k = ws.tabs.findIndex(t => t.id === curTab().id); switchTab(ws.tabs[(k + (e.key === "]" ? 1 : -1) + ws.tabs.length) % ws.tabs.length].id); return; }
+  if (e.altKey && (e.key === "[" || e.key === "]") && ws.mode === "term") { e.preventDefault(); const k = ws.tabs.findIndex(t => t.id === curTab().id); switchTab(ws.tabs[(k + (e.key === "]" ? 1 : -1) + ws.tabs.length) % ws.tabs.length].id, true); return; }
   if (e.altKey && e.shiftKey && /^Digit[1-9]$/.test(e.code)) { e.preventDefault(); const t = ws.tabs[+e.code.slice(5) - 1]; if (t) { if (ws.mode !== "term") setMode("term"); switchTab(t.id); } return; }
   if (e.altKey && e.key.toLowerCase() === "n" && (!e.shiftKey || e.target.classList?.contains("kin"))) { e.preventDefault(); tabMenu(); return; }
   if (e.altKey && e.key.toLowerCase() === "e" && isAuto()) { e.preventDefault(); equalize(); return; }
   if (e.altKey && e.key.toLowerCase() === "r" && isAuto()) { e.preventDefault(); retile(); return; }
-  if (e.altKey && e.key.toLowerCase() === "c") { e.preventDefault(); copToggle(); return; }
+  if (e.altKey && e.key.toLowerCase() === "c") { e.preventDefault(); copToggleSoon(); return; }
   if (e.altKey && e.key.toLowerCase() === "y") { e.preventDefault(); cycleTheme(); return; }
   if (e.altKey && e.key.toLowerCase() === "x" && isAuto()) { e.preventDefault(); untile(W().focus); return; }
   if (e.altKey && e.key.toLowerCase() === "p") { e.preventDefault(); $(`.panel[data-slot="${W().focus}"] [data-act="pin"]`)?.click(); return; }
   if (e.altKey && e.key.toLowerCase() === "g") { e.preventDefault(); setMode("work"); return; }
-  if (e.altKey && ["t", "w", "o"].includes(e.key.toLowerCase())) { e.preventDefault(); setMode({t: "term", w: "inbox", o: "overview"}[e.key.toLowerCase()]); return; }
+  if (e.altKey && ["t", "w", "o"].includes(e.key.toLowerCase())) { e.preventDefault(); setMode({t: "term", w: "inbox", o: "overview"}[e.key.toLowerCase()], true); return; }
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   if (wlOn() && !mod && !e.altKey && wlKey(e)) { e.preventDefault(); return; }
   if (e.key === "n") { e.preventDefault(); newSession(); }
@@ -5056,7 +5188,7 @@ addEventListener("keydown", e => {
 wasPhone = phone();
 addEventListener("resize", () => { winRz = true; afterResize(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
-setInterval(() => { if (!document.hidden) poll(); }, 2500);
+setInterval(() => { if (!document.hidden) poll(true); }, 2500);
 setInterval(() => { if (ws.mode === "overview" && !document.hidden) loadStats(); }, 15000);
 setInterval(() => { if (ws.mode === "work" && !document.hidden) loadWork(); }, 10000);
 if (ws.mode === "work") loadWork();
@@ -5073,6 +5205,7 @@ $("#ovw").addEventListener("click", e => {
 });
 $("#bodyel").classList.toggle("norail", !ws.rail);
 if (ws.mode === "overview") loadStats();
+try { snapBoot(); } catch (e) { console.warn("snapshot", e); }
 poll();
 
 // ── voice dictation (bin/voice/voice.js): the page's side. Loaded on first use, or at start when it's on for this device ──
