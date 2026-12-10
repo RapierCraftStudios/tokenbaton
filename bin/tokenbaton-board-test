@@ -14,7 +14,7 @@ set -euo pipefail
 BIN="$(dirname "$(readlink -f "$0")")"
 REAL="${TOKENBATON_HOME:-$HOME/.tokenbaton}"
 TEST="${TOKENBATON_TEST_HOME:-$HOME/.cache/tokenbaton-board-test}"
-UNIT=tokenbaton-board-test
+UNIT="${TOKENBATON_TEST_UNIT:-tokenbaton-board-test}"      # a second instance: its own unit, home, tmux and port
 SOCK="${TOKENBATON_TEST_TMUX:-baton-test}"
 [[ -z "$SOCK" || "$SOCK" == default ]] && { echo "the test tmux server must not be the default one" >&2; exit 1; }
 [[ "$(readlink -f "$TEST")" == "$(readlink -f "$REAL")" ]] && { echo "test state dir must not be the real one" >&2; exit 1; }

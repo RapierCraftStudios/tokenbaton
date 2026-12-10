@@ -590,6 +590,9 @@ def up_image(path):
     return k[2], base64.b64encode(data).decode()
 
 
+_last_since = {}             # pane -> the turn-end time last seen
+
+
 def monitor():
     """every few seconds: record each pane's state changes as events"""
     while True:
@@ -600,9 +603,14 @@ def monitor():
             for s in ss:
                 live.add(s.id)
                 prev = _last_state.get(s.id)
-                if prev != s.state:
+                ts = int(s.since.timestamp()) if s.since else 0
+                # a whole turn can start and end between two looks: still idle, but its turn-end time moved on
+                quick = s.id in _last_since and prev == s.state and s.state in ("idle", "ask") and ts > _last_since[s.id]
+                if ts or s.id not in _last_since:
+                    _last_since[s.id] = ts           # first sight in this run: whatever ended before isn't news
+                if prev != s.state or quick:
                     e = meta.get(s.id, {})
-                    new.append({"t": time.time(), "id": s.id, "from": prev, "to": s.state,
+                    new.append({"t": time.time(), "id": s.id, "from": "busy" if quick else prev, "to": s.state,
                                 "label": e.get("label") or s.title, "group": e.get("group", "")})
                     _last_state[s.id] = s.state
             for pid in [p for p in _last_state if p not in live and _last_state[p] != "gone"]:
@@ -1045,6 +1053,8 @@ def new_session(req):
     if not pid.startswith("%"):
         raise ValueError("tmux could not open a window")
     cmd = shlex.quote(TOKENBATON)
+    if TEST_MODE:      # the shell's rc file may export the real TOKENBATON_HOME: the session's hooks must write the test's
+        cmd = f"TOKENBATON_HOME={shlex.quote(ACC)} " + cmd
     acct = str(req.get("account") or "").strip()
     if acct:
         if not re.fullmatch(r"[1-9]", acct):
@@ -2024,7 +2034,7 @@ def cop_read_stream(p, prompt, sid, emit, imgs=()):
     return text, new_sid, err
 
 
-def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing=""):
+def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since=""):
     """one user turn, maybe with a few read rounds; emit(dict) streams events to the page"""
     st = cop_state()
     acct = st.get("acct", "")
@@ -2045,6 +2055,8 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing=""):
         emit({"t": "projmem", "folders": pm_folders})
     if standing:
         extra.append(standing)
+    if since:
+        extra.append(since)
     acts_sec = cop_actions_section()
     if acts_sec:
         extra.append(acts_sec)
@@ -2172,7 +2184,9 @@ AUTO_DEFAULT = {"wake": True, "paused": False, "quiet_from": "23:00", "quiet_to"
 AUTO_CLASSES = {"status": "status questions to a session",
                 "continue": "short go-aheads to a session whose plan you approved (8 h, until it next needs you)",
                 "label": "renaming / regrouping a session", "archive": "archiving a session"}
-AUTO_T = {"goal_debounce": 60, "goal_gap": 120, "debounce": 180, "debounce_ask": 90, "gap": 600, "gap_ask": 180, "per_hour": 6, "per_day": 60,
+# every task answer and every "your move" reaches the copilot within a minute: events gather for 20 s (15 s when a
+# session needs you) into one update, updates are at least 40 s apart; the caps are only a runaway guard
+AUTO_T = {"goal_debounce": 60, "goal_gap": 120, "debounce": 20, "debounce_ask": 15, "gap": 40, "gap_ask": 40, "per_hour": 90, "per_day": 400,
           "acts_per_turn": 3, "acts_per_hour": 10, "acts_per_session_hour": 3, "undo": 60, "touch": 120,
           "stall_alone": 1800, "status_repeat": 1800, "grant": 8 * 3600}
 # never automatic, whatever the settings say: checked in code on the card and on what the session is doing
@@ -2320,9 +2334,7 @@ def auto_event(e):
         return
     if meta_load()["panes"].get(pid, {}).get("archived"):
         return
-    if time.time() - _touch.get(pid, 0) < auto_t("touch"):
-        return
-    with _auto_lock:
+    with _auto_lock:                                   # every turn end counts, even one you just typed into
         _auto_q.append({"t": time.time(), "kind": "ask" if to == "ask" else "move", "id": pid, "label": e.get("label", "")})
         del _auto_q[:-50]
 
@@ -2487,11 +2499,12 @@ def auto_mark(wid, i, outcome):
     auto_feed(upd)
 
 
-def auto_wake(evs):
-    """one copilot turn for a batch of events, run without the user"""
-    st = auto_settings()
+def auto_lines(evs, st):
+    """(events kept, one line each) for a batch of queued events"""
     tasked = {e["id"] for e in evs if e["kind"] == "task"}          # an answered task already says its session finished
     evs = [e for e in evs if not (e["kind"] == "move" and e["id"] in tasked)]
+    last = {(e["kind"], e["id"], e.get("task"), e.get("goal")): i for i, e in enumerate(evs)}
+    evs = [e for i, e in enumerate(evs) if last[(e["kind"], e["id"], e.get("task"), e.get("goal"))] == i]   # once each
     names = {s.id: (meta_load()["panes"].get(s.id, {}).get("label") or s.title) for s in sessions()}
     lines = []
     for e in evs:
@@ -2506,6 +2519,25 @@ def auto_wake(evs):
                       "gstall": f"- {hm} goal {e.get('goal')}: {nm_} has shown no progress on task {e.get('task')} for {st['stall_min']} min",
                       "task": f"- {hm} task {e.get('task')} to {nm_} answered (the user sees the answer in Task results)",
                       "stall": f"- {hm} task {e.get('task')} to {nm_} has made no progress for {st['stall_min']} min"}[e["kind"]])
+    return evs, lines
+
+
+def auto_since():
+    """a message from the user takes the queued (non-goal) events with it: the turn answers them, so no wake repeats them"""
+    with _auto_lock:
+        evs = [e for e in _auto_q if not e.get("goal")]
+        _auto_q[:] = [e for e in _auto_q if e.get("goal")]
+    if not evs:
+        return ""
+    evs, lines = auto_lines(evs, auto_settings())
+    return ("SINCE YOUR LAST MESSAGE (automatic updates folded into this turn; answer the user first, then mention "
+            "what needs them):\n" + "\n".join(lines)) if lines else ""
+
+
+def auto_wake(evs):
+    """one copilot turn for a batch of events, run without the user"""
+    st = auto_settings()
+    evs, lines = auto_lines(evs, st)
     on = [f"- {k}: {AUTO_CLASSES[k]}" for k, v in st["classes"].items() if v]
     standing = "STANDING APPROVALS (these card types run automatically after a 60 s undo window, unless they touch " \
                "merges, deploys, releases, production, deletion or secrets, or the session is busy):\n" + ("\n".join(on) or "- none: every card waits for the user") + ("\n- goal actions for active goals in GOALS (spawn, send, answer, retry, reassign, stop, archive, "
@@ -3616,7 +3648,7 @@ class H(BaseHTTPRequestHandler):
         msg = str(req.get("msg", "")).strip()
         if not msg:
             return self.json({"error": "empty message"}, 400)
-        if not _cop_lock.acquire(blocking=False):
+        if not _cop_lock.acquire(timeout=120):        # an automatic update may be finishing: wait for it, don't refuse
             return self.json({"error": "the copilot is still answering"}, 409)
         self.close_connection = True
         try:
@@ -3630,7 +3662,7 @@ class H(BaseHTTPRequestHandler):
             try:
                 tabs = req.get("tabs") if isinstance(req.get("tabs"), list) else None
                 cop_turn(msg, str(req.get("focus", "")), [str(x) for x in req.get("tiles", [])][:12], emit, tabs,
-                         images=[str(x) for x in req.get("images", []) if isinstance(x, str)][:8])
+                         images=[str(x) for x in req.get("images", []) if isinstance(x, str)][:8], since=auto_since())
             except ValueError as e:
                 emit({"t": "error", "text": str(e)})
             except (BrokenPipeError, ConnectionResetError):
