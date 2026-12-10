@@ -19,7 +19,7 @@ yourself; delete the token file to sign every device out.
 TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 """
 import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
-import datetime, glob, hashlib, sys, tempfile, threading, time, uuid
+import datetime, glob, gzip, hashlib, sys, tempfile, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
@@ -246,21 +246,91 @@ def _snap_part(ss):
             "dirs": recent_dirs(info), "tmux": board.tmux("list-sessions", "-F", "#{session_name}").split()}
 
 
+# The whole /api/sessions reply, built by one thread and shared by every poll: serialized, gzipped, with an ETag.
+# A request never scans or builds; it sends these bytes (or 304). Kept on disk so a restart serves at once.
+SNAP_F = os.path.join(ACC, "board-snapshot.json.gz")
+SCAN_GAP = float(os.environ.get("TOKENBATON_SCAN_GAP") or 2.0)   # seconds between scans while someone watches
+_body = {"raw": None, "gz": None, "etag": "", "t": 0.0}
+_body_ready, _viewer_t, _builder = threading.Event(), [0.0], []
+
+
+def _body_build():
+    global _body
+    with _lock:
+        ss, frag = _cache, _snap_json[0]
+    if frag is None:
+        frag = _snap_build(ss)
+    now = time.time()
+    live = {"now": int(now), "ver": ui_version(), "https": https_url(),
+            "events": events_since(now - 900)[-200:],          # the page keeps only events newer than its last one
+            "coptasks": cop_tasks_public(), "ws": ws_stamp(),
+            "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(),
+            "watches": watches_public(), "trackers": trackers_public()}
+    tail = json.dumps(live, ensure_ascii=False)[:-1] + ", " + frag + "}"
+    etag = 'W/"%s"' % hashlib.sha1(tail.split(",", 1)[1].encode()).hexdigest()[:24]   # all but "now": a weak tag
+    if etag == _body["etag"] and now - _body["t"] < 5:
+        return False
+    raw = tail.encode()
+    _body = {"raw": raw, "gz": gzip.compress(raw, 5), "etag": etag, "t": now}
+    _body_ready.set()
+    return True
+
+
+def _body_save():
+    b = _body
+    if not b["gz"]:
+        return
+    try:
+        tmp = SNAP_F + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(b["gz"])
+        os.replace(tmp, SNAP_F)
+    except OSError as e:
+        print("snapshot save failed:", e, file=sys.stderr)
+
+
+def _body_load():
+    """the last snapshot from disk (a restart serves it at once; the first scan replaces it within seconds)"""
+    global _body
+    try:
+        if time.time() - os.path.getmtime(SNAP_F) > 6 * 3600:
+            return False
+        with open(SNAP_F, "rb") as f:
+            gz = f.read()
+        raw = gzip.decompress(gz)
+        json.loads(raw)
+    except (OSError, ValueError, EOFError):
+        return False
+    _body = {"raw": raw, "gz": gz, "etag": 'W/"disk-%x"' % int(os.path.getmtime(SNAP_F)), "t": 0.0}
+    _body_ready.set()
+    return True
+
+
 def _scan_loop():
+    saved = 0.0
     while True:
-        _scan_kick.wait()
+        kicked = _scan_kick.wait(1.0)
         _scan_kick.clear()
+        watched = time.time() - _viewer_t[0] < 60
         try:
-            _rescan()
+            if kicked or not _cache_t or (watched and time.time() - _cache_t >= SCAN_GAP):
+                _rescan()
+            if kicked or watched or _body["raw"] is None or not _body["t"]:
+                if _body_build() and time.time() - saved > 10:
+                    _body_save(); saved = time.time()
         except Exception as e:            # keep serving the last snapshot
             print("sessions scan failed:", e, file=sys.stderr)
             time.sleep(1)
 
 
-threading.Thread(target=_scan_loop, name="sessions-scan", daemon=True).start()
+def _ensure_builder():
+    if not _builder:
+        _builder.append(threading.Thread(target=_scan_loop, name="sessions-scan", daemon=True))
+        _builder[0].start()
 
 
 def sessions(fresh=False):
+    _ensure_builder()
     with _lock:
         ss, age = _cache, time.time() - _cache_t
     if fresh or not _cache_t:             # asked to wait, or nothing scanned yet
@@ -286,6 +356,7 @@ def sessions_last():
 
 def sessions_stale():
     """the next sessions() looks again (after an action); nothing waits for that here"""
+    _ensure_builder()
     _scan_kick.set()                      # start the rescan now so the page's next poll sees the change
 
 
@@ -7261,11 +7332,28 @@ class H(BaseHTTPRequestHandler):
             return True
         return tailnet_trusted(self.peer())
 
-    def reply(self, body, ctype, code=200, extra=()):
+    def snapshot_reply(self, snap):
+        if snap["raw"] is None:
+            return self.json({"error": "warming up"}, 503)
+        tag = [("ETag", snap["etag"]), ("Vary", "Accept-Encoding")]
+        if self.headers.get("If-None-Match") == snap["etag"]:
+            self.send_response(304)
+            for k, v in tag + [("Cache-Control", "no-cache")]:
+                self.send_header(k, v)
+            self.end_headers()
+            return
+        gz = "gzip" in (self.headers.get("Accept-Encoding") or "")
+        try:
+            self.reply(snap["gz"] if gz else snap["raw"], "application/json; charset=utf-8",
+                       extra=tag + ([("Content-Encoding", "gzip")] if gz else []), cache="no-cache")
+        except (BrokenPipeError, ConnectionResetError):
+            pass                                        # the page gave up on this one; its next poll gets the same bytes
+
+    def reply(self, body, ctype, code=200, extra=(), cache="no-store"):
         b = body if isinstance(body, bytes) else body.encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         for k, v in extra:
@@ -7456,28 +7544,12 @@ class H(BaseHTTPRequestHandler):
                     self.wfile.write(chunk)
             return
         if u.path == "/api/sessions":
-            t0 = time.perf_counter()
-            ss = sessions()
-            with _lock:
-                frag = _snap_json[0]
-            t1 = time.perf_counter()
-            live = {"now": int(time.time()), "ver": ui_version(), "https": https_url(),
-                    "events": events_since(float(q.get("since", ["0"])[0] or 0))[-200:],
-                    "coptasks": cop_tasks_public(), "ws": ws_stamp(),
-                    "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(),
-                    "watches": watches_public(), "trackers": trackers_public()}
-            if frag is None:
-                live.update(_snap_part(ss))
-                body = json.dumps(live, ensure_ascii=False)
-            else:
-                body = json.dumps(live, ensure_ascii=False)[:-1] + ", " + frag + "}"
-            t2 = time.perf_counter()
-            self.reply(body, "application/json; charset=utf-8")
-            t3 = time.perf_counter()
-            if t3 - t0 > 1.0:
-                print(f"slow /api/sessions {t3 - t0:.2f}s: snapshot {t1 - t0:.2f} build {t2 - t1:.2f} send {t3 - t2:.2f}"
-                      f"{'' if frag else ' (no snapshot)'}", file=sys.stderr, flush=True)
-            return
+            _viewer_t[0] = time.time()
+            _ensure_builder()
+            if _body["raw"] is None:                    # first start with nothing on disk: wait for the first build
+                _scan_kick.set()
+                _body_ready.wait(30)
+            return self.snapshot_reply(_body)
         if u.path == "/api/copilot/memory":
             return self.json({"memories": mem_list(), "dir": COP_MEM})
         if u.path == "/api/ws":
@@ -8088,9 +8160,9 @@ class HFront(H):
     def bad_host(self):
         return (self.headers.get("Host") or "").lower() not in FRONT_HOSTS or self.headers.get("X-Forwarded-Proto") != "https"
 
-    def reply(self, body, ctype, code=200, extra=()):
+    def reply(self, body, ctype, code=200, extra=(), cache="no-store"):
         extra = [(k, v + "; Secure") if k == "Set-Cookie" else (k, v) for k, v in extra]
-        super().reply(body, ctype, code, extra)
+        super().reply(body, ctype, code, extra, cache)
 
 
 FRONT_HOSTS = set()
@@ -8200,6 +8272,10 @@ def main():
     HOSTS.update(host_names(bind, port))
     token()
     events_load()
+    warm = _body_load()                     # serve the last snapshot at once; the builder replaces it within seconds
+    _ensure_builder()
+    _scan_kick.set()
+    print(f"sessions snapshot: {'served from disk until the first scan' if warm else 'none on disk, first scan running'}", flush=True)
     threading.Thread(target=monitor, daemon=True).start()
     threading.Thread(target=auto_loop, daemon=True).start()
     threading.Thread(target=watch_loop, daemon=True).start()

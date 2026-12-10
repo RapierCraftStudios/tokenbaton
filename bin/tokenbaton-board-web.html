@@ -2774,9 +2774,20 @@ function offerUpdate() {
   document.body.appendChild(d);
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden && updLater) { saveWs(); $$(".panel").forEach(saveDraft); location.reload(); } });
+// one poll at a time: a slow reply never stacks retries (a poll asked for meanwhile runs once when it ends); a poll
+// that takes over 20 s is dropped and the last good data stays on screen. The server answers from a shared
+// snapshot with an ETag, so an unchanged list is a 304 and "now" comes from the reply's Date header.
+let pollBusy = false, pollAgain = false;
 async function poll() {
+  if (pollBusy) { pollAgain = true; return; }
+  pollBusy = true;
+  const ac = new AbortController(), to = setTimeout(() => ac.abort(), 20000);
   try {
-    const j = await api("/api/sessions?since=" + (lastEv || (Date.now() / 1000 - 5)));
+    const r = await fetch("/api/sessions", {cache: "no-cache", signal: ac.signal});
+    if (r.status === 403) { location.reload(); throw new Error("locked"); }
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const j = await r.json();
+    const hd = Date.parse(r.headers.get("Date") || ""); if (hd) j.now = Math.max(j.now || 0, Math.floor(hd / 1000));
     if (j.ver) { BOOT_VER ??= j.ver; if (j.ver !== BOOT_VER) offerUpdate(); }
     D = j; D.all = j.sessions; D.archived = j.sessions.filter(s => s.archived); D.sessions = j.sessions.filter(s => !s.archived);
     unarchNotify();
@@ -2790,6 +2801,7 @@ async function poll() {
     if (pendingNew && byId(pendingNew)) { place(pendingNew, W().focus); pendingNew = null; }
     render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); skCheck(j.sketch); artCheck(j.arts);
   } catch (e) { $("#live").classList.add("off"); }
+  finally { clearTimeout(to); pollBusy = false; if (pollAgain) { pollAgain = false; setTimeout(poll, 100); } }
 }
 const byId = id => (D.all || D.sessions).find(s => s.id === id);
 // ── archive: hidden everywhere (tiles, tabs, inbox, counts, notifications) but still running ──
