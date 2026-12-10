@@ -19,7 +19,7 @@ yourself; delete the token file to sign every device out.
 TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 """
 import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
-import datetime, glob, hashlib, sys, threading, time, uuid
+import datetime, glob, hashlib, sys, tempfile, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -2965,9 +2965,111 @@ def _tool_text(c):
     return str(c or "")
 
 
+def _tool_line(name, what):
+    """the one muted line a tool call gets in the streamed answer: 'gh pr checks 44037', 'reading app/x.py'"""
+    what = re.sub(r"\s+", " ", str(what or "")).strip()
+    if name == "Bash":
+        return what[:90]
+    if name == "Read":
+        return "reading " + what.rsplit("/", 1)[-1][:80]
+    if name in ("Grep", "Glob"):
+        return "searching " + what[:80]
+    return f"{name} {what}"[:90]
+
+
+COP_FENCE_RE = re.compile(r"```baton-(read|action|watch)\b")
+
+
+class CopStream:
+    """claude -p --output-format stream-json [--include-partial-messages], one line at a time, into page events.
+    feed(line) returns the events for that line: delta (text as generated), tool / tool_done (one line per call),
+    status, block (a baton-* fence opened or closed: cards are never shown half-built). After the last line:
+    text (the whole answer), sid, err, tools, and partial (whether any text delta came: False means the CLI didn't
+    stream and the answer came whole, today's behaviour)."""
+
+    def __init__(self, sid="", tools=None):
+        self.text, self.sid, self.err = "", sid, ""
+        self.tools = tools if tools is not None else []
+        self.partial, self.lines, self.block = False, 0, ""
+        self._pending, self._msg_text, self._scan = {}, "", 0
+
+    def _fences(self):
+        """track whether a baton-* fence is open in the text so far; split fence markers just wait for more text"""
+        out = []
+        while True:
+            if not self.block:
+                m = COP_FENCE_RE.search(self.text, self._scan)
+                if not m:
+                    return out
+                self.block, self._scan = m.group(1), m.end()
+                out.append({"t": "block", "kind": self.block})
+            else:
+                i = self.text.find("```", self._scan)
+                if i < 0:
+                    return out
+                self.block, self._scan = "", i + 3
+                out.append({"t": "block", "kind": ""})
+
+    def _add(self, t):
+        self.text += t
+        return [{"t": "delta", "text": t}] + self._fences()
+
+    def feed(self, line):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            return []
+        if not isinstance(d, dict):
+            return []
+        self.lines += 1
+        if d.get("session_id"):
+            self.sid = d["session_id"]
+        typ, out = d.get("type"), []
+        if typ == "stream_event":
+            ev = d.get("event") or {}
+            if ev.get("type") == "message_start" and self.text.strip() and not self.text.endswith("\n\n"):
+                out += self._add("\n\n")          # a new message after a tool call starts a new paragraph
+            elif ev.get("type") == "content_block_delta" and (ev.get("delta") or {}).get("type") == "text_delta":
+                self.partial = True
+                out += self._add(ev["delta"].get("text", ""))
+        elif typ == "assistant":
+            blocks = [b for b in (d.get("message") or {}).get("content") or [] if isinstance(b, dict)]
+            if not self.partial:                  # no deltas: the CLI isn't streaming, so the message's text is the answer
+                t = "".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text")
+                if t:
+                    out += self._add(("\n\n" if self.text else "") + t)
+            for b in blocks:
+                if b.get("type") == "tool_use":
+                    t = {"name": b.get("name", "?"), "what": _tool_what(b.get("name"), b.get("input") or {})[:600],
+                         "ok": None, "denied": False, "out": ""}
+                    self._pending[b.get("id")] = t
+                    self.tools.append(t)
+                    out.append({"t": "tool", "name": t["name"], "what": t["what"][:200], "line": _tool_line(t["name"], t["what"])})
+        elif typ == "user":
+            for b in (d.get("message") or {}).get("content") or []:
+                if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in self._pending:
+                    t = self._pending.pop(b["tool_use_id"])
+                    o = _tool_text(b.get("content"))
+                    t["denied"] = bool(b.get("is_error")) and ("guard:" in o or "guard error" in o)
+                    t["ok"] = not b.get("is_error")
+                    t["out"] = o[:4000]
+                    out.append({"t": "tool_done", "name": t["name"], "ok": t["ok"], "denied": t["denied"]})
+        elif typ == "result":
+            if d.get("is_error"):
+                self.err = str(d.get("result") or d.get("subtype"))
+            elif not self.text and d.get("result"):
+                out += self._add(str(d["result"]))
+        return out
+
+
+# TOKENBATON_COP_STREAM=0: never ask the CLI for partial messages (answers arrive whole, as before streaming).
+# Also switched off for the process when the CLI rejects the flag.
+_cop_partial = {"ok": os.environ.get("TOKENBATON_COP_STREAM", "1") != "0"}
+COP_FAKE = os.environ.get("TOKENBATON_COP_FAKE", "") if os.environ.get("TOKENBATON_BOARD_TEST") == "1" else ""
+
+
 def cop_read_stream(p, prompt, sid, emit, imgs=(), tools=None):
-    """feed the prompt to claude -p and stream its answer to the page; tool calls go into tools (a list)"""
-    pending = {}
+    """feed the prompt to claude -p and stream its answer to the page as it is generated; tool calls go into tools"""
     if imgs:
         content = [{"type": "image", "source": {"type": "base64", "media_type": m, "data": b}} for m, b in imgs]
         content.append({"type": "text", "text": prompt})
@@ -2975,45 +3077,38 @@ def cop_read_stream(p, prompt, sid, emit, imgs=(), tools=None):
     else:
         p.stdin.write(prompt)
     p.stdin.close()
-    text, new_sid, err = "", sid, ""
+    cs = CopStream(sid, tools)
     for line in p.stdout:
-        try:
-            d = json.loads(line)
-        except ValueError:
-            continue
-        if d.get("session_id"):
-            new_sid = d["session_id"]
-        if d.get("type") == "stream_event":
-            ev = d.get("event", {})
-            if ev.get("type") == "content_block_delta" and ev.get("delta", {}).get("type") == "text_delta":
-                t = ev["delta"]["text"]
-                text += t
-                emit({"t": "delta", "text": t})
-        elif d.get("type") == "assistant" and tools is not None:
-            for b in (d.get("message") or {}).get("content") or []:
-                if isinstance(b, dict) and b.get("type") == "tool_use":
-                    t = {"name": b.get("name", "?"), "what": _tool_what(b.get("name"), b.get("input") or {})[:600],
-                         "ok": None, "denied": False, "out": ""}
-                    pending[b.get("id")] = t
-                    tools.append(t)
-                    emit({"t": "tool", "name": t["name"], "what": t["what"][:200]})
-                    emit({"t": "status", "text": f"{t['name']}: {t['what'][:80]}…"})
-        elif d.get("type") == "user" and tools is not None:
-            for b in (d.get("message") or {}).get("content") or []:
-                if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in pending:
-                    t = pending.pop(b["tool_use_id"])
-                    out = _tool_text(b.get("content"))
-                    t["denied"] = bool(b.get("is_error")) and ("guard:" in out or "guard error" in out)
-                    t["ok"] = not b.get("is_error")
-                    t["out"] = out[:4000]
-                    emit({"t": "tool_done", "name": t["name"], "ok": t["ok"], "denied": t["denied"]})
-        elif d.get("type") == "result":
-            if d.get("is_error"):
-                err = str(d.get("result") or d.get("subtype"))
-            elif not text and d.get("result"):
-                text = d["result"]
-                emit({"t": "delta", "text": text})
-    return text, new_sid, err
+        for ev in cs.feed(line):
+            emit(ev)
+    return cs
+
+
+# a wake turn runs with nobody's request open: its events go to every page watching GET /api/copilot/live (SSE).
+# One turn at a time (the copilot lock); a page that connects mid-turn gets what was said so far first.
+_live = {"turn": None, "events": [], "seq": 0}
+_live_cv = threading.Condition()
+
+
+def live_emit(o):
+    with _live_cv:
+        if o.get("t") == "start":
+            _live["turn"], _live["events"] = o.get("turn"), []
+        if _live["turn"] is None:
+            return
+        _live["seq"] += 1
+        _live["events"].append(dict(o, turn=_live["turn"], n=_live["seq"]))
+        if o.get("t") == "end":
+            _live["turn"] = None
+        _live_cv.notify_all()
+
+
+def live_since(seen):
+    """(events newer than seen, newest seq); call with _live_cv held"""
+    evs, i = _live["events"], len(_live["events"])
+    while i and evs[i - 1]["n"] > seen:
+        i -= 1
+    return evs[i:], _live["seq"]
 
 
 # ── what the copilot did: built by baton from what it actually sent and ran, never from the copilot's own text ──
@@ -3427,7 +3522,7 @@ def monitor_loop():
 def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since=""):
     """one user turn, maybe with a few read rounds; emit(dict) streams events to the page"""
     st = cop_state()
-    acct = st.get("acct", "")
+    acct = "0" if COP_FAKE else st.get("acct", "")
     if not str(acct).isdigit():
         try:
             acct = subprocess.run([TOKENBATON, "--pick"], capture_output=True, text=True,
@@ -3483,7 +3578,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         sid = st.get("sid")
         cmd = [PROFILE, str(acct), "-p", "--setting-sources", "project", *cop_tool_flags(), "--strict-mcp-config",
                "--disable-slash-commands", "--output-format", "stream-json", "--verbose",
-               "--include-partial-messages", "--append-system-prompt",
+               *(["--include-partial-messages"] if _cop_partial["ok"] else []), "--append-system-prompt",
                COP_SYSTEM.replace("~/.copilot", COP_HOME.replace(HOME, "~", 1))]
         if COP_MODEL:
             cmd += ["--model", COP_MODEL]
@@ -3491,13 +3586,17 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         if imgs:                                   # attached images go in as real images, not just paths
             cmd += ["--input-format", "stream-json"]
         cmd += ["--resume", sid] if sid else ["--session-id", str(uuid.uuid4())]
+        if COP_FAKE:                               # test instance only: a stand-in CLI that streams a scripted answer
+            cmd = [COP_FAKE, *cmd[2:]]
+        errf = tempfile.TemporaryFile("w+")
         p = subprocess.Popen(["nice", "-n5", *cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, text=True, cwd=COP_DIR, env=cop_tool_env(rec["id"]))
+                             stderr=errf, text=True, cwd=COP_DIR, env=cop_tool_env(rec["id"]))
         killer = threading.Timer(COP_TIMEOUT, p.kill)    # a hung claude can't hold the copilot forever
         killer.daemon = True
         killer.start()
         try:
-            text, new_sid, err = cop_read_stream(p, prompt, sid, sk_emit, imgs, rec["tools"])
+            cs = cop_read_stream(p, prompt, sid, sk_emit, imgs, rec["tools"])
+            text, new_sid, err = cs.text, cs.sid, cs.err
             p.wait(timeout=30)
         except BaseException:                    # the page went away mid-answer (emit raised), or claude hung: no stray process
             p.kill()
@@ -3505,6 +3604,13 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
             raise
         finally:
             killer.cancel()
+            errf.seek(0)
+            stderr = errf.read(4000)
+            errf.close()
+        if p.returncode and not cs.lines and _cop_partial["ok"] and re.search(r"partial|unknown option", stderr, re.I):
+            _cop_partial["ok"] = False             # this CLI can't stream: answer whole, as before streaming
+            print("copilot: streaming off for this run:", stderr.strip()[:200], file=sys.stderr, flush=True)
+            continue
         if err or (p.returncode and not text):
             if sid and not retried:              # a conversation that can't be resumed: start a fresh one once
                 retried = True
@@ -4244,7 +4350,18 @@ def auto_since():
 
 
 def auto_wake(evs):
-    """one copilot turn for a batch of events, run without the user"""
+    """one copilot turn for a batch of events, run without the user; pages watching /api/copilot/live see it as
+    it is written, and 'end' once the feed has it (its cards and their automatic state)"""
+    try:
+        _auto_wake(evs)
+    finally:
+        live_emit({"t": "end"})
+
+
+LIVE_TYPES = ("delta", "tool", "tool_done", "status", "round", "block", "error", "projmem")
+
+
+def _auto_wake(evs):
     st = auto_settings()
     evs, lines = auto_lines(evs, st)
     if not lines:                                  # every event was a final message already reported
@@ -4264,12 +4381,16 @@ def auto_wake(evs):
     c0 = cop_cost()
     focus = next((e["id"] for e in evs if e["kind"] == "ask"), "")
     out = {}
+    live_emit({"t": "start", "turn": wid, "wake": wid, "lines": lines, "at": time.time()})
 
     def emit(o):
         if o.get("t") == "done":
             out.update(o)
+            live_emit({"t": "done", "text": o.get("text", "")})
         elif o.get("t") == "error":
             out["error"] = o.get("text")
+        if o.get("t") in LIVE_TYPES:
+            live_emit(o)
     try:
         cop_turn(msg, focus, ids[:8], emit, standing=standing)
     except Exception as ex:
@@ -6764,6 +6885,8 @@ class H(BaseHTTPRequestHandler):
                               "wakes": f["wakes"][-12:], "seq": f.get("seq", 0), "v": f.get("v", 0), "waiting": len(_auto_q)})
         if u.path == "/api/copilot/aa":
             return self.json(aa_public())
+        if u.path == "/api/copilot/live":
+            return self.copilot_live()
         if u.path == "/api/copilot/history":
             return self.json({"items": cop_history()})
         if u.path == "/api/copilot/questions":
@@ -6858,6 +6981,29 @@ class H(BaseHTTPRequestHandler):
         finally:
             _cop_lock.release()
             _auto_kick.set()                         # a 'needs you' that waited on this turn gets its own wake now
+
+    def copilot_live(self):
+        """server-sent events: the wake turn being written, as it is written. A page that joins mid-turn gets the turn
+        so far first. Waits on a condition: nothing is scanned or polled while a page listens."""
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        with _live_cv:
+            backlog, seen = (list(_live["events"]) if _live["turn"] is not None else []), _live["seq"]
+        try:
+            self.wfile.write(b"".join(b"data: " + json.dumps(e, ensure_ascii=False).encode() + b"\n\n" for e in backlog) + b": live\n\n")
+            self.wfile.flush()
+            while True:
+                with _live_cv:
+                    _live_cv.wait_for(lambda: _live["seq"] != seen, timeout=15)
+                    new, seen = live_since(seen)
+                self.wfile.write(b"".join(b"data: " + json.dumps(e, ensure_ascii=False).encode() + b"\n\n" for e in new) if new else b": ping\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
 
     def stream_terms(self, ids, sizes=None):
         """server-sent events: each pane's screen whenever it changes; holds windows at the panels' sizes"""

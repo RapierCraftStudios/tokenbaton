@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Prepare a TEST instance for tests/stream/e2e.mjs: one stand-in session it owns (a wake needs a session's turn end),
+# quiet hours off, every automatic wait shrunk. Never the real baton.
+#   tests/stream/seed <test home> <test tmux socket> <base url> <token>
+set -euo pipefail
+home="$1" sock="$2" base="$3" tok="$4"
+[[ "$sock" == default || -z "$sock" ]] && { echo "never the default tmux server" >&2; exit 2; }
+[[ "$base" =~ :(7461|7465|7471)\b ]] && { echo "never the real baton" >&2; exit 2; }
+[[ "$(readlink -f "$home")" == "$(readlink -f "${TOKENBATON_HOME:-$HOME/.tokenbaton}")" ]] && { echo "never the real state dir" >&2; exit 2; }
+pid="$(tmux -L "$sock" new-window -d -P -F '#{pane_id}' -t test "printf 'stand-in session for the stream e2e\n'; exec sleep 7200")"
+python3 - "$home/test-own-panes.json" "$pid" <<'PY'
+import json, sys
+f, pid = sys.argv[1:]
+try:
+    own = set(json.load(open(f)))
+except (OSError, ValueError):
+    own = set()
+own.add(pid)
+json.dump(sorted(own), open(f, "w"))
+PY
+curl -sf -H "Cookie: bt=$tok" -H "X-Board: 1" -H "Content-Type: application/json" \
+  -d '{"scale": 0.02, "quiet_from": "", "quiet_to": "", "wake": true, "paused": false}' "$base/api/copilot/auto/settings" >/dev/null
+echo "$pid"

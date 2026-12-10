@@ -583,6 +583,9 @@ body.resizing .ws.tree>.panel{pointer-events:none}
 .cm.you{align-self:flex-end;max-width:90%;background:var(--panel2);border:1px solid var(--line2);padding:6px 9px;white-space:pre-wrap;color:var(--text)}
 .cm.ai .ctext{white-space:pre-wrap} .card .ch span:empty{display:none} .cm.ai p{margin:0 0 6px} .cm.ai ul,.cm.ai ol{margin:2px 0 6px;padding-left:18px} .cm.ai em{color:var(--dim)}
 .cstat{color:var(--dim);font-size:11.5px;animation:blink 1.2s infinite} @keyframes blink{50%{opacity:.4}}
+.ccur{display:inline-block;width:.5em;height:1.05em;margin-left:1px;vertical-align:text-bottom;background:var(--dim);animation:ccur 1s steps(1) infinite} @keyframes ccur{50%{opacity:0}}
+.cprep{display:inline-block;color:var(--faint);font-size:11.5px;border:1px dashed var(--line2);border-radius:6px;padding:2px 8px;animation:blink 1.2s infinite}
+.ctool{color:var(--faint);font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:2px 0} .ctool:before{content:"▸ "} .ctool.bad{color:var(--ask)}
 .card{border:1px solid var(--text2);background:var(--panel);margin:8px 0 2px;box-shadow:4px 4px 0 var(--shadow)}
 .card.spent{border-color:var(--line2);box-shadow:none;opacity:.75}
 .card .ch{display:flex;gap:8px;align-items:baseline;padding:5px 8px;border-bottom:1px solid var(--line2);flex-wrap:wrap}
@@ -1162,15 +1165,16 @@ function copToggle(on = !COP.open) {
   $("#bodyel").classList.toggle("copon", on); $("#copbtn").classList.toggle("on", on);
   document.documentElement.style.setProperty("--copw", COP.w + "px");
   if (on) { if (!COP.items) copLoad(); setTimeout(() => $("#copin")?.focus(), 30); }
+  copLiveSync();
   setTimeout(() => { render(true); redrawAll(); syncStream(); }, 60);
 }
 async function copLoad() {
-  COP.items = [];
+  COP.items = []; COP.loading = true;
   try { COP.items = (await api("/api/copilot/history")).items.map(it => ({k: it.k, t: it.t, id: it.id, lines: it.k === "wake" ? wakeLines(it.t) : undefined, acts: [], activity: it.activity, at: it.at, corr: it.corr}));
     COP.items.forEach((it, i) => { if (it.k === "ai" && COP.items[i + 1]?.corr) it.corrected = true; }); } catch (e) {}
   copQsLoad();
   await Promise.all([copAutoSync(true, true), aaLoad()]);
-  copDraw();
+  COP.loading = false; copDraw(); copLiveSync();
 }
 // ── automatic mode: wake turns arrive from the server; their cards keep their automatic state ──
 const AUTO = {seq: LS("baton.autoseen", 0), v: -1, feed: null, open: false};
@@ -1178,6 +1182,8 @@ function wakeLines(t) { return String(t || "").split("\n").filter(l => /^- /.tes
 function copAutoAttach(w) {
   // the wake message and the reply after it carry this wake's cards
   let i = COP.items.findIndex(it => it.k === "wake" && it.id === w.id);
+  const st = i >= 0 ? COP.items[i + 1] : null;
+  if (st?.k === "ai" && st.streamed) { st.live = false; st.streamed = false; if (w.text) st.t = w.text; if (w.error) st.err = w.error; st.status = ""; }
   if (i < 0) {      // a safe temp cleanup isn't a copilot turn: it goes where it happened, between whole turns
     let at = COP.items.length;
     if (w.kind === "tempclean") { at = COP.items.findIndex(it => (it.at || 0) > w.t); if (at < 0) at = COP.items.length; else if (at > 0 && COP.items[at].k === "ai" && COP.items[at - 1].k !== "ai") at--; }
@@ -1189,6 +1195,30 @@ function copAutoAttach(w) {
   const acts = (w.actions || []).map((c, ci) => Object.assign({}, c, {wake: w.id, wi: ci}));
   if (!ai.acts.length) ai.acts = acts;
   else acts.forEach((c, ci) => { const o = ai.acts[ci]; if (o) Object.assign(o, {auto: c.auto, due: c.due, why_not: c.why_not, aa: c.aa}, c.done ? {done: c.done} : {}, c.dismissed ? {dismissed: true} : {}); });
+}
+const LIVE = {es: null, a: null};
+function copLiveSync() {                 // listen while the panel is open; a dropped stream just means the feed brings it whole
+  const want = COP.open && COP.items && !COP.loading;      // after the history: it would replace what streamed in
+  if (!want) { if (LIVE.es) { LIVE.es.close(); LIVE.es = null; } return; }
+  if (LIVE.es) return;
+  const es = LIVE.es = new EventSource("/api/copilot/live");
+  es.onmessage = m => { let ev; try { ev = JSON.parse(m.data); } catch (e) { return; } copWakeEvent(ev); };
+}
+function copWakeEvent(ev) {
+  if (!COP.items) return;
+  if (ev.t === "start") {
+    let i = COP.items.findIndex(it => it.k === "wake" && it.id === ev.wake);
+    if (i < 0) { COP.items.push({k: "wake", id: ev.wake, t: "", lines: ev.lines || [], at: ev.at}); i = COP.items.length - 1; }
+    if (COP.items[i + 1]?.k !== "ai") COP.items.splice(i + 1, 0, {k: "ai", acts: [], at: ev.at});
+    // the turn so far comes first (a page that opened mid-turn), so whatever the reply held is rebuilt from it
+    LIVE.a = Object.assign(COP.items[i + 1], {t: "", tl: [], tools: [], err: "", status: "thinking…", live: true, streamed: true, turn: ev.turn});
+    return COP.busy ? copLive(LIVE.a) : copDraw();
+  }
+  const a = LIVE.a; if (!a || a.turn !== ev.turn) return;
+  if (ev.t === "end") { LIVE.a = null; a.status = ""; a.live = false; copLive(a); copAutoSync(true); return; }
+  copEvent(a, ev);
+  if (ev.t === "done") a.status = "";
+  copLive(a);
 }
 async function copAutoSync(force, quiet) {
   let j; try { j = await api("/api/copilot/auto"); } catch (e) { return; }
@@ -1252,7 +1282,25 @@ function copText(t, live) {      // the answer without its blocks: read requests
     .replace(/```baton-action\s*\n[\s\S]*?```/g, "")
     .replace(/```baton-watch\s*\n([\s\S]*?)```/g, (_, b) => { try { const j = JSON.parse(b); return j.cancel ? `\n\n_↳ stop watch ${j.cancel}_\n\n` : `\n\n_↳ start watch: ${(j.script || "").split("/").pop()} every ${j.every || 60} s_\n\n`; } catch (e) { return ""; } })
     .replace(/```baton-sketch\s*\n[\s\S]*?```/g, "")     // a sketch is a link under the reply (skChips)
-    .replace(/```baton-(read|action|watch|sketch)[\s\S]*$/, live ? "\n\n_preparing…_" : "");
+    .replace(/```baton-(read|action|watch|sketch)[\s\S]*$/, live ? "\n\n\uE001" : "")
+    .replace(/(^|\n)`{1,3}[\w-]*$/, live ? "$1" : "$&");    // a fence marker still arriving: wait for the rest of it
+}
+// while an answer streams: baton blocks never show half-built (a "preparing card…" line until the reply is parsed),
+// a blinking cursor at the end, and one muted line per tool call where it happened
+function liveMd(t, cursor) {
+  return md(t.replace(/\n{3,}/g, "\n\n").replace(/\s+(?=\uE001)/g, "\n") + (cursor ? "\uE000" : "")).replace(/\uE001/g, `<span class="cprep">preparing card…</span>`).replace("\uE000", `<span class="ccur"></span>`);
+}
+function liveText(it) {
+  const t = it.t, tl = it.tl || [], segs = []; let from = 0;
+  for (const x of tl) { segs.push(t.slice(from, x.at)); from = x.at; }
+  segs.push(t.slice(from));
+  // closed action/watch blocks wait for the parsed reply too: the cards come with it
+  const prep = s => it.live ? s.replace(/```baton-(action|watch)\s*\n[\s\S]*?```/g, "\n\n\uE001\n\n") : s;
+  return segs.map((sg, i) => {
+    const last = i === segs.length - 1, body = copText(prep(sg), it.live && last).trim();
+    return (body || (last && it.live) ? `<div class="ctext">${liveMd(body, it.live && last)}</div>` : "") +
+      (i < tl.length ? `<div class="ctool${tl[i].ok === false ? " bad" : ""}">${esc(named(tl[i].line))}${tl[i].ok === undefined && it.live ? "…" : ""}</div>` : "");
+  }).join("");
 }
 // ── Sketch panel: the copilot's drawings (```baton-sketch``` blocks), rendered by the self-hosted Excalidraw in a
 // frame (/sketch/view.html) that loads nothing but baton's own files; read-only unless you turn editing on ──
@@ -1318,7 +1366,9 @@ window.addEventListener("message", e => {
 // ── decision items: a reply with "ask" blocks reads as a TL;DR, one item per question, then a folded FYI ──
 COP.qs = [];                              // open questions from the server (they outlive the page)
 function aiBody(it, mi, live) {
-  const txt = copText(it.t, live && mi === COP.items.length - 1).trim(), asks = (it.acts || []).map((c, ci) => ({c, ci})).filter(x => x.c.do === "ask");
+  const asks = (it.acts || []).map((c, ci) => ({c, ci})).filter(x => x.c.do === "ask");
+  if (it.live || (it.tl?.length && !asks.length)) return (liveText(it) || (it.status ? "" : `<div class="ctext">…</div>`)) + skChips(it);
+  const txt = copText(it.t).trim();
   if (!asks.length) return `<div class="ctext">${md(txt) || (it.status ? "" : "…")}</div>${skChips(it)}`;
   const paras = txt.split(/\n\s*\n/), tl = paras.shift() || "", fyi = paras.join("\n\n").trim();
   return `<div class="ctext ctl">${md(tl)}</div>${skChips(it)}${asks.map(x => askHTML(x.c, mi, x.ci, it)).join("")}${fyi ? `<details class="cfyi"><summary>FYI</summary><div class="ctext">${md(fyi)}</div></details>` : ""}`;
@@ -1545,15 +1595,43 @@ function copDraw(live) {
   const el = $("#coplog"); if (!el) return;
   copHl();
   copTasks(); trackDraw();
-  const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
   copCtx();
   el.innerHTML = !COP.items.length ? `<div class="cempty"><div class="csug">${["What needs me right now, in order?", "Summarise what each working session is doing", "Split my sessions into tabs per project", "Draft a follow-up for the focused session"].map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`
-    : COP.items.map((it, mi) => it.k === "you" ? `<div class="cm you${it.corr ? " corr" : ""}">${it.corr ? `<span class="ctag">correction</span>` : ""}${esc(it.t)}</div>`
+    : COP.items.map((it, mi) => copItemHTML(it, mi, live)).join("");
+  if (COP.stick) el.scrollTop = el.scrollHeight;
+}
+function copItemHTML(it, mi, live) {
+  return it.k === "you" ? `<div class="cm you${it.corr ? " corr" : ""}">${it.corr ? `<span class="ctag">correction</span>` : ""}${esc(it.t)}</div>`
       : it.k === "wake" ? `<div class="cm wake"><b>${it.kind === "tempclean" ? "🧹 safe temp cleanup" : "⚡ automatic update"}</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, "")).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
       : `<div class="cm ai">${aiBody(it, mi, live)}${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
           ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${it.activity ? actLine(it) : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">◉ ${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.trk || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">⌖ ${n.op === "failed" ? "couldn't update tracker" : n.op} <b>${esc(named(n.title || n.id))}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => c.do === "ask" || c.q ? "" : cardHTML(c, mi, ci)).join("")}
-          ${(it.acts || []).filter(c => !c.q && c.do !== "ask" && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length > 1 ? `<div class="cacts all"><button class="btn" data-all="dismiss" data-m="${mi}">Dismiss all</button><button class="btn pri" data-all="ok" data-m="${mi}">Approve all ${(it.acts || []).filter(c => !c.q && c.do !== "ask" && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length}</button></div>` : ""}</div>`).join("");
-  if (atEnd || live) el.scrollTop = el.scrollHeight;
+          ${(it.acts || []).filter(c => !c.q && c.do !== "ask" && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length > 1 ? `<div class="cacts all"><button class="btn" data-all="dismiss" data-m="${mi}">Dismiss all</button><button class="btn pri" data-all="ok" data-m="${mi}">Approve all ${(it.acts || []).filter(c => !c.q && c.do !== "ask" && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length}</button></div>` : ""}</div>`;
+}
+// a streaming answer redraws only its own item, at most every 50 ms; the log follows it only while you're at the end
+function copLive(it) {
+  if (COP.liveT) return;
+  COP.liveT = setTimeout(() => {
+    COP.liveT = 0;
+    const el = $("#coplog"), mi = COP.items.indexOf(it), node = el?.children[mi];
+    if (!node || !node.classList.contains("ai")) return copDraw();
+    const w = document.createElement("div"); w.innerHTML = copItemHTML(it, mi, true);
+    node.replaceWith(w.firstElementChild);
+    if (COP.stick) el.scrollTop = el.scrollHeight;
+  }, 50);
+}
+COP.stick = true;
+function copScrolled(el) { COP.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }
+// one event of a streaming answer into its item (the page's own turn, or a wake turn from /api/copilot/live)
+function copEvent(a, ev) {
+  if (ev.t === "delta") { a.t += ev.text; a.status = ""; }
+  else if (ev.t === "status") a.status = named(ev.text);
+  else if (ev.t === "projmem") a.pm = ev.folders || [];
+  else if (ev.t === "round") { a.t += "\n\n"; a.status = ""; }
+  else if (ev.t === "tool") { (a.tools = a.tools || []).push({name: ev.name, what: ev.what}); (a.tl = a.tl || []).push({at: a.t.length, line: ev.line || `${ev.name} ${ev.what}`}); a.status = ""; }
+  else if (ev.t === "tool_done") { const x = (a.tools || []).filter(t => t.name === ev.name && t.ok === undefined)[0]; if (x) { x.ok = ev.ok; x.denied = ev.denied; }
+    const y = (a.tl || []).find(t => t.ok === undefined); if (y) y.ok = ev.ok; }
+  else if (ev.t === "error") { a.err = ev.text; a.status = ""; }
+  else if (ev.t === "done" && !a.t.trim() && ev.text) a.t = ev.text;      // nothing streamed: the whole answer, as before
 }
 // messages sent while the copilot is answering wait under the turn (editable, removable), then go in as one turn
 // marked as corrections; "Steer now" stops the turn and restarts it with the original message plus the correction
@@ -1590,33 +1668,28 @@ async function copSend(msg, opt = {}) {
   const images = (ATTS.copilot || []).filter(c => c.kind === "image" && c.path).map(c => c.path); attClear("copilot");
   const f = W().slots?.[W().focus], focus = f ? (f.cur || f.pin || "") : "";
   const tiles = (W().slots || []).map(sl => sl.cur || sl.pin).filter(Boolean);
-  COP.items.push({k: "you", t: opt.shown || msg, corr: !!opt.corr}); const a = {k: "ai", t: "", acts: [], status: "thinking…", at: Date.now() / 1000}; COP.items.push(a); copDraw(true);
+  COP.items.push({k: "you", t: opt.shown || msg, corr: !!opt.corr}); const a = {k: "ai", t: "", acts: [], status: "thinking…", at: Date.now() / 1000, live: true}; COP.items.push(a);
+  COP.stick = true; copDraw(true);
   try {
     const r = await fetch("/api/copilot", {method: "POST", signal: COP.ctrl.signal, headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({msg, focus, tiles, images,
       tabs: ws.tabs.map(t => ({name: t.name, kind: t.kind, rule: t.rule || "", on: t.id === curTab().id, ids: tabIds(t)}))})});
     if (!r.ok) { let j = {}; try { j = await r.json(); } catch (e) {} throw new Error(j.error || "HTTP " + r.status); }
-    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "", last = 0;
+    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
     for (;;) {
       const {value, done} = await rd.read(); if (done) break;
       buf += dec.decode(value, {stream: true}); let nl;
       while ((nl = buf.indexOf("\n")) >= 0) {
         const ln = buf.slice(0, nl); buf = buf.slice(nl + 1); if (!ln.trim()) continue;
         const ev = JSON.parse(ln);
-        if (ev.t === "delta") { a.t += ev.text; a.status = ""; }
-        else if (ev.t === "status") a.status = named(ev.text);
-        else if (ev.t === "projmem") a.pm = ev.folders || [];
-        else if (ev.t === "round") a.t += "\n\n";
-        else if (ev.t === "tool") { (a.tools = a.tools || []).push({name: ev.name, what: ev.what}); a.status = `${ev.name}: ${ev.what.slice(0, 80)}…`; }
-        else if (ev.t === "tool_done") { const x = (a.tools || []).filter(t => t.name === ev.name && t.ok === undefined)[0]; if (x) { x.ok = ev.ok; x.denied = ev.denied; } }
-        else if (ev.t === "done") { a.doneAt = Date.now(); a.acts = ev.actions || []; a.mem = ev.memory || []; a.trk = ev.trackers || []; if (a.trk.length) poll(); a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
-        else if (ev.t === "sketch") { (a.sk = a.sk || []).push(ev); if (!ev.error) skOpen(ev.id, ev.v, true); }
+        copEvent(a, ev);
+        if (ev.t === "sketch") { (a.sk = a.sk || []).push(ev); if (!ev.error) skOpen(ev.id, ev.v, true); }
+        if (ev.t === "done") { a.live = false; a.doneAt = Date.now(); a.acts = ev.actions || []; a.mem = ev.memory || []; a.trk = ev.trackers || []; if (a.trk.length) poll(); a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
         else if (ev.t === "aa") { const c = (a.acts || [])[ev.i]; if (c) aaSet(c, ev.aa); }
-        else if (ev.t === "error") { a.err = ev.text; a.status = ""; }
       }
-      if (Date.now() - last > 60) { last = Date.now(); copDraw(true); }
+      if (a.live) copLive(a); else copDraw(true);
     }
   } catch (e) { if (e.name === "AbortError") { a.err = "stopped to steer"; a.corrected = true; } else a.err = e.message; a.status = ""; }
-  COP.busy = false; COP.ctrl = null; copDraw(true); copQueueDraw(); if (a.acts.some(c => c.do === "ask")) copQsLoad();
+  a.live = false; COP.busy = false; COP.ctrl = null; copDraw(true); copQueueDraw(); if (a.acts.some(c => c.do === "ask")) copQsLoad();
   if (COP.steer) {                         // restart: the original message plus the correction
     const q = COP.steer; COP.steer = null;
     setTimeout(() => copSend(COP.orig + "\n\nCORRECTION (I stopped your previous answer to add this; it wins where it conflicts):\n" +
@@ -1865,6 +1938,7 @@ function copInit() {
   });
   $("#cop").addEventListener("keydown", e => { copCardKey(e); }, true);   // first, so the input's own Enter/Esc don't also fire
   $("#coplog").tabIndex = -1;                     // clicking a card puts focus on the cards
+  $("#coplog").addEventListener("scroll", e => copScrolled(e.target), {passive: true});
   $("#copin").addEventListener("keydown", e => { if (e.defaultPrevented) return; if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); copSend($("#copin").value); } if (e.key === "Escape") { e.preventDefault(); copToggle(false); } });
   $("#copaab").onclick = () => aaSave({on: !AA.on});
   $("#copautob").onclick = async () => { AUTO.open = !AUTO.open; if (AUTO.open) await Promise.all([copAutoSync(true, true), aaLoad()]); autoDraw(); autoBtn(); };
