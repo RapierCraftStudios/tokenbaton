@@ -11,6 +11,9 @@
 #   tokenbaton [N] [claude args...]   (N = starting profile; default: last used)
 #   tokenbaton --pick                  print the account with the most room right now
 #   tokenbaton status | keepalive|prime [--dry-run|--install|--uninstall] | login <N>|--new
+#   tokenbaton board [--popup]         the Claude panes in tmux that are waiting for you
+# In tmux, each window reports working/waiting through tokenbaton-hook, and prefix+B
+# (or a tap on the status bar's left end) opens the board; TOKENBATON_BOARD=0: off.
 set -uo pipefail
 COUNT="${TOKENBATON_PROFILES:-5}"
 SWITCH_AT="${TOKENBATON_SWITCH_AT:-99}"
@@ -37,7 +40,13 @@ mkdir -p "$ACC"
 # Account management subcommands (no Claude window): see tokenbaton-ctl.
 case "${1:-}" in
   keepalive|prime|login|status) exec "$(dirname "$(readlink -f "$0")")/tokenbaton-ctl" "$@" ;;
+  board) shift; exec "$(dirname "$(readlink -f "$0")")/tokenbaton-board" "$@" ;;
 esac
+BOARD="$(dirname "$(readlink -f "$0")")/tokenbaton-board"
+HOOK="$(dirname "$(readlink -f "$0")")/tokenbaton-hook"
+if [[ -n "${TMUX:-}" && "${TOKENBATON_BOARD:-1}" != 0 ]]; then
+  "$BOARD" --install-tmux >/dev/null 2>&1 &
+fi
 
 # The watcher sleeps every second in every window; use bash's loadable sleep
 # builtin when available so that doesn't fork/exec /usr/bin/sleep each time.
@@ -220,7 +229,21 @@ launch() {
     [[ "$a" == --resume=* ]] && claim_session "$1" "${a#--resume=}"
     prev="$a"
   done
-  "$PROFILE_CMD" "$1" --settings "{\"statusLine\":{\"type\":\"command\",\"command\":\"TOKENBATON_HOME='$ACC' '$STATUSLINE'\"}}" "${@:2}"
+  local hooks="" ev rc
+  if [[ -n "${TMUX_PANE:-}" && "${TOKENBATON_BOARD:-1}" != 0 ]]; then
+    # tokenbaton-hook tells the board whether this pane is working or waiting for you
+    for ev in Stop Notification UserPromptSubmit PostToolUse SessionEnd; do
+      hooks+="${hooks:+,}\"$ev\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"TOKENBATON_HOME='$ACC' '$HOOK' $ev\"}]}]"
+    done
+    hooks=",\"hooks\":{$hooks}"
+  fi
+  # In tmux, draw in the normal screen so tmux keeps real scrollback (and baton's web terminals can scroll it).
+  # TOKENBATON_ALTSCREEN=1 keeps Claude's fullscreen alternate-screen mode.
+  if [[ -n "${TMUX_PANE:-}" && "${TOKENBATON_ALTSCREEN:-0}" != 1 ]]; then export CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1; fi
+  "$PROFILE_CMD" "$1" --settings "{\"statusLine\":{\"type\":\"command\",\"command\":\"TOKENBATON_HOME='$ACC' '$STATUSLINE'\"}$hooks}" "${@:2}"
+  rc=$?
+  [[ -n "${TMUX_PANE:-}" ]] && rm -f "$ACC/panes/${TMUX_PANE#%}"   # Claude has exited
+  return $rc
 }
 
 # Weekly quota at risk on profile $1: the percent of its weekly window still

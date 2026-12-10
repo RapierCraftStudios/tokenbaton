@@ -1,0 +1,742 @@
+#!/usr/bin/env python3
+"""tokenbaton board: every Claude pane in tmux that is waiting for you.
+
+Works by keyboard, mouse and touch (tap, swipe), and lays itself out for the
+screen it is on: one column of compact cards on a phone, a grid on a desktop.
+
+  board              run here (full screen, keeps refreshing)
+  board --popup      open as a tmux popup sized for the current client
+
+Everything works from arrow keys, Enter, Esc, Tab and typing (a phone's
+Termius key row is enough); taps and swipes work where the terminal sends them.
+  List:  ↑↓ pick · ⏎ open its chat · 1-9 / letters jump straight to the pane
+         a waiting/all · r refresh · esc close
+  Chat:  type, ⏎ sends and moves to the next one waiting · tab takes Claude's
+         suggested prompt · ⏎ on an empty reply opens the pane · ←→ prev/next
+         · ↑↓ scroll · esc back
+State comes from tokenbaton-hook (Claude Code hooks that claude-go passes with
+--settings); panes started before that, or without claude-go, are read off the screen.
+
+  board --install-tmux   prefix+B and a tap on the status bar's left end open it,
+                         and the status bar shows the waiting count (claude-go runs
+                         this itself in tmux; TOKENBATON_BOARD=0 turns that off)
+  board --count          the status bar's count: "⏳3", or "⏳3 !1" when 1 needs you
+"""
+import curses, os, re, subprocess, sys, time, unicodedata
+from datetime import datetime, timedelta
+
+REFRESH = float(os.environ.get("BOARD_REFRESH", "2"))
+KEYS = "123456789bcdefimnoptuvwxyz"          # card shortcuts (no command letters)
+SELF = os.environ.get("TMUX_PANE", "")
+ACC = os.environ.get("TOKENBATON_HOME") or os.path.expanduser("~/.tokenbaton")
+PANES = os.path.join(ACC, "panes")
+LOG = os.environ.get("BOARD_LOG", os.path.join(ACC, "board-input.log"))
+
+UI_RE = re.compile(r"account \d+ ·|shift\+tab to cycle|esc to interrupt|\? for shortcuts")
+ASK_RE = re.compile(r"Do you want to|❯ 1\. Yes|Would you like to")
+DONE_RE = re.compile(r"done (\d{1,2}:\d{2} [AP]M)")
+BORDER_TITLE_RE = re.compile(r"^─+ (.+?) ─$")
+CHROME_RE = re.compile(
+    r"^\s*$|✔ Update installed|new task\? /clear|until auto-compact|Jump to bottom|^∷|"
+    r"^  settings\.json|⎿\s+(Referenced file|Skills|Read )|^\s+[\w/.-]+\.(py|ts|md)$|"
+    r"^\s*Ran \d+ |skills? available|Tip: |[▐▛▜▝▘▙▟]{2}")
+SGR = re.compile(r"\x1b\[[0-9;:]*m")
+# OSC 8 links (Claude Code wraps URLs in them): ESC ]8;params;URL ST text ESC ]8;; ST, one per screen line
+OSC8 = re.compile(r"\x1b\]8;([^;\x07\x1b]*);([^\x07\x1b]*)(?:\x07|\x1b\\)(.*?)\x1b\]8;;(?:\x07|\x1b\\)")
+OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def unlink(lines):
+    """plain text for reading: a link whose text is the URL (wrapped over several lines) becomes the whole URL once"""
+    seen, out = set(), []
+
+    def one(m):
+        params, url, text = m.group(1), m.group(2), SGR.sub("", m.group(3))
+        if url and text.strip() and text.strip() in url:
+            if (params, url) in seen:
+                return ""
+            seen.add((params, url))
+            return url
+        return text
+    for l in lines:
+        out.append(SGR.sub("", OSC.sub("", OSC8.sub(one, l))))
+    return out
+
+
+# ── tmux ─────────────────────────────────────────────────────────────────────
+def tmux(*args):
+    return subprocess.run(["tmux", *args], capture_output=True, text=True).stdout
+
+
+def lit(text):
+    """send-keys arguments that type text exactly: "--" keeps "-x" from reading as a flag, and an argument
+    ending in ";" would otherwise be taken as a command separator"""
+    text = str(text)
+    return ["-l", "--", text[:-1] + "\\;" if text.endswith(";") else text]
+
+
+class Sess:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def hook_states():
+    """{pane_id: (state, since)} from tokenbaton-hook, for this tmux server"""
+    sock = os.environ.get("TMUX", "").split(",")[0]
+    out = {}
+    try:
+        names = os.listdir(PANES)
+    except OSError:
+        return out
+    for n in names:
+        try:
+            st, ts, _sid, psock = open(os.path.join(PANES, n)).read().split()[:4]
+        except (OSError, ValueError):
+            continue
+        if sock and psock != sock:
+            continue
+        out["%" + n] = (st, datetime.fromtimestamp(int(ts)))
+    return out
+
+
+def scan():
+    out = []
+    hooks = hook_states()
+    multi = len(tmux("list-sessions", "-F", "x").split()) > 1
+    fmt = "#{pane_id}\t" + ("#{session_name}:" if multi else "") + \
+          "#{window_index}.#{pane_index}\t#{b:pane_current_path}"
+    for row in tmux("list-panes", "-a", "-F", fmt).splitlines():
+        pid, loc, cwd = row.split("\t")
+        if pid == SELF:
+            continue
+        cap = tmux("capture-pane", "-p", "-e", "-S", "-120", "-t", pid).rstrip("\n").split("\n")
+        styled_prompt = next((l for l in reversed(cap) if "❯" in l), "")
+        plain = [l.rstrip() for l in unlink(cap)]
+        while plain and not plain[-1]:
+            plain.pop()
+        foot = "\n".join(plain[-6:])
+        hook = hooks.get(pid)
+        if not hook and not UI_RE.search(foot):
+            continue
+        acct = (re.search(r"account \d+", foot) or [""])[0]
+        titles = [m.group(1) for l in plain[-40:] if (m := BORDER_TITLE_RE.match(l))]
+        title = re.sub(r" \(Branch\)$", "", titles[-1]) if titles else cwd
+        if "esc to interrupt" in foot or (hook and hook[0] == "busy"):
+            act = next((l.strip() for l in reversed(plain) if re.match(r"^\S \w+…", l)), "working")
+            out.append(Sess(id=pid, loc=loc, title=title, acct=acct, state="busy",
+                            since=None, body=[l for l in plain[:-6] if not CHROME_RE.search(l)] + [act],
+                            draft="", suggest=""))
+            continue
+        state = "ask" if ASK_RE.search("\n".join(plain[-25:])) else "idle"
+        since = None
+        if hook:
+            state, since = hook
+        elif (m := [m for l in plain if (m := DONE_RE.search(l))]):
+            t = datetime.strptime(m[-1].group(1), "%I:%M %p").time()
+            since = datetime.combine(datetime.now().date(), t)
+            if since > datetime.now() + timedelta(minutes=1):
+                since -= timedelta(days=1)
+        last = max((i for i, l in enumerate(plain) if l.startswith("❯")), default=len(plain))
+        body = plain[: max(0, last - 1)] if state == "idle" else plain[:-4]
+        body = [l for l in body if not l.strip() or not CHROME_RE.search(l)]
+        while body and not body[0].strip():
+            body.pop(0)
+        # a draft is text you typed in the box; Claude's own suggestion is dim
+        after = styled_prompt.split("❯", 1)[-1]
+        text = unlink([after])[0].strip()
+        dim = "\x1b[2m" in after
+        draft = "" if dim else text
+        suggest = text if dim and not text.startswith('Try "') else ""
+        out.append(Sess(id=pid, loc=loc, title=title, acct=acct, state=state,
+                        since=since, body=body, draft=draft, suggest=suggest))
+    rank = {"ask": 0, "idle": 1, "busy": 2}
+    out.sort(key=lambda s: (rank[s.state], -(s.since.timestamp() if s.since else 0)))
+    return out
+
+
+def jump(s, client):
+    c = ["-c", client] if client else []
+    tmux("switch-client", *c, "-t", s.id)
+    tmux("select-window", "-t", s.id)
+    tmux("select-pane", "-t", s.id)
+
+
+def send(s, text):
+    if s.draft:                        # clear what is typed in its box first
+        tmux("send-keys", "-t", s.id, "End")
+        tmux("send-keys", "-t", s.id, "-N", str(len(s.draft)), "BSpace")
+    if "\n" in text:                   # paste, so newlines don't submit early
+        subprocess.run(["tmux", "load-buffer", "-b", "tokenbaton-board", "-"], input=text, text=True)
+        tmux("paste-buffer", "-p", "-d", "-b", "tokenbaton-board", "-t", s.id)
+        time.sleep(0.15)
+    else:
+        tmux("send-keys", "-t", s.id, *lit(text))
+    tmux("send-keys", "-t", s.id, "Enter")
+
+
+# ── text helpers ─────────────────────────────────────────────────────────────
+def cw(ch):
+    return 2 if unicodedata.east_asian_width(ch) in "WF" else (0 if unicodedata.combining(ch) else 1)
+
+
+def width(s):
+    return sum(cw(c) for c in s)
+
+
+def fit(s, w):
+    """cut to at most w cells, with … if cut"""
+    if w <= 0:
+        return ""
+    if width(s) <= w:
+        return s
+    out, n = "", 0
+    for c in s:
+        if n + cw(c) > w - 1:
+            break
+        out += c; n += cw(c)
+    return out + "…"
+
+
+def wrap(s, w):
+    if w <= 1 or not s:
+        return [s]
+    lines, cur, n = [], "", 0
+    for c in s:
+        if n + cw(c) > w:
+            lines.append(cur); cur, n = "", 0
+        cur += c; n += cw(c)
+    return lines + [cur]
+
+
+def reflow(lines):
+    """join a pane's hard-wrapped lines back into paragraphs: [(kind, text)]"""
+    out = []
+    for l in lines:
+        t = l.rstrip()
+        if not t:
+            if out and out[-1][0] != "blank":
+                out.append(("blank", ""))
+            continue
+        st = t.lstrip()
+        cont = (t.startswith(" ") and out and out[-1][0] in ("text", "you") and out[-1][1]
+                and not re.match(r"([-•*]\s|⎿|\d+[.)]\s|[│|┃╭╰├└]|#{1,4}\s|[●✻∴❯])", st))
+        if cont:
+            out[-1] = (out[-1][0], out[-1][1] + " " + t.strip())
+        elif t.startswith("❯"):
+            out.append(("you", t[1:].strip()))
+        elif t.lstrip().startswith(("✻", "⎿", "∴")):
+            out.append(("meta", t.strip()))
+        else:
+            out.append(("text", t.strip() if t.startswith("● ") or not t.startswith("    ") else t[2:]))
+    return out
+
+
+def wrap_words(s, w, indent=""):
+    words, lines, cur = s.split(" "), [], ""
+    for word in words:
+        while width(word) > w - width(indent):            # a very long token
+            room = w - width(cur) - (1 if cur else 0)
+            if room < 8:
+                lines.append(cur); cur = indent; room = w - width(indent)
+            cur += (" " if cur.strip() else "") + word[:room]; word = word[room:]
+        if width(cur) + 1 + width(word) > w and cur.strip():
+            lines.append(cur); cur = indent + word
+        else:
+            cur += (" " if cur.strip() else "") + word
+    return lines + [cur]
+
+
+def age(since):
+    if not since:
+        return ""
+    m = int((datetime.now() - since).total_seconds() // 60)
+    if m < 1:
+        return "now"
+    if m < 60:
+        return f"{m}m"
+    if m < 1440:
+        return f"{m // 60}h{m % 60:02d}m"
+    return f"{m // 1440}d"
+
+
+STATE_TAG = {"ask": "NEEDS YOU", "idle": "your move", "busy": "working"}
+
+
+# ── UI ───────────────────────────────────────────────────────────────────────
+class Board:
+    def __init__(self, scr, client, popup):
+        self.scr, self.client, self.popup = scr, client, popup
+        self.sess, self.sel, self.top = [], 0, 0
+        self.cols, self.vis_rows, self.card_h = 1, 1, 6
+        self.show_all = False
+        self.detail = None            # Sess shown in the detail view
+        self.dscroll = 0              # detail: lines scrolled up from the bottom
+        self.input = ""               # chat view: the reply being typed
+        self.flash, self.flash_until = "", 0
+        self.hits = []                # (y0, x0, y1, x1, action)
+        self.last_scan = 0
+        self.press = None              # (x, y, when) of a touch not yet lifted
+        curses.curs_set(0)
+        curses.mousemask(curses.ALL_MOUSE_EVENTS)
+        curses.mouseinterval(0)
+        scr.keypad(True)
+        curses.start_color(); curses.use_default_colors()
+        P = {"peach": (216, -1), "red": (211, -1), "blue": (111, -1), "dim": (244, -1),
+             "text": (252, -1), "green": (151, -1), "btn": (234, 111), "btn2": (252, 237),
+             "bred": (234, 211), "bpeach": (234, 216), "sel": (111, 236), "warn": (234, 222)}
+        self.C = {}
+        for i, (k, (fg, bg)) in enumerate(P.items(), 1):
+            curses.init_pair(i, fg, bg); self.C[k] = curses.color_pair(i)
+
+    @property
+    def items(self):
+        return self.sess if self.show_all else [s for s in self.sess if s.state != "busy"]
+
+    def say(self, msg):
+        self.flash, self.flash_until = msg, time.time() + 3
+
+    def put(self, y, x, s, attr=0, w=None):
+        H, W = self.scr.getmaxyx()
+        if y < 0 or y >= H or x >= W or x < 0:
+            return
+        s = fit(s, min(w if w is not None else W, W - x))
+        try:
+            self.scr.addstr(y, x, s, attr)
+        except curses.error:
+            pass                       # the bottom-right cell
+
+    def hit(self, y0, x0, y1, x1, action):
+        self.hits.append((y0, x0, y1, x1, action))
+
+    def _hint_lines(self, segs, W):
+        lines, cur, n = [], [], 0
+        for seg in segs:
+            w = width(seg[0]) + width(seg[1]) + 5
+            if cur and n + w > W:
+                lines.append(cur); cur, n = [], 0
+            cur.append(seg); n += w
+        return lines + ([cur] if cur else [])
+
+    def hintbar_h(self, segs, W):
+        return len(self._hint_lines(segs, W))
+
+    def hintbar(self, y, segs):
+        """one or more lines of [key] label hints; each is also clickable"""
+        W = self.scr.getmaxyx()[1]
+        for r, line in enumerate(self._hint_lines(segs, W)):
+            x = 0
+            for key, label, action in line:
+                self.put(y + r, x, f" {key} ", self.C["btn"] | curses.A_BOLD)
+                kx = x + width(key) + 2
+                self.put(y + r, kx, f" {label} ", self.C["btn2"])
+                end = kx + width(label) + 2
+                if action:
+                    self.hit(y + r, x, y + r, end - 1, action)
+                x = end + 1
+
+    # ── list view ──
+    def draw_list(self):
+        H, W = self.scr.getmaxyx()
+        items = self.items
+        nwait = sum(s.state != "busy" for s in self.sess)
+        nask = sum(s.state == "ask" for s in self.sess)
+        narrow = W < 80
+        self.put(0, 0, " " * W, self.C["sel"])
+        head = f" ⏳ {nwait} waiting" + (f" · {nask} need you" if nask else "") + \
+               f" · {len(self.sess) - nwait} working"
+        if not narrow:
+            head = " BATON BOARD  " + head
+        self.put(0, 0, head, self.C["sel"] | curses.A_BOLD)
+        clock = datetime.now().strftime("%H:%M:%S") + " "
+        if width(head) + width(clock) < W:
+            self.put(0, W - width(clock), clock, self.C["sel"])
+        self.hit(0, 0, 0, W, "refresh")
+
+        segs = [("↑↓", "pick", None), ("⏎", "chat", "chat"), ("1-9", "jump", None),
+                ("a", "working too" if not self.show_all else "waiting only", "all"),
+                ("r", "refresh", "refresh"), ("esc", "close", "quit")]
+        bh = self.hintbar_h(segs, W)
+        area_top, area_bot = 2, H - bh - 1
+        avail = max(3, area_bot - area_top + 1)
+
+        cols = 1 if narrow else max(1, min(4, W // 54))
+        cwid = (W - (cols - 1)) // cols
+        rows_needed = max(1, -(-len(items) // cols))
+        fitrows = max(1, min(rows_needed, avail // 6))
+        P = max(1, min(8, avail // fitrows - 2))
+        vis_rows = max(1, avail // (P + 2))
+        srow = self.sel // cols
+        if srow < self.top:
+            self.top = srow
+        if srow >= self.top + vis_rows:
+            self.top = srow - vis_rows + 1
+        self.top = max(0, min(self.top, rows_needed - vis_rows))
+        self.vis_rows, self.cols, self.card_h = vis_rows, cols, P + 2
+
+        if not items:
+            self.put(area_top + 1, 2, "Nothing is waiting for you." if not self.show_all
+                     else "No Claude panes found.", self.C["green"])
+        for i, s in enumerate(items):
+            r, c = divmod(i, cols)
+            if self.top <= r < self.top + vis_rows:
+                self.card(area_top + (r - self.top) * (P + 2), c * (cwid + 1), cwid, P, s, i)
+        up, dn = self.top * cols, max(0, len(items) - (self.top + vis_rows) * cols)
+        ind = " ".join(x for x in (f"▲{up}" if up else "", f"▼{dn} more" if dn else "") if x)
+        self.put(1, W - width(ind) - 1, ind, self.C["dim"])
+        if time.time() < self.flash_until:
+            self.put(1, 1, self.flash, self.C["green"] | curses.A_BOLD, W - width(ind) - 3)
+        self.hintbar(H - bh, segs)
+
+    def card(self, y, x, w, P, s, i):
+        col = {"ask": self.C["red"], "idle": self.C["peach"], "busy": self.C["dim"]}[s.state]
+        bc = self.C["blue"] | curses.A_BOLD if i == self.sel else col
+        key = KEYS[i] if i < len(KEYS) else "·"
+        badge = f" {STATE_TAG[s.state]}{' · ' + age(s.since) if s.since else ''} "
+        if w < 40:
+            badge = f" {age(s.since) or STATE_TAG[s.state]} "
+        self.put(y, x, "╭" + "─" * (w - 2) + "╮", bc)
+        kst = {"ask": "bred", "idle": "bpeach", "busy": "btn2"}[s.state]
+        self.put(y, x + 1, f" {key} ", self.C[kst] | curses.A_BOLD)
+        room = w - 7 - width(badge) - 2
+        self.put(y, x + 5, " " + fit(s.title, max(4, room)) + " ", self.C["text"] | curses.A_BOLD)
+        self.put(y, x + w - 1 - width(badge), badge, col | curses.A_BOLD)
+        body = [l.strip() for l in s.body if l.strip()][-P:]
+        body = [""] * (P - len(body)) + body
+        for k, line in enumerate(body):
+            yy = y + 1 + k
+            self.put(yy, x, "│", bc)
+            self.put(yy, x + 2, fit(line, w - 4),
+                     self.C["dim"] if line.startswith(("✻", "⎿", "●")) else self.C["text"])
+            self.put(yy, x + w - 1, "│", bc)
+        foot = f" {s.loc}" + (f" · {s.acct}" if s.acct else "") + \
+               (f" · ✎ “{s.draft}”" if s.draft else f" · 💡 {s.suggest}" if s.suggest else "") + " "
+        self.put(y + P + 1, x, "╰" + "─" * (w - 2) + "╯", bc)
+        self.put(y + P + 1, x + 2, fit(foot, w - 4), self.C["dim"])
+        self.hit(y, x, y + P + 1, x + w - 1, ("detail", i))
+
+    # ── chat view ──
+    def draw_detail(self):
+        H, W = self.scr.getmaxyx()
+        s = self.detail
+        col = {"ask": self.C["red"], "idle": self.C["peach"], "busy": self.C["dim"]}[s.state]
+        items = self.items
+        pos = next((i for i, x in enumerate(items) if x.id == s.id), None)
+        self.put(0, 0, " " * W, self.C["sel"])
+        self.put(0, 0, " ‹ esc ", self.C["btn"] | curses.A_BOLD)
+        self.hit(0, 0, 0, 6, "back")
+        where = f" {pos + 1}/{len(items)} " if pos is not None else " "
+        self.put(0, 7, where, self.C["sel"])
+        self.put(0, 7 + width(where), s.title, self.C["sel"] | curses.A_BOLD)
+        meta = f" {s.loc}" + (f" · {s.acct}" if s.acct else "") + f" · {STATE_TAG[s.state]}" + \
+               (f" · {age(s.since)}" if s.since else "")
+        self.put(1, 0, meta, col | curses.A_BOLD)
+
+        empty = not self.input
+        segs = [("⏎", "send" if not empty else "open pane", "enter")]
+        if empty and (s.suggest or s.draft):
+            segs.append(("tab", "use suggestion" if s.suggest else "edit draft", "tab"))
+        if empty:
+            segs += [("←→", "prev/next", None), ("↑↓", "scroll", None), ("esc", "back", "back")]
+        else:
+            segs += [("esc", "clear", "clear")]
+        bh = self.hintbar_h(segs, W)
+        # reply box: wraps over up to 4 lines
+        shown = self.input or (s.suggest and f"{s.suggest}") or ""
+        box = wrap("› " + shown + ("▏" if self.input else ""), W - 2)[-4:]
+        note = ""
+        if s.draft and not self.input:
+            note = f"✎ draft in its box: “{s.draft}” (tab to edit, it gets replaced)"
+        elif s.suggest and not self.input:
+            note = "💡 Claude suggests this next prompt: tab to use it"
+        elif s.state == "busy":
+            note = "Working: a reply now is queued until it finishes"
+        box_top = H - bh - len(box)
+        note_y = box_top - 1
+        top, bot = 2, note_y - 1
+        lines = []                         # (attr, text)
+        style = {"you": self.C["blue"] | curses.A_BOLD, "meta": self.C["dim"], "text": self.C["text"], "blank": 0}
+        for kind, text in reflow(s.body):
+            if kind == "blank" or (kind == "you" and lines and lines[-1][1]):
+                lines.append((0, ""))
+                if kind == "blank":
+                    continue
+            pre = "› " if kind == "you" else ""
+            ind = "  " if text.startswith(("● ", "- ", "› ")) or pre else ""
+            for l in wrap_words(pre + text, W - 2, ind):
+                lines.append((style[kind], l))
+            if kind == "you":
+                lines.append((0, ""))
+        n = max(1, bot - top + 1)
+        self.dscroll = max(0, min(self.dscroll, max(0, len(lines) - n)))
+        end = len(lines) - self.dscroll
+        for k, (attr, line) in enumerate(lines[max(0, end - n):end]):
+            self.put(top + k, 1, line, attr)
+        if self.dscroll:
+            self.put(top, W - 16, f" ▼ {self.dscroll} newer ", self.C["warn"])
+        if time.time() < self.flash_until:
+            self.put(note_y, 0, " " + self.flash + " ", self.C["green"] | curses.A_BOLD)
+        elif note:
+            self.put(note_y, 0, " " + note, self.C["warn"] if s.draft else self.C["dim"])
+        for k, line in enumerate(box):
+            self.put(box_top + k, 0, " " * W, self.C["btn2"])
+            attr = self.C["btn2"] | (curses.A_BOLD if self.input else curses.A_DIM)
+            self.put(box_top + k, 1, line if (self.input or shown) else "› type a reply…", attr)
+        self.hit(box_top, 0, box_top + len(box) - 1, W, "tab")
+        self.hintbar(H - bh, segs)
+
+    # ── actions ──
+    def refresh(self, force=False):
+        if not force and time.time() - self.last_scan < REFRESH:
+            return
+        items = self.items
+        keep = items[self.sel].id if items and self.sel < len(items) else None
+        self.sess, self.last_scan = scan(), time.time()
+        ids = [s.id for s in self.items]
+        self.sel = ids.index(keep) if keep in ids else min(self.sel, max(0, len(ids) - 1))
+        if self.detail:
+            self.detail = next((s for s in self.sess if s.id == self.detail.id), self.detail)
+
+    def open(self, s):
+        jump(s, self.client)
+        if self.popup:
+            sys.exit(0)
+        self.detail = None
+        self.say(f"Switched to {s.loc}")
+
+    def show(self, s):
+        """open the chat view on s"""
+        self.detail, self.dscroll, self.input = s, 0, ""
+        ids = [x.id for x in self.items]
+        if s.id in ids:
+            self.sel = ids.index(s.id)
+
+    def step(self, d):
+        items = self.items
+        if not items:
+            return
+        ids = [x.id for x in items]
+        i = ids.index(self.detail.id) if self.detail.id in ids else self.sel - (d > 0)
+        self.show(items[(i + d) % len(items)])
+
+    def reply(self, text):
+        s = self.detail
+        if not text.strip():
+            return
+        send(s, text)
+        rest = [x for x in self.items if x.id != s.id and x.state != "busy"]
+        # the one just answered is working now; go on to the next one waiting
+        s.state = "busy"
+        if rest:
+            self.show(rest[0])
+            self.say(f"✓ sent to {s.loc} · next waiting:")
+        else:
+            self.detail = None
+            self.say(f"✓ sent to {s.loc} · nothing else is waiting")
+        self.last_scan = time.time() - REFRESH + 1.5   # re-read shortly
+
+    def do(self, action):
+        if isinstance(action, tuple):
+            kind, arg = action
+            if kind == "detail" and arg < len(self.items):
+                self.show(self.items[arg])
+        elif action == "quit":
+            sys.exit(0)
+        elif action == "refresh":
+            self.refresh(True); self.say("Refreshed")
+        elif action == "all":
+            self.show_all = not self.show_all; self.sel = self.top = 0
+        elif action == "chat":
+            if self.items:
+                self.show(self.items[self.sel])
+        elif action == "up":
+            self.top = max(0, self.top - 1)
+            self.sel = min(self.sel, (self.top + self.vis_rows) * self.cols - 1)
+        elif action == "down":
+            last_top = max(0, -(-len(self.items) // self.cols) - self.vis_rows)
+            self.top = min(last_top, self.top + 1)
+            self.sel = min(max(self.sel, self.top * self.cols), max(0, len(self.items) - 1))
+        elif action == "back":
+            self.detail, self.input = None, ""
+        elif action == "clear":
+            self.input = ""
+        elif action == "enter":
+            self.reply(self.input) if self.input.strip() else self.open(self.detail)
+        elif action == "tab":
+            if not self.input:
+                self.input = self.detail.suggest or self.detail.draft
+
+    def key(self, k):
+        H = self.scr.getmaxyx()[0]
+        if self.detail:
+            if k in ("\n", "\r", curses.KEY_ENTER):
+                self.do("enter")
+            elif k == "\t":
+                self.do("tab")
+            elif k == "\x1b":
+                self.do("clear" if self.input else "back")
+            elif k in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                self.input = self.input[:-1]
+            elif k == "\x15":                          # ctrl-u
+                self.input = ""
+            elif k == curses.KEY_LEFT and not self.input:
+                self.step(-1)
+            elif k == curses.KEY_RIGHT and not self.input:
+                self.step(1)
+            elif k == curses.KEY_UP:
+                self.dscroll += 2
+            elif k == curses.KEY_DOWN:
+                self.dscroll = max(0, self.dscroll - 2)
+            elif k == curses.KEY_PPAGE:
+                self.dscroll += H // 2
+            elif k == curses.KEY_NPAGE:
+                self.dscroll = max(0, self.dscroll - H // 2)
+            elif isinstance(k, str) and k.isprintable():
+                self.input += k
+            return
+        items = self.items
+        if k in ("q", "\x1b"):
+            sys.exit(0)
+        elif k == "r":
+            self.do("refresh")
+        elif k == "a":
+            self.do("all")
+        elif k in ("j", curses.KEY_DOWN):
+            self.sel = min(len(items) - 1, self.sel + self.cols)
+        elif k in ("k", curses.KEY_UP):
+            self.sel = max(0, self.sel - self.cols)
+        elif k in ("l", curses.KEY_RIGHT) and self.cols > 1:
+            self.sel = min(len(items) - 1, self.sel + 1)
+        elif k in ("h", curses.KEY_LEFT) and self.cols > 1:
+            self.sel = max(0, self.sel - 1)
+        elif k in ("\n", "\r", curses.KEY_ENTER, " ", curses.KEY_RIGHT, "\t"):
+            self.do("chat")
+        elif k in (curses.KEY_NPAGE, curses.KEY_PPAGE):
+            for _ in range(self.vis_rows):
+                self.do("down" if k == curses.KEY_NPAGE else "up")
+        elif isinstance(k, str) and k in KEYS and KEYS.index(k) < len(items):
+            self.open(items[KEYS.index(k)])
+
+    def log(self, what):
+        try:
+            if os.path.getsize(LOG) > 200_000:
+                os.replace(LOG, LOG + ".old")
+        except OSError:
+            pass
+        try:
+            with open(LOG, "a") as f:
+                f.write(f"{datetime.now():%H:%M:%S.%f} {what}\n")
+        except OSError:
+            pass
+
+    def scroll(self, n):
+        """n > 0 shows what is further down"""
+        if self.detail:
+            self.dscroll = max(0, self.dscroll - n * 3)
+        else:
+            for _ in range(abs(n)):
+                self.do("down" if n > 0 else "up")
+
+    def tap(self, x, y):
+        for y0, x0, y1, x1, action in reversed(self.hits):
+            if y0 <= y <= y1 and x0 <= x <= x1:
+                self.do(action)
+                return
+
+    def mouse(self):
+        try:
+            _, x, y, _, b = curses.getmouse()
+        except curses.error:
+            return
+        self.log(f"mouse x={x} y={y} bstate={b:#x}")
+        up, dn = b & curses.BUTTON4_PRESSED, b & getattr(curses, "BUTTON5_PRESSED", 0)
+        if up or dn:                   # wheel (and some terminals' swipes)
+            self.scroll(-1 if up else 1)
+        elif b & curses.BUTTON1_PRESSED:
+            # touch: wait for the finger to lift; a drag scrolls, a tap taps
+            self.press = (x, y, time.time())
+        elif b & curses.BUTTON1_RELEASED and self.press:
+            px, py, _ = self.press
+            self.press = None
+            dy = y - py
+            if abs(dy) >= 2:           # the content follows the finger
+                if self.detail:
+                    self.dscroll = max(0, self.dscroll + dy)
+                else:
+                    n = max(1, round(abs(dy) / self.card_h))
+                    self.scroll(n if dy < 0 else -n)
+            else:
+                self.tap(px, py)
+        elif b & curses.BUTTON1_CLICKED:
+            self.tap(x, y)
+
+    def run(self):
+        self.refresh(True)
+        self.scr.timeout(250)
+        while True:
+            self.refresh()
+            self.hits = []
+            self.scr.erase()
+            self.draw_detail() if self.detail else self.draw_list()
+            self.scr.refresh()
+            try:
+                k = self.scr.get_wch()
+            except curses.error:
+                # a terminal that never reports the lift: treat the touch as a tap
+                if self.press and time.time() - self.press[2] > 0.6:
+                    px, py, _ = self.press
+                    self.press = None
+                    self.tap(px, py)
+                continue
+            if k != curses.KEY_MOUSE and not (isinstance(k, str) and k.isprintable()):
+                self.log(f"key {k!r}")     # arrows etc.: how this terminal sends swipes
+            if k == curses.KEY_MOUSE:
+                self.mouse()
+            elif k == curses.KEY_RESIZE:
+                curses.update_lines_cols()
+            else:
+                self.key(k)
+
+
+def main():
+    args = sys.argv[1:]
+    me = os.path.realpath(__file__)
+    if args[:1] == ["--install-tmux"]:
+        if tmux("show", "-gqv", "@tokenbaton-board").strip() == me and "--force" not in args:
+            return
+        run = f"TOKENBATON_HOME='{ACC}' '{me}'"
+        opener = f"{run} --popup '#{{client_tty}}' '#{{client_width}}'"
+        tmux("bind", "B", "run-shell", "-b", opener)
+        tmux("bind", "-n", "MouseDown1StatusLeft", "run-shell", "-b", opener)
+        left = tmux("show", "-gv", "status-left").rstrip("\n")
+        if "--count)" not in left:
+            tmux("set", "-g", "status-left", left + f"#[fg=colour216,bold]#({run} --count) #[default]")
+            n = int(tmux("show", "-gv", "status-left-length").strip() or 10)
+            tmux("set", "-g", "status-left-length", str(max(n, 32)))
+        tmux("set", "-g", "@tokenbaton-board", me)
+        return
+    if args[:1] == ["--count"]:            # for the status bar: "⏳3" or "⏳3 !1"
+        ss = scan()
+        n, a = sum(s.state != "busy" for s in ss), sum(s.state == "ask" for s in ss)
+        print((f"⏳{n}" if n else "") + (f" !{a}" if a else ""))
+        return
+    if args[:1] == ["--popup"]:            # --popup [client_tty client_width] (from a binding)
+        if len(args) >= 3:
+            tty, w = args[1], int(args[2])
+        else:
+            info = tmux("display", "-p", "#{client_tty} #{client_width}").split()
+            tty, w = (info[0], int(info[1])) if len(info) == 2 else ("", 200)
+        size = ["-w", "100%", "-h", "100%", "-B"] if w < 90 else \
+               ["-w", "95%", "-h", "92%", "-T", " baton board "]
+        c = ["-c", tty] if tty else []
+        os.execvp("tmux", ["tmux", "display-popup", *c, "-E", *size, f"{me} --in-popup {tty}"])
+    popup = args[:1] == ["--in-popup"]
+    client = args[1] if popup and len(args) > 1 else ""
+    os.environ.setdefault("ESCDELAY", "25")
+    try:
+        curses.wrapper(lambda scr: Board(scr, client, popup).run())
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
