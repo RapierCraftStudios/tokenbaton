@@ -5,7 +5,7 @@
    FAKE_DELAY: seconds between deltas (default 0.08). Without --include-partial-messages it sends whole messages.
    FAKE_REJECT=1: refuse --include-partial-messages the way a CLI without it would.
    A message containing [fake:wide] gets a wide reply instead (tests/copfit): a 5-column table, a long URL, a code
-   block with a long line and a send card; [fake:wideask] adds an ask card with long options (the text folds into FYI)."""
+   block with a long line, a send card and a tracker; [fake:wideask] adds an ask card with long options (the text folds into FYI)."""
 import json, os, sys, time, uuid
 
 args = sys.argv[1:]
@@ -57,7 +57,12 @@ if "[fake:wide]" in prompt or "[fake:wideask]" in prompt:
             "recommend": "Tonight 22:00 IST after the backup gate passes"}) + '\n```\n\n'
     send = ('```baton-action\n' + json.dumps({"do": "send", "to": "%1", "text": f"Please rerun the failed job and paste the result: {url} " + "x" * 120, "why": "the scraper-pool CI failed twice on the macOS runner"}) + '\n```')
     # [fake:wide]: the text stays open with a send card under it; [fake:wideask]: an ask card folds the text into FYI
-    card = (ask if "[fake:wideask]" in prompt else "") + send
+    # and a tracker with long stage names, so the tracker strip is there to measure without another suite's seed
+    track = '\n\n```baton-action\n' + json.dumps({"do": "track", "id": "kwide", "title": "AlterLab release 2026-12-10 hotfix for rate limits and the docs page",
+                                                    "stages": ["backup-gate", "integration-tests-on-macos", "merge", "deploy-to-production", "verify"],
+                                                    "stage": "integration-tests-on-macos", "status": "blocked", "eta": "+2h",
+                                                    "note": f"the macOS runner timed out twice: {url}"}) + '\n```'
+    card = (ask if "[fake:wideask]" in prompt else "") + send + track
     say(wide)
     say(card, step=40)
     out({"type": "result", "subtype": "success", "is_error": False, "result": wide + card, "session_id": sid})

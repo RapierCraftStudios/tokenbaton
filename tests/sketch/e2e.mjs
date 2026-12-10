@@ -89,6 +89,9 @@ try {
   await sleep(800);
   await ev(`localStorage.setItem("baton.sktile", "false"); true`);   // the Sketch panel, not a tile (tests/panels covers tiles)
   await ev(`copToggle(true)`); await sleep(500);
+  // opening the copilot loads its history in the background, and that load replaces the log when it lands: landing
+  // after this test's streamed reply (slower on an instance other suites have used), it wiped it. Wait for it first.
+  await until(`!COP.loading`, 20000, 200);
   await ev(STREAM);
 
   // 1. live: the answer streams; its sketch opens the panel and is drawn before the answer ends

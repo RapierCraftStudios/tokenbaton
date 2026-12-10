@@ -2,7 +2,7 @@
 // (never the real one).   node tests/copfit/e2e.mjs <sign-in url> [shots dir]
 // A reply with a 5-column table, a long URL, a long word, a code block and a send card (the fake's [fake:wide]), the
 // same with an ask card of long options, which folds the text into FYI (opened to measure; [fake:wideask]), and the
-// tracker strip (tests/trackers-seed). At panel widths 320, 420 and 700 px, and on a
+// tracker strip (a tracker the reply itself starts). At panel widths 320, 420 and 700 px, and on a
 // 390 px phone: nothing in the panel is wider than the panel; tables scroll sideways when wide and stack as cards
 // below 520 px of panel width; code blocks scroll inside themselves.
 import {spawn} from "node:child_process";
@@ -73,7 +73,7 @@ try {
     if (w < 520) ok(m.stacked && m.labels.join("|") === "Branch|CI|Deploy window|Owner note", `${w}px: each table row is a card of header: value lines (${m.labels})`);
     else ok(!m.stacked && m.tableScrolls === "auto", `${w}px: a real table in a box that scrolls sideways (wider than the box: ${m.tableWider})`);
     ok(m.preScrolls, `${w}px: the code block scrolls inside itself`);
-    ok(m.cards >= 2 && m.track && m.fyiTable, `${w}px: the ask card, the send card, the tracker strip and an opened FYI with its table are all measured`);
+    ok(m.cards >= 2 && m.track && m.fyiTable, `${w}px: the ask card, the send card, the tracker strip and an opened FYI with its table are all measured (cards ${m.cards}, tracker ${m.track}, FYI table ${m.fyiTable})`);
     if (shots) {        // the pictures: the reply itself, without the strips above the log (they were measured above)
       await ev(`document.head.insertAdjacentHTML("beforeend", '<style id="shotcss">#copqs,#coptrack{display:none!important}</style>'), ${LAST}.querySelector(".ctext").scrollIntoView({block: "start"}), 1`);
       await shot(`panel-${w}`);
