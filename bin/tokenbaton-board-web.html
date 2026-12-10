@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="/manifest.json"><link rel="icon" id="favicon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.svg">
-<title>baton · tokenbaton</title>
+<title>RapierCraft TokenBaton</title>
 <style>
 :root{
   color-scheme:dark;
@@ -474,14 +474,14 @@ table.stbl tr.click:hover td{background:var(--text);color:var(--ink)}
   --hover:oklch(0.92 0 0);--line:oklch(0.89 0 0);--line2:oklch(0.8 0 0);--focus:oklch(0.55 0 0);--text:oklch(0.2 0 0);--body:oklch(0.28 0 0);
   --text2:oklch(0.38 0 0);--dim:oklch(0.52 0 0);--faint:oklch(0.66 0 0);--accent:oklch(0.2 0 0);--ink:oklch(0.98 0 0);--accent2:oklch(0.88 0 0);
   --sel:oklch(0.12 0 0);--hl:oklch(0.55 0.16 255);--ask:oklch(0.58 0.19 20);--idle:oklch(0.64 0.15 55);--busy:oklch(0.56 0.15 145);
-  --sug:oklch(0.6 0.12 85);--shadow:oklch(0 0 0 / .16);--term:oklch(0.16 0 0);--tfg:oklch(0.9 0 0);--field:oklch(1 0 0)}
-[data-theme="light"] .tb,[data-theme="light"] .scrwrap{color-scheme:dark}
+  --sug:oklch(0.6 0.12 85);--shadow:oklch(0 0 0 / .16);--term:oklch(0.985 0 0);--tfg:oklch(0.24 0 0);--field:oklch(1 0 0)}
+[data-theme="light"] .tb,[data-theme="light"] .scrwrap{color-scheme:light}
 [data-theme="amber"]{--bg:oklch(0.11 0.012 70);--rail:oklch(0.125 0.014 70);--panel:oklch(0.14 0.016 70);--panel2:oklch(0.18 0.02 70);
   --hover:oklch(0.2 0.025 70);--line:oklch(0.23 0.03 70);--line2:oklch(0.3 0.04 70);--focus:oklch(0.5 0.08 70);
   --text:oklch(0.88 0.13 78);--body:oklch(0.82 0.12 78);--text2:oklch(0.72 0.11 75);--dim:oklch(0.56 0.09 72);--faint:oklch(0.42 0.06 70);
   --accent:oklch(0.85 0.14 78);--ink:oklch(0.12 0.015 70);--accent2:oklch(0.3 0.05 70);--sel:oklch(0.95 0.1 80);--hl:oklch(0.86 0.16 85);
   --term:oklch(0.09 0.01 70);--tfg:oklch(0.86 0.13 78)}
-[data-theme="amber"] pre.scr,[data-theme="amber"] pre.sbk{filter:sepia(.7) saturate(1.6) hue-rotate(-12deg) brightness(1.02)}
+[data-theme="amber"] pre.scr,[data-theme="amber"] pre.sbk{text-shadow:0 0 6px oklch(0.75 0.15 75 / .35)}
 .themes{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;padding:14px}
 .th{border:1px solid var(--line2);padding:0;text-align:left;cursor:pointer;background:none}
 .th.on{outline:2px solid var(--hl);outline-offset:1px}
@@ -650,12 +650,95 @@ svg.bars rect:hover{filter:brightness(1.25)}
 a.ul{color:inherit;text-decoration:underline;text-decoration-color:oklch(from currentColor l c h / .5);text-underline-offset:2px;cursor:pointer} a.ul:hover{text-decoration-color:currentColor;color:var(--hl)}
 pre.scr .g,pre.sbk .g{display:inline-block;width:1ch;height:1.22em;line-height:1.22em;vertical-align:top;text-align:center;overflow:visible} pre.scr .g2,pre.sbk .g2{width:2ch}
 .panel:not(.typing) pre.scr .cur{background:none;color:inherit;animation:none}
+/* narrow and portrait screens: the header compacts in steps instead of pushing its right end off screen */
+.top>*{flex-shrink:0} .top .sp{flex:1 1 0;min-width:0}
+.top .modes{min-width:0;flex-shrink:1;overflow-x:auto;scrollbar-width:none} .top .modes::-webkit-scrollbar{display:none}
+.cnt .cl{font-style:normal}
+@media (max-width:1500px){.logo .by{display:none} .cnt .cl{display:none} .md kbd{display:none}}
+@media (max-width:1220px){.top #fsz,.top .fsz{display:none} .copbtn .hide-m{display:none} .layouts .lay:not(.txt):nth-child(n+4){display:none} .top{gap:8px}}
+@media (max-width:1000px){.top #counts,.top .counts{display:none} .md{padding:0 8px}}
+#tabs{overflow-x:auto;scrollbar-width:none} #tabs::-webkit-scrollbar{display:none} #tabs .tadd{position:sticky;right:0;background:var(--bg);flex:none}
+
+/* ── work view: mission control ── */
+#ovw.mc{background-image:linear-gradient(oklch(from var(--line) l c h / .35) 1px,transparent 1px),linear-gradient(90deg,oklch(from var(--line) l c h / .35) 1px,transparent 1px);background-size:32px 32px;background-attachment:local}
+.mcbar{display:flex;align-items:center;gap:16px;margin-bottom:14px;padding:8px 12px;border:1px solid var(--line2);background:var(--panel)}
+.mct{display:flex;gap:10px;align-items:baseline;letter-spacing:.18em;font-size:12px} .mct b{color:var(--hl);text-shadow:0 0 10px oklch(from var(--hl) l c h / .45)} .mct span{color:var(--dim)}
+.srcs{display:flex;gap:14px;font-size:10.5px;letter-spacing:.12em} .src{display:flex;align-items:center;gap:6px;color:var(--dim)} .src b{font-weight:600}
+.mclk{font-size:12px;color:var(--text2);font-variant-numeric:tabular-nums;letter-spacing:.06em}
+.lamp{display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 6px currentColor;flex:none}
+.mcp{position:relative;border:1px solid var(--line2);background:oklch(from var(--panel) l c h / .92);padding:30px 14px 12px;margin-top:14px;min-width:0}
+.mcp::before,.mcp::after{content:"";position:absolute;width:10px;height:10px;border-color:var(--hl);border-style:solid;opacity:.8}
+.mcp::before{top:-1px;left:-1px;border-width:2px 0 0 2px} .mcp::after{bottom:-1px;right:-1px;border-width:0 2px 2px 0}
+.mch{position:absolute;top:8px;left:12px;right:12px;display:flex;align-items:center;gap:8px;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--text2)}
+.mch .lamp{color:var(--hl)} .mch small{letter-spacing:.02em;text-transform:none;color:var(--faint);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mcp.in{background:none;margin-top:0} .mcp.in::before,.mcp.in::after{display:none}
+.mcrow{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:14px} .mcrow>.mcp{margin-top:14px}
+@media (max-width:1300px){.mcrow{grid-template-columns:minmax(0,1fr)}}
+.mcfoot{font-size:11px;color:var(--faint);margin-top:6px} .mcempty{color:var(--faint);font-size:12px;padding:8px 0}
+.mcsec{display:flex;gap:12px;align-items:baseline;margin:26px 0 0;font-size:11px;letter-spacing:.16em;color:var(--hl)} .mcsec span{letter-spacing:0;color:var(--faint)}
+.kpis.wk .kpi .v,.kpis.fdk .kpi .v{text-shadow:0 0 14px oklch(from currentColor l c h / .35);font-variant-numeric:tabular-nums}
+.kpis .crit{color:var(--ask)}
+svg.swim,svg.bars{width:100%;display:block} svg .gl{stroke:var(--line);stroke-dasharray:2 4} svg .base{stroke:var(--line2)} svg .ax{fill:var(--faint);font:10px var(--mono)}
+svg .lane{stroke:var(--line)} svg .lnl{fill:var(--text2);font:11px var(--mono)} svg .mgd{fill:var(--text);stroke:var(--bg);stroke-width:1.5}
+svg.bars{height:170px} svg.bars rect:hover,svg.swim rect:hover{filter:brightness(1.3)}
+.leg .lamp{margin-right:5px;box-shadow:none;border-radius:2px} .leg span{display:inline-flex;align-items:center} .dia{display:inline-block;width:8px;height:8px;background:var(--text);transform:rotate(45deg);margin-right:6px}
+.cis{grid-template-columns:90px 1fr 38px} .cr{font-size:11px;text-align:right;color:var(--text2);font-variant-numeric:tabular-nums}
+.q.ok{background:#0aac23} .q.fail{background:#dc3c3d}
+.fdp .alrts{display:flex;flex-direction:column;gap:4px;margin-bottom:10px} .alrt{display:flex;align-items:center;gap:8px;font-size:12px;padding:5px 8px;border:1px solid oklch(0.8 0.15 85 / .4);background:oklch(0.8 0.15 85 / .07)} .alrt span{color:var(--text2)}
+.vrow{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-bottom:10px} .vl{font-size:10.5px;letter-spacing:.12em;color:var(--faint);text-transform:uppercase;margin-right:6px}
+.vchip{font-size:11px;padding:2px 7px;border:1px solid var(--line2);color:var(--dim);font-variant-numeric:tabular-nums} .vchip:hover{color:var(--text)} .vchip.on{border-color:var(--hl);color:var(--hl);box-shadow:0 0 8px oklch(from var(--hl) l c h / .3)} .vchip.low{border-style:dashed}
+.kpis.fdk{margin:4px 0 12px}
+.mls{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px} @media (max-width:1200px){.mls{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.ml{border:1px solid var(--line);padding:8px 10px;position:relative} .mlt{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim)}
+.ml svg{width:100%;height:92px;display:block;margin-top:4px;overflow:visible} .ml .ln{fill:none;stroke:var(--hl);stroke-width:2;vector-effect:non-scaling-stroke}
+.ml .pt circle:not(.hit){fill:var(--hl);stroke:var(--panel);stroke-width:2;vector-effect:non-scaling-stroke} .ml .pt circle.low{fill:var(--panel);stroke:var(--hl)} .ml .pt .hit{fill:transparent;cursor:pointer}
+.ml .pt.on circle:not(.hit){stroke:var(--text)} .mlv{position:absolute;top:6px;right:10px;font-size:16px;font-weight:700;font-variant-numeric:tabular-nums} .mlv small{font-size:10px;color:var(--faint);font-weight:400}
+.fdg{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:0 14px;margin-top:8px}
+.hb,.srs{display:flex;flex-direction:column;gap:7px} .hbr,.sr{display:grid;grid-template-columns:110px 1fr 86px;gap:8px;align-items:center;font-size:12px}
+.hbl{display:flex;align-items:center;gap:6px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hbt,.srt{position:relative;height:12px;background:var(--panel2)} .hbf{position:absolute;left:0;top:0;bottom:0;border-radius:0 3px 3px 0}
+.hbw{position:absolute;top:5px;height:2px;background:var(--faint)} .hbr b,.sr b{text-align:right;font-variant-numeric:tabular-nums} .hbr b small{color:var(--faint);font-weight:400}
+.srt span{position:absolute;top:0;bottom:0} .sr{margin-bottom:7px}
+.gt{display:flex;flex-direction:column;gap:6px} .gt div{display:grid;grid-template-columns:10px 1fr auto 44px;gap:8px;align-items:center;font-size:12px} .gt span{color:var(--text2)} .gt small{color:var(--faint)}
+#mctip{position:fixed;z-index:200;display:none;pointer-events:none;max-width:420px;white-space:pre-wrap;background:var(--panel2);color:var(--text);border:1px solid var(--line2);border-left:2px solid var(--hl);padding:6px 9px;font-size:11.5px;line-height:1.45;box-shadow:0 6px 24px oklch(0 0 0 / .45)}
+/* fixes after the first look */
+.kpis.wk .kpi .spark{position:absolute;right:10px;top:10px;bottom:auto;opacity:.9} .kpis.wk .kpi{position:relative}
+.ml svg{margin-top:18px} .mlv{top:5px}
+.mch>span{white-space:nowrap;flex:none} .mch small{min-width:0}
+svg.bars{height:auto} 
+.pb{position:relative;padding-left:22px}.pb::before{content:"";position:absolute;left:6px;top:8px;bottom:12px;width:2px;background:var(--line2)}
+.pb-st{position:relative;padding:2px 0 12px}.pb-dot{position:absolute;left:-21px;top:5px;width:12px;height:12px;border-radius:50%;border:2px solid var(--line2);background:var(--bg)}
+.pb-st.on .pb-dot{border-color:var(--hl);background:var(--hl);box-shadow:0 0 8px var(--hl)}.pb-st.hum.on .pb-dot{border-color:var(--idle);background:var(--idle);box-shadow:0 0 8px var(--idle)}.pb-st.ship .pb-dot{border-color:#0aac23;background:#0aac23;box-shadow:0 0 8px #0aac23}
+.pb-h{display:flex;gap:10px;align-items:baseline;font-size:11px;letter-spacing:.12em;color:var(--dim)}.pb-h span{font-size:15px;font-weight:700;color:var(--faint);letter-spacing:0;font-variant-numeric:tabular-nums}
+.pb-st.on .pb-h span{color:var(--text)}.pb-st.hum.on .pb-h span{color:var(--idle)}.pb-h small{letter-spacing:0;color:var(--faint)}
+.pb-it{display:grid;grid-template-columns:62px minmax(0,1fr) auto 64px;gap:10px;align-items:center;font-size:12px;padding:3px 0 3px 2px;border-bottom:1px solid var(--line)}
+.pb-it a{color:var(--sug);text-decoration:none}.pb-it a:hover{text-decoration:underline}.pb-t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text2)}.pb-it small{color:var(--faint);text-align:right}
+.pb-more{font-size:11px;color:var(--hl);padding:4px 0}.pb-more:hover{text-decoration:underline}
+.pb-ship{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:4px}.pd-r{font-size:10.5px;color:var(--text2);border-left:3px solid var(--c);padding-left:5px;white-space:nowrap}.pd-r b{color:var(--text)}
+@media (max-width:1000px){.pb-it{grid-template-columns:56px minmax(0,1fr) 54px}.pb-it .pd-r{display:none}}
+/* the full name; portrait and narrow screens show TokenBaton */
+.logo .wm .rc{color:var(--dim);font-weight:600}
+@media (max-width:1500px){.logo .wm .rc{display:none}}
+/* header priorities: mode tabs never clip; the search box gives way first */
+.top .modes{flex-shrink:0;overflow:visible} .top .cmdk{flex:0 1 150px;min-width:30px;overflow:hidden}
+@media (max-width:1700px){.md kbd{display:none} .cnt .cl{display:none}}
+@media (max-width:1700px){.top #fsz,.top .fsz{display:none}}
+@media (max-width:1500px){.logo .wm .rc{display:none}}
+.coptasks{max-height:38%;overflow-y:auto;border-bottom:1px solid var(--line2);flex-shrink:0}.coptasks:empty{display:none}
+.cth{display:flex;gap:8px;align-items:baseline;padding:6px 12px 2px;font-size:10.5px;color:var(--faint)}.cth b{letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+.ct{padding:5px 12px 6px;border-top:1px solid var(--line);font-size:12px}.ct.s-reported,.ct.s-dismissed{opacity:.55}
+.ctl{display:flex;gap:8px;align-items:center;cursor:pointer}.ctw{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text)}.ctl small{color:var(--faint)}
+.ctf{display:flex;gap:3px;align-items:center;font-size:10px}.ctf i{font-style:normal;padding:0 4px;color:var(--faint);border:1px solid var(--line2)}.ctf i.done{color:var(--dim);border-color:var(--line2)}
+.ctf i.on{color:var(--bg);background:var(--hl);border-color:var(--hl)}.ct.s-answered .ctf i.on{background:var(--idle);border-color:var(--idle)}.ctf em{font-style:normal;color:var(--faint)}
+.ctq{color:var(--text2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ctwait{color:var(--ask)}
+.ctmore{color:var(--hl);font-size:11px;margin-top:2px;cursor:pointer}.cta{margin-top:4px;padding:6px 8px;background:var(--panel2);max-height:240px;overflow-y:auto;font-size:12px}
+.copbtn.ctnew{position:relative}.copbtn.ctnew::after{content:attr(data-n);position:absolute;top:-6px;right:-6px;min-width:15px;height:15px;padding:0 3px;border-radius:8px;background:var(--idle);color:#000;font-size:10px;line-height:15px;text-align:center}
 </style></head>
 <body>
 <div id="app">
   <header class="top">
     <button class="ib hide-m" id="railbtn" title="Toggle the session list ( [ )">☰</button>
-    <div class="logo" title="baton: the tokenbaton console"><svg class="mark" viewBox="0 0 24 24" width="18" height="18"><path d="M5 19L17 7" stroke="currentColor" stroke-width="3" stroke-linecap="square"/><rect x="16" y="3" width="5" height="5" fill="var(--idle)"/></svg><span class="wm">baton</span><span class="by">tokenbaton</span><i></i> <span class="live" id="live"></span></div>
+    <div class="logo" title="RapierCraft TokenBaton"><svg class="mark" viewBox="0 0 24 24" width="18" height="18"><path d="M5 19L17 7" stroke="currentColor" stroke-width="3" stroke-linecap="square"/><rect x="16" y="3" width="5" height="5" fill="var(--idle)"/></svg><span class="wm"><span class="rc">RapierCraft </span>TokenBaton</span><i></i> <span class="live" id="live"></span></div>
     <div class="modes" id="modes">
       <button class="md" data-mode="term" title="Alt+T">Terminals<kbd>M-t</kbd></button>
       <button class="md" data-mode="inbox" title="Alt+W">Waiting <b id="mwait"></b><kbd>M-w</kbd></button>
@@ -761,7 +844,9 @@ const THEMES = [
 function setTheme(t) {
   document.documentElement.dataset.theme = t; localStorage.setItem("baton.theme", t);
   document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim() || "#0a0a0a";
-  badge.k = null; badge(); redrawAll?.();
+  badge.k = null; badge(); TC.clear();
+  try { for (const id of Object.keys(SB)) delete SB[id]; $$("pre.sbk").forEach(x => x.innerHTML = ""); $$("pre.scr").forEach(x => x.dataset.h = ""); } catch (e) {}
+  redrawAll?.();
 }
 function cycleTheme() { const i = THEMES.findIndex(t => t[0] === document.documentElement.dataset.theme); const t = THEMES[(i + 1) % THEMES.length]; setTheme(t[0]); toast("Theme: " + t[1]); }
 function themePicker() {
@@ -873,6 +958,7 @@ function copCtx() {
 }
 function copDraw(live) {
   const el = $("#coplog"); if (!el) return;
+  copTasks();
   const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
   copCtx();
   el.innerHTML = !COP.items.length ? `<div class="cempty"><b>copilot</b><br>Ask about your sessions, think out loud, prepare prompts.<br><br>
@@ -922,8 +1008,10 @@ async function copApprove(mi, ci, btn) {
   }
   if (c.do === "key" && s.state !== "ask") { c.invalid = "it isn't waiting on that prompt any more"; return copDraw(); }
   btn.disabled = true;
+  let ask = ""; for (let i = mi; i >= 0; i--) if (COP.items[i].k === "you") { ask = COP.items[i].t; break; }
+  const cop = {why: c.why || "", user: ask};            // recorded as an open copilot task until its answer is reported
   try {
-    if (c.do === "send") { await api("/api/send", {id: c.to, text: c.text}); c.done = "sent"; }
+    if (c.do === "send") { await api("/api/send", {id: c.to, text: c.text, cop}); c.done = "sent"; }
     else if (c.do === "draft") {
       await api("/api/draft", {id: c.to, text: c.text});           // typed into Claude's own input box, not sent
       drafts[c.to] = ""; saveDrafts();
@@ -931,7 +1019,7 @@ async function copApprove(mi, ci, btn) {
       c.done = "typed into its input box, not sent";
     }
     else if (c.do === "archive" || c.do === "unarchive") { await archive(c.to, c.do === "archive"); c.done = c.do === "archive" ? "archived" : "unarchived"; }
-    else if (c.do === "new") { const j = await api("/api/new", {dir: c.dir, prompt: c.prompt, tmux: D.tmux[0]}); pendingNew = j.id; setTimeout(poll, 600); c.done = "started"; }
+    else if (c.do === "new") { const j = await api("/api/new", {dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}); pendingNew = j.id; setTimeout(poll, 600); c.done = "started"; }
     else if (c.do === "open") { place(c.to); c.done = "opened"; }
     else if (c.do === "label") { await api("/api/meta", Object.assign({id: c.to}, c.label ? {label: c.label} : {}, c.group ? {group: c.group} : {})); c.done = "updated"; }
     else if (c.do === "key") { await api("/api/key", {id: c.to, key: c.key}); c.done = "pressed " + c.key; }
@@ -960,9 +1048,30 @@ async function copApprove(mi, ci, btn) {
   } catch (e) { c.stale = e.message; btn.disabled = false; }
   copDraw(); setTimeout(poll, 400);
 }
+// ── copilot tasks: asked → answered → reported (or dismissed) ──
+const CT_OPEN = new Set();
+function copTasks() {
+  const ts_ = (D.coptasks || []).filter(t => t.state === "asked" || t.state === "answered" || now - (t.tc || t.t) < 1800);
+  const ans = ts_.filter(t => t.state === "answered").length;
+  const b = $("#copbtn"); if (b) { b.classList.toggle("ctnew", ans > 0); b.dataset.n = ans || ""; }
+  const el = $("#coptasks"); if (!el || !COP.open) return;
+  const steps = ["asked", "answered", "reported"];
+  const h = !ts_.length ? "" : `<div class="cth"><b>tasks</b><span>${ts_.filter(t => t.state === "asked").length} asked · ${ans} answered, not reported yet</span></div>` +
+    ts_.slice().reverse().map(t => {
+      const i = t.state === "dismissed" ? -1 : steps.indexOf(t.state);
+      const flow = t.state === "dismissed" ? `<i class="on">dismissed</i>` : steps.map((x, k) => `<i class="${k < i ? "done" : k === i ? "on" : ""}">${x}</i>`).join("<em>→</em>");
+      const open = CT_OPEN.has(t.id);
+      return `<div class="ct s-${t.state}"><div class="ctl" data-ct="${t.id}"><span class="ctf">${flow}</span><span class="ctw">${esc(t.to)} ${esc(t.label || "")}</span><small>${age(t.t)}</small>
+          ${t.state === "asked" || t.state === "answered" ? `<button class="x" data-ctx="${t.id}" title="Dismiss: the copilot stops tracking it">✕</button>` : ""}</div>
+        <div class="ctq">${t.waiting ? `<b class="ctwait">${esc(t.waiting)}</b> · ` : ""}${esc(t.why || t.user || t.q)}</div>
+        ${t.answer ? (open ? `<div class="cta">${md(t.answer)}</div>` : `<div class="ctmore" data-ct="${t.id}">show the answer</div>`) : ""}</div>`;
+    }).join("");
+  if (el.innerHTML !== h) el.innerHTML = h;
+}
 function copInit() {
   $("#cop").innerHTML = `<div class="coph"><b>✦ copilot</b><span class="small">reads · suggests · you approve</span><span class="sp"></span>
       <button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
+    <div class="coptasks" id="coptasks"></div>
     <div class="coplog" id="coplog"></div>
     <div class="copf"><div class="copctx" id="copctx"></div>
       <div class="cmp"><textarea id="copin" rows="2" placeholder="Ask, plan, or say what to tell a session…  (↵ send · ⇧↵ new line)"></textarea>
@@ -972,6 +1081,11 @@ function copInit() {
   $("#copnew").onclick = async () => { if (COP.busy) return; await api("/api/copilot/reset", {}); COP.items = []; copDraw(); toast("New copilot conversation"); };
   $("#copgo").onclick = () => copSend($("#copin").value);
   $("#copin").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); copSend($("#copin").value); } if (e.key === "Escape") { e.preventDefault(); copToggle(false); } });
+  $("#coptasks").addEventListener("click", async e => {
+    const x = e.target.closest("[data-ctx]");
+    if (x) { e.stopPropagation(); await api("/api/copilot/tasks/dismiss", {id: x.dataset.ctx}); const t = (D.coptasks || []).find(t => t.id === x.dataset.ctx); if (t) { t.state = "dismissed"; t.tc = now; } copTasks(); return; }
+    const r = e.target.closest("[data-ct]"); if (r) { const id = r.dataset.ct; CT_OPEN.has(id) ? CT_OPEN.delete(id) : CT_OPEN.add(id); copTasks(); }
+  });
   $("#coplog").addEventListener("click", e => {
     const q = e.target.closest("[data-q]"); if (q) { copSend(q.dataset.q); return; }
     const al = e.target.closest("[data-all]");
@@ -997,18 +1111,34 @@ function copInit() {
 }
 
 
-// ── Work: every repo you're active in, its worktrees, PRs, CI and the ForgeDock pipeline, at a glance ──
+// ── Work: mission control for every repo you're active in: pipeline, CI, merges, worktrees and ForgeDock telemetry ──
 let WK = null, WKs = "", wkOpen = LS("baton.wkopen", {});
-const WK_HUES = [62, 255, 142, 300, 20, 200, 95, 330, 175, 40, 230, 120];
-const repoCol = (i, l = 0.74, c = 0.13) => `oklch(${l} ${c} ${WK_HUES[i % WK_HUES.length]})`;
+const FD = {}, fdVer = LS("baton.fdver", {});
+// categorical slots validated with the dataviz checks on baton's dark surface (CVD ΔE ≥ 10, contrast ≥ 3:1); light theme takes the light steps
+const SER_D = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
+const SER_L = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+const ST = {good: "#0aac23", warn: "#fbb315", serious: "#f18a59", crit: "#dc3c3d"};
+const ser = i => i < 8 ? (document.documentElement.dataset.theme === "light" ? SER_L : SER_D)[i] : "var(--faint)";
+const repoCol = ser;
 const ts = s => s ? Date.parse(s) / 1000 : 0;
+const pct = x => x === null || x === undefined ? "–" : Math.round(x * 100) + "%";
+const msDur = ms => !ms && ms !== 0 ? "–" : ms < 60e3 ? Math.round(ms / 1e3) + "s" : ms < 3600e3 ? Math.round(ms / 60e3) + "m" : (ms / 3600e3).toFixed(ms < 36e6 ? 1 : 0) + "h";
+const usd = x => x === null || x === undefined ? "–" : "$" + (x < 10 ? x.toFixed(2) : Math.round(x));
+const tipA = t => ` data-tip="${esc(t)}"`;
+const semv = v => v.split(/[.-]/).map(x => +x || 0);
+const vcmp = (a, b) => { const x = semv(a), y = semv(b); for (let i = 0; i < 4; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+
 async function loadWork(force) {
   try {
     if (force) await api("/api/work/refresh");
     const r = await fetch("/api/work", {cache: "no-store"}); const txt = await r.text();
-    if (txt === WKs && !force) return;          // nothing changed: no redraw at all
-    WKs = txt; WK = JSON.parse(txt); if (ws.mode === "work") renderWork();
+    if (txt !== WKs || force) { WKs = txt; WK = JSON.parse(txt); if (ws.mode === "work") renderWork(); }
+    for (const r2 of WK.repos) if (r2.forge && r2.slug && r2.fd && (!FD[r2.slug] || Date.now() - FD[r2.slug].at > 5 * 60e3)) loadFd(r2.slug);
   } catch (e) {}
+}
+async function loadFd(slug) {
+  FD[slug] = {...(FD[slug] || {}), at: Date.now()};
+  try { const j = await api("/api/work/fd?slug=" + encodeURIComponent(slug)); FD[slug] = {...j, at: Date.now()}; if (ws.mode === "work") renderWork(); } catch (e) {}
 }
 function wtName(w, repo) { const b = w.path.split("/").pop(); return w.path === repo.path ? "main checkout" : w.internal ? b + " (internal)" : b.startsWith(repo.name + "-") ? b.slice(repo.name.length + 1) : b; }
 function ciDot(ci) { return `<i class="ci ${ci}" title="${{ok: "checks pass", fail: "checks failing", run: "checks running", none: "no checks"}[ci] || ci}"></i>`; }
@@ -1016,74 +1146,194 @@ function reviewTag(r) { return r === "APPROVED" ? `<b class="rv ok">approved</b>
 function abBar(w) {
   if (w.ahead === undefined) return `<span class="ab none">·</span>`;
   const a = Math.min(w.ahead, 40), b = Math.min(w.behind, 40);
-  return `<span class="ab" title="${w.ahead} ahead · ${w.behind} behind main"><span class="abb" style="width:${b * 1.2}px"></span><span class="mid"></span><span class="aba" style="width:${a * 1.2}px"></span><small>${w.ahead ? "+" + w.ahead : ""}${w.behind ? " −" + w.behind : ""}</small></span>`;
+  return `<span class="ab"${tipA(`${w.ahead} commits ahead of main · ${w.behind} behind`)}><span class="abb" style="width:${b * 1.2}px"></span><span class="mid"></span><span class="aba" style="width:${a * 1.2}px"></span><small>${w.ahead ? "+" + w.ahead : ""}${w.behind ? " −" + w.behind : ""}</small></span>`;
 }
-function sparkBars(vals, w = 120, h = 26, col = "var(--busy)") {
+function sparkBars(vals, w = 120, h = 26) {
   const mx = Math.max(1, ...vals), bw = w / vals.length;
-  return `<svg class="spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">${vals.map((v, i) => `<rect x="${(i * bw + 0.5).toFixed(1)}" y="${(h - v / mx * h).toFixed(1)}" width="${(bw - 1.5).toFixed(1)}" height="${(v / mx * h).toFixed(1)}" fill="${col}" opacity="${i === vals.length - 1 ? 1 : 0.75}"/>`).join("")}</svg>`;
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">${vals.map((v, i) => `<rect x="${(i * bw + 0.5).toFixed(1)}" y="${(h - v / mx * h).toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${Math.max(v ? 1 : 0, v / mx * h).toFixed(1)}" rx="1" fill="var(--hl)" opacity="${i === vals.length - 1 ? 1 : 0.55}"/>`).join("")}</svg>`;
 }
+const mcp = (title, sub, body, cls = "") => `<section class="mcp ${cls}"><div class="mch"><i class="lamp"></i><span>${title}</span>${sub ? `<small>${sub}</small>` : ""}</div>${body}</section>`;
+const lamp = (c, label) => `<i class="lamp" style="color:${c}"></i>${label ? `<span>${label}</span>` : ""}`;
+
+// ForgeDock keeps pipeline state on GitHub as labels: map them onto its stages
+const STAGES = [["triage", /triage|backlog|ready|todo|\bnew\b/], ["investigate", /investigat/], ["decompose", /decompos/], ["build", /build|implement|progress/],
+  ["review", /review/], ["remediate", /remediat|recover|rework/], ["merge", /merg|validat|deploy|waiting/]];
+function stageOf(x) {
+  if (x.labels.some(l => /needs.?human|blocked/i.test(l))) return "human";
+  for (const l of x.labels) if (/^(workflow|status|stage)[:/]/i.test(l)) { const n = l.toLowerCase(); const s = STAGES.find(([, re]) => re.test(n)); if (s) return s[0]; }
+  return "";
+}
+function pipeTimeline(R, issues, merged7) {    // the pipeline read top to bottom: every open issue sits under its ForgeDock stage
+  const ORDER = STAGES.map(st => st[0]), by = {};
+  for (const x of issues) { const st = stageOf(x); if (st) (by[st] ??= []).push(x); }
+  for (const k in by) by[k].sort((a, b) => ts(a.updated) - ts(b.updated));          // longest idle first
+  const item = x => `<div class="pb-it"><a href="${esc(x.url || "")}" target="_blank">#${x.n}</a><span class="pb-t"${tipA(x.title)}>${esc(x.title)}</span><span class="pd-r" style="--c:${repoCol(x.ri)}">${esc(x.repo.name)}</span><small${tipA("idle since the last update")}>${age(ts(x.updated))}</small></div>`;
+  const stage = (k, label, cls) => {
+    const xs = by[k] || [], open = wkOpen["pb:" + k], show = open ? xs : xs.slice(0, 4);
+    return `<div class="pb-st ${xs.length ? "on" : ""} ${cls || ""}"><div class="pb-dot"></div><div class="pb-h"><b>${label}</b><span>${xs.length}</span>${xs.length ? `<small>oldest ${age(ts(xs[0].updated))}</small>` : ""}</div>
+      ${show.map(item).join("")}${xs.length > 4 ? `<button class="pb-more" data-pbmore="${k}">${open ? "show fewer" : `+${xs.length - 4} more`}</button>` : ""}</div>`;
+  };
+  const perRepo = R.map((r, i) => [r, i, merged7.filter(m => m.repo === r).length]).filter(z => z[2]);
+  const unl = issues.filter(x => !stageOf(x)).length;
+  return `<div class="pb">${ORDER.map(k => stage(k, k.toUpperCase())).join("")}${stage("human", "NEEDS HUMAN", "hum")}
+    <div class="pb-st on ship"><div class="pb-dot"></div><div class="pb-h"><b>SHIPPED · 7D</b><span>${merged7.length}</span><small>PRs merged</small></div>
+      <div class="pb-ship">${perRepo.map(([r, i, n]) => `<span class="pd-r" style="--c:${repoCol(i)}">${esc(r.name)} <b>${n}</b></span>`).join("")}</div></div></div>
+    <div class="mcfoot">${unl} open issues carry no pipeline label and aren't listed · oldest first in each stage</div>`;
+}
+function swimlanes(R, nowS) {
+  const span = 86400, t0 = nowS - span, W_ = 1000, lab = 110, pw = W_ - lab - 10, lh = 26;
+  const rows = R.map((r, i) => ({r, i, runs: (r.gh?.runs || []).filter(x => ts(x.at) > t0), mg: (r.gh?.merged || []).filter(x => ts(x.at) > t0)})).filter(z => z.runs.length || z.mg.length);
+  if (!rows.length) return `<div class="mcempty">No CI runs or merges in the last 24 hours.</div>`;
+  const X = t => lab + (t - t0) / span * pw;
+  let svg = "";
+  for (let h = 0; h <= 24; h += 6) { const x = X(t0 + h * 3600); svg += `<line x1="${x}" x2="${x}" y1="0" y2="${rows.length * lh}" class="gl"/><text x="${x}" y="${rows.length * lh + 13}" class="ax" text-anchor="middle">${h === 24 ? "now" : "−" + (24 - h) + "h"}</text>`; }
+  rows.forEach((z, k) => {
+    const y = k * lh + lh / 2;
+    svg += `<text x="0" y="${y + 4}" class="lnl">${esc(z.r.name)}</text><line x1="${lab}" x2="${W_ - 10}" y1="${y}" y2="${y}" class="lane"/>`;
+    for (const x of z.runs) {
+      const c = x.status !== "completed" ? "var(--sug)" : x.conc === "success" ? ST.good : x.conc === "skipped" || x.conc === "cancelled" ? "var(--line2)" : ST.crit;
+      svg += `<a href="${esc(x.url)}" target="_blank"><rect x="${(X(ts(x.at)) - 2).toFixed(1)}" y="${y - 7}" width="4" height="14" rx="1" fill="${c}" class="${x.status !== "completed" ? "blink" : ""}"${tipA(`${x.name} · ${x.conc || x.status} · ${x.branch} · ${age(ts(x.at))} ago`)}/></a>`;
+    }
+    for (const m of z.mg) svg += `<path d="M${X(ts(m.at)).toFixed(1)},${y - 10} l5,5 l-5,5 l-5,-5 z" class="mgd"${tipA(`merged #${m.n}${m.bot ? " (bot)" : ""} · ${m.title} · ${age(ts(m.at))} ago`)}/>`;
+  });
+  return `<svg class="swim" viewBox="0 0 ${W_} ${rows.length * lh + 18}" preserveAspectRatio="xMidYMin meet">${svg}</svg>
+    <div class="leg">${lamp(ST.good, "CI passed")}${lamp(ST.crit, "CI failed")}${lamp("var(--sug)", "running")}${lamp("var(--line2)", "skipped")}<span><i class="dia"></i>merged</span></div>`;
+}
+function mergeBars(R, merged, nowS) {
+  const days = 21, day = 86400, dayStart = Math.floor(nowS / day) * day, W_ = 1000, H_ = 120;
+  const cnt = [...Array(days)].map((_, k) => R.map(r => (r.gh?.merged || []).filter(m => { const t = ts(m.at), a = dayStart - (days - 1 - k) * day; return t >= a && t < a + day; }).length));
+  const tot = cnt.map(c => c.reduce((a, b) => a + b, 0)), mx = Math.max(1, ...tot), bw = W_ / days;
+  let bars = "";
+  cnt.forEach((c, k) => {
+    let y = H_; const t0 = dayStart - (days - 1 - k) * day, when = new Date(t0 * 1000).toLocaleDateString([], {weekday: "short", month: "short", day: "numeric"});
+    c.forEach((n, i) => { if (!n) return; const hh = n / mx * (H_ - 14); y -= hh; bars += `<rect x="${(k * bw + 2).toFixed(1)}" y="${(y + 1).toFixed(1)}" width="${(bw - 4).toFixed(1)}" height="${Math.max(1, hh - 2).toFixed(1)}" rx="1" fill="${repoCol(i)}"${tipA(`${when}\n${R.map((r, j) => c[j] ? `${r.name}: ${c[j]}` : "").filter(Boolean).join("\n")}\ntotal ${tot[k]}`)}/>`; });
+  });
+  const ticks = [0, 7, 14, 20].map(k => `<text x="${(k * bw + bw / 2).toFixed(0)}" y="${H_ + 13}" text-anchor="middle" class="ax">${new Date((dayStart - (days - 1 - k) * day) * 1000).toLocaleDateString([], {month: "short", day: "numeric"})}</text>`).join("");
+  const grid = [0.5, 1].map(f => `<line x1="0" x2="${W_}" y1="${(H_ - f * (H_ - 14)).toFixed(0)}" y2="${(H_ - f * (H_ - 14)).toFixed(0)}" class="gl"/><text x="${W_ + 4}" y="${(H_ - f * (H_ - 14) + 4).toFixed(0)}" class="ax">${Math.round(f * mx)}</text>`).join("");
+  const legend = R.map((r, i) => (r.gh?.merged || []).length ? `<span><i style="background:${repoCol(i)}"></i>${esc(r.name)} <b>${r.gh.merged.length}</b></span>` : "").join("");
+  return `<svg class="bars" viewBox="0 0 ${W_ + 30} ${H_ + 18}" preserveAspectRatio="xMidYMin meet">${grid}${bars}${ticks}</svg><div class="leg">${legend}</div>`;
+}
+function ciStrips(R) {
+  return R.filter(r => (r.gh?.runs || []).length).map(r => {
+    const rr = [...r.gh.runs].reverse().slice(-40), ok = rr.filter(x => x.conc === "success").length, done = rr.filter(x => x.status === "completed" && x.conc !== "skipped" && x.conc !== "cancelled").length;
+    return `<div class="cis"><span class="cn">${esc(r.name)}</span><span class="cq">${rr.map(x => `<a href="${esc(x.url)}" target="_blank" class="q ${x.status !== "completed" ? "run" : x.conc === "success" ? "ok" : x.conc === "skipped" || x.conc === "cancelled" ? "skip" : "fail"}"${tipA(`${x.name} · ${x.conc || x.status} · ${x.branch} · ${age(ts(x.at))} ago`)}></a>`).join("")}</span><b class="cr">${done ? Math.round(ok / done * 100) + "%" : "–"}</b></div>`;
+  }).join("") || `<div class="mcempty">No CI runs.</div>`;
+}
+
+// ── ForgeDock telemetry: one panel per ForgeDock repo, from `forgedock stats` (per release of the pipeline) ──
+function miniLine(title, pts, fmt, sel, slug, opt = {}) {
+  const W_ = 250, H_ = 92, pl = 4, pr = 40, n = pts.length;
+  if (!n) return "";
+  const ys = pts.map(p => p.y).filter(v => v !== null && v !== undefined), mx = opt.max ?? (Math.max(...ys, 0) * 1.1 || 1), mn = 0;
+  const X = i => pl + (n === 1 ? (W_ - pl - pr) / 2 : i / (n - 1) * (W_ - pl - pr)), Y = v => 8 + (1 - (v - mn) / (mx - mn)) * (H_ - 22);
+  let d = "", pts_ = "";
+  pts.forEach((p, i) => { if (p.y === null || p.y === undefined) return; d += (d ? "L" : "M") + X(i).toFixed(1) + "," + Y(p.y).toFixed(1); });
+  pts.forEach((p, i) => {
+    if (p.y === null || p.y === undefined) return;
+    const on = p.x === sel;
+    pts_ += `<g class="pt ${on ? "on" : ""}" data-fdv="${esc(p.x)}" data-slug="${esc(slug)}"${tipA(`v${p.x} · ${fmt(p.y)} · ${p.n} runs${p.low ? " (small sample)" : ""}`)}><circle cx="${X(i).toFixed(1)}" cy="${Y(p.y).toFixed(1)}" r="9" class="hit"/><circle cx="${X(i).toFixed(1)}" cy="${Y(p.y).toFixed(1)}" r="${on ? 5 : 3.5}" class="${p.low ? "low" : ""}"/></g>`;
+  });
+  const last = [...pts].reverse().find(p => p.y !== null && p.y !== undefined), li = pts.indexOf(last);
+  return `<div class="ml"><div class="mlt">${title}</div><svg viewBox="0 0 ${W_} ${H_}" preserveAspectRatio="none">
+    <line x1="${pl}" x2="${W_ - pr}" y1="${Y(mx)}" y2="${Y(mx)}" class="gl"/><line x1="${pl}" x2="${W_ - pr}" y1="${Y(0)}" y2="${Y(0)}" class="base"/>
+    <text x="${W_ - pr + 4}" y="${Y(mx) + 4}" class="ax">${fmt(mx)}</text><text x="${W_ - pr + 4}" y="${Y(0) + 4}" class="ax">${fmt(0)}</text>
+    <path d="${d}" class="ln"/>${pts_}</svg><div class="mlv">${last ? fmt(last.y) : "–"}<small> v${last ? esc(last.x) : ""}</small></div></div>`;
+}
+function hbars(rows, fmt, opt = {}) {           // rows: [{label, v, v2?, color?, tip}]
+  const mx = Math.max(1e-9, ...rows.map(r => r.v2 ?? r.v));
+  return `<div class="hb">${rows.map(r => `<div class="hbr"${tipA(r.tip || "")}><span class="hbl">${r.lamp ? lamp(r.lamp) : ""}${esc(r.label)}</span><span class="hbt"><span class="hbf" style="width:${(r.v / mx * 100).toFixed(1)}%;background:${r.color || "var(--hl)"}"></span>${r.v2 !== undefined ? `<span class="hbw" style="left:${(r.v / mx * 100).toFixed(1)}%;width:${((r.v2 - r.v) / mx * 100).toFixed(1)}%"></span>` : ""}</span><b>${fmt(r.v)}${r.v2 !== undefined ? `<small> · ${fmt(r.v2)}</small>` : ""}</b></div>`).join("")}</div>`;
+}
+function stackRow(label, parts, total, mx, tip) {  // parts: [{k, v, c}]
+  let x = 0;
+  return `<div class="sr"${tipA(tip)}><span class="hbl">${label}</span><span class="srt">${parts.filter(p => p.v).map(p => { const w = p.v / mx * 100, s = `<span style="left:${x.toFixed(2)}%;width:calc(${w.toFixed(2)}% - 2px);background:${p.c}"></span>`; x += w; return s; }).join("")}</span><b>${total}</b></div>`;
+}
+function fdPanel(r) {
+  const f = FD[r.slug], d = f?.data;
+  if (!d && r.fd) return mcp(`ForgeDock telemetry · ${esc(r.name)}`, "loading…", `<div class="mcempty blink">reading the saved telemetry…</div>`, "fdp");
+  if (!d) return mcp(`ForgeDock telemetry · ${esc(r.name)}`, r.fdBusy ? `<span class="blink">crawling the last 14 days of pipeline history…</span>` : esc(r.fdErr || "waiting for the first crawl"), `<div class="mcempty">${r.fdBusy ? "The first crawl reads GitHub history and can take several minutes. It refreshes hourly after that." : "No telemetry yet."}</div>`, "fdp");
+  const vs = (d.groups || []).filter(g => g.n > 0 && g.version !== "unknown").sort((a, b) => vcmp(a.version, b.version));
+  if (!vs.length) return mcp(`ForgeDock telemetry · ${esc(r.name)}`, "", `<div class="mcempty">No finished pipeline runs in the last 14 days.</div>`, "fdp");
+  const minN = d.minN || 10, sel = vs.find(g => g.version === fdVer[r.slug]) || [...vs].reverse().find(g => g.n >= minN) || vs[vs.length - 1];
+  const P = (fn, opt) => vs.map(g => ({x: g.version, y: fn(g), n: g.n, low: g.n < minN}));
+  const g = sel, fl = g.flow || {}, cost = g.cost || {}, tm = g.time || {}, fu = g.funnel || {}, ifl = g.issueFlow || {}, rw = g.rework || {};
+  const chips = vs.map(v => `<button class="vchip ${v === sel ? "on" : ""} ${v.n < minN ? "low" : ""}" data-fdv="${esc(v.version)}" data-slug="${esc(r.slug)}"${tipA(`${v.n} runs${v.n < minN ? " · fewer than " + minN + ": read with care" : ""}`)}>${esc(v.version)}</button>`).join("");
+  const alerts = (d.alerts || []).map(a => `<div class="alrt">${lamp(ST.warn)}<b>${esc(a.event)}</b><span>${pct(a.rate)} of the last ${a.sample} runs (${a.count}) · threshold ${a.threshold}${a.prevRate !== undefined ? " · was " + pct(a.prevRate) : ""}${a.example ? " · e.g. " + esc(a.example) : ""}</span></div>`).join("");
+  const tile = (v, l, x, c = "") => `<div class="kpi ${c}"><div class="v">${v}</div><div class="l">${l}</div>${x ? `<div class="x">${x}</div>` : ""}</div>`;
+  const tiles = `<div class="kpis fdk">
+    ${tile(g.n, "pipeline runs", g.n < minN ? `small sample: under ${minN}` : "", g.n < minN ? "idle" : "")}
+    ${tile(pct(fl.mergedPct), "merged", `${pct(fl.verifiedPct)} verified · ${pct(fl.needsHumanPct)} needed a human`, "busy")}
+    ${tile(pct(g.firstPass?.rate), "first-pass review", `${g.firstPass?.firstPass ?? "–"} of ${g.firstPass?.n ?? "–"} · zero rework ${pct(g.zeroRework?.rate)}`)}
+    ${tile(usd(cost.usdMean), "cost per run", `median ${usd(cost.usdMedian)} · ${usd(cost.usdTotal)} in total`)}
+    ${tile(msDur(tm.wall?.p50), "wall time · median", `p90 ${msDur(tm.wall?.p90)}`)}
+    ${tile(fu.perReview !== undefined ? (+fu.perReview).toFixed(fu.perReview < 10 ? 1 : 0) : "–", "review findings / review", `${fu.findings ?? 0} findings in ${fu.reviews ?? 0} reviews`)}
+  </div>`;
+  const trends = `<div class="mls">${miniLine("first-pass review rate", P(g => g.firstPass?.rate), pct, sel.version, r.slug, {max: 1})}${miniLine("merged rate", P(g => g.flow?.mergedPct), pct, sel.version, r.slug, {max: 1})}${miniLine("cost per run", P(g => g.cost?.usdMean), usd, sel.version, r.slug)}${miniLine("wall time · median", P(g => g.time?.wall?.p50), msDur, sel.version, r.slug)}</div>
+    <div class="mcfoot">one point per ForgeDock release · hollow points have fewer than ${minN} runs · click a point to inspect that release</div>`;
+  const ph = Object.entries(tm.phases || {}).filter(([, v]) => v && v.n).map(([k, v]) => ({label: k, v: v.p50, v2: Math.max(v.p50, v.p90), tip: `${k}: median ${msDur(v.p50)}, p90 ${msDur(v.p90)} over ${v.n} runs`}));
+  const SEV = [["HIGH", ST.crit], ["MEDIUM", ST.serious], ["LOW", ST.warn]], DIS = [["ISSUE", ser(0), "filed as issue"], ["NOTE", ser(2), "noted"], ["INPR_FIX", ser(1), "fixed in the PR"], ["other", "var(--faint)", "other"]];
+  const smx = Math.max(1, ...SEV.map(([k]) => fu.bySeverity?.[k]?.total || 0));
+  const findings = SEV.filter(([k]) => fu.bySeverity?.[k]).map(([k, c]) => { const s = fu.bySeverity[k]; return stackRow(`${lamp(c)}${k.toLowerCase()}`, DIS.map(([dk, dc]) => ({k: dk, v: s[dk] || 0, c: dc})), s.total, smx, `${k}: ${s.total} findings · ` + DIS.map(([dk, , dl]) => `${dl} ${s[dk] || 0}`).join(" · ")); }).join("");
+  const iIn = Object.entries(ifl.created || {}), iOut = Object.entries(ifl.closed || {}), imx = Math.max(1, ifl.createdTotal || 0, ifl.closedTotal || 0);
+  const keys = [...new Set([...iIn, ...iOut].map(e => e[0]))], kc = k => ser(keys.indexOf(k) % 8);
+  const flowRows = stackRow("opened", iIn.map(([k, v]) => ({k, v, c: kc(k)})), ifl.createdTotal || 0, imx, iIn.map(([k, v]) => `${k} ${v}`).join(" · ") || "none") + stackRow("closed", iOut.map(([k, v]) => ({k, v, c: kc(k)})), ifl.closedTotal || 0, imx, iOut.map(([k, v]) => `${k} ${v}`).join(" · ") || "none");
+  const rwRows = Object.entries(rw.byTrigger || {}).sort((a, b) => b[1].usd - a[1].usd).map(([k, v]) => ({label: k.replace(/_/g, " "), v: v.usd, tip: `${k}: ${v.n} rework attempts, ${usd(v.usd)}`, color: ST.serious}));
+  const gates = Object.entries(g.gates || {}).filter(([, v]) => v && typeof v === "object" && "n" in v);
+  const gateRows = gates.some(([, v]) => v.n) ? `<div class="gt">${gates.map(([k, v]) => `<div${tipA(`${k}: ${v.blocked} blocked of ${v.n}`)}>${lamp(!v.n ? "var(--line2)" : v.blocked ? ST.warn : ST.good)}<span>${esc(k)}</span><b>${v.n ? pct(v.rate ?? v.blocked / v.n) + " blocked" : "–"}</b><small>n=${v.n}</small></div>`).join("")}</div>` : `<div class="mcempty">No gate decisions recorded in this release.</div>`;
+  const src = d.sources?.github, ex = d.excluded || {};
+  const sub = `${src ? src.items.toLocaleString() + " GitHub items" : ""} · last 14 days · refreshed ${f.t ? age(f.t) + " ago" : "–"}${r.fdBusy ? ` · <span class="blink">refreshing</span>` : ""}`;
+  return mcp(`ForgeDock telemetry · ${esc(r.name)}`, sub, `
+    ${alerts ? `<div class="alrts">${alerts}</div>` : ""}
+    <div class="vrow"><span class="vl">release</span>${chips}</div>
+    ${tiles}${trends}
+    <div class="fdg">
+      ${mcp("phase time", `v${esc(sel.version)} · bar median, line to p90`, ph.length ? hbars(ph, msDur) : `<div class="mcempty">No phase timings.</div>`, "in")}
+      ${mcp("review findings", `v${esc(sel.version)} · by severity and what happened to them`, findings ? findings + `<div class="leg">${DIS.slice(0, 3).map(([, c, l]) => `<span><i style="background:${c}"></i>${l}</span>`).join("")}</div>` : `<div class="mcempty">No reviews.</div>`, "in")}
+      ${mcp("issue flow", `v${esc(sel.version)} · net ${ifl.net > 0 ? "+" : ""}${ifl.net ?? 0}`, flowRows + `<div class="leg">${keys.map(k => `<span><i style="background:${kc(k)}"></i>${esc(k)}</span>`).join("")}</div>`, "in")}
+      ${mcp("rework cost", `v${esc(sel.version)} · ${rw.n || 0} attempts, ${usd(rw.usd)}`, rwRows.length ? hbars(rwRows, usd) : `<div class="mcempty">No rework.</div>`, "in")}
+      ${mcp("gates", `v${esc(sel.version)}`, gateRows, "in")}
+    </div>
+    <div class="mcfoot">${ex.unfinished || ex.noUsage ? [ex.unfinished ? ex.unfinished + " unfinished runs" : "", ex.noUsage ? ex.noUsage + " without usage data" : ""].filter(Boolean).join(" and ") + " left out · " : ""}from <code>forgedock stats</code></div>`, "fdp");
+}
+
 function renderWork() {
   const el = $("#ovw");
-  if (!WK) { el.innerHTML = `<div class="wkload">reading your repos…</div>`; loadWork(); return; }
+  if (!WK) { el.innerHTML = `<div class="wkload">acquiring telemetry…</div>`; loadWork(); return; }
   const R = WK.repos, nowS = WK.now, day = 86400, sess = id => byId(id);
   const allPR = R.flatMap((r, i) => (r.gh?.prs || []).map(p => ({...p, repo: r, ri: i})));
   const human = allPR.filter(p => !p.bot);
   const merged = R.flatMap((r, i) => (r.gh?.merged || []).map(p => ({...p, repo: r, ri: i})));
   const runs = R.flatMap(r => r.gh?.runs || []);
   const wts = R.flatMap(r => r.worktrees.map(w => ({...w, repo: r})));
-  const liveWt = wts.filter(w => !w.missing && nowS - w.active < 7 * day);
-  const withS = wts.filter(w => w.sessions.length);
+  const liveWt = wts.filter(w => !w.missing && nowS - w.active < 7 * day), withS = wts.filter(w => w.sessions.length);
   const issues = R.flatMap((r, i) => (r.gh?.issues || []).map(x => ({...x, repo: r, ri: i})));
-  const needsHuman = issues.filter(x => x.labels.some(l => /needs.?human|blocked/i.test(l)));
+  const needsHuman = issues.filter(x => stageOf(x) === "human");
   const failing = human.filter(p => p.ci === "fail"), ready = human.filter(p => p.ci === "ok" && p.review === "APPROVED" && !p.draft);
-  const days = 21, dayStart = Math.floor(nowS / day) * day;
-  const perDay = [...Array(days)].map((_, k) => merged.filter(m => { const t = ts(m.at); return t >= dayStart - (days - 1 - k) * day && t < dayStart - (days - 2 - k) * day; }).length);
-  const m7 = merged.filter(m => nowS - ts(m.at) < 7 * day).length, mPrev = merged.filter(m => { const a = nowS - ts(m.at); return a >= 7 * day && a < 14 * day; }).length;
-  const r24 = runs.filter(r => nowS - ts(r.at) < day && r.status === "completed"), pass = r24.filter(r => r.conc === "success").length;
+  const dayStart = Math.floor(nowS / day) * day;
+  const perDay = [...Array(14)].map((_, k) => merged.filter(m => { const t = ts(m.at), a = dayStart - (13 - k) * day; return t >= a && t < a + day; }).length);
+  const m7 = merged.filter(m => nowS - ts(m.at) < 7 * day), mPrev = merged.filter(m => { const a = nowS - ts(m.at); return a >= 7 * day && a < 14 * day; }).length;
+  const r24 = runs.filter(r => nowS - ts(r.at) < day && r.status === "completed" && r.conc !== "skipped" && r.conc !== "cancelled"), pass = r24.filter(r => r.conc === "success").length;
   const S = D.sessions, busy = S.filter(s => s.state === "busy").length;
+  const trend = mPrev ? Math.round((m7.length - mPrev) / mPrev * 100) : null;
   const kpi = (v, l, x, c, extra = "") => `<div class="kpi ${c || ""}"><div class="v">${v}</div><div class="l">${l}</div>${x ? `<div class="x">${x}</div>` : ""}${extra}</div>`;
-  const trend = mPrev ? Math.round((m7 - mPrev) / mPrev * 100) : null;
-  let h = `<div class="wkhead"><b>work</b><span class="small">${R.length} repos you're active in · GitHub refreshes every 3 min${R.some(r => r.ghBusy) ? " · <span class=blink>fetching…</span>" : ""}</span><span class="sp"></span><button class="btn" id="wkref">↻ refresh now</button></div>
+  const ghAge = Math.max(0, ...R.map(r => r.gh?.t || 0)), anyGhBusy = R.some(r => r.ghBusy), fdRepos = R.filter(r => r.forge);
+  const src = (name, ok, busy_, note) => `<span class="src"${tipA(note)}>${lamp(busy_ ? "var(--sug)" : ok ? ST.good : "var(--line2)")}<b>${name}</b></span>`;
+  const pass24 = r24.length ? pass / r24.length : null;
+  let h = `<div class="mcbar"><span class="mct"><b>MISSION CONTROL</b><span>WORK</span></span>
+    <span class="srcs">${src("GIT", true, false, "worktrees and sessions · every 10 s")}${src("GITHUB", R.some(r => r.gh), anyGhBusy, anyGhBusy ? "fetching from GitHub" : "PRs, issues, CI and merges · every 3 min")}${fdRepos.length ? src("FORGEDOCK", fdRepos.some(r => FD[r.slug]?.data), fdRepos.some(r => r.fdBusy), "pipeline telemetry · hourly") : ""}</span>
+    <span class="sp"></span><span class="mclk" id="mclk"></span><button class="btn" id="wkref">↻ refresh</button></div>
   <div class="kpis wk">
-    ${kpi(human.length, "open PRs", `${failing.length ? `<span style="color:var(--ask)">${failing.length} failing</span> · ` : ""}${ready.length} ready to merge${allPR.length - human.length ? ` · ${allPR.length - human.length} bot` : ""}`, failing.length ? "ask" : "")}
-    ${kpi(m7, "merged · 7 days", trend === null ? "" : `${trend >= 0 ? "▲" : "▼"} ${Math.abs(trend)}% vs the week before`, "busy", sparkBars(perDay))}
-    ${kpi(liveWt.length, "worktrees · active 7d", `${withS.length} with a session · ${wts.length} in total`, "")}
-    ${kpi(needsHuman.length, "needs a human", needsHuman.slice(0, 2).map(x => "#" + x.n).join(" ") || "nothing blocked", needsHuman.length ? "idle" : "")}
-    ${kpi(r24.length ? Math.round(pass / r24.length * 100) + "%" : "–", "CI pass · 24h", `${r24.length - pass} failed of ${r24.length} runs`, r24.length && pass / r24.length < 0.8 ? "ask" : "busy")}
+    ${kpi(human.length, "open PRs", `${failing.length ? `<span class="crit">${failing.length} failing</span> · ` : ""}${ready.length} ready to merge${allPR.length - human.length ? ` · ${allPR.length - human.length} bot` : ""}`, failing.length ? "ask" : "")}
+    ${kpi(m7.length, "merged · 7 days", trend === null ? "" : `${trend >= 0 ? "▲" : "▼"} ${Math.abs(trend)}% vs the week before`, "busy", sparkBars(perDay))}
+    ${kpi(liveWt.length, "worktrees · active 7d", `${withS.length} with a session · ${wts.length} in total`)}
+    ${kpi(needsHuman.length, "needs a human", needsHuman.slice(0, 3).map(x => "#" + x.n).join(" ") || "nothing blocked", needsHuman.length ? "idle" : "")}
+    ${kpi(pass24 === null ? "–" : Math.round(pass24 * 100) + "%", "CI pass · 24h", `${r24.length - pass} failed of ${r24.length} finished runs`, pass24 !== null && pass24 < 0.8 ? "ask" : "busy")}
     ${kpi(`${busy}<small>/${S.length}</small>`, "agents working", `${S.filter(s => s.state === "ask").length} need you · ${S.filter(s => s.state === "idle").length} your move`, busy ? "busy" : "")}
   </div>`;
-  // ── charts: merges per day by repo · pipeline funnel · CI strips ──
-  const W_ = 560, H_ = 150, bw = W_ / days, mx = Math.max(1, ...perDay);
-  let bars = "";
-  for (let k = 0; k < days; k++) {
-    const t0 = dayStart - (days - 1 - k) * day; let y = H_;
-    R.forEach((r, i) => {
-      const n = (r.gh?.merged || []).filter(m => { const t = ts(m.at); return t >= t0 && t < t0 + day; }).length; if (!n) return;
-      const hh = n / mx * (H_ - 14); y -= hh;
-      bars += `<rect x="${(k * bw + 2).toFixed(1)}" y="${y.toFixed(1)}" width="${(bw - 4).toFixed(1)}" height="${hh.toFixed(1)}" fill="${repoCol(i)}"><title>${esc(r.name)} · ${n} merged · ${new Date(t0 * 1000).toLocaleDateString([], {weekday: "short", month: "short", day: "numeric"})}</title></rect>`;
-    });
-  }
-  const ticks = [0, 7, 14, 20].map(k => `<text x="${(k * bw + bw / 2).toFixed(0)}" y="${H_ + 13}" text-anchor="middle">${new Date((dayStart - (days - 1 - k) * day) * 1000).toLocaleDateString([], {month: "short", day: "numeric"})}</text>`).join("");
-  const grid = [0.25, 0.5, 0.75, 1].map(f => `<line x1="0" x2="${W_}" y1="${(H_ - f * (H_ - 14)).toFixed(0)}" y2="${(H_ - f * (H_ - 14)).toFixed(0)}"/><text x="${W_ + 4}" y="${(H_ - f * (H_ - 14) + 4).toFixed(0)}">${Math.round(f * mx)}</text>`).join("");
-  const legend = R.map((r, i) => (r.gh?.merged || []).length ? `<span><i style="background:${repoCol(i)}"></i>${esc(r.name)} ${(r.gh.merged || []).length}</span>` : "").join("");
-  // pipeline: ForgeDock keeps its state on GitHub as workflow labels
-  const flow = {};
-  for (const x of issues) for (const l of x.labels) if (/^workflow[:/]|needs.?human|^status[:/]/i.test(l)) (flow[l] ??= []).push(x);
-  const ORDER = ["triage", "ready", "investigat", "decompos", "build", "implement", "review", "remediat", "validat", "merg", "deploy", "needs", "blocked"];
-  const rank = l => { const i = ORDER.findIndex(o => l.toLowerCase().includes(o)); return i < 0 ? 50 : i; };
-  const fl = Object.entries(flow).sort((a, b) => rank(a[0]) - rank(b[0]) || b[1].length - a[1].length).slice(0, 10), fmx = Math.max(1, ...fl.map(f => f[1].length));
-  const funnel = fl.length ? fl.map(([l, xs]) => `<div class="fn ${/needs|block/i.test(l) ? "warn" : ""}" title="${esc(xs.slice(0, 12).map(x => "#" + x.n + " " + x.title).join("\n"))}"><span class="fl">${esc(l.replace(/^workflow[:/]/i, ""))}</span><span class="fb"><span style="width:${(xs.length / fmx * 100).toFixed(1)}%"></span></span><b>${xs.length}</b></div>`).join("")
-    : `<div class="small">No ForgeDock workflow labels on open issues.</div>`;
-  const ciStrips = R.filter(r => (r.gh?.runs || []).length).map(r => {
-    const rr = [...r.gh.runs].reverse().slice(-40);
-    return `<div class="cis"><span class="cn">${esc(r.name)}</span><span class="cq">${rr.map(x => `<a href="${esc(x.url)}" target="_blank" class="q ${x.status !== "completed" ? "run" : x.conc === "success" ? "ok" : x.conc === "skipped" || x.conc === "cancelled" ? "skip" : "fail"}" title="${esc(x.name + " · " + (x.conc || x.status) + " · " + x.branch + " · " + age(ts(x.at)))}"></a>`).join("")}</span></div>`;
-  }).join("") || `<div class="small">No CI runs.</div>`;
-  h += `<div class="wkcharts">
-    <div class="chart"><div class="ct">merged PRs · last ${days} days <span class="small">${merged.length} total</span></div>
-      <svg class="bars" viewBox="0 0 ${W_ + 26} ${H_ + 18}" preserveAspectRatio="none">${`<g class="grid">${grid}</g>`}${bars}<g class="ax">${ticks}</g></svg><div class="leg">${legend}</div></div>
-    <div class="chart"><div class="ct">ForgeDock pipeline <span class="small">open issues by workflow state</span></div><div class="funnel">${funnel}</div></div>
-    <div class="chart"><div class="ct">CI · last 40 runs per repo <span class="small">newest on the right · click one</span></div>${ciStrips}</div>
-  </div>`;
+  h += mcp("pipeline", `open issues by ForgeDock stage · all repos`, pipeTimeline(R, issues, m7), "wide");
+  h += `<div class="mcrow">${mcp("last 24 hours", "every CI run and merge, per repo · hover for detail", swimlanes(R, nowS), "grow")}${mcp("CI · last 40 runs", "newest right · pass rate of finished runs", ciStrips(R))}</div>`;
+  h += mcp("merged PRs · 21 days", `${merged.length} merged · stacked by repo`, mergeBars(R, merged, nowS), "wide");
+  for (const r of fdRepos) h += fdPanel(r);
+  h += `<div class="mcsec"><b>WORKTREES</b><span>what each repo has checked out, and who's working in it</span></div>`;
   // ── per repo: worktrees as the board of what's being worked on, then PRs nobody's worktree holds ──
   R.forEach((r, ri) => {
     const g = r.gh || {}, prs = g.prs || [], prBy = Object.fromEntries(prs.map(p => [p.branch, p]));
@@ -1124,18 +1374,23 @@ function renderWork() {
         ${idle.length || gone.length ? `<div class="wtmore">${idle.length} quiet worktrees (no activity for a week)${gone.length ? ` · ${gone.length} whose folder is gone (git worktree prune)` : ""}</div>` : ""}
       </div>
       ${loose.length ? `<div class="prl"><div class="prh">open PRs without a local worktree</div>${loose.slice(0, 12).map(p => `<a class="prr" href="${esc(p.url)}" target="_blank">${ciDot(p.ci)}<b>#${p.n}</b><span class="pt">${esc(p.title)}</span>${p.bot ? `<span class="tag">bot</span>` : ""}${reviewTag(p.review)}<span class="pd"><span class="add">+${p.add}</span> <span class="del">−${p.del}</span></span><span class="small">${age(ts(p.updated))}</span></a>`).join("")}</div>` : ""}
-      ${r.forge ? `<div class="fdrow" data-fd="${esc(r.slug)}">${r.fd ? `<button class="btn" data-fdopen="${esc(r.slug)}">ForgeDock stats ›</button>` : r.fdBusy ? `<span class="small">ForgeDock stats: crawling the last 14 days of GitHub history in the background…</span>` : r.fdErr ? `<span class="small">ForgeDock stats: ${esc(r.fdErr)}</span>` : `<span class="small">ForgeDock stats queued</span>`}</div>` : ""}` : ""}
+      ` : ""}
     </section>`;
   });
-  el.innerHTML = h;
+  const st = el.scrollTop; el.innerHTML = h; el.scrollTop = st; tickClock();
 }
-async function fdStats(slug) {
-  const j = await api("/api/work/fd?slug=" + encodeURIComponent(slug));
-  const flat = [], walk = (o, p) => { if (o === null || o === undefined) return; if (typeof o === "number") flat.push([p, o]); else if (typeof o === "object" && flat.length < 400) for (const [k, v] of Object.entries(o)) walk(v, p ? p + " › " + k : k); };
-  walk(j.data, "");
-  overlay(`<div class="form"><h2>ForgeDock stats · ${esc(slug)}</h2><p class="hint2">From <code>forgedock stats --since 14 days</code>, refreshed hourly in the background${j.t ? " · " + age(j.t) + " ago" : ""}.</p></div>
-    <div class="fdgrid">${flat.length ? flat.slice(0, 160).map(([k, v]) => `<div><span>${esc(k)}</span><b>${Number.isInteger(v) ? v : v.toFixed(2)}</b></div>`).join("") : `<div class="small" style="padding:14px">${esc(j.err || "No data yet.")}</div>`}</div>`, "wide", () => {});
-}
+function tickClock() { const c = document.getElementById("mclk"); if (c) { const d = new Date(); c.textContent = `${d.toLocaleTimeString([], {hour12: false})} · UTC ${d.toISOString().slice(11, 19)}`; } }
+setInterval(() => { if (ws.mode === "work" && !document.hidden) tickClock(); }, 1000);
+// one tooltip for every chart mark carrying data-tip
+const mctip = document.createElement("div"); mctip.id = "mctip"; document.body.appendChild(mctip);
+document.addEventListener("mousemove", e => {
+  const t = e.target.closest?.("#ovw [data-tip]");
+  if (!t || !t.dataset.tip) { mctip.style.display = "none"; return; }
+  if (mctip._for !== t) { mctip.textContent = t.dataset.tip; mctip._for = t; }
+  mctip.style.display = "block";
+  const w = mctip.offsetWidth, hh = mctip.offsetHeight;
+  mctip.style.left = Math.min(innerWidth - w - 8, e.clientX + 14) + "px"; mctip.style.top = (e.clientY + hh + 20 > innerHeight ? e.clientY - hh - 10 : e.clientY + 16) + "px";
+}, {passive: true});
 
 // ── data ──
 async function api(path, body) {
@@ -1152,7 +1407,7 @@ let BOOT_VER = null, updShown = false, updLater = false;
 function offerUpdate() {
   if (updShown) return; updShown = true;
   const d = document.createElement("div"); d.id = "updbar";
-  d.innerHTML = `<span>↑ baton has been updated</span><button class="btn pri" data-u="go">Reload</button><button class="x" data-u="no" title="Not now: it reloads the next time this tab is in the background">✕</button>`;
+  d.innerHTML = `<span>↑ RapierCraft TokenBaton has been updated</span><button class="btn pri" data-u="go">Reload</button><button class="x" data-u="no" title="Not now: it reloads the next time this tab is in the background">✕</button>`;
   d.onclick = e => {
     const u = e.target.dataset?.u; if (!u) return;
     if (u === "go") { saveWs(); $$(".panel").forEach(saveDraft); location.reload(); }
@@ -1172,7 +1427,7 @@ async function poll() {
     if (!lastEv) lastEv = now;
     booted = true;
     if (pendingNew && byId(pendingNew)) { place(pendingNew, W().focus); pendingNew = null; }
-    render();
+    render(); copTasks();
   } catch (e) { $("#live").classList.add("off"); }
 }
 const byId = id => (D.all || D.sessions).find(s => s.id === id);
@@ -1568,6 +1823,7 @@ function render(full) {
   const ov = ws.mode === "overview" || ws.mode === "work";
   $("#bodyel").classList.toggle("full", ov && !phone());
   $("#ovw").classList.toggle("hidden", !ov);
+  $("#ovw").classList.toggle("mc", ws.mode === "work");
   $("#ws").classList.toggle("hidden", ov && !phone());
   renderTabs(); renderSub(); copCtx();
   if (ov) { ws.mode === "work" ? renderWork() : renderOverview(); if (!phone()) return; }
@@ -1601,12 +1857,12 @@ function renderKeybar() {
 function renderTop() {
   renderKeybar();
   const n = st => D.sessions.filter(s => s.state === st).length, w = n("ask") + n("idle");
-  document.title = (unread() ? `(${unread()}) ` : w ? `· ${w} ` : "") + "baton · tokenbaton";
+  document.title = (unread() ? `(${unread()}) ` : w ? `· ${w} ` : "") + "RapierCraft TokenBaton";
   $$(".md,.mtabs button").forEach(b => b.classList.toggle("on", b.dataset.mode === ws.mode));
   $("#mwait").textContent = w || ""; $("#mwait").className = n("ask") ? "ask" : "";
-  $("#counts").innerHTML = `<span class="cnt"><span class="d ask"></span><b>${n("ask")}</b> need you</span>
-    <span class="cnt"><span class="d idle"></span><b>${n("idle")}</b> your move</span>
-    <span class="cnt"><span class="d busy"></span><b>${n("busy")}</b> working</span>`;
+  $("#counts").innerHTML = `<span class="cnt"><span class="d ask"></span><b>${n("ask")}</b><i class="cl"> need you</i></span>
+    <span class="cnt" title="your move"><span class="d idle"></span><b>${n("idle")}</b><i class="cl"> your move</i></span>
+    <span class="cnt" title="working"><span class="d busy"></span><b>${n("busy")}</b><i class="cl"> working</i></span>`;
   const ico = (c, r) => `<svg viewBox="0 0 16 12">${[...Array(c * r)].map((_, k) => {
     const w = (16 - (c - 1) * 1.5) / c, h = (12 - (r - 1) * 1.5) / r, x = (k % c) * (w + 1.5), y = Math.floor(k / c) * (h + 1.5);
     return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1.2" fill="currentColor"/>`; }).join("")}</svg>`;
@@ -2029,6 +2285,36 @@ function drawScreen(p, id) {
 // SGR → HTML
 const PAL16 = ["oklch(0.2 0 0)","oklch(0.68 0.17 18)","oklch(0.76 0.15 142)","oklch(0.8 0.12 85)","oklch(0.7 0.12 255)","oklch(0.72 0.13 300)","oklch(0.78 0.1 220)","oklch(0.8 0 0)",
   "oklch(0.5 0 0)","oklch(0.75 0.16 18)","oklch(0.84 0.15 142)","oklch(0.84 0.12 70)","oklch(0.8 0.11 255)","oklch(0.8 0.12 300)","oklch(0.84 0.09 220)","oklch(0.95 0 0)"];
+// themes reach the terminal too: every colour a program draws with is remapped for the current theme (OKLCH)
+const TC = new Map();
+function rgb2oklch(r, g, b) {
+  const lin = c => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const R = lin(r), G = lin(g), B = lin(b);
+  const l = Math.cbrt(0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B), m = Math.cbrt(0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B), s_ = Math.cbrt(0.0883024619 * R + 0.2817188376 * G + 0.6299787005 * B);
+  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s_, a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s_, bb = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s_;
+  return [L, Math.hypot(a, bb), (Math.atan2(bb, a) * 180 / Math.PI + 360) % 360];
+}
+function parseCol(c) {
+  let m = /^oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)$/.exec(c); if (m) return [+m[1], +m[2], +m[3]];
+  m = /^rgb\((\d+),(\d+),(\d+)\)$/.exec(c); if (m) return rgb2oklch(+m[1], +m[2], +m[3]);
+  return null;
+}
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+function themeCol(c, kind) {                       // kind: "fg" text, "bg" a cell background
+  const th = document.documentElement.dataset.theme || "black";
+  if (!c || c.startsWith("var(") || th === "black" || th === "graphite") return c;
+  const k = th + kind + c; let v = TC.get(k); if (v) return v;
+  const p = parseCol(c); if (!p) return c;
+  let [L, C, H] = p;
+  if (th === "midnight") { if (C < 0.03) { C = 0.025; H = 262; } if (kind === "bg") L = Math.min(L, 0.42); }
+  else if (th === "light") {
+    if (kind === "fg") { L = C < 0.03 ? clamp(1.02 - L, 0.22, 0.62) : clamp(1.08 - L, 0.38, 0.58); C = Math.min(C * 1.1, 0.2); }
+    else { L = clamp(1.04 - L * 0.4, 0.84, 0.97); C = Math.min(C * 0.45, 0.07); }
+  } else if (th === "amber") {
+    H = 75; if (kind === "fg") { L = clamp(0.42 + L * 0.5, 0.45, 0.92); C = 0.07 + 0.08 * Math.min(1, L); } else { L = clamp(L * 0.45, 0.1, 0.3); C = 0.04; }
+  }
+  v = `oklch(${L.toFixed(3)} ${C.toFixed(3)} ${H.toFixed(1)})`; TC.set(k, v); return v;
+}
 function c256(n) {
   if (n < 16) return PAL16[n];
   if (n < 232) { n -= 16; const v = x => x ? 55 + x * 40 : 0; return `rgb(${v(Math.floor(n / 36))},${v(Math.floor(n / 6) % 6)},${v(n % 6)})`; }
@@ -2065,7 +2351,7 @@ function ansiLines(text, cy, cx) {
   const lines = text.split("\n"), outs = []; let st = {}, out = "";
   const span = (t, s) => {
     if (!t) return "";
-    let fg = s.fg, bg = s.bg; if (s.inv) [fg, bg] = [bg || "var(--term)", fg || "var(--tfg)"];
+    let fg = themeCol(s.fg, "fg"), bg = themeCol(s.bg, "bg"); if (s.inv) [fg, bg] = [themeCol(s.bg, "fg") || "var(--term)", themeCol(s.fg, "bg") || "var(--tfg)"];
     const css = (fg ? `color:${fg};` : "") + (bg ? `background:${bg};` : "") + (s.b ? "font-weight:700;" : "") + (s.dim ? "opacity:.6;" : "")
       + (s.it ? "font-style:italic;" : "") + (s.u ? "text-decoration:underline;" : "");
     let h = cellGlyphs(esc(t));
@@ -2842,8 +3128,9 @@ if (ws.mode === "work") loadWork();
 $("#ovw").addEventListener("click", e => {
   if (ws.mode !== "work") return;
   if (e.target.closest("#wkref")) { toast("Refreshing from git and GitHub…"); loadWork(true); return; }
+  const pm = e.target.closest("[data-pbmore]"); if (pm) { const k = "pb:" + pm.dataset.pbmore; wkOpen[k] = !wkOpen[k]; localStorage.setItem("baton.wkopen", JSON.stringify(wkOpen)); renderWork(); return; }
   const wa = e.target.closest("[data-wtall]"); if (wa) { const k = "all:" + wa.dataset.wtall; wkOpen[k] = !wkOpen[k]; localStorage.setItem("baton.wkopen", JSON.stringify(wkOpen)); renderWork(); return; }
-  const fo = e.target.closest("[data-fdopen]"); if (fo) { fdStats(fo.dataset.fdopen); return; }
+  const fv = e.target.closest("[data-fdv]"); if (fv) { fdVer[fv.dataset.slug] = fv.dataset.fdv; localStorage.setItem("baton.fdver", JSON.stringify(fdVer)); renderWork(); return; }
   const nw = e.target.closest("[data-rnew]"); if (nw) { e.stopPropagation(); newSession(nw.dataset.rnew); return; }
   const tg = e.target.closest("[data-rtoggle]"); if (tg && !e.target.closest("a,button")) { wkOpen[tg.dataset.rtoggle] = wkOpen[tg.dataset.rtoggle] === false; localStorage.setItem("baton.wkopen", JSON.stringify(wkOpen)); renderWork(); return; }
   const wt = e.target.closest(".wtr[data-wt]"); if (!wt || e.target.closest("a")) return;

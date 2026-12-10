@@ -1,4 +1,4 @@
-# tokenbaton
+# RapierCraft TokenBaton
 
 Hand your Claude Code conversation to the next account the moment the current one runs out of room.
 

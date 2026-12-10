@@ -7,6 +7,7 @@ const crypto = require("crypto");
 const os = require("os");
 const {spawn} = require("child_process");
 
+app.setPath("userData", path.join(app.getPath("appData"), "baton"));   // stays %APPDATA%\baton whatever the display name
 const CONF = path.join(app.getPath("userData"), "config.json");
 const STATE = path.join(app.getPath("userData"), "window.json");
 const read = (f, d) => { try { return Object.assign(d, JSON.parse(fs.readFileSync(f, "utf8"))); } catch (e) { return d; } };
@@ -27,7 +28,7 @@ function create() {
   const st = read(STATE, {width: 1500, height: 920});
   win = new BrowserWindow({
     x: st.x, y: st.y, width: st.width, height: st.height, minWidth: 600, minHeight: 400,
-    backgroundColor: "#0a0a0a", title: "baton", autoHideMenuBar: true,
+    backgroundColor: "#0a0a0a", title: "RapierCraft TokenBaton", autoHideMenuBar: true,
     icon: path.join(__dirname, "icon.png"),
     webPreferences: {spellcheck: false, contextIsolation: true, sandbox: true},
   });
@@ -103,7 +104,7 @@ function showBanner(state) {
   if (!win || !offer) return;
   const big = offer.runtime && offer.runtime !== process.versions.electron;
   const msg = state === "working" ? (big ? "Downloading the new version (about 160 MB)…" : "Installing…")
-    : state === "failed" ? "The update didn't install. It'll be offered again." : `baton app ${offer.version} is available <span style="opacity:.6">(you have ${app.getVersion()})</span>`;
+    : state === "failed" ? "The update didn't install. It'll be offered again." : `RapierCraft TokenBaton ${offer.version} is available <span style="opacity:.6">(you have ${app.getVersion()})</span>`;
   const btns = state === "working" ? "" : `${state === "failed" ? "" : `<a href="#" onclick="console.info('baton-app:install');return false" style="background:oklch(0.86 0.16 85);color:#000;padding:5px 12px;text-decoration:none;font-weight:700">Install and restart</a>`}<a href="#" onclick="console.info('baton-app:dismiss');return false" title="Not now" style="color:#999;text-decoration:none;padding:4px 8px;font-size:16px">✕</a>`;
   win.webContents.executeJavaScript(bannerJS(`<div style="position:fixed;right:18px;bottom:44px;z-index:2147483647;display:flex;align-items:center;gap:12px;background:#151515;color:#eee;border:1px solid #444;border-left:3px solid oklch(0.86 0.16 85);padding:10px 10px 10px 14px;font:13px ui-monospace,Menlo,Consolas,monospace;box-shadow:0 8px 30px #000a"><span>↑ ${msg}</span>${btns}</div>`)).catch(() => {});
 }
