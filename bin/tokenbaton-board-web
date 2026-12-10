@@ -190,6 +190,7 @@ def ser(s, info, meta):
         "label": e.get("label", ""), "group": e.get("group", ""), "tags": e.get("tags", []),
         "auto": e.get("auto", False), "labeling": s.id in _labeling,
         "fullscreen": i.get("alt", False), "restart": RESTARTS.get(s.id, ""), "archived": bool(e.get("archived")),
+        "queue": _queue_now.get(s.id, (0, 0))[0], "hung": hung_info(s.id) if s.state == "busy" else None,
     }
 
 
@@ -411,20 +412,22 @@ def cop_tasks(mut=None):
         return tasks
 
 
-def cop_task_add(pid, text, cop):
+def cop_task_add(pid, text, cop, t0=None, late=False):
+    """record a task; t0 = when the send started (stamp it BEFORE typing: a long paste takes seconds)"""
     if not isinstance(cop, dict):
         return
     e = meta_load()["panes"].get(pid, {})
     s = find(pid)
     label = e.get("label") or (s.title if s else "") or pid
+    t0 = float(t0) if t0 else time.time()
 
     def add(tasks):
-        if any(t["to"] == pid and t["q"] == text[:4000] and time.time() - t["t"] < 300 for t in tasks):
+        if any(t["to"] == pid and t["q"] == text[:4000] and abs(t0 - t["t"]) < 300 for t in tasks):
             return
         n = max([int(t["id"][1:]) for t in tasks if t.get("id", "")[1:].isdigit()] or [0]) + 1
         tasks.append({"id": f"t{n}", "to": pid, "label": str(label)[:80], "q": text[:4000],
                       "why": str(cop.get("why", ""))[:300], "user": str(cop.get("user", ""))[:1000],
-                      "t": time.time(), "state": "asked"})
+                      "t": t0, "state": "asked", **({"late": True} if late else {})})
     cop_tasks(add)
 
 
@@ -435,27 +438,192 @@ def _iso(ts):
         return 0
 
 
-def cop_task_answer(t):
-    """the session's reply to the task, once its turn is over: everything Claude said after the question"""
-    path = transcript_path(session_id_for(t["to"]))
-    if not path:
+# ── task attribution: which turn of the session's transcript a task became, and what the session said to it ──
+# A send can reach the transcript late (typed while the session is busy: Claude Code queues it and injects it
+# mid-turn as an attachment), merged with other queued sends, wrapped in <pasted_content>, or cut short. So a task
+# is matched to a turn by its text (prefix, substring or fuzzy), never just "the last user turn after it"; one turn
+# may close several tasks when it carries several sends. The answer is what the session said after that turn, up
+# to the next user turn that came after a reply.
+TASK_SLACK = 5            # s: a turn may be stamped a little before the task (clocks, the send itself)
+TASK_LATE_SLACK = 120     # s: tasks recorded after the fact (an approval logged once the send already happened)
+TASK_UNMATCHED = 180      # s idle with no matching turn: close the task with what was said since it was sent
+_tt_cache = {}
+PASTE_TAG_RE = re.compile(r"</?pasted_content[^>]*>|\[Pasted text #\d+(?: \+\d+ lines)?\]")
+
+
+def task_norm(s):
+    return re.sub(r"\s+", " ", PASTE_TAG_RE.sub(" ", str(s or ""))).strip().lower()
+
+
+def task_turns(path):
+    """[{k: you|ai|tool, t, ts(epoch)}] of the main conversation, queued sends included; parsed incrementally
+    (transcripts grow to megabytes and are re-checked every few seconds). A tool item carries open=True until
+    its result arrives."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return []
+    c = _tt_cache.get(path)
+    if not c or c["ino"] != st.st_ino or st.st_size < c["off"]:
+        c = {"ino": st.st_ino, "off": 0, "items": [], "tools": {}}
+    if st.st_size > c["off"]:
+        with open(path, "rb") as fh:
+            fh.seek(c["off"])
+            data = fh.read()
+        end = data.rfind(b"\n") + 1               # only whole lines; the rest is read next time
+        for line in data[:end].splitlines():
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if d.get("isSidechain"):
+                continue
+            ty, ts = d.get("type"), _iso(d.get("timestamp", ""))
+            if ty == "attachment":
+                at = d.get("attachment") or {}
+                if at.get("type") == "queued_command":
+                    p = at.get("prompt")
+                    if isinstance(p, list):
+                        p = " ".join(b.get("text", "") for b in p if isinstance(b, dict))
+                    if str(p or "").strip():
+                        c["items"].append({"k": "you", "t": str(p), "ts": ts, "q": True})
+                continue
+            if ty not in ("user", "assistant") or d.get("isMeta"):
+                continue
+            cont = (d.get("message") or {}).get("content")
+            if isinstance(cont, str):
+                cont = [{"type": "text", "text": cont}]
+            for b in cont or []:
+                if not isinstance(b, dict):
+                    continue
+                bt = b.get("type")
+                if bt == "text":
+                    t = (b.get("text") or "").strip()
+                    if not t:
+                        continue
+                    if ty == "user":
+                        if NOISE_RE.match(t) or t.startswith("This session is being continued") \
+                                or t.startswith("[Request interrupted") or "<command-name>" in t:
+                            continue
+                        c["items"].append({"k": "you", "t": t, "ts": ts})
+                    else:
+                        c["items"].append({"k": "ai", "t": t, "ts": ts})
+                elif bt == "tool_use" and ty == "assistant":
+                    it = {"k": "tool", "t": tool_line(b), "ts": ts, "open": True}
+                    c["items"].append(it)
+                    c["tools"][b.get("id")] = it
+                elif bt == "tool_result" and ty == "user":
+                    it = c["tools"].pop(b.get("tool_use_id"), None)
+                    if it:
+                        it["open"] = False
+        c["off"] += end
+        if len(c["items"]) > 6000:
+            del c["items"][:-4000]
+        if len(c["tools"]) > 200:
+            c["tools"] = dict(list(c["tools"].items())[-50:])
+    _tt_cache[path] = c
+    if len(_tt_cache) > 48:
+        _tt_cache.pop(next(iter(_tt_cache)))
+    return c["items"]
+
+
+def task_text_match(q, turn):
+    """does this user turn carry this send? (normalised text: prefix, substring, cut short, or fuzzy)"""
+    qn, tn = task_norm(q), task_norm(turn)
+    if not qn or not tn:
+        return False
+    if len(qn) < 24:                              # short replies ("yes", "2", "go ahead"): a whole line must match
+        return qn == tn or qn in (task_norm(l) for l in PASTE_TAG_RE.sub("\n", str(turn)).splitlines())
+    key = qn[:160]
+    if key in tn:                                 # the send, alone or merged with others
+        return True
+    if len(tn) >= 40 and qn.startswith(tn[:160]):  # the turn is the send cut short
+        return True
+    import difflib
+    sm = difflib.SequenceMatcher(None, key, tn, autojunk=False)
+    m = sm.find_longest_match(0, len(key), 0, len(tn))
+    if m.size >= max(40, int(len(key) * 0.6)):    # most of the beginning survives, give or take an edit
+        return True
+    return False
+
+
+def task_locate(t, items):
+    """index of the turn this task became, or -1"""
+    lo = t["t"] - (TASK_LATE_SLACK if t.get("late") else TASK_SLACK)
+    for i, it in enumerate(items):
+        if it["k"] == "you" and it["ts"] >= lo and task_text_match(t["q"], it["t"]):
+            return i
+    return -1
+
+
+def task_reply(items, i):
+    """(answer text, cut, ends on text) for the turn at i: the session's text after it, up to the next user turn
+    that came after some reply (back-to-back sends share the reply that follows them). A send queued while the
+    session works is injected mid-turn and doesn't end the window: the turn goes on, answering both."""
+    out, seen_ai, end = [], False, None
+    for j in range(i + 1, len(items)):
+        it = items[j]
+        if it["k"] == "you":
+            if seen_ai and not it.get("q"):
+                end = j
+                break
+            continue
+        if it["k"] == "ai":
+            out.append(it["t"])
+            seen_ai = True
+    win = items[i + 1:end] if end is not None else items[i + 1:]
+    ends_on_text = bool(win) and next((x for x in reversed(win) if x["k"] != "you"), {"k": ""})["k"] == "ai"
+    return "\n\n".join(out)[-3000:], end is not None, ends_on_text
+
+
+def cop_task_answer(t, state="idle", items=None):
+    """{state, answer, ...} once the task is answered, else None (or {"waiting": ...} updates)"""
+    if items is None:
+        path = transcript_path(session_id_for(t["to"]))
+        if not path:
+            return None
+        items = task_turns(path)
+    i = task_locate(t, items)
+    if i < 0:
         return None
-    after = [it for it in transcript_items(path) if _iso(it.get("ts")) >= t["t"] - 1]
-    you = max([i for i, it in enumerate(after) if it["k"] == "you"], default=-1)
-    reply = [it for it in after[you + 1:] if it["k"] in ("ai", "tool")]
-    if you < 0 or not reply or reply[-1]["k"] != "ai":
-        return None
-    return "\n\n".join(it["t"] for it in reply if it["k"] == "ai")[-3000:]
+    ans, cut, ends_on_text = task_reply(items, i)
+    if cut and ans:                               # a later send began after the reply: this task is done
+        return {"state": "answered", "answer": ans, "waiting": "", "match": "text", "mt": items[i]["ts"]}
+    if not cut and state == "idle" and ends_on_text:
+        return {"state": "answered", "answer": ans, "waiting": "", "match": "text", "mt": items[i]["ts"]}
+    return None
+
+
+def cop_task_unmatched(t, items):
+    """the fallback once the session has sat idle: everything it said since the task was sent"""
+    lo = t["t"] - TASK_SLACK
+    said = [it["t"] for it in items if it["k"] == "ai" and it["ts"] >= lo]
+    return {"state": "answered", "match": "time", "waiting": "",
+            "answer": ("(couldn't find this exact message in the session; this is what it said since)\n\n"
+                       + "\n\n".join(said)[-3000:]) if said else "(the session said nothing after this was sent)"}
+
+
+_idle_since = {}
+_queue_now = {}           # {pid: (open tasks, oldest)}, refreshed by the monitor for the page
 
 
 def cop_tasks_check(ss):
-    """called by the monitor: an asked task becomes answered when its session has finished the turn"""
+    """called by the monitor: close asked tasks whose answer is complete"""
+    now = time.time()
+    st = {s.id: s.state for s in ss}
+    for pid, state in st.items():
+        if state == "busy":
+            _idle_since.pop(pid, None)
+        else:
+            _idle_since.setdefault(pid, now)
     open_ = [t for t in cop_tasks() if t.get("state") == "asked"]
+    q = cop_queue(open_)
+    _queue_now.clear()
+    _queue_now.update(q)
     if not open_:
         return
-    st = {s.id: s.state for s in ss}
-    found, panes = {}, None
-    for t in open_:
+    found, panes, turns = {}, None, {}
+    for t in sorted(open_, key=lambda t: t["t"]):
         state = st.get(t["to"])
         if state is None:
             if panes is None:
@@ -463,14 +631,28 @@ def cop_tasks_check(ss):
             if t["to"] in panes:                  # its pane is there: Claude is still starting in it
                 continue
             found[t["id"]] = {"state": "answered", "answer": "(the session closed before it answered)"}
-        elif state == "idle" and time.time() - t["t"] > 4:
-            a = cop_task_answer(t)
-            if a is not None:
-                found[t["id"]] = {"state": "answered", "answer": a, "waiting": ""}
-        else:
-            w = "stopped on a prompt" if state == "ask" else ""
-            if w != t.get("waiting", ""):
-                found[t["id"]] = {"waiting": w}
+            continue
+        if t["to"] not in turns:
+            path = transcript_path(session_id_for(t["to"]))
+            turns[t["to"]] = task_turns(path) if path else None
+        items = turns[t["to"]]
+        a = cop_task_answer(t, state, items) if items is not None and now - t["t"] > 4 else None
+        if a:
+            found[t["id"]] = a
+            continue
+        if state == "idle" and items is not None and now - t["t"] > TASK_UNMATCHED \
+                and now - _idle_since.get(t["to"], now) >= TASK_UNMATCHED:
+            i = task_locate(t, items)
+            if i < 0:
+                found[t["id"]] = cop_task_unmatched(t, items)
+            else:                                 # its turn ended without a final reply (interrupted, a tool died)
+                ans = task_reply(items, i)[0]
+                found[t["id"]] = {"state": "answered", "match": "text", "mt": items[i]["ts"], "waiting": "",
+                                  "answer": (ans + "\n\n" if ans else "") + "(the turn ended without a final reply)"}
+            continue
+        w = "stopped on a prompt" if state == "ask" else ""
+        if w != t.get("waiting", ""):
+            found[t["id"]] = {"waiting": w}
     if found:
         newly = []
 
@@ -484,6 +666,16 @@ def cop_tasks_check(ss):
         cop_tasks(mark)
         for t in newly:
             auto_task_answered(t)
+
+
+def cop_queue(tasks=None):
+    """{pid: (open tasks, oldest send time)}"""
+    q = {}
+    for t in tasks if tasks is not None else cop_tasks():
+        if t.get("state") == "asked":
+            n, old = q.get(t["to"], (0, t["t"]))
+            q[t["to"]] = (n + 1, min(old, t["t"]))
+    return q
 
 
 def cop_tasks_public():
@@ -621,6 +813,10 @@ def monitor():
                 cop_tasks_check(ss)
             except Exception as ex:
                 print("cop tasks:", ex, file=sys.stderr, flush=True)
+            try:
+                hung_check(ss)
+            except Exception as ex:
+                print("hung check:", ex, file=sys.stderr, flush=True)
             for e in new:
                 try:
                     auto_event(e)
@@ -634,6 +830,64 @@ def monitor():
         except Exception as ex:                   # keep monitoring whatever happens
             print("monitor:", ex, file=sys.stderr, flush=True)
         time.sleep(3)
+
+
+# ── possibly hung: a working session whose token count and transcript (its own and its subagents') haven't moved ──
+HUNG_MIN = max(1.0, float(os.environ.get("TOKENBATON_HUNG_MIN") or 10))   # minutes without progress
+SPIN_TOK_RE = re.compile(r"[↓↑]\s*([\d.]+k?)\s*tokens")
+_hung, _hung_last = {}, [0.0]
+
+
+def hung_fp(s):
+    """what moves while a session makes progress: its token count, its transcript, its subagents' transcripts"""
+    tok = next((m.group(1) for l in reversed(s.body[-3:]) if (m := SPIN_TOK_RE.search(l))), "")
+    path = transcript_path(session_id_for(s.id))
+    size, sub, running = -1, 0.0, ""
+    if path:
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            pass
+        for f in glob.glob(path[:-6] + "/subagents/**/*.jsonl", recursive=True)[:200]:
+            try:
+                sub = max(sub, os.path.getmtime(f))
+            except OSError:
+                pass
+        it = next((x for x in reversed(task_turns(path)[-40:]) if x["k"] != "you"), None)
+        if it and it["k"] == "tool" and it.get("open"):
+            running = it["t"]
+    return (tok, size, sub), running
+
+
+def hung_check(ss, now=None):
+    """called by the monitor (at most every 20 s): track when each working session last made progress"""
+    now = now or time.time()
+    if now - _hung_last[0] < (2 if TEST_MODE else 20):
+        return
+    _hung_last[0] = now
+    busy = {s.id: s for s in ss if s.state == "busy"}
+    for pid in [p for p in _hung if p not in busy]:
+        _hung.pop(pid)
+    for pid, s in busy.items():
+        try:
+            fp, running = hung_fp(s)
+        except Exception as ex:                   # never let one session break the monitor
+            print("hung:", ex, file=sys.stderr, flush=True)
+            continue
+        h = _hung.get(pid)
+        if not h or h["fp"] != fp:
+            _hung[pid] = {"fp": fp, "since": now, "running": running}
+        else:
+            h["running"] = running
+
+
+def hung_info(pid, now=None):
+    """None, or {min, running} when this working session has made no progress for HUNG_MIN minutes"""
+    h = _hung.get(pid)
+    lim = HUNG_MIN * 60 * (float(os.environ.get("TOKENBATON_HUNG_SCALE") or 1) if TEST_MODE else 1)
+    if not h or (now or time.time()) - h["since"] < lim:
+        return None
+    return {"min": int(((now or time.time()) - h["since"]) / 60), "running": h.get("running", "")}
 
 
 def events_since(t):
@@ -1272,6 +1526,12 @@ Answers appear to the user as cards in the panel's Task results strip, so never 
 words what it means for what the user is doing now. OPEN TASKS in the snapshot gives each task's first lines; for the
 full answer use ```baton-read``` with {"task": "t12"}.
 
+Load: each session line ends with "queue N (oldest …)": tasks you sent it that it hasn't answered yet. Spread work:
+prefer a session with an empty queue in the same project, and say so before giving a session a third open task.
+"POSSIBLY HUNG" under a working session means its token count and transcript haven't moved for a while (a long
+command, a stuck tool, or a dead turn). Tell the user when it matters; don't send it more work meanwhile, and only
+suggest a "key" Escape when the user agrees it is stuck.
+
 Names: the user knows sessions by name. In your text always call a session by its name, never by its %id (ids are only
 for the JSON in action and read blocks).
 
@@ -1367,14 +1627,20 @@ def cop_snapshot(focus="", tiles=(), tabs=None):
     info, meta = panes_info(), meta_load()["panes"]
     tag = {"ask": "needs you", "idle": "your move", "busy": "working"}
     ss = sessions()
+    all_tasks = cop_tasks()
+    queue = cop_queue(all_tasks)
+    nhung = sum(1 for s in ss if s.state == "busy" and hung_info(s.id))
     lines = [f"BATON SNAPSHOT {time.strftime('%Y-%m-%d %H:%M')} (focused: {focus or 'none'}; "
-             f"on screen: {', '.join(tiles) or 'none'})"]
-    tasks = [t for t in cop_tasks() if t.get("state") in ("asked", "answered")]
+             f"on screen: {', '.join(tiles) or 'none'}) · {len(ss)} sessions, "
+             f"{sum(1 for s in ss if s.state == 'busy')} working, {sum(n for n, _ in queue.values())} open tasks"
+             + (f", {nhung} possibly hung" if nhung else "")]
+    tasks = [t for t in all_tasks if t.get("state") in ("asked", "answered")]
     if tasks:
         lines += ["", "OPEN TASKS (things you sent sessions for the user; the user reads answers in the panel's Task results"
                       " strip, so don't restate them; read the full answer with {\"task\": \"tN\"} only if you need it):"]
         for t in tasks:
-            st_ = "answered" if t["state"] == "answered" else (t.get("waiting") or "open")
+            st_ = ("answered" + (" (matched by time only)" if t.get("match") == "time" else "")
+                   if t["state"] == "answered" else (t.get("waiting") or "open"))
             gist = re.sub(r"\s+", " ", t.get("answer", ""))[:300] if t["state"] == "answered" else re.sub(r"\s+", " ", t["q"])[:120]
             lines.append(f"- {t['id']} {t['to']} \"{t['label']}\" {st_}: {gist}")
         lines.append("")
@@ -1384,7 +1650,13 @@ def cop_snapshot(focus="", tiles=(), tabs=None):
         last = next((t for kind, t in reversed(d["paras"]) if kind == "text"), "")
         extra = ("  options on screen: " + " | ".join(f"{k}. {v}" for k, v in d["options"])) if d["options"] else ""
         lines.append(f"- {d['id']} \"{name}\"{' ARCHIVED' if d['archived'] else ''} [{d['group'] or 'no group'}] {tag.get(d['state'], d['state'])} for "
-                     f"{_ago(d['since'])} · {d['cwd']} ⎇{_branch(d['cwd']) or '-'} · acct {d['acct'] or '?'}{extra}")
+                     f"{_ago(d['since'])} · {d['cwd']} ⎇{_branch(d['cwd']) or '-'} · acct {d['acct'] or '?'}"
+                     + (f" · queue {queue[d['id']][0]} (oldest {_ago(queue[d['id']][1])})" if d["id"] in queue else " · queue 0")
+                     + extra)
+        h = hung_info(d["id"]) if d["state"] == "busy" else None
+        if h:
+            lines.append(f"    POSSIBLY HUNG: no new tokens or transcript output for {h['min']} min"
+                         + (f"; running {h['running'][:160]}" if h["running"] else ""))
         if d["draft"]:
             lines.append(f"    reply box has: {d['draft'][:160]}")
         if last:
@@ -2425,8 +2697,9 @@ def auto_run_card(c):
     if not s:
         raise ValueError("that session is gone")
     if c["do"] == "send":
+        t0 = time.time()
         type_text(s, c["text"], enter=True)
-        cop_task_add(s.id, c["text"], {"why": c.get("why", ""), "user": "(automatic: standing approval)"})
+        cop_task_add(s.id, c["text"], {"why": c.get("why", ""), "user": "(automatic: standing approval)"}, t0)
         return "sent"
     if c["do"] == "label":
         kw = {}
@@ -2935,6 +3208,7 @@ def goal_spawn(g, item):
     tmux_t = board.tmux("list-sessions", "-F", "#{session_name}").split()
     if not tmux_t:
         raise ValueError("no tmux session to start it in")
+    t0 = time.time()
     pid = new_session({"dir": d, "prompt": str(item.get("prompt", "")), "tmux": tmux_t[0],
                        "name": str(item.get("name") or "")[:48], "group": "goal " + g["id"], "account": acct})
     if TEST_MODE:
@@ -2952,7 +3226,7 @@ def goal_spawn(g, item):
     goals(m)
     sessions(fresh=True)
     if str(item.get("prompt", "")).strip():
-        cop_task_add(pid, str(item["prompt"]), {"why": f"goal {g['id']}: {task or 'task'}", "user": f"goal: {g['title']}"})
+        cop_task_add(pid, str(item["prompt"]), {"why": f"goal {g['id']}: {task or 'task'}", "user": f"goal: {g['title']}"}, t0)
     goal_log(g["id"], f"started {item.get('name') or pid} for {task or 'the goal'} in {d}")
     return pid
 
@@ -2997,8 +3271,9 @@ def goal_run(c, manual=False):
             return "started " + goal_spawn(g, {"task": c.get("task"), "dir": c.get("dir"), "account": c.get("account"),
                                                "prompt": text, "name": c.get("name")})
         s = find(tgt)
+        t0 = time.time()
         type_text(s, text, enter=True)
-        cop_task_add(tgt, text, {"why": f"goal {gid}: {c.get('task')}", "user": f"goal: {g['title']}"})
+        cop_task_add(tgt, text, {"why": f"goal {gid}: {c.get('task')}", "user": f"goal: {g['title']}"}, t0)
 
         def m(d):
             for x in d["goals"]:
@@ -3892,15 +4167,16 @@ class H(BaseHTTPRequestHandler):
                     if c.get("do") == "new":
                         pid = str(c.get("newid", ""))
                     if re.fullmatch(r"%\d{1,6}", pid) and text.strip():
-                        cop_task_add(pid, text, {"why": c.get("why", ""), "user": c.get("user", "")})
+                        cop_task_add(pid, text, {"why": c.get("why", ""), "user": c.get("user", "")}, late=True)
                 return self.json({"ok": True})
             if path == "/api/new":
+                t0 = time.time()
                 pid = new_session(req)
                 if TEST_MODE:
                     test_own(add=pid)
                 sessions(fresh=True)
                 if req.get("cop") and str(req.get("prompt", "")).strip():
-                    cop_task_add(pid, str(req["prompt"]), req["cop"])
+                    cop_task_add(pid, str(req["prompt"]), req["cop"], t0)
                 return self.json({"ok": True, "id": pid})
             pid = str(req.get("id", ""))
             if path == "/api/close":
@@ -3991,9 +4267,10 @@ class H(BaseHTTPRequestHandler):
                     text = str(req.get("text", "")).strip("\n")
                     if not text.strip():
                         raise ValueError("empty reply")
+                    t0 = time.time()
                     type_text(s, text, enter=True)
                     if req.get("cop"):
-                        cop_task_add(pid, text, req["cop"])
+                        cop_task_add(pid, text, req["cop"], t0)
                     else:
                         auto_touch(pid)
                         if send_kind(text) != "status question":

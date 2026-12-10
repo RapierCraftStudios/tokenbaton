@@ -39,7 +39,7 @@ case "${1:-}" in
     tmux -L "$SOCK" set-environment -g TOKENBATON_HOME "$TEST"
     systemd-run --user --unit="$UNIT" --collect --quiet \
       -E TOKENBATON_HOME="$TEST" -E TOKENBATON_BOARD_TEST=1 -E TOKENBATON_TMUX_SOCKET="$SOCK" -E PATH="$PATH" \
-      -E TOKENBATON_BOARD_UNTRUSTED="${TOKENBATON_BOARD_UNTRUSTED:-}" \
+      -E TOKENBATON_BOARD_UNTRUSTED="${TOKENBATON_BOARD_UNTRUSTED:-}" -E TOKENBATON_HUNG_MIN="${TOKENBATON_HUNG_MIN:-}" \
       "$BIN/tokenbaton-board-web" --port "$port"
     sleep 2
     TOKENBATON_HOME="$TEST" "$BIN/tokenbaton-board-web" --url --port "$port" ;;
