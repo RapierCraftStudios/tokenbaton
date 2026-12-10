@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+# Seed a TEST instance's state dir with sample trackers (and one linked timer watch) for the browser check.
+#   TOKENBATON_HOME=~/.cache/<test home> tests/trackers-seed      refuses the real ~/.tokenbaton
+import importlib.machinery, importlib.util, json, os, sys, time
+home = os.path.realpath(os.path.expanduser(os.environ.get("TOKENBATON_HOME", "~/.tokenbaton")))
+if home == os.path.realpath(os.path.expanduser("~/.tokenbaton")):
+    sys.exit("refusing to seed the real baton's state; set TOKENBATON_HOME to a test instance's home")
+here = os.path.dirname(os.path.realpath(__file__))
+L = importlib.machinery.SourceFileLoader("bw", os.path.join(here, "../bin/tokenbaton-board-web"))
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("bw", L)); L.exec_module(m)
+m.trackers(lambda d: d.update(trackers=[]))
+for x in m.watches()["watches"]:
+    if x["state"] == "active":
+        m.watch_cancel(x["id"], "user")
+if os.environ.get("SEED_WAKE") != "1":      # no copilot wake turn racing the check (it would spend tokens and rewrite k1)
+    m.auto_settings({"wake": False})
+blk = lambda a: "```baton-action\n" + json.dumps(a) + "\n```"
+now = time.time()
+w = m.watch_add({"kind": "timer", "until": os.environ.get("SEED_TIMER", "+25s"), "target": "deploy health check", "why": "tracker e2e"})
+for a in [
+    {"do": "track", "id": "k1", "title": "AlterLab #44037 deploy tonight", "stages": ["backup", "CI", "merge", "deploy", "live"],
+     "stage": "deploy", "status": "on track", "eta": "+35m", "note": "Rolling deploy 3/5 pods updated",
+     "links": {"sessions": ["%38"], "tasks": ["t12"], "watches": [w["id"]], "prs": ["RapierCraftStudios/alterlab#44037"],
+               "runs": ["https://github.com/RapierCraftStudios/alterlab/actions/runs/48571821198"]}},
+    {"do": "track", "id": "k2", "title": "ForgeDock release PR #6898", "stages": ["review", "CI", "merge", "release"],
+     "stage": "CI", "status": "blocked", "eta": "+2h", "note": "Integration tests failed on macOS runner",
+     "links": {"prs": ["RapierCraftStudios/ForgeDock#6898"]}},
+    {"do": "track", "id": "k3", "title": "Marcode pilot profile pool migration", "stages": ["snapshot", "copy", "verify", "switch"],
+     "stage": "copy", "status": "waiting", "note": "Waiting for the nightly snapshot to finish"},
+    {"do": "track", "id": "k4", "title": "householdiq hotfix 2.4.1", "stages": ["fix", "CI", "deploy"], "stage": "deploy",
+     "status": "done", "note": "Live and healthy"},
+    {"do": "track", "id": "k5", "title": "tokenbaton voice merge", "stages": ["PR", "merge"], "stage": "merge", "status": "done", "note": "Merged"},
+]:
+    print(m.track_apply(blk(a), now - 600))
+m.track_apply(blk({"do": "track", "id": "k1", "note": "Pods 4/5 healthy, error rate flat"}), now - 240)
+def age(d):
+    for k in d["trackers"]:
+        if k["id"] == "k4": k["ended"] = now - 1200
+        if k["id"] == "k5": k["ended"] = k["upd"] = now - 3 * 3600
+m.trackers(age)
+print("watch", w["id"], "fires in", os.environ.get("SEED_TIMER", "+25s"))

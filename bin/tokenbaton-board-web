@@ -754,6 +754,7 @@ def cop_tasks_check(ss):
         cop_tasks(mark)
         for t in newly:
             auto_task_answered(t)
+            _track_hook(track_on_task, t)
 
 
 def cop_queue(tasks=None):
@@ -914,6 +915,7 @@ def monitor():
                     auto_event(e)
                 except Exception as ex:
                     print("auto event:", ex, file=sys.stderr, flush=True)
+                _track_hook(track_on_session, e)
             if new:
                 with _ev_lock:
                     _events.extend(new)
@@ -1813,6 +1815,21 @@ background, read-only, and tells you the result (success, failure, timeout) in a
    keep watching · 1 = nothing yet, keep watching · anything else = an error (three in a row end it). Its result comes
    to you as a wake line. Stop one with ```baton-watch``` {"cancel": "w3"}.
 
+Trackers: when the user asks you to keep track of something ("the #44037 deploy tonight", "the release PR"), keep a
+tracker: a live row at the top of the panel that answers "where is X right now". Applied at once, no card:
+```baton-action
+{"do": "track", "id": "k1", "title": "AlterLab #44037 deploy", "stages": ["backup", "CI", "merge", "deploy", "live"],
+ "stage": "CI", "status": "on track", "eta": "22:30", "note": "CI running on the merge commit",
+ "links": {"sessions": ["%38"], "tasks": ["t12"], "watches": ["w3"], "prs": ["owner/repo#44037"], "runs": ["https://github.com/owner/repo/actions/runs/123"]}}
+```
+   Short ids (k1, k2…); same id = update: send only what changed, with a "note" (one line: what happened). status is
+   one of on track | waiting | blocked | done | failed; stage must be one of its stages; eta is free text, best as
+   "HH:MM" or "+40m"; links add to the existing ones. Link the sessions, tasks, watches and PR/run doing the work:
+   baton then updates the tracker by itself between your turns (a linked watch's result, a linked task's answer, a
+   linked session's state; it flags it blocked while a linked session needs the user). Set "done" or "failed" when
+   it ends (done ones fade from the strip after an hour); {"do": "untrack", "id": "k1"} drops one the user no longer
+   wants. ACTIVE TRACKERS in the snapshot lists them: keep them current whenever you learn something, also in wake turns.
+
 Names: the user knows sessions by name. In your text always call a session by its name, never by its %id (ids are only
 for the JSON in action and read blocks).
 
@@ -1976,6 +1993,9 @@ def cop_snapshot(focus="", tiles=(), tabs=None):
     wsec = watches_section()
     if wsec:
         lines += ["", wsec, ""] if not tasks else [wsec, ""]
+    ksec = trackers_section()
+    if ksec:
+        lines += [ksec, ""] if lines[-1] == "" else ["", ksec, ""]
     for s in ss:
         d = ser(s, info, meta)
         name = d["label"] or d["title"] or d["dir"]
@@ -2867,7 +2887,7 @@ def cop_read_stream(p, prompt, sid, emit, imgs=(), tools=None):
 # ── what the copilot did: built by baton from what it actually sent and ran, never from the copilot's own text ──
 COP_ACT_F = os.path.join(COP_DIR, "activity.jsonl")
 SECTION_RE = re.compile(r"^(BATON SNAPSHOT|OPEN TASKS|TABS|FOCUSED SESSION|COPILOT MEMORY|PROJECT MEMORY|STANDING APPROVALS|"
-                        r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|WORKSTREAMS|ACTIVE WATCHES)\b")
+                        r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|WORKSTREAMS|ACTIVE WATCHES|ACTIVE TRACKERS)\b")
 
 
 def cop_sections(prompt):
@@ -3222,6 +3242,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         rnd += 1
     acts = [c for c in cop_actions(full)]
     mem_notes = mem_apply(full)
+    track_notes = track_apply(full)
     goal_notes = goal_apply(full, True)
     rec["watches"] = cop_watch_apply(full, rec["id"])
     cop_log(ev="turn", msg=msg[:2000], focus=focus, answer=full[-4000:], actions=acts)
@@ -3229,7 +3250,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         cop_questions_add(acts, rec["id"])
     except (OSError, ValueError) as ex:
         print("questions:", ex, file=sys.stderr, flush=True)
-    rec.update(rounds=rnd, mem=mem_notes, cards=[{**{k: c.get(k) for k in ("do", "to", "id", "goal", "text", "prompt", "name", "title")},
+    rec.update(rounds=rnd, mem=mem_notes, track=track_notes, cards=[{**{k: c.get(k) for k in ("do", "to", "id", "goal", "text", "prompt", "name", "title")},
                                                   "what": str(c.get("why") or c.get("text") or c.get("prompt") or "")[:120]} for c in acts])
     try:
         cop_act_save(rec)
@@ -3243,7 +3264,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         cop_last_turn(rec["t"])                   # answers that come in after this point are new to the next turn
     except OSError as ex:
         print("last turn:", ex, file=sys.stderr, flush=True)
-    emit({"t": "done", "actions": acts, "memory": mem_notes, "text": full, "goals": goal_notes,
+    emit({"t": "done", "actions": acts, "memory": mem_notes, "trackers": track_notes, "text": full, "goals": goal_notes,
           "activity": cop_act_public(rec, log_tail=[])})
     if acts and not wk:                            # auto mode: the page runs approved cards after a 10 s undo window
         try:
@@ -4512,12 +4533,13 @@ def watch_result(wid, outcome, text, tail="", final=True):
     """record a result; it becomes a wake event unless the watch is no longer active or is reporting too often"""
     outcome = outcome if outcome in WATCH_OUTCOMES else "info"
     text, tail = _wclean(text, 300), str(tail or "")[-1500:]
-    out = {}
+    out, seen = {}, {}
 
     def rec(d):
         w = next((w for w in d["watches"] if w["id"] == wid), None)
         if not w or w["state"] != "active":
             return                                     # expired or cancelled: dropped
+        seen.update(w)
         now = time.time()
         w["results"] = w.get("results", 0) + 1
         w.update(outcome=outcome, text=text, status=f"{outcome}: {text}"[:300], tres=now, **({"tail": tail} if tail else {}))
@@ -4528,6 +4550,8 @@ def watch_result(wid, outcome, text, tail="", final=True):
         w["twoke"] = now
         out.update(w)
     watches(rec)
+    if seen:                                           # linked trackers hear every result, even one that wakes no one
+        _track_hook(track_on_watch, seen, outcome, text)
     if out:
         with _auto_lock:
             _auto_q.append({"t": time.time(), "kind": "watch", "id": "", "task": f"{wid}#{out['results']}", "watch": wid,
@@ -4680,6 +4704,7 @@ def watch_loop():
                                 return dict(x)
                     x = watches(exp)
                     if x:
+                        _track_hook(track_on_watch, x, "timeout", f"expired without an answer")
                         with _auto_lock:
                             _auto_q.append({"t": time.time(), "kind": "watch", "id": "", "task": f"{x['id']}#exp", "watch": x["id"],
                                             "wkind": x["kind"], "outcome": "timeout", "external": x["kind"] == "external",
@@ -4754,6 +4779,308 @@ def watches_public():
             "ended", "script", "every", "turn")
     return [{k: w.get(k) for k in keep} for w in watches()["watches"]
             if w["state"] == "active" or now - w.get("ended", now) < 3600]
+
+
+# ── trackers: things the owner asked the copilot to keep track of ("the #44037 deploy tonight"), with their live status.
+# The copilot creates and updates them with track/untrack blocks (applied at once, like remember); baton keeps them live
+# between turns from their links: a linked watch's result, a linked task's answer, a linked session's state changes.
+TRACK_F = os.path.join(COP_DIR, "trackers.json")
+TRACK_STATUS = ("on track", "waiting", "blocked", "done", "failed")
+TRACK_ALIAS = {"ontrack": "on track", "on_track": "on track", "on-track": "on track", "ok": "on track", "green": "on track",
+               "running": "on track", "in progress": "on track", "wait": "waiting", "pending": "waiting",
+               "stuck": "blocked", "needs you": "blocked", "complete": "done", "completed": "done", "finished": "done",
+               "success": "done", "fail": "failed", "failure": "failed", "error": "failed"}
+TRACK_CLOSED = ("done", "failed")
+TRACK_MAX = 30            # open trackers at once
+TRACK_HIST = 40           # history entries kept per tracker
+TRACK_KEEP = 7 * 86400    # closed trackers stay reachable under "done" this long
+TRACK_LINKS = ("sessions", "tasks", "watches", "prs", "runs", "urls")
+TRACK_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,20}")
+_track_lock = threading.Lock()
+
+
+def trackers(mut=None):
+    with _track_lock:
+        try:
+            d = json.load(open(TRACK_F))
+        except (OSError, ValueError):
+            d = {"trackers": []}
+        if mut:
+            r = mut(d)
+            now = time.time()
+            d["trackers"] = [k for k in d["trackers"]
+                             if k["status"] not in TRACK_CLOSED or now - k.get("ended", now) < TRACK_KEEP][-100:]
+            os.makedirs(COP_DIR, exist_ok=True)
+            with open(TRACK_F + ".tmp", "w") as f:
+                json.dump(d, f, indent=1)
+            os.replace(TRACK_F + ".tmp", TRACK_F)
+            return r
+        return d
+
+
+def track_status(s):
+    s = re.sub(r"\s+", " ", str(s or "")).strip().lower()
+    s = TRACK_ALIAS.get(s, s)
+    return s if s in TRACK_STATUS else ""
+
+
+def _gh_key(s):
+    """a PR or run as ('pr'|'run', 'owner/repo#N'), from its URL or 'owner/repo#N'; (None, None) otherwise"""
+    s = str(s or "").strip()
+    m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)", s)
+    if m:
+        return "pr", f"{m.group(1)}#{m.group(2)}"
+    m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/actions/runs/(\d+)", s)
+    if m:
+        return "run", f"{m.group(1)}#{m.group(2)}"
+    return None, None
+
+
+def track_links(raw):
+    """links as the copilot wrote them → {kind: [values]}: session ids, task ids, watch ids, http(s) URLs.
+    'owner/repo#N' becomes a PR (or run) URL; anything else is dropped"""
+    out = {k: [] for k in TRACK_LINKS}
+    if not isinstance(raw, dict):
+        return out
+    alias = {"session": "sessions", "task": "tasks", "watch": "watches", "pr": "prs", "run": "runs", "url": "urls", "links": "urls"}
+    for k, v in raw.items():
+        k = alias.get(str(k).lower(), str(k).lower())
+        if k not in out:
+            continue
+        for x in (v if isinstance(v, list) else [v])[:10]:
+            x = str(x or "").strip()[:300]
+            if k == "sessions":
+                ok = re.fullmatch(r"%\d{1,6}", x)
+            elif k == "tasks":
+                ok = re.fullmatch(r"t\d{1,6}", x)
+            elif k == "watches":
+                ok = re.fullmatch(r"w\d{1,6}", x)
+            else:
+                m = re.fullmatch(r"([\w.-]+/[\w.-]+)\s*#\s*(\d+)", x)
+                if m and k in ("prs", "runs"):
+                    x = f"https://github.com/{m.group(1)}/{'pull' if k == 'prs' else 'actions/runs'}/{m.group(2)}"
+                ok = re.match(r"https?://[^\s\"'<>]+$", x)
+            if ok and x not in out[k]:
+                out[k].append(x)
+    return out
+
+
+def _track_hist(k, text, by, now, src=""):
+    """one history line; a baton line from the same source within 2 min replaces the previous one (no flapping spam)"""
+    h = k.setdefault("hist", [])
+    e = {"t": now, "text": _wclean(text, 300), "by": by, "stage": k.get("stage", ""), "status": k["status"]}
+    if src:
+        e["src"] = src
+    if by == "baton" and src and h and h[-1].get("src") == src and now - h[-1]["t"] < 120:
+        h[-1] = e
+    else:
+        h.append(e)
+    del h[:-TRACK_HIST]
+    k.update(note=e["text"], upd=now, upd_by=by)
+
+
+def track_apply(text, now=None):
+    """track / untrack blocks in the copilot's answer: applied at once, no card. Returns notes for the page"""
+    notes = []
+    for kind, body in BLOCK_RE.findall(text):
+        if kind != "action":
+            continue
+        try:
+            a = json.loads(body)
+        except ValueError:
+            continue
+        if not isinstance(a, dict) or a.get("do") not in ("track", "untrack"):
+            continue
+        try:
+            notes.append(track_one(a, now))
+        except ValueError as ex:
+            notes.append({"op": "failed", "id": str(a.get("id", ""))[:20], "error": str(ex)[:160]})
+    return notes
+
+
+def track_one(a, now=None):
+    now = now or time.time()
+    tid = str(a.get("id", "")).strip()
+    if not TRACK_ID_RE.fullmatch(tid):
+        raise ValueError("a tracker needs a short id (letters, digits, - or _)")
+    if a["do"] == "untrack":
+        def rm(d):
+            n = len(d["trackers"])
+            d["trackers"] = [k for k in d["trackers"] if k["id"] != tid]
+            return n != len(d["trackers"])
+        if not trackers(rm):
+            raise ValueError(f"no tracker {tid}")
+        cop_log(ev="untrack", id=tid)
+        return {"op": "untracked", "id": tid}
+    status = track_status(a.get("status")) if a.get("status") else ""
+    if a.get("status") and not status:
+        raise ValueError(f"status must be one of: {', '.join(TRACK_STATUS)}")
+    stages = a.get("stages")
+    if stages is not None:
+        if not isinstance(stages, list):
+            raise ValueError("stages must be a list")
+        stages = [s for s in (_wclean(x, 30) for x in stages[:10]) if s]
+    links = track_links(a.get("links")) if "links" in a else None
+    res = {}
+
+    def up(d):
+        k = next((k for k in d["trackers"] if k["id"] == tid), None)
+        new = k is None
+        if new:
+            title = _wclean(a.get("title"), 100)
+            if not title:
+                raise ValueError("a new tracker needs a title")
+            if sum(1 for x in d["trackers"] if x["status"] not in TRACK_CLOSED) >= TRACK_MAX:
+                raise ValueError(f"at most {TRACK_MAX} open trackers; untrack one first")
+            k = {"id": tid, "title": title, "stages": [], "stage": "", "status": "on track", "eta": "", "note": "",
+                 "links": {x: [] for x in TRACK_LINKS}, "since": now, "upd": now, "upd_by": "copilot", "hist": []}
+            d["trackers"].append(k)
+        elif a.get("title"):
+            k["title"] = _wclean(a["title"], 100) or k["title"]
+        if stages is not None:
+            k["stages"] = stages
+        if a.get("stage") not in (None, ""):
+            sg = a["stage"]
+            if isinstance(sg, int) and not isinstance(sg, bool) and 0 <= sg < len(k["stages"]):
+                sg = k["stages"][sg]
+            sg = _wclean(sg, 30)
+            hit = next((s for s in k["stages"] if s.lower() == sg.lower()), None)
+            if hit is None:
+                if k["stages"]:
+                    raise ValueError(f"stage {sg!r} is not one of {' → '.join(k['stages'])}")
+                k["stages"], hit = [sg], sg
+            k["stage"] = hit
+        elif new and k["stages"]:
+            k["stage"] = k["stages"][0]
+        if status:
+            if k["status"] in TRACK_CLOSED and status not in TRACK_CLOSED:
+                k.pop("ended", None)
+            k["status"] = status
+            k.pop("auto_block", None)               # the copilot's word replaces baton's own flag
+            if status in TRACK_CLOSED:
+                k.setdefault("ended", now)
+                if status == "done" and k["stages"]:
+                    k["stage"] = k["stages"][-1]
+        if "eta" in a:
+            k["eta"] = _wclean(a.get("eta"), 40)
+            t = _wtime(k["eta"], now) if k["eta"] else None
+            k["eta_t"] = t if t and now - 86400 < t < now + 30 * 86400 else None
+            if k["eta_t"] and re.fullmatch(r"\+?\d{1,5}\s*[smhd]", k["eta"]):   # "+40m" would mean nothing an hour later
+                k["eta"] = time.strftime("%H:%M" if k["eta_t"] - now < 20 * 3600 else "%a %H:%M", time.localtime(k["eta_t"]))
+        if links is not None:
+            for x in TRACK_LINKS:
+                k["links"][x] = (k["links"].get(x, []) + [v for v in links[x] if v not in k["links"].get(x, [])])[-10:]
+        note = _wclean(a.get("note"), 300) or ("tracking started" if new else "")
+        if note or new or status:
+            _track_hist(k, note or f"status: {k['status']}", "copilot", now)
+        res.update(op="tracking" if new else "updated", id=tid, title=k["title"])
+    trackers(up)
+    cop_log(ev="track", id=tid, a={x: a.get(x) for x in ("title", "stage", "status", "eta", "note") if x in a})
+    return res
+
+
+def _track_auto(match, text, status_fn=None, src="", now=None):
+    """a baton-side update to every open tracker match(k) accepts: a history line, and maybe a new status"""
+    now = now or time.time()
+    hit = []
+
+    def up(d):
+        for k in d["trackers"]:
+            if k["status"] in TRACK_CLOSED or not match(k):
+                continue
+            if status_fn:
+                status_fn(k)
+            _track_hist(k, text, "baton", now, src)
+            hit.append(k["id"])
+    trackers(up)
+    return hit
+
+
+def track_on_watch(w, outcome, text, now=None):
+    """a watch reported: trackers that link it by id, or link the PR or run it watches"""
+    wid, key = w.get("id"), None
+    if w.get("kind") in ("gh_pr", "gh_run"):
+        repo, n = _wgh(w.get("target"), w["kind"])
+        key = ("pr" if w["kind"] == "gh_pr" else "run", f"{repo}#{n}") if repo else None
+
+    def match(k):
+        L = k.get("links", {})
+        return wid in L.get("watches", []) or bool(key and key in {_gh_key(u) for u in L.get("prs", []) + L.get("runs", []) + L.get("urls", [])})
+
+    def st(k):
+        if outcome in ("failure", "error"):
+            k.setdefault("auto_block", {"prev": k["status"], "why": f"watch {wid}"})
+            k["status"] = "blocked"
+        elif outcome == "success" and k["status"] == "waiting":
+            k["status"] = "on track"
+    data = w.get("kind") == "external" or outcome == "match"
+    line = f"watch {wid} {outcome}: " + (f"[monitor output] {text}" if data and text else text or w.get("target", ""))
+    return _track_auto(match, line, st, f"watch:{wid}", now)
+
+
+def track_on_task(t, now=None):
+    """a linked task was answered"""
+    return _track_auto(lambda k: t["id"] in k.get("links", {}).get("tasks", []),
+                       f"task {t['id']} answered by {t.get('label') or t.get('to')}: {re.sub(r'\s+', ' ', t.get('answer', ''))[:200]}",
+                       None, f"task:{t['id']}", now)
+
+
+def track_on_session(e, now=None):
+    """a linked session changed state: it needs the owner → blocked (until it moves again); otherwise a history line"""
+    pid, to, frm = e.get("id"), e.get("to"), e.get("from")
+    name = e.get("label") or pid
+    what = {"ask": "needs you (a question or permission prompt)", "busy": "is working", "idle": "finished its turn",
+            "job": "is waiting on its own job", "gone": "closed"}.get(to, to)
+    if frm == "busy" and to == "busy":
+        return []
+
+    def st(k):
+        ab = k.get("auto_block")
+        if to == "ask":
+            if k["status"] != "blocked":
+                k["auto_block"] = {"prev": k["status"], "why": f"session {pid}"}
+                k["status"] = "blocked"
+        elif ab and ab.get("why") == f"session {pid}":
+            k["status"] = ab.get("prev") or "on track"
+            k.pop("auto_block", None)
+    return _track_auto(lambda k: pid in k.get("links", {}).get("sessions", []), f"{name} {what}", st, f"session:{pid}", now)
+
+
+def _track_hook(fn, *a):
+    try:
+        fn(*a)
+    except Exception as ex:                       # a tracker never breaks the monitor or a watch
+        print("tracker:", ex, file=sys.stderr, flush=True)
+
+
+def trackers_section(now=None):
+    now = now or time.time()
+    ks = [k for k in trackers()["trackers"] if k["status"] not in TRACK_CLOSED or now - k.get("ended", now) < 3600]
+    if not ks:
+        return ""
+    lines = ["ACTIVE TRACKERS (things the user asked you to keep track of; the panel shows them live at the top; update one "
+             "with {\"do\": \"track\", \"id\": ..., ...}, drop it with {\"do\": \"untrack\", \"id\": ...}; lines by baton come "
+             "from linked watches, tasks and sessions):"]
+    for k in ks:
+        sg = ""
+        if k["stages"]:
+            i = k["stages"].index(k["stage"]) if k["stage"] in k["stages"] else -1
+            sg = f" · stage {k['stage'] or '-'} ({i + 1}/{len(k['stages'])}: {' → '.join(k['stages'])})"
+        L = k.get("links", {})
+        ln = "; ".join(f"{x} {', '.join(L[x])}" for x in TRACK_LINKS if L.get(x))
+        lines.append(f"- {k['id']} \"{k['title']}\" · {k['status']}"
+                     + (f" (baton: {k['auto_block']['why']})" if k.get("auto_block") else "") + sg
+                     + (f" · ETA {k['eta']}" if k.get("eta") else "")
+                     + f" · updated {_ago(k['upd'])} ago by {k.get('upd_by', 'copilot')}: {k.get('note', '')}"
+                     + (f" · links: {ln}" if ln else ""))
+    return "\n".join(lines)
+
+
+def trackers_public():
+    return [{**{x: k.get(x) for x in ("id", "title", "stages", "stage", "status", "eta", "eta_t", "note", "upd", "upd_by",
+                                     "since", "ended", "links")},
+             "blocked_by": (k.get("auto_block") or {}).get("why", ""), "hist": k.get("hist", [])[-20:]}
+            for k in trackers()["trackers"]]
 
 
 # ── goal mode: the copilot owns a goal end to end through sessions it starts ──
@@ -5695,7 +6022,7 @@ class H(BaseHTTPRequestHandler):
                               "events": events_since(float(q.get("since", ["0"])[0] or 0))[-200:],
                               "coptasks": cop_tasks_public(), "ws": ws_stamp(),
                               "copauto": auto_stamp(), "goals": goals_public(),
-                              "watches": watches_public()})
+                              "watches": watches_public(), "trackers": trackers_public()})
         if u.path == "/api/copilot/memory":
             return self.json({"memories": mem_list(), "dir": COP_MEM})
         if u.path == "/api/ws":
@@ -5924,7 +6251,7 @@ class H(BaseHTTPRequestHandler):
                                       "/api/copilot/auto/inject", "/api/goal/approve", "/api/goal/act", "/api/goal/ctl",
                                       "/api/watch", "/api/watch/result", "/api/watch/cancel", "/api/watch/approve",
                                       "/api/copilot/aa/settings", "/api/copilot/aa/check", "/api/copilot/aa/log",
-                                      "/api/copilot/aa/claim", "/api/copilot/question"):
+                                      "/api/copilot/aa/claim", "/api/copilot/question", "/api/tracker/untrack"):
             if not test_may(str(req.get("id", ""))):
                 return self.json({"error": "test instance: only sessions this test created"}, 403)
         if path == "/api/copilot":
@@ -6020,6 +6347,8 @@ class H(BaseHTTPRequestHandler):
                 ok = watch_result(str(req.get("id", "")), str(req.get("outcome", "info")), req.get("text", ""),
                                   req.get("tail", ""), req.get("final") is not False)
                 return self.json({"ok": ok, **({} if ok else {"dropped": "no active watch with that id, or reported too often"})})
+            if path == "/api/tracker/untrack":             # the panel's "stop tracking"
+                return self.json(track_one({"do": "untrack", "id": str(req.get("id", ""))}))
             if path == "/api/watch/cancel":              # the panel's ×
                 watch_cancel(str(req.get("id", "")), "user")
                 return self.json({"ok": True})

@@ -794,6 +794,23 @@ svg.bars{height:auto}
 .coph{flex-wrap:nowrap}.coph .small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.trbar .ib.tx{white-space:nowrap}
 #copautob.on{color:var(--hl)}#copautob.off{color:var(--faint)}#copaab{width:auto;padding:0 6px;font-size:10.5px;font-weight:700;letter-spacing:.04em}#copaab.on{color:var(--busy)}#copaab.off{color:var(--faint);text-decoration:line-through}.aat{display:grid;grid-template-columns:auto 1fr auto;gap:2px 8px;align-items:center;font-size:11.5px;padding:2px 10px}.aat small{color:var(--faint)}.note.cop{border-left-color:var(--hl)}
 
+/* trackers: "where is X right now", pinned at the top of the copilot panel */
+#coptrack{max-height:50%}#coptrack .trbar{padding:5px 12px;cursor:pointer;gap:7px;flex-shrink:0}#coptrack .trbar em{font-style:normal;text-transform:none;letter-spacing:0}
+#coptrack .trbar em.blk,#coptrack .trbar em.fail{color:var(--ask)}#coptrack .trbar em.wait{color:var(--idle)}#coptrack .trbar em.ok{color:var(--busy)}
+.tk{--tc:var(--busy);padding:5px 12px 6px 10px;border-top:1px solid var(--line);border-left:2px solid var(--tc);font-size:12px;cursor:pointer;min-width:0}.tk:hover{background:var(--panel2)}
+.tk.s-wait{--tc:var(--idle)}.tk.s-blk,.tk.s-fail{--tc:var(--ask)}.tk.s-done{--tc:var(--faint)}.tk.open{background:var(--panel2);cursor:default}
+.tkh{display:flex;gap:7px;align-items:baseline;min-width:0}.tkh b{color:var(--text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}.tkh .sp{flex:1}
+.tkst{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--tc);white-space:nowrap;flex:none}.tkh small{color:var(--dim);white-space:nowrap;flex:none}.tkh small.late{color:var(--ask)}
+.tks{display:flex;gap:2px;margin-top:4px;min-width:0}.tks i{flex:1 1 0;min-width:14px;font-style:normal;font-size:10px;line-height:1.5;padding:1px 3px 0;border-top:3px solid var(--line2);color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tks i.past{border-top-color:oklch(from var(--tc) l c h / .45);color:var(--dim)}.tks i.cur{flex:0 0 auto;max-width:45%;border-top-color:var(--tc);color:var(--text);font-weight:600}
+.tkn{margin-top:2px;color:var(--text2);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tkn small{color:var(--faint)}
+.tk.open .tkn{white-space:normal}.tk.fade{opacity:var(--fade,.6)}.tk.fade:hover,.tk.fade.open{opacity:1}
+.tkb{margin-top:6px;display:grid;gap:5px;cursor:auto}.tkl{display:flex;flex-wrap:wrap;gap:4px}.tkl a,.tkl button{font:inherit;font-size:11px;background:none;color:var(--hl);border:1px solid var(--line2);padding:1px 6px;cursor:pointer;text-decoration:none;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tkl span{font-size:11px;color:var(--dim);border:1px dashed var(--line2);padding:1px 6px;white-space:nowrap}.tkh2{font-size:10px;color:var(--faint);letter-spacing:.08em;text-transform:uppercase}
+.tkhist{max-height:150px;overflow-y:auto;font-size:11px;color:var(--text2);display:grid;gap:2px}.tkhist small{color:var(--faint);font-variant-numeric:tabular-nums;margin-right:4px}.tkhist em{font-style:normal;color:var(--faint);font-size:10px}
+.tkdone{padding:3px 12px;font-size:10.5px;color:var(--faint);border-top:1px solid var(--line);cursor:pointer}.tkdone:hover{color:var(--dim)}
+.tkx{font-size:11px;padding:1px 8px;justify-self:start}
+
 /* voice dictation (bin/voice) */
 @keyframes vpulse{0%{box-shadow:0 0 0 0 oklch(0.62 0.2 25 / .6)}100%{box-shadow:0 0 0 9px oklch(0.62 0.2 25 / 0)}}
 @keyframes vspin{to{transform:rotate(360deg)}}
@@ -1394,14 +1411,14 @@ document.addEventListener("keyup", e => { if (e.key === "Enter") copArmed = true
 function copDraw(live) {
   const el = $("#coplog"); if (!el) return;
   copHl();
-  copTasks();
+  copTasks(); trackDraw();
   const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
   copCtx();
   el.innerHTML = !COP.items.length ? `<div class="cempty"><div class="csug">${["What needs me right now, in order?", "Summarise what each working session is doing", "Split my sessions into tabs per project", "Draft a follow-up for the focused session"].map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`
     : COP.items.map((it, mi) => it.k === "you" ? `<div class="cm you${it.corr ? " corr" : ""}">${it.corr ? `<span class="ctag">correction</span>` : ""}${esc(it.t)}</div>`
       : it.k === "wake" ? `<div class="cm wake"><b>⚡ automatic update</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, "")).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
       : `<div class="cm ai">${aiBody(it, mi, live)}${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
-          ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${it.activity ? actLine(it) : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">◉ ${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => c.do === "ask" || c.q ? "" : cardHTML(c, mi, ci)).join("")}
+          ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${it.activity ? actLine(it) : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">◉ ${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.trk || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">⌖ ${n.op === "failed" ? "couldn't update tracker" : n.op} <b>${esc(named(n.title || n.id))}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => c.do === "ask" || c.q ? "" : cardHTML(c, mi, ci)).join("")}
           ${(it.acts || []).filter(c => !c.q && c.do !== "ask" && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length > 1 ? `<div class="cacts all"><button class="btn" data-all="dismiss" data-m="${mi}">Dismiss all</button><button class="btn pri" data-all="ok" data-m="${mi}">Approve all ${(it.acts || []).filter(c => !c.q && c.do !== "ask" && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length}</button></div>` : ""}</div>`).join("");
   if (atEnd || live) el.scrollTop = el.scrollHeight;
 }
@@ -1458,7 +1475,7 @@ async function copSend(msg, opt = {}) {
         else if (ev.t === "round") a.t += "\n\n";
         else if (ev.t === "tool") { (a.tools = a.tools || []).push({name: ev.name, what: ev.what}); a.status = `${ev.name}: ${ev.what.slice(0, 80)}…`; }
         else if (ev.t === "tool_done") { const x = (a.tools || []).filter(t => t.name === ev.name && t.ok === undefined)[0]; if (x) { x.ok = ev.ok; x.denied = ev.denied; } }
-        else if (ev.t === "done") { a.doneAt = Date.now(); a.acts = ev.actions || []; a.mem = ev.memory || []; a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
+        else if (ev.t === "done") { a.doneAt = Date.now(); a.acts = ev.actions || []; a.mem = ev.memory || []; a.trk = ev.trackers || []; if (a.trk.length) poll(); a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
         else if (ev.t === "aa") { const c = (a.acts || [])[ev.i]; if (c) aaSet(c, ev.aa); }
         else if (ev.t === "error") { a.err = ev.text; a.status = ""; }
       }
@@ -1599,6 +1616,43 @@ function copTasks() {
     (CT_X ? `<div class="trlist">${[...ans, ...done.filter(t => CT_OPEN.has(t.id))].sort((a, b) => (b.ta || b.t) - (a.ta || a.t)).concat(asked.slice().reverse(), done.filter(t => !CT_OPEN.has(t.id)).reverse()).map(card).join("")}</div>` : "");
   if (el.innerHTML !== h) el.innerHTML = h;
 }
+// ── trackers: things the copilot keeps track of for the owner, live; one row each, click for history and links ──
+const TK = {open: LS("baton.tkopen", true), x: new Set(), done: false};
+const TKS = {"on track": "ok", waiting: "wait", blocked: "blk", done: "done", failed: "fail"};
+const tkClosed = k => k.status === "done" || k.status === "failed";
+const ago2 = t => !t ? "" : now - t < 60 ? "just now" : dur(now - t) + " ago";
+const tkLink = u => { const m = /github\.com\/([\w.-]+\/[\w.-]+)\/(pull|actions\/runs)\/(\d+)/.exec(u);
+  return m ? (m[2] === "pull" ? "PR " : "run ") + m[1].split("/")[1] + "#" + m[3] : u.replace(/^https?:\/\//, "").slice(0, 40); };
+function trackDraw() {
+  const el = $("#coptrack"); if (!el || !COP.open) return;
+  const ks = D.trackers || [], act = ks.filter(k => !tkClosed(k)), recent = ks.filter(k => tkClosed(k) && now - (k.ended || 0) < 3600),
+    old = ks.filter(k => tkClosed(k) && now - (k.ended || 0) >= 3600);
+  if (!ks.length) { if (el.innerHTML) el.innerHTML = ""; return; }
+  const ws_ = D.watches || [], tasks = D.coptasks || [];
+  const row = k => { const open = TK.x.has(k.id), sc = TKS[k.status] || "ok", L = k.links || {};
+    const i = (k.stages || []).indexOf(k.stage);
+    const steps = (k.stages || []).map((s, j) => `<i class="${j < i || (k.status === "done" && j <= i) ? "past" : j === i ? "cur" : ""}" title="${esc(s)}">${j < i || (k.status === "done" && j <= i) ? "✓ " : ""}${esc(s)}</i>`).join("");
+    const late = k.eta_t && !tkClosed(k) && now > k.eta_t;
+    const eta = k.eta && !tkClosed(k) ? `<small class="${late ? "late" : ""}" title="${k.eta_t ? "ETA " + new Date(k.eta_t * 1000).toLocaleString() : "ETA"}">ETA ${esc(k.eta)}${late ? " · late" : ""}</small>` : "";
+    const fade = tkClosed(k) ? ` fade" style="--fade:${(1 - 0.5 * Math.min(1, (now - (k.ended || now)) / 3600)).toFixed(2)}` : "";
+    const body = !open ? "" : `<div class="tkb">
+        ${Object.values(L).some(v => v && v.length) ? `<div class="tkl">${(L.sessions || []).map(p => byId(p) ? `<button data-cto="${esc(p)}" title="Open the session">↗ ${esc(pidName(p))} · ${esc(TAG[byId(p).state] || byId(p).state)}</button>` : `<span>${esc(p)} · gone</span>`).join("")}
+          ${(L.prs || []).concat(L.runs || [], L.urls || []).map(u => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="${esc(u)}">↗ ${esc(tkLink(u))}</a>`).join("")}
+          ${(L.tasks || []).map(t => { const x = tasks.find(y => y.id === t); return `<span title="${esc(x ? x.q : "")}">task ${esc(t)} · ${esc(x ? (x.state === "asked" ? "open" : "answered") : "closed")}</span>`; }).join("")}
+          ${(L.watches || []).map(w => { const x = ws_.find(y => y.id === w); return `<span title="${esc(x ? x.status || "" : "")}">watch ${esc(w)} · ${esc(x ? (x.state === "active" ? "watching" : x.outcome || x.state) : "ended")}</span>`; }).join("")}</div>` : ""}
+        <div class="tkh2">history</div><div class="tkhist">${(k.hist || []).slice().reverse().map(h => `<div><small>${ghm(h.t)}</small>${esc(named(h.text))}${h.by === "baton" ? ` <em>· baton</em>` : ""}</div>`).join("")}</div>
+        <button class="btn tkx" data-tkx="${esc(k.id)}">Stop tracking</button></div>`;
+    return `<div class="tk s-${sc}${open ? " open" : ""}${fade}" data-tk="${esc(k.id)}"><div class="tkh"><b title="${esc(k.title)}">${esc(named(k.title))}</b><span class="tkst">${esc(k.status)}</span><span class="sp"></span>${eta}</div>
+      ${steps ? `<div class="tks">${steps}</div>` : ""}
+      <div class="tkn"><small>updated ${ago2(k.upd)}${k.upd_by === "baton" ? " by baton" : ""}${k.blocked_by && k.status === "blocked" ? " · " + esc(named(k.blocked_by.replace(/^session /, ""))) : ""} · </small>${esc(named(k.note || ""))}</div>${body}</div>`; };
+  const cnt = {}; act.forEach(k => { cnt[k.status] = (cnt[k.status] || 0) + 1; });
+  const sum = ["blocked", "waiting", "on track"].filter(s => cnt[s]).map(s => `<em class="${TKS[s]}">${cnt[s]} ${s}</em>`).join("");
+  const order = k => ({blocked: 0, failed: 1, waiting: 2, "on track": 3, done: 4})[k.status] ?? 5;
+  const list = act.concat(recent).sort((a, b) => order(a) - order(b) || b.upd - a.upd);
+  const h = `<div class="cth trbar" data-tkfold title="${TK.open ? "Collapse" : "Show trackers"}"><b>${TK.open ? "▾" : "▸"} tracking</b><span class="trn">${act.length}</span>${sum}<span class="sp"></span>${!TK.open && list[0] ? `<span class="trnew" style="flex:0 1 auto">${esc(named(list[0].title))} · ${esc(list[0].stage || list[0].status)}</span>` : ""}</div>` +
+    (TK.open ? `<div class="trlist">${list.map(row).join("")}${old.length ? `<div class="tkdone" data-tkdone>${TK.done ? "▾" : "▸"} done · ${old.length}</div>${TK.done ? old.slice().reverse().map(row).join("") : ""}` : ""}</div>` : "");
+  if (el.innerHTML !== h) el.innerHTML = h;
+}
 // ── watches: what the copilot asked baton to keep an eye on; × cancels one ──
 const WB = {open: LS("baton.wbopen", false)};
 const watchSum = w => w ? `${w.kind} ${w.kind === "session" ? pidName(w.target) : w.target} until ${w.until}` : "";
@@ -1652,6 +1706,7 @@ function copInit() {
       <button class="ib" id="copaab" title="Auto mode">AUTO</button><button class="ib" id="copautob" title="Automatic mode">⚡</button><button class="ib" id="copmemb" title="Memory: what the copilot remembers about you and your projects">◉</button><button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
     <div class="copmem hidden" id="copmem"></div>
     <div class="copmem hidden" id="copauto"></div>
+    <div class="coptasks" id="coptrack"></div>
     <div class="coptasks" id="copgoals"></div>
     <div class="coptasks cqs" id="copqs"></div>
     <div class="coptasks" id="coptasks"></div>
@@ -1696,6 +1751,18 @@ function copInit() {
     const o = e.target.closest("[data-cto]"); if (o) { place(o.dataset.cto); return; }
     const b = e.target.closest("[data-gc]"); if (b) { goalCtl(b); return; }
     const x = e.target.closest("[data-gx]"); if (x) { const id = x.dataset.gx; GB.x.has(id) ? GB.x.delete(id) : GB.x.add(id); goalsDraw(); }
+  });
+  $("#coptrack").addEventListener("click", async e => {
+    if (e.target.closest("[data-tkfold]")) { TK.open = !TK.open; localStorage.setItem("baton.tkopen", JSON.stringify(TK.open)); trackDraw(); return; }
+    if (e.target.closest("[data-tkdone]")) { TK.done = !TK.done; trackDraw(); return; }
+    if (e.target.closest("a")) return;
+    const o = e.target.closest("[data-cto]"); if (o) { e.stopPropagation(); place(o.dataset.cto); return; }
+    const x = e.target.closest("[data-tkx]");
+    if (x) { if (!confirm("Stop tracking this? The copilot can start it again.")) return;
+      try { await api("/api/tracker/untrack", {id: x.dataset.tkx}); D.trackers = (D.trackers || []).filter(k => k.id !== x.dataset.tkx); } catch (er) { toast(er.message); }
+      trackDraw(); return; }
+    if (e.target.closest(".tkb")) return;                 // inside the open body: select text, don't fold
+    const r = e.target.closest("[data-tk]"); if (r) { const id = r.dataset.tk; TK.x.has(id) ? TK.x.delete(id) : TK.x.add(id); trackDraw(); }
   });
   $("#copwatches").addEventListener("click", async e => {
     const x = e.target.closest("[data-wx]");
@@ -2072,7 +2139,7 @@ async function poll() {
     if (!lastEv) lastEv = now;
     booted = true;
     if (pendingNew && byId(pendingNew)) { place(pendingNew, W().focus); pendingNew = null; }
-    render(); copTasks(); goalsDraw(); watchesDraw(); wsCheck(j.ws); copAutoCheck(j.copauto);
+    render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); wsCheck(j.ws); copAutoCheck(j.copauto);
   } catch (e) { $("#live").classList.add("off"); }
 }
 const byId = id => (D.all || D.sessions).find(s => s.id === id);
