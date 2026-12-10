@@ -7,9 +7,10 @@
 #   tests/panels/e2e.sh [--shots <dir on the browser's machine>]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-export TOKENBATON_TEST_UNIT=tokenbaton-board-test-pt TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-pt"
-export TOKENBATON_TEST_TMUX=baton-test-pt TOKENBATON_TEST_OWNER="panels e2e" TOKENBATON_TEST_HOURS=1
-PORT="${PT_PORT:-7478}" H="$TOKENBATON_TEST_HOME" S=baton-test-pt
+I="${PT_INSTANCE:-pt}"                # PT_INSTANCE=<x> PT_PORT=<n>: another instance, when this one is busy
+export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
+export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="panels e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
+PORT="${PT_PORT:-7478}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 W="$(mktemp -d "$HOME/.cache/baton-panels-e2e.XXXXXX")"
 mkdir -p "$W/reports/demo" "$W/proj/.git" "$W/proj/.baton" "$W/proj/brand" "$W/plain/.git"
 cat > "$W/reports/demo/index.html" <<'HTML'

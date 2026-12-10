@@ -44,5 +44,6 @@ window.addEventListener("message", e => {
 try {
   X = await import("/sketch/vendor/excalidraw.js");
   view = X.mount(document.getElementById("app"), props());
+  fonts();                                  // a frame made ahead of time has its fonts ready too: the first draw doesn't wait
   post({t: "ready"});
 } catch (e) { err("Excalidraw didn't load: " + e.message); post({t: "error", error: e.message}); }

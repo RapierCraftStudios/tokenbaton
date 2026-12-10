@@ -3665,6 +3665,7 @@ SK_NUM = {"x": (-1e5, 1e5), "y": (-1e5, 1e5), "width": (0, 1e5), "height": (0, 1
           "roughness": (0, 2), "opacity": (0, 100), "fontSize": (6, 96), "fontFamily": (1, 9)}
 _sk_lock = threading.Lock()
 _sk_stamp = {"t": 0.0, "id": "", "v": 0}
+_sk_gz = {}                                # gzip of the sketch frame's files, by (path, mtime)
 
 
 def _sk_id(v):
@@ -7136,9 +7137,19 @@ class H(BaseHTTPRequestHandler):
             return self.reply("not here", "text/plain", 404)
         ctype = {".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".html": "text/html; charset=utf-8",
                  ".woff2": "font/woff2", ".ttf": "font/ttf", ".png": "image/png", ".svg": "image/svg+xml"}.get(os.path.splitext(f)[1], "application/octet-stream")
-        body = open(f, "rb").read()
+        body, gz = open(f, "rb").read(), False
+        if ctype.split(";")[0] in ("text/javascript", "text/css", "application/json", "image/svg+xml", "text/html") and len(body) > 1024 \
+                and "gzip" in self.headers.get("Accept-Encoding", ""):
+            key = (f, os.path.getmtime(f))       # compressed once per file version: the bundle is ~3x smaller on the wire
+            if key not in _sk_gz:
+                import gzip
+                _sk_gz[key] = gzip.compress(body, 6)
+            body, gz = _sk_gz[key], True
         self.send_response(200)
         self.send_header("Content-Type", ctype)
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
         self.send_header("Cache-Control", "private, max-age=31536000, immutable" if rel.startswith("vendor/") else "no-store")
         for k, v in ISOLATED:
             self.send_header(k, v)

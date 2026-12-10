@@ -571,6 +571,7 @@ body.resizing .ws.tree>.panel{pointer-events:none}
 .ptb{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
 .ptf{flex:1;border:0;width:100%;min-height:0;background:#121212} .ptf.web{background:#fff}
 body.ptdrag .ptf,body.resizing .ptf{pointer-events:none}
+#ptlayer{position:fixed;left:0;top:0;width:0;height:0;z-index:4} #ptlayer .skf{position:fixed;border:0;border-radius:0 0 11px 11px}
 .pterr{padding:4px 10px;color:var(--ask);font-size:12px} .pterr.hidden{display:none}
 .ptile .ph .ib.on{color:var(--hl)}
 .ptsel{max-width:120px;background:var(--panel2);color:var(--body);border:1px solid var(--line2);border-radius:4px;font:inherit;font-size:11.5px;padding:1px 3px}
@@ -1442,7 +1443,7 @@ function skDraw() {
   if (!SK.open) return;
   const r = $("#bodyel").getBoundingClientRect(); el.style.top = Math.max(0, r.top) + "px"; el.style.bottom = Math.max(0, innerHeight - r.bottom) + "px";
   if (!$("#skframe")) {
-    el.innerHTML = `<div class="skh" id="skhead"></div><div class="skerr hidden" id="skerr"></div><iframe id="skframe" src="/sketch/view.html" title="Sketch"></iframe>`;
+    el.innerHTML = `<div class="skh" id="skhead"></div><div class="skerr hidden" id="skerr"></div><iframe id="skframe" name="skpanel" src="/sketch/view.html" title="Sketch"></iframe>`;
     $("#skhead").addEventListener("click", e => {
       if (e.target.closest("#skx")) skClose();
       else if (e.target.closest("#skpng")) skPost({t: "png", name: SK.cur?.title || SK.id});
@@ -1454,9 +1455,10 @@ function skDraw() {
 }
 window.addEventListener("message", e => {
   if (e.origin !== location.origin || !e.data || e.data.src !== "baton-sketch") return;
-  const tf = $$("#ws iframe.ptf").find(f => f.contentWindow === e.source);
-  if (tf) {                                // a sketch tile's frame
-    const p = tf.closest(".panel"), id = p?.dataset.key, m = e.data, er = p && $(".pterr", p); if (!id) return;
+  const tf = [...SKF.by.values(), ...SKF.pool].find(f => f.contentWindow === e.source);
+  if (tf) {                                // a sketch tile's frame (or the one waiting for the next sketch)
+    const id = tf._id, m = e.data; if (!id) return;
+    const er = $(`#ws > .panel[data-key="${CSS.escape(id)}"] .pterr`);
     if (m.t === "ready") skTilePost(id);
     else if (m.t === "shown") { PT.shown[id] = {id: m.id, v: m.v, n: m.n}; er?.classList.add("hidden"); }
     else if (m.t === "error") { if (er) { er.textContent = m.error; er.classList.remove("hidden"); } }
@@ -1552,18 +1554,49 @@ function ptClick(e, p) {
   if (act === "max") { const w = W(); w.max = w.max === i ? null : i; saveWs(); render(); setTimeout(redrawAll, 30); return; }
   if (K) K.act?.(act, p, sp, id, a);
 }
-const ptFrames = id => $$(`#ws > .panel.ptile[data-key="${CSS.escape(id)}"] iframe.ptf`);
+const ptFrames = id => SKF.by.has(id) ? [SKF.by.get(id)] : [];
+
+// sketch frames live in a layer of their own over the tiles (#ptlayer), placed over each tile's body: a frame that is
+// moved in the page reloads, so re-tiling, switching tabs and redraws never reload Excalidraw. One frame is made while
+// the page is idle and waits, Excalidraw already loaded, for the next sketch, so a sketch opens at once.
+const SKF = {pool: [], by: new Map(), layer: null, raf: 0};
+function skfNew() {
+  SKF.layer ||= document.body.appendChild(Object.assign(document.createElement("div"), {id: "ptlayer"}));
+  const f = Object.assign(document.createElement("iframe"), {className: "ptf skf", src: "/sketch/view.html", title: "Sketch"});
+  f.style.display = "none"; SKF.layer.appendChild(f); return f;
+}
+function skfFor(id) {
+  let f = SKF.by.get(id);
+  if (!f) { f = SKF.pool.shift() || skfNew(); f.style.visibility = ""; f.name = "pt-sketch-" + id.slice(8); f._id = id; SKF.by.set(id, f); (window.requestIdleCallback || setTimeout)(skfWarm, {timeout: 300}); }
+  return f;
+}
+function skfWarm() {                              // laid out off screen at a real size, so its first drawing is quick too
+  if (SKF.pool.length || !skTileOn()) return;
+  const f = skfNew(); Object.assign(f.style, {display: "", left: "-12000px", top: "0px", width: "900px", height: "600px", visibility: "hidden"}); SKF.pool.push(f);
+}
+function skfSync() {                               // every frame over its tile's body; hidden when its tile isn't on screen
+  for (const [id, f] of SKF.by) {
+    const p = ws.mode === "term" && !phone() ? $(`#ws > .panel.ptile[data-key="${CSS.escape(id)}"]`) : null, b = p && p.style.display !== "none" && !f._err ? $(".ptb", p) : null;
+    const r = b?.getBoundingClientRect();
+    if (r && r.width > 0 && r.height > 0) { const st = {display: "", left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px"};
+      if (Object.entries(st).some(([k, v]) => f.style[k] !== v)) Object.assign(f.style, st); continue; }
+    if (f.style.display !== "none") f.style.display = "none";
+    if (!ptHolders(id).length) { f.remove(); SKF.by.delete(id); delete PT.sk[id]; }   // no tab holds it any more
+  }
+}
+const skfSoon = () => { if (!SKF.raf) SKF.raf = requestAnimationFrame(() => { SKF.raf = 0; skfSync(); }); };
 
 // sketch tiles: the copilot's drawings, drawn by the same self-hosted Excalidraw frame as the Sketch panel
 const skTileOn = () => !phone() && ws.mode === "term" && LS("baton.sktile", true) !== false;
 function skTilePost(id) {
   const d = PT.sk[id]; if (!d?.cur) return;
-  for (const f of ptFrames(id)) f.contentWindow?.postMessage({src: "baton", t: "show", sketch: d.cur, edit: !!PT.edit[id], theme: skTheme()}, location.origin);
+  for (const f of ptFrames(id)) { f._err = false; f.contentWindow?.postMessage({src: "baton", t: "show", sketch: d.cur, edit: !!PT.edit[id], theme: skTheme()}, location.origin); }
 }
 async function skTileLoad(id, v = 0) {
   const sp = ptSpec(id); if (!sp) return;
   let j; try { j = await api(`/api/sketch?id=${encodeURIComponent(sp.target)}${v ? "&v=" + v : ""}`); }
-  catch (e) { $$(`#ws > .panel[data-key="${CSS.escape(id)}"] .pterr`).forEach(x => { x.textContent = "no such sketch: " + sp.target; x.classList.remove("hidden"); }); return; }
+  catch (e) { const f = SKF.by.get(id); if (f) f._err = true; skfSoon();
+    $$(`#ws > .panel[data-key="${CSS.escape(id)}"] .pterr`).forEach(x => { x.textContent = "no such sketch: " + sp.target; x.classList.remove("hidden"); }); return; }
   PT.sk[id] = {cur: j, v};
   if (j.title && sp.title !== j.title) { sp.title = j.title; saveWs(); }
   skTilePost(id); skTileHead(id);
@@ -1590,8 +1623,8 @@ ptRegister("sketch", {
     <button class="ib" data-pact="edit" title="Edit (read-only by default; edits stay here and are not saved)">✎</button>
     <button class="ib" data-pact="png" title="Download as PNG">⤓</button>
     <button class="ib" data-pact="panel" title="Open in the Sketch panel">▤</button>`,
-  body: (sp, id) => `<div class="pterr hidden"></div><iframe class="ptf" name="pt-sketch-${esc(sp.target)}" src="/sketch/view.html" title="Sketch"></iframe>`,
-  mount: (p, sp, id) => { if (PT.sk[id]?.cur) { skTileHead(id); } else skTileLoad(id); },
+  body: () => `<div class="pterr hidden"></div>`,
+  mount: (p, sp, id) => { skfFor(id); if (PT.sk[id]?.cur) { skTileHead(id); skTilePost(id); } else skTileLoad(id); skfSoon(); },
   act(act, p, sp, id) {
     if (act === "board") ptToBoard(id);
     else if (act === "panel") skOpen(sp.target, PT.sk[id]?.v || 0);
@@ -2734,6 +2767,7 @@ async function poll() {
     unTileArchived();
     for (const e of j.events || []) { if (e.t > lastEv) { lastEv = e.t; if (booted) onEvent(e); } }
     if (!lastEv) lastEv = now;
+    if (!booted) (window.requestIdleCallback || setTimeout)(() => skfWarm(), {timeout: 4000});   // the drawing code, ready before it's needed
     booted = true;
     if (pendingNew && byId(pendingNew)) { place(pendingNew, W().focus); pendingNew = null; }
     render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); skCheck(j.sketch); artCheck(j.arts);
@@ -3096,6 +3130,7 @@ function layoutTree() {
       : `<div class="tdiv v" data-k="${k}" style="top:${g.at - 1}px;left:${g.x}px;width:${g.w}px"></div>`).join(""));
   }
   el._divs = divs;
+  skfSync();
 }
 function dragDivider(e, g) {
   const el = $("#ws"), w = W(), dv = el._divs[+g.dataset.k]; if (!dv) return;
@@ -3172,7 +3207,7 @@ function render(full) {
   $("#ovw").classList.toggle("mc", ws.mode === "work");
   $("#ws").classList.toggle("hidden", ov && !phone());
   renderTabs(); renderSub(); copCtx();
-  if (ov) { ws.mode === "work" ? renderWork() : renderOverview(); if (!phone()) return; }
+  if (ov) { ws.mode === "work" ? renderWork() : renderOverview(); skfSync(); if (!phone()) return; }
   assign(); renderRail();
   if (wlOn()) renderWaitList();
   else { $("#bodyel").classList.remove("wlm"); $("#ws").classList.remove("wl"); phone() ? renderMobile() : renderWs(full); }
@@ -3321,6 +3356,7 @@ function renderWs(full) {
   w.slots.forEach((sl, i) => (kind === "term" ? (isPt(sl.cur || sl.pin) ? ptPatch : patchTile) : patchPanel)(order[i], sl, i));
   if (treeOn) layoutTree();            // again: fresh panels only now carry their session (data-key), which places them
   if (kind === "term") fitAll(!resizing);
+  skfSync();
   if (!isAuto() && $(".gutter", el)) { cancelAnimationFrame(gutRaf); gutRaf = requestAnimationFrame(placeGutters); }  // measure after the frame, not mid-update
 }
 let gutRaf = 0;
@@ -4729,7 +4765,8 @@ ws_.addEventListener("change", e => {                // a sketch tile's version 
   const id = sel.closest(".panel").dataset.key, vs = PT.sk[id]?.cur?.versions || [], v = +sel.value;
   skTileLoad(id, v === vs[vs.length - 1]?.v ? 0 : v);
 });
-new ResizeObserver(() => { if (ws_.classList.contains("tree")) { layoutTree(); afterResize(); } }).observe(ws_);
+new ResizeObserver(() => { if (ws_.classList.contains("tree")) { layoutTree(); afterResize(); } skfSoon(); }).observe(ws_);
+addEventListener("resize", skfSoon);
 ws_.addEventListener("mousedown", e => {
   const g = e.target.closest(".gutter"); if (!g) return;
   e.preventDefault(); g.classList.add("on");

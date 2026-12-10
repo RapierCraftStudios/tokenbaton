@@ -29,7 +29,7 @@ const cdp = (method, params = {}, sessionId) => new Promise((res, rej) => { cons
 const ev = async expr => { const r = await cdp("Runtime.evaluate", {expression: expr, awaitPromise: true, returnByValue: true}); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
 // the frame forbids eval (its CSP), so DevTools reads it from an isolated world: same DOM and canvas, no page JS
 async function fev(expr) {
-  const tree = (await cdp("Page.getFrameTree")).frameTree, fr = (tree.childFrames || []).find(f => /\/sketch\/view\.html/.test(f.frame.url));
+  const tree = (await cdp("Page.getFrameTree")).frameTree, fr = (tree.childFrames || []).find(f => /\/sketch\/view\.html/.test(f.frame.url) && f.frame.name === "skpanel");   // the panel's, not a tile's
   if (!fr) return null;
   const {executionContextId} = await cdp("Page.createIsolatedWorld", {frameId: fr.frame.id, worldName: "e2e"});
   const r = await cdp("Runtime.evaluate", {expression: expr, contextId: executionContextId, returnByValue: true, awaitPromise: true});

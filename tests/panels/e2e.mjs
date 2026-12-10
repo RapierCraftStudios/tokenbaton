@@ -105,20 +105,21 @@ try {
   check("Excalidraw drew it (3 labelled boxes = 6 elements)", sh1?.n === 6, sh1);
   check("the old Sketch panel stays closed", await ev(`document.querySelector("#skp").classList.contains("hidden")`));
   await sleep(600);
-  check("the tile's canvas has ink on it", (await fev(f => f.name === "pt-sketch-concepts", INK)) > 30);
+  const ink = await ev(`(doc_ => ${INK.replace(/document/g, "doc_")})(SKF.by.get("@sketch:concepts").contentDocument)`);
+  check("the tile's canvas has ink on it", ink > 30, ink);
   await until(`__done`, 10000);
   check("the reply still links the sketch", !!(await until(`!COP.busy && !!document.querySelector('#coplog .skchip[data-sketch="concepts"]')`, 10000).catch(() => null)),
     await ev(`({busy: COP.busy, open: COP.open, chips: [...document.querySelectorAll("#coplog .skchip")].map(x => x.dataset.sketch), last: (COP.items.filter(i => i.k === "ai").pop()?.t || "").slice(0, 160)})`));
   await shot("1-sketch-tile");
 
   // 2. the same id again: redrawn in place, the same tile and frame, no second tile
-  await ev(`${P("@sketch:concepts")}.querySelector("iframe").__mark = 1; true`);
+  await ev(`SKF.by.get("@sketch:concepts").__mark = 1; true`);
   await ctl("/seed");
   await playSketch("concepts", 3, "Concepts, redrawn");
   const sh2 = await until(`PT.shown["@sketch:concepts"]?.v === 3 ? PT.shown["@sketch:concepts"] : null`, 15000).catch(() => null);
   await ev(`__hold = false`);
   check("a new version with the same id redraws the tile", sh2?.n === 8, sh2);
-  check("in place: one tile, the same frame", (await held("@sketch:concepts")) === 1 && await ev(`${P("@sketch:concepts")}.querySelector("iframe").__mark === 1`));
+  check("in place: one tile, the same frame", (await held("@sketch:concepts")) === 1 && await ev(`SKF.by.get("@sketch:concepts").__mark === 1`));
   check("its versions are offered in the tile", await ev(`[...${P("@sketch:concepts")}.querySelectorAll(".ptsel option")].map(o => o.value).join()`) === "3,2,1");
   await ev(`(() => { const s = ${P("@sketch:concepts")}.querySelector(".ptsel"); s.value = "1"; s.dispatchEvent(new Event("change", {bubbles: true})); return true; })()`);
   check("an older version is drawn on request", !!(await until(`PT.shown["@sketch:concepts"]?.v === 1`, 8000).catch(() => null)));
@@ -159,6 +160,16 @@ try {
   const a4 = await rect("@sketch:concepts"), b4 = await rect("@sketch:flow");
   check("after a reload the tab holds the same tiles in the same places", a4 && b4 && Math.abs(a4.x - a3.x) <= 2 && Math.abs(a4.w - a3.w) <= 2 && Math.abs(b4.w - b3.w) <= 2, {a3, a4, b3, b4});
   check("and draws them again (the latest version)", !!(await until(`PT.shown["@sketch:concepts"]?.v === 3 && PT.shown["@sketch:flow"]?.v === 1`, 20000).catch(() => null)));
+
+  // a sketch's frame lives over its tile: over it exactly, hidden in another tab, the same frame (no reload) when back
+  const over = id => ev(`(() => { const f = SKF.by.get("${id}"), b = ${P("ID")}?.querySelector(".ptb"); if (!f || !b || f.style.display === "none") return false;
+    const r = f.getBoundingClientRect(), q = b.getBoundingClientRect(); return Math.abs(r.left - q.left) + Math.abs(r.top - q.top) + Math.abs(r.width - q.width) + Math.abs(r.height - q.height) < 3; })()`.replace("ID", id));
+  check("each sketch frame sits exactly over its tile", await over("@sketch:concepts") && await over("@sketch:flow"));
+  await ev(`SKF.by.get("@sketch:flow").__mark = 2; addTab({name: "Other"}); true`); await sleep(400);
+  check("in another tab the frames are hidden, not dropped", await ev(`SKF.by.get("@sketch:flow").style.display === "none" && SKF.by.get("@sketch:flow").isConnected`));
+  await ev(`switchTab(ws.tabs[0].id); closeTab(ws.tabs.find(t => t.name === "Other").id); true`); await sleep(400);
+  check("back again: the same frame, no reload, over its tile", await ev(`SKF.by.get("@sketch:flow").__mark === 2`) && await over("@sketch:flow"));
+  check("one frame waits ready for the next sketch", await ev(`SKF.pool.length === 1`));
 
   // 5. "open in its own tab": a Board tab, made once, takes the tile
   await ev(`${P("@sketch:concepts")}.querySelector('[data-pact="board"]').click(); true`);
