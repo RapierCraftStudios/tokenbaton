@@ -190,7 +190,7 @@ def scan():
         draft = "" if dim else text
         suggest = text if dim and not text.startswith('Try "') else ""
         out.append(Sess(id=pid, loc=loc, title=title, acct=acct, state=state,
-                        since=since, body=body, draft=draft, suggest=suggest))
+                        since=since, body=body, draft=draft, suggest=suggest, foot=foot))
     rank = {"ask": 0, "idle": 1, "busy": 2}
     out.sort(key=lambda s: (rank[s.state], -(s.since.timestamp() if s.since else 0)))
     return out
