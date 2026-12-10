@@ -774,7 +774,7 @@ svg.bars{height:auto}
 .cm.wake{font-size:11.5px;color:var(--dim);border-left:2px solid var(--hl);padding:4px 10px;margin:10px 0 4px}.cm.wake b{color:var(--hl);font-weight:600}
 .cst.auto{color:var(--hl)}.cauto{font-size:10.5px;color:var(--faint);padding:0 10px 4px}.cpm{font-size:10.5px;color:var(--faint);margin-top:4px}
 .dq{margin:8px 0;padding:7px 9px;border:1px solid var(--line,rgba(127,127,127,.3));border-left:3px solid var(--ask);border-radius:6px;display:grid;gap:4px}
-.dq.done{border-left-color:var(--faint);opacity:.75}.dqh{display:flex;align-items:center;gap:4px}.dqc{font-size:12px;color:var(--faint)}
+.dq.done{border-left-color:var(--faint);opacity:.75}.dqh{display:flex;align-items:baseline;gap:4px}.dqh .ctag{flex:none;white-space:nowrap}.dqc{font-size:12px;color:var(--faint)}
 .dqr{font-size:12px}.dqo{display:flex;flex-wrap:wrap;gap:4px}.dqt{display:flex;gap:4px}.dqt textarea{flex:1;font:inherit;font-size:12px;resize:vertical;padding:3px 5px;border-radius:4px;border:1px solid var(--line,rgba(127,127,127,.3));background:transparent;color:inherit}
 .ctl{font-weight:600}.cfyi summary{cursor:pointer;font-size:11px;color:var(--faint)}.cqs:empty{display:none}.cqs .dq{margin:4px 0}
 .cq:empty{display:none}.cq{padding:6px 10px;border-top:1px dashed var(--line,rgba(127,127,127,.3));display:grid;gap:4px;font-size:12px}
@@ -1194,7 +1194,8 @@ function aiBody(it, mi, live) {
   return `<div class="ctext ctl">${md(tl)}</div>${asks.map(x => askHTML(x.c, mi, x.ci, it)).join("")}${fyi ? `<details class="cfyi"><summary>FYI</summary><div class="ctext">${md(fyi)}</div></details>` : ""}`;
 }
 function askHTML(q, mi, ci, it) {
-  const sv = COP.qs.find(x => x.id === q.q), closed = q.answered || q.qdismissed || (COP.qsLoaded && !sv && !q.invalid && it);
+  // closed: answered/dismissed here, or missing from an open list fetched after this reply ended (another tab answered it)
+  const sv = COP.qs.find(x => x.id === q.q), closed = q.answered || q.qdismissed || (it && !sv && !q.invalid && COP.qsT > (it.doneAt ?? 0));
   const cards = (it?.acts || []).map((c, i) => ({c, i})).filter(x => x.c.q === q.q && x.c.do !== "ask");
   const s = q.to ? byId(q.to) : null;
   return `<div class="dq ${closed ? "done" : ""}" data-qid="${esc(q.q)}" data-m="${mi}" data-c="${ci}">
@@ -1202,16 +1203,23 @@ function askHTML(q, mi, ci, it) {
     ${q.context ? `<div class="dqc">${esc(named(q.context))}</div>` : ""}${q.recommend ? `<div class="dqr">Recommended: ${esc(named(q.recommend))}</div>` : ""}
     ${q.answered ? `<div class="cst ok">✓ answered: ${esc(q.answered)}</div>` : q.qdismissed ? `<div class="cst">dismissed</div>` : closed ? `<div class="cst">answered or dismissed</div>`
       : `<div class="dqo">${(q.options || []).map((o, oi) => `<button class="btn ${o === q.recommend || q.recommend?.startsWith(o) ? "pri" : ""}" data-qo="${oi}">${esc(o)}${cards.some(x => x.c.for === o) ? " ↵" : ""}</button>`).join("")}</div>
-         <div class="dqt"><textarea rows="1" placeholder="Or answer in your own words…" data-qtxt></textarea><button class="btn" data-qsend>Send</button><button class="btn" data-qdis title="Drop this question">Dismiss</button></div>`}
+         <div class="dqt"><textarea rows="1" placeholder="Or answer in your own words…" data-qtxt>${esc(COP.qtxt[q.q] || "")}</textarea><button class="btn" data-qsend>Send</button><button class="btn" data-qdis title="Drop this question">Dismiss</button></div>`}
     ${cards.map(x => cardHTML(x.c, mi, x.i)).join("")}</div>`;
 }
 async function copAnswer(qid, title, text, card) {      // one item at a time, in any order; queued while the copilot is busy
+  if (card && cardOutdated(card.mi)) card = null;      // a stale card isn't run: the answer goes in and the copilot re-proposes
   if (card) { const b = $(`[data-cx="ok"][data-m="${card.mi}"][data-c="${card.ci}"]`); if (b) await copApprove(card.mi, card.ci, b); }
   api("/api/copilot/question", {id: qid, op: "answer", text}).then(j => { COP.qs = j.questions || []; copQsDraw(); }).catch(() => {});
   const msg = `ANSWER [${qid}] ${title}: ${text}${card ? " (I approved the card for it)" : ""}`;
   if (COP.busy) copQueue(msg, "answer " + qid); else copSend(msg);
 }
-async function copQsLoad() { try { COP.qs = (await api("/api/copilot/questions")).questions || []; COP.qsLoaded = true; } catch (e) {} copQsDraw(); }
+async function copQsLoad(quiet) {       // quiet (the poll): redraw only when the open set changed
+  let ch = false;
+  try { const t = Date.now(), qs = (await api("/api/copilot/questions")).questions || [];
+    ch = qs.map(q => q.id).join() !== COP.qs.map(q => q.id).join(); COP.qs = qs; COP.qsT = t; } catch (e) {}
+  if (!quiet || ch) { copQsDraw(); copDraw(); }
+}
+COP.qsT = 0; COP.qtxt = {};               // what the user typed into a question's reply box survives redraws
 function copQsDraw() {                    // open questions not shown in a reply on this page (after a reload, older turns)
   const el = $("#copqs"); if (!el) return;
   const inline = new Set(COP.items?.flatMap(it => (it.acts || []).filter(c => c.do === "ask").map(c => c.q)) || []);
@@ -1224,16 +1232,22 @@ function copQClick(e) {
   const qid = box.dataset.qid, mi = +box.dataset.m, ci = +box.dataset.c;
   const q = mi >= 0 ? COP.items[mi].acts[ci] : (() => { const x = COP.qs.find(x => x.id === qid); return x && {q: x.id, title: x.title, options: x.options}; })();
   if (!q) return false;
-  const done = how => { if (mi >= 0) { if (how === "dismiss") q.qdismissed = true; else q.answered = how; } copDraw(); copQsDraw(); };
+  const done = (how, keep = -1) => {
+    if (mi >= 0) {
+      if (how === "dismiss") q.qdismissed = true; else q.answered = how;
+      for (const [i, c] of COP.items[mi].acts.entries()) if (i !== keep && c.q === qid && c.do !== "ask" && !c.done && !c.dismissed && !c.busy) { c.dismissed = true; copLogCard("dismiss", c); }   // the other options' cards
+    }
+    copDraw(); copQsDraw();
+  };
   const o = e.target.closest("[data-qo]");
   if (o) {
     const opt = q.options[+o.dataset.qo], it = mi >= 0 ? COP.items[mi] : null;
     const ci2 = it ? it.acts.findIndex(c => c.q === qid && c.for === opt && !c.done && !c.dismissed) : -1;
-    copAnswer(qid, q.title, opt, ci2 >= 0 ? {mi, ci: ci2} : null); done(opt); return true;
+    copAnswer(qid, q.title, opt, ci2 >= 0 ? {mi, ci: ci2} : null); done(opt, cardOutdated(mi) ? -1 : ci2); return true;
   }
   if (e.target.closest("[data-qsend]")) {
     const t = box.querySelector("[data-qtxt]").value.trim(); if (!t) return true;
-    copAnswer(qid, q.title, t, null); done(t); return true;
+    delete COP.qtxt[qid]; copAnswer(qid, q.title, t, null); done(t); return true;
   }
   if (e.target.closest("[data-qdis]")) {
     api("/api/copilot/question", {id: qid, op: "dismiss"}).then(j => { COP.qs = j.questions || []; copQsDraw(); }).catch(() => {});
@@ -1297,7 +1311,7 @@ function aaLine(c) {
 }
 function aaSet(c, a) {
   c.aa = a;
-  if (a.decision === "approve" && AA.on && !c.done && !c.dismissed && !c.invalid && !c.wake && !c.q && c.do !== "ask") {   // a question's cards wait for your answer c.aauto = "queued"; c.adue = Date.now() / 1000 + AA.undo; }
+  if (a.decision === "approve" && AA.on && !c.done && !c.dismissed && !c.invalid && !c.wake && !c.q && c.do !== "ask") { c.aauto = "queued"; c.adue = Date.now() / 1000 + AA.undo; }   // a question's cards wait for your answer
 }
 const aaLog = (ev, c, result) => api("/api/copilot/aa/log", Object.assign({ev, card: c, result: result || ""}, c.wake ? {wake: c.wake, i: c.wi} : {})).catch(() => {});
 async function aaRun(mi, ci) {
@@ -1436,7 +1450,7 @@ async function copSend(msg, opt = {}) {
         else if (ev.t === "round") a.t += "\n\n";
         else if (ev.t === "tool") { (a.tools = a.tools || []).push({name: ev.name, what: ev.what}); a.status = `${ev.name}: ${ev.what.slice(0, 80)}…`; }
         else if (ev.t === "tool_done") { const x = (a.tools || []).filter(t => t.name === ev.name && t.ok === undefined)[0]; if (x) { x.ok = ev.ok; x.denied = ev.denied; } }
-        else if (ev.t === "done") { a.acts = ev.actions || []; a.mem = ev.memory || []; a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
+        else if (ev.t === "done") { a.doneAt = Date.now(); a.acts = ev.actions || []; a.mem = ev.memory || []; a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
         else if (ev.t === "aa") { const c = (a.acts || [])[ev.i]; if (c) aaSet(c, ev.aa); }
         else if (ev.t === "error") { a.err = ev.text; a.status = ""; }
       }
@@ -1692,6 +1706,7 @@ function copInit() {
       copTasks(); }
   });
   $("#copqs").addEventListener("click", e => { copQClick(e); });
+  for (const id of ["#copqs", "#coplog"]) $(id).addEventListener("input", e => { const t = e.target.closest("[data-qtxt]"); if (t) COP.qtxt[t.closest(".dq").dataset.qid] = t.value; });
   $("#coplog").addEventListener("click", e => {
     if (copQClick(e)) return;
     const q = e.target.closest("[data-q]"); if (q) { copSend(q.dataset.q); return; }
@@ -2039,6 +2054,7 @@ async function poll() {
     if (j.ver) { BOOT_VER ??= j.ver; if (j.ver !== BOOT_VER) offerUpdate(); }
     D = j; D.all = j.sessions; D.archived = j.sessions.filter(s => s.archived); D.sessions = j.sessions.filter(s => !s.archived);
     unarchNotify();
+    if (COP.qsT && Date.now() - COP.qsT > 10000) copQsLoad(true);   // questions a wake turn raised while the page sat open
     now = j.now; $("#live").classList.remove("off");
     unTileArchived();
     for (const e of j.events || []) { if (e.t > lastEv) { lastEv = e.t; if (booted) onEvent(e); } }
