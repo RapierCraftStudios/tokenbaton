@@ -785,6 +785,30 @@ svg.bars{height:auto}
 #copwatches .trh b{flex:none}#copwatches .trh .trg{flex:1;min-width:0;margin:0}
 .coph{flex-wrap:nowrap}.coph .small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.trbar .ib.tx{white-space:nowrap}
 #copautob.on{color:var(--hl)}#copautob.off{color:var(--faint)}#copaab{width:auto;padding:0 6px;font-size:10.5px;font-weight:700;letter-spacing:.04em}#copaab.on{color:var(--busy)}#copaab.off{color:var(--faint);text-decoration:line-through}.aat{display:grid;grid-template-columns:auto 1fr auto;gap:2px 8px;align-items:center;font-size:11.5px;padding:2px 10px}.aat small{color:var(--faint)}.note.cop{border-left-color:var(--hl)}
+
+/* voice dictation (bin/voice) */
+.micb{display:none} body.voice .micb{display:inline-flex}
+.micbtn.rec{color:#fff;background:oklch(0.6 0.2 25);border-color:oklch(0.6 0.2 25);box-shadow:0 0 0 calc(2px + var(--vlevel,0) * 6px) oklch(0.6 0.2 25 / .35)}
+.micbtn.rec.busy{background:oklch(0.55 0.12 60);border-color:oklch(0.55 0.12 60);box-shadow:none}
+body.vrec .vtarget{outline:2px solid oklch(0.62 0.2 25);outline-offset:1px;border-radius:10px}
+.vstrip{position:fixed;z-index:70;display:flex;align-items:center;gap:10px;background:var(--rail);color:var(--text);border:1px solid oklch(0.62 0.2 25);border-radius:10px;
+  padding:8px 12px;font-size:14px;box-shadow:0 10px 40px var(--shadow)}
+.vstrip .vt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
+.vstrip .vt i{color:var(--dim)}
+.vdot{width:10px;height:10px;border-radius:50%;flex:none;background:oklch(0.62 0.2 25);transform:scale(calc(0.8 + var(--vlevel,0) * .6))}
+.vk{color:var(--faint);font-size:12px;white-space:nowrap}
+.veditor{position:fixed;z-index:71;background:var(--rail);border:1px solid var(--line2);border-radius:10px;padding:8px;box-shadow:0 10px 40px var(--shadow);display:flex;flex-direction:column;gap:6px}
+.veditor .vh,.veditor .vf{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text2)} .veditor .sp,.vrow .sp{flex:1}
+.veditor .vn{color:var(--ask)}
+.veditor textarea{background:var(--field,var(--bg));color:var(--text);border:1px solid var(--line2);border-radius:8px;padding:6px 8px;font-size:14px;resize:vertical}
+.vpill{position:fixed;z-index:72;left:50%;bottom:72px;transform:translateX(-50%);display:flex;gap:12px;align-items:center;background:var(--rail);border:1px solid oklch(0.62 0.2 25);border-radius:20px;padding:8px 16px;font-size:14px}
+.vdrawer .dl{display:flex;flex-direction:column;gap:9px;padding:12px 16px;font-size:13px;color:var(--text2)}
+.vdrawer .vsec{margin-top:8px;font-weight:700;color:var(--text);font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+.vdrawer .vrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap} .vdrawer .vrow>span:first-child{min-width:96px}
+.vdrawer select,.vdrawer textarea{background:var(--field,var(--bg));color:var(--text);border:1px solid var(--line2);border-radius:6px;padding:5px 6px;font-size:13px;max-width:100%}
+.vdrawer select{flex:1} .vdrawer textarea{width:100%;box-sizing:border-box;font-family:ui-monospace,Menlo,Consolas,monospace}
+.vmeter{height:6px;background:var(--line);border-radius:3px;overflow:hidden}.vmeter i{display:block;height:100%;width:0;background:var(--idle);transition:width .08s}
+.vwarn{border:1px solid var(--ask);border-radius:8px;padding:8px 10px;color:var(--text)} .vwarn a{color:var(--accent)}
 </style></head>
 <body>
 <div id="app">
@@ -803,6 +827,7 @@ svg.bars{height:auto}
     <div class="fsz hide-m" id="fsz" title="Terminal text size (Alt + / Alt −)"><button data-fs="-1">A−</button><span id="fsv"></span><button data-fs="1">A+</button></div>
     <div class="layouts" id="layouts"></div>
     <button class="copbtn" id="copbtn" title="Copilot (Alt+C)">✦ <span class="hide-m">Copilot</span></button>
+    <button class="bell hide-m micbtn" id="micbtn" data-mic title="Voice dictation: hold Right Ctrl, or Alt+Shift+V (settings: click)"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5"/><path d="M3 8a5 5 0 0010 0M8 13v2"/></svg></button>
     <button class="bell hide-m" id="themebtn" title="Theme (Alt+Y cycles)"><svg width="15" height="15" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
     <button class="bell" id="bell" title="Notifications"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M4 11V7a4 4 0 018 0v4l1.5 1.5h-11zM6.5 14h3"/></svg><b id="bellc"></b></button>
     <button class="btn pri hide-m" id="newbtn">＋ New</button>
@@ -1496,7 +1521,7 @@ function copInit() {
     <div class="coptasks" id="copwatches"></div>
     <div class="coplog" id="coplog"></div>
     <div class="copf"><div class="copctx" id="copctx"></div><div class="att" data-att="copilot"></div>
-      <div class="cmp"><button class="attbtn" data-attach title="Attach a screenshot, photo or file: the copilot sees images">${ICON.clip}</button><textarea id="copin" rows="2" placeholder="Ask the copilot…" title="↵ send · ⇧↵ new line"></textarea>
+      <div class="cmp"><button class="attbtn" data-attach title="Attach a screenshot, photo or file: the copilot sees images">${ICON.clip}</button><button class="attbtn micb" data-mic title="Dictate (hold Right Ctrl · Alt+Shift+V)">${ICON.mic}</button><textarea id="copin" rows="2" placeholder="Ask the copilot…" title="↵ send · ⇧↵ new line"></textarea>
       <button class="send" id="copgo" title="Send">↑</button></div></div>
     <div class="copgrip" id="copgrip" title="Drag to resize"></div>`;
   $("#copx").onclick = () => copToggle(false);
@@ -2442,7 +2467,7 @@ function placeGutters() {
   const el = $("#ws"); const ps = $$(".panel", el).slice(0, LAYOUTS[W().layout][0]);
   $$(".gutter", el).forEach((g, k) => { const p = ps[k]; if (p) g.style.left = (p.offsetLeft + p.offsetWidth + 4) + "px"; });
 }
-const ICON = {
+const ICON = { mic: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5"/><path d="M3 8a5 5 0 0010 0M8 13v2"/></svg>`,
   clip: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M13 7.5 8 12.5a3.2 3.2 0 0 1-4.5-4.5l5.3-5.3a2.1 2.1 0 0 1 3 3L6.6 10.9a1 1 0 0 1-1.5-1.5L10 4.6"/></svg>`,
   pin: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M9.5 2.5l4 4-2 1-2.5 2.5.5 3-1.5 1.5-2.5-3.5L2 14.5l3.5-4L2 8l1.5-1.5 3 .5L9 4.5z"/></svg>`,
   term: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M4.5 6.5l2 1.5-2 1.5M8.5 10h3"/></svg>`,
@@ -2511,6 +2536,7 @@ function patchPanel(p, sl, i) {
     <div class="pf"><div class="chips"></div><div class="att" data-att="${esc(s.id)}"></div>
       <div class="cmp"><textarea rows="1" enterkeyhint="send"></textarea>
         <button class="attbtn" data-attach title="Attach a screenshot, photo or file (or drop / paste it here)">${ICON.clip}</button>
+        <button class="attbtn micb" data-mic title="Dictate (hold Right Ctrl · Alt+Shift+V)">${ICON.mic}</button>
         <button class="keysbtn" data-act="keys" title="Keys: esc, arrows, tab…">${ICON.keys}</button>
         <button class="send" disabled title="Send (Enter)">↑</button></div></div>`);
   if (!s) return;
@@ -3255,7 +3281,7 @@ function palette() {
   overlay(`<div class="pal"><input id="pq" placeholder="Jump or command…" autocomplete="off" autofocus><div class="res" id="pres"></div></div>`, "");
   const cmds = [["＋ New session", () => newSession()], ["Terminals", () => setMode("term")], ["Waiting for you", () => setMode("inbox")], ["Overview", () => setMode("overview")],
     ["Notifications", () => drawer()], ["New tab…", () => tabMenu()], ...ws.tabs.map(t => ["Tab: " + t.name, () => { setMode("term"); switchTab(t.id); }]), ["Layout: auto-tile", () => setLayout("auto")], ["Close the focused tile", () => untile(W().focus)], ...Object.keys(LAYOUTS).map(k => [`Layout ${k.replace("x", "×")}`, () => setLayout(k)]),
-    ["Toggle the session list", () => toggleRail()], ["Theme…", () => themePicker()], ["Copilot", () => copToggle(true)], ["Work: repos, worktrees, PRs", () => setMode("work")], ["Archived sessions", () => { railView = "arch"; if (!ws.rail) toggleRail(); renderRail(); }], ["Tiles: equal sizes", () => equalize()], ["Tiles: re-tile automatically", () => retile()], ...THEMES.map(([k, n]) => ["Theme: " + n, () => setTheme(k)]),
+    ["Toggle the session list", () => toggleRail()], ["Theme…", () => themePicker()], ["Copilot", () => copToggle(true)], ["Voice dictation…", () => voiceLoad().then(v => v.openDrawer())], ["Work: repos, worktrees, PRs", () => setMode("work")], ["Archived sessions", () => { railView = "arch"; if (!ws.rail) toggleRail(); renderRail(); }], ["Tiles: equal sizes", () => equalize()], ["Tiles: re-tile automatically", () => retile()], ...THEMES.map(([k, n]) => ["Theme: " + n, () => setTheme(k)]),
     ["Restart every waiting fullscreen session with full scrollback", () => { const ids = D.sessions.filter(s => s.fullscreen && s.state !== "busy").map(s => s.id); ids.length ? restart(ids) : toast("No waiting session runs fullscreen"); }], ["Unpin every panel", () => { W().slots.forEach(sl => sl.pin = null); render(true); }]];
   const draw = () => {
     const q = $("#pq").value.toLowerCase().trim();
@@ -3695,5 +3721,42 @@ $("#ovw").addEventListener("click", e => {
 $("#bodyel").classList.toggle("norail", !ws.rail);
 if (ws.mode === "overview") loadStats();
 poll();
+
+// ── voice dictation (bin/voice/voice.js): the page's side. Loaded on first use, or at start when it's on for this device ──
+let VOICE = null;
+const voiceLoad = () => VOICE ??= import("/voice/voice.js").then(m => m.default).catch(e => { VOICE = null; toast("Voice didn't load: " + e.message, true); throw e; });
+window.batonVoiceHost = {
+  esc, toast,
+  target(pref) {
+    const a = document.activeElement;
+    if (pref === "copilot" || (pref === "auto" && COP.open && a && $("#cop").contains(a))) { if (!COP.open) copToggle(true); return {kind: "copilot"}; }
+    const p = a?.closest?.(".panel[data-key]") || $(`.panel[data-slot="m"][data-key]`) || $(`.panel[data-slot="${W().focus}"][data-key]`);
+    if (p && p.dataset.key && p.dataset.key !== "empty" && byId(p.dataset.key)) return {kind: "session", id: p.dataset.key};
+    return pref === "auto" && COP.open ? {kind: "copilot"} : null;
+  },
+  panel: t => t.kind === "session" ? $(`.panel[data-key="${CSS.escape(t.id)}"]`) : null,
+  composer(t) { if (t.kind === "copilot") return $("#copin"); const p = this.panel(t); return p && $("textarea:not(.kin)", p); },
+  anchor(t) { if (t.kind === "copilot") return $("#cop .cmp"); const p = this.panel(t); return p && ($(".cmp", p) || p); },
+  targetName: t => t.kind === "copilot" ? "Copilot" : nm(byId(t.id) || {label: "session"}),
+  session: id => byId(id),
+  copilotOpen: () => COP.open,
+  focusFor(p) { if (p.id === "cop") $("#copin")?.focus(); else ($("textarea:not(.kin)", p) || $(".kin", p))?.focus({preventScroll: true}); },
+  async send(t, text) {
+    if (t.kind === "copilot") {
+      const box = $("#copin");
+      if (COP.busy || box.value.trim()) { box.value += (box.value && !/\s$/.test(box.value) ? " " : "") + text; box.focus(); toast("Added to your copilot draft"); return; }
+      return copSend(text);
+    }
+    try { await api("/api/send", {id: t.id, text}); toast(`Sent to ${nm(byId(t.id) || {})}`); setTimeout(poll, 900); }
+    catch (e) { toast("Not sent: " + e.message, true); }
+  },
+  knownNames: () => (D.all || D.sessions).flatMap(s => [s.label, s.group, s.dir, ...(s.tags || [])]),
+  httpsHint: () => D.https && location.protocol === "http:" ? `Open baton over HTTPS: <a href="${esc(D.https)}">${esc(D.https)}</a>` : "",
+};
+document.addEventListener("click", e => {
+  const b = e.target.closest?.("[data-mic]"); if (!b) return;
+  e.preventDefault(); voiceLoad().then(v => v.click(b)).catch(() => {});
+});
+if (LS("baton.voice", {}).enabled) voiceLoad().catch(() => {});
 </script>
 </body></html>

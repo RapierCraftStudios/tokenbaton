@@ -5273,6 +5273,33 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def voice_file(self, path):
+        """voice dictation's own files: the page module and worker (bin/voice), and the runtime and models
+        tokenbaton-stt-fetch put in ~/.cache/baton-stt. Only listed files; models only at their pinned revision."""
+        f = voice_files().get(path)
+        if not f or not os.path.isfile(f):
+            return self.reply("not here", "text/plain", 404)
+        ext = os.path.splitext(f)[1]
+        ctype = {".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm",
+                 ".html": "text/html; charset=utf-8"}.get(ext, "application/octet-stream")
+        hdrs = list(ISOLATED)
+        if path == "/voice/stt-worker.js":                 # the worker that holds the audio can only talk to baton
+            hdrs.append(("Content-Security-Policy", "connect-src 'self'"))
+        if path.startswith("/stt/"):                       # pinned versions: cache them for good on each device
+            size = os.path.getsize(f)
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "private, max-age=31536000, immutable")
+            self.send_header("Content-Length", str(size))
+            for k, v in hdrs:
+                self.send_header(k, v)
+            self.end_headers()
+            with open(f, "rb") as fh:
+                while chunk := fh.read(1 << 20):
+                    self.wfile.write(chunk)
+            return
+        return self.reply(open(f, "rb").read(), ctype, extra=hdrs)
+
     def json(self, obj, code=200):
         self.reply(json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", code)
 
@@ -5298,7 +5325,9 @@ class H(BaseHTTPRequestHandler):
         if not self.authed():
             return self.reply(LOCKED, "text/html; charset=utf-8", 403)
         if u.path == "/":
-            return self.reply(page(), "text/html; charset=utf-8")
+            return self.reply(page(), "text/html; charset=utf-8", extra=ISOLATED)
+        if u.path.startswith("/voice/") or u.path.startswith("/stt/"):
+            return self.voice_file(u.path)
         if u.path == "/api/apps":
             return self.json(APPS_SEEN)
         if u.path == "/app/bundle.json":
@@ -5324,7 +5353,7 @@ class H(BaseHTTPRequestHandler):
             autolabel_new(ss)
             groups = sorted({e.get("group") for e in meta.values() if e.get("group")})
             tags = sorted({t for e in meta.values() for t in e.get("tags", [])})
-            return self.json({"now": int(time.time()), "ver": ui_version(), "sessions": [ser(s, info, meta) for s in ss],
+            return self.json({"now": int(time.time()), "ver": ui_version(), "https": https_url(), "sessions": [ser(s, info, meta) for s in ss],
                               "clients": clients(), "groups": groups, "tags": tags,
                               "dirs": recent_dirs(info),
                               "tmux": board.tmux("list-sessions", "-F", "#{session_name}").split(),
@@ -5887,11 +5916,47 @@ class HFront(H):
 
 FRONT_HOSTS = set()
 
+# cross-origin isolation (multithreaded WASM for speech-to-text) and the mic for this page only. credentialless, not
+# require-corp: nothing cross-origin the page might show breaks
+ISOLATED = [("Cross-Origin-Opener-Policy", "same-origin"), ("Cross-Origin-Embedder-Policy", "credentialless"),
+            ("Cross-Origin-Resource-Policy", "same-origin"), ("Permissions-Policy", "microphone=(self)")]
+VOICE_DIR = os.path.join(HERE, "voice")
+STT_DIR = os.environ.get("BATON_STT_DIR") or os.path.expanduser("~/.cache/baton-stt")
+_vf = {}
+
+
+def voice_files():
+    """served path → file, for exactly what bin/voice/models.json lists (rebuilt when it changes)"""
+    mf = os.path.join(VOICE_DIR, "models.json")
+    try:
+        mt = os.stat(mf).st_mtime
+    except OSError:
+        return {}
+    if _vf.get("mt") == mt:
+        return _vf["map"]
+    conf = json.load(open(mf))
+    m = {f"/voice/{n}": os.path.join(VOICE_DIR, n) for n in ("voice.js", "vocab.js", "stt-worker.js", "capture-worklet.js", "models.json", "bench.html", "bench.js")}
+    for v in conf["vendor"].values():
+        for dst in v["files"].values():
+            m[f"/stt/vendor/{dst}"] = os.path.join(STT_DIR, "vendor", dst)
+    for md in conf["models"].values():
+        files = list(conf["common"]) + [f"onnx/{part}{conf['suffix'][dt]}.onnx" for part, dt in md["dtype"].items()]
+        for fn in files:
+            m[f"/stt/models/{md['rev'][:8]}/{md['repo']}/{fn}"] = os.path.join(STT_DIR, "models", md["repo"], fn)
+    _vf.update(mt=mt, map=m)
+    return m
+
+
+def https_url():
+    return f"https://{sorted(FRONT_HOSTS)[0]}/" if FRONT_HOSTS else os.environ.get("TOKENBATON_BOARD_HTTPS_URL", "")
+
 
 def ui_version():
     """changes whenever the page or this server changes on disk"""
     try:
-        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web")) * 1000)
+        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web",
+                                                                                   "voice/voice.js", "voice/vocab.js", "voice/stt-worker.js",
+                                                                                   "voice/capture-worklet.js", "voice/models.json")) * 1000)
     except OSError:
         return "0"
 

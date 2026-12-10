@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Download baton voice's speech models and their runtime once, onto this machine.
+
+  tokenbaton-stt-fetch [--only best,fast,...]   fetch what bin/voice/models.json lists (skips files already there and valid)
+  tokenbaton-stt-fetch --check                   verify what's there, download nothing
+
+Everything goes to $BATON_STT_DIR (default ~/.cache/baton-stt): vendor/ (transformers.js, onnxruntime wasm)
+and models/<repo>/ (the Hugging Face layout transformers.js expects). Model files are checked against the
+pinned revision (LFS sha256, or the git blob id for small files); npm tarballs against their pinned sha256.
+This is a one-time weights download. Transcription never leaves the device that records.
+"""
+import hashlib, io, json, os, sys, tarfile, urllib.request
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+CONF = json.load(open(os.path.join(HERE, "voice", "models.json")))
+OUT = os.environ.get("BATON_STT_DIR") or os.path.expanduser("~/.cache/baton-stt")
+UA = {"User-Agent": "baton-stt-fetch"}
+
+
+def get(url):
+    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r:
+        return r.read()
+
+
+def stream(url, dest, want_sha256=None, want_blob=None):
+    h = hashlib.sha256()
+    tmp = dest + ".part"
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    data = b"" if want_blob else None
+    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r, open(tmp, "wb") as f:
+        while chunk := r.read(1 << 20):
+            f.write(chunk); h.update(chunk)
+            if data is not None:
+                data += chunk
+    if want_sha256 and h.hexdigest() != want_sha256:
+        os.remove(tmp); sys.exit(f"checksum mismatch: {url}")
+    if want_blob and blob_id(data) != want_blob:
+        os.remove(tmp); sys.exit(f"blob id mismatch: {url}")
+    os.replace(tmp, dest)
+
+
+def blob_id(b):
+    return hashlib.sha1(b"blob %d\0" % len(b) + b).hexdigest()
+
+
+def valid(path, sib):
+    if not os.path.exists(path) or os.path.getsize(path) != sib.get("size"):
+        return False
+    if sib.get("lfs"):
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            while chunk := f.read(1 << 20):
+                h.update(chunk)
+        return h.hexdigest() == sib["lfs"]["sha256"]
+    return blob_id(open(path, "rb").read()) == sib.get("blobId")
+
+
+def model_files(m):
+    files = list(CONF["common"])
+    for part, dt in m["dtype"].items():
+        files.append(f"onnx/{part}{CONF['suffix'][dt]}.onnx")
+    return files
+
+
+def main():
+    a = sys.argv[1:]
+    check = "--check" in a
+    only = set(a[a.index("--only") + 1].split(",")) if "--only" in a else None
+    bad = 0
+    vdir = os.path.join(OUT, "vendor")
+    for name, v in CONF["vendor"].items():
+        targets = {dst: os.path.join(vdir, dst) for dst in v["files"].values()}
+        if all(os.path.exists(p) for p in targets.values()):
+            continue
+        if check:
+            print(f"missing: vendor {name}"); bad += 1; continue
+        url = f"https://registry.npmjs.org/{v['npm']}/-/{v['npm'].split('/')[-1]}-{v['version']}.tgz"
+        print(f"vendor {v['npm']}@{v['version']}", flush=True)
+        tgz = get(url)
+        if hashlib.sha256(tgz).hexdigest() != v["tgz_sha256"]:
+            sys.exit(f"checksum mismatch: {url}")
+        os.makedirs(vdir, exist_ok=True)
+        with tarfile.open(fileobj=io.BytesIO(tgz)) as t:
+            for src, dst in v["files"].items():
+                with open(targets[dst], "wb") as f:
+                    f.write(t.extractfile(src).read())
+    done = set()
+    for key, m in CONF["models"].items():
+        if only and key not in only:
+            continue
+        info = json.loads(get(f"https://huggingface.co/api/models/{m['repo']}/revision/{m['rev']}?blobs=true"))
+        sibs = {s["rfilename"]: s for s in info["siblings"]}
+        for fn in model_files(m):
+            if (m["repo"], fn) in done:
+                continue
+            done.add((m["repo"], fn))
+            dest = os.path.join(OUT, "models", m["repo"], fn)
+            sib = sibs.get(fn)
+            if not sib:
+                sys.exit(f"{m['repo']}@{m['rev'][:8]} has no {fn}")
+            if valid(dest, sib):
+                continue
+            if check:
+                print(f"missing or damaged: {m['repo']}/{fn}"); bad += 1; continue
+            print(f"{m['repo']}/{fn}  {round(sib['size'] / 1e6, 1)} MB", flush=True)
+            stream(f"https://huggingface.co/{m['repo']}/resolve/{m['rev']}/{fn}", dest,
+                   want_sha256=(sib.get("lfs") or {}).get("sha256"), want_blob=None if sib.get("lfs") else sib.get("blobId"))
+    print("ok" if not bad else f"{bad} problem(s)")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()
