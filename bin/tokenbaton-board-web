@@ -482,13 +482,14 @@ def save_upload(target, name, data):
         raise ValueError("bad folder")
     os.makedirs(d, mode=0o700, exist_ok=True)
     stamp = time.strftime("%H%M%S")
-    path = os.path.normpath(os.path.join(d, f"{stem}-{stamp}{ext}"))
     i = 1
-    while os.path.exists(path):
+    while True:
+        path = os.path.normpath(os.path.join(d, f"{stem}-{stamp}{'' if i == 1 else f'-{i}'}{ext}"))
+        if not path.startswith(d + os.sep):
+            raise ValueError("bad file name")
+        if not os.path.exists(path):
+            break
         i += 1
-        path = os.path.normpath(os.path.join(d, f"{stem}-{stamp}-{i}{ext}"))
-    if not path.startswith(d + os.sep):
-        raise ValueError("bad file name")
     with open(path, "xb") as f:
         f.write(data)
     os.chmod(path, 0o600)
