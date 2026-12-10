@@ -5942,7 +5942,7 @@ def voice_files():
     for md in conf["models"].values():
         files = list(conf["common"]) + [f"onnx/{part}{conf['suffix'][dt]}.onnx" for part, dt in md["dtype"].items()]
         for fn in files:
-            m[f"/stt/models/{md['rev'][:8]}/{md['repo']}/{fn}"] = os.path.join(STT_DIR, "models", md["repo"], fn)
+            m[f"/stt/models/{md['repo']}.r{md['rev'][:8]}/{fn}"] = os.path.join(STT_DIR, "models", md["repo"], fn)
     _vf.update(mt=mt, map=m)
     return m
 

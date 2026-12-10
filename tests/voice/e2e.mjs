@@ -10,6 +10,9 @@ import {fileURLToPath} from "node:url";
 const base = process.argv[2];
 if (!base || /:7461\b/.test(base) || !/:746[24]\b/.test(base)) { console.error("give the test instance's address (:7462 / :7464), never the real baton"); process.exit(2); }
 const benchArg = process.argv.includes("--bench") ? process.argv[process.argv.indexOf("--bench") + 1] : "";
+const benchOnly = process.argv.includes("--bench-only");
+const token = process.env.BATON_TEST_TOKEN || "";          // for devices baton doesn't let in by tailnet identity (Legion)
+const extra = (process.env.CHROME_FLAGS || "").split(" ").filter(Boolean);
 const here = dirname(fileURLToPath(import.meta.url));
 const wav = join(here, "../../bin/voice/clips/jfk.wav");
 const chrome = process.env.CHROME || `${process.env.HOME}/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome`;
@@ -18,7 +21,7 @@ const host = new URL(base).hostname;
 const port = 9300 + Math.floor(Math.random() * 600);
 const proc = spawn(chrome, ["--headless=new", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${prof}`, `--remote-debugging-port=${port}`,
   `--host-resolver-rules=MAP ${host} 100.105.62.23`, "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
-  `--use-file-for-fake-audio-capture=${wav}`, "--autoplay-policy=no-user-gesture-required", "about:blank"], {stdio: "ignore"});
+  `--use-file-for-fake-audio-capture=${wav}`, "--autoplay-policy=no-user-gesture-required", ...extra, "about:blank"], {stdio: "ignore"});
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let ws, seq = 0; const pend = {};
 const cdp = (method, params = {}) => new Promise((res, rej) => { const id = ++seq; pend[id] = {res, rej}; ws.send(JSON.stringify({id, method, params})); });
@@ -45,6 +48,7 @@ try {
   await cdp("Target.setAutoAttach", {autoAttach: true, waitForDebuggerOnStart: false, flatten: true}).catch(() => {});
   const go = async url => { await cdp("Page.navigate", {url}); await sleep(1500); await until("document.readyState === 'complete'", 30000); };
 
+  if (token) await go(`${base}/?t=${encodeURIComponent(token)}`);   // sets the test instance's sign-in cookie
   if (benchArg) {
     await go(`${base}/voice/bench.html?auto=1&models=${benchArg}`);
     const b = await until("window.__bench", 8 * 60000, 2000).catch(async e => { console.log("  status:", await ev("document.getElementById('st').textContent").catch(() => "?")); throw e; });
@@ -54,6 +58,7 @@ try {
     check("bench ran every model", b.results.length && b.results.every(r => !r.error));
   }
 
+  if (benchOnly) throw {done: true};
   await go(`${base}/`);
   check("secure context + isolated", await ev("isSecureContext && crossOriginIsolated"));
   await ev(`localStorage.setItem("baton.voice", JSON.stringify({enabled: true, model: "fast", language: "en", target: "session"})); true`);
@@ -97,7 +102,7 @@ try {
   const sttCsp = await ev(`fetch('/voice/stt-worker.js').then(r => r.headers.get('content-security-policy'))`);
   check("speech worker is limited to baton (CSP)", sttCsp === "connect-src 'self'", sttCsp);
 } catch (e) {
-  ok = false; console.log("ERROR", e.message);
+  if (!e.done) { ok = false; console.log("ERROR", e.message); }
 } finally {
   try { ws?.close(); } catch (e) {}
   proc.kill("SIGTERM"); await sleep(500); try { proc.kill("SIGKILL"); } catch (e) {}

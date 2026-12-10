@@ -37,7 +37,7 @@ function load(key) {
   if (!pipes[key]) pipes[key] = (async () => {
     const m = (await models())[key];
     const t0 = performance.now();
-    const p = await pipeline("automatic-speech-recognition", `${m.rev.slice(0, 8)}/${m.repo}`, {
+    const p = await pipeline("automatic-speech-recognition", `${m.repo}.r${m.rev.slice(0, 8)}`, {
       device: m.device, dtype: m.dtype,
       progress_callback: x => { if (x.status === "progress") postMessage({t: "progress", key, file: x.file, loaded: x.loaded, total: x.total}); },
     });
