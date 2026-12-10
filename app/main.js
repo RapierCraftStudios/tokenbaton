@@ -14,10 +14,16 @@ const read = (f, d) => { try { return Object.assign(d, JSON.parse(fs.readFileSyn
 // the baton address: config.json on this PC, else the one build.sh baked in (BATON_URL), else this machine
 const conf = read(CONF, {url: require("./package.json").batonUrl || "http://localhost:7461/"});
 if (!fs.existsSync(CONF)) { fs.mkdirSync(path.dirname(CONF), {recursive: true}); fs.writeFileSync(CONF, JSON.stringify(conf, null, 2)); }
-const origin = new URL(conf.url).origin;
+// httpsUrl (only once you switch baton to HTTPS: "https://<machine>.ts.net:<port>/" in config.json): used first,
+// with url as the fallback when it can't be reached. Not set, nothing changes.
+const httpUrl = conf.url, start = conf.httpsUrl || conf.url;
+const origin = new URL(start).origin, httpOrigin = new URL(httpUrl).origin;
 
-// baton is served over the tailnet without TLS: let this one origin count as secure, so system notifications work
-app.commandLine.appendSwitch("unsafely-treat-insecure-origin-as-secure", origin);
+// plain-HTTP baton over the tailnet: let that origin count as secure (system notifications, the microphone for voice)
+app.commandLine.appendSwitch("unsafely-treat-insecure-origin-as-secure", httpOrigin);
+// the *.ts.net name resolves to baton's tailnet IP here even where MagicDNS doesn't (the certificate needs the name)
+if (conf.httpsUrl && /\.ts\.net$/.test(new URL(conf.httpsUrl).hostname) && /^100\./.test(new URL(httpUrl).hostname))
+  app.commandLine.appendSwitch("host-resolver-rules", `MAP ${new URL(conf.httpsUrl).hostname} ${new URL(httpUrl).hostname}`);
 app.setAppUserModelId("io.tokenbaton.baton");
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -35,7 +41,7 @@ function create() {
   if (st.max) win.maximize();
   const ua = win.webContents.getUserAgent() + " baton-app/" + app.getVersion();
   win.webContents.setUserAgent(ua);
-  win.loadURL(conf.url);
+  win.loadURL(start);
 
   const save = () => { if (!win.isMinimized()) fs.writeFileSync(STATE, JSON.stringify({...(win.isMaximized() ? read(STATE, {}) : win.getBounds()), max: win.isMaximized()})); };
   win.on("close", save);
@@ -53,7 +59,7 @@ function create() {
   });
 
   // links to anywhere else (GitHub, docs) open in your normal browser
-  const ours = url => { try { return new URL(url).origin === origin; } catch (e) { return false; } };
+  const ours = url => { try { return [origin, httpOrigin].includes(new URL(url).origin); } catch (e) { return false; } };
   const outside = url => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); };   // web links only: never file:, ms-…: or other handlers
   win.webContents.setWindowOpenHandler(({url}) => { if (!ours(url)) outside(url); return {action: "deny"}; });
   win.webContents.on("will-navigate", (e, url) => {
@@ -74,10 +80,11 @@ function create() {
   // can't reach the server (tailnet down, box asleep): say so and retry
   win.webContents.on("did-fail-load", (e, code, desc, url, main) => {
     if (!main || code === -3) return;
+    if (conf.httpsUrl && url.startsWith(origin) && origin !== httpOrigin) { win.loadURL(httpUrl); return; }   // HTTPS not reachable: plain address
     win.loadURL("data:text/html," + encodeURIComponent(`<body style="background:#0a0a0a;color:#ddd;font:14px ui-monospace,monospace;padding:2em">
       <h3>baton can't reach ${origin}</h3><p>${desc}. Is Tailscale up on this computer? Retrying every 5 seconds…</p>
       <p style="color:#777">The address lives in ${CONF.replace(/\\/g, "/")}</p>
-      <script>setTimeout(() => location.replace(${JSON.stringify(conf.url)}), 5000)</script>`));
+      <script>setTimeout(() => location.replace(${JSON.stringify(start)}), 5000)</script>`));
   });
 }
 
@@ -144,7 +151,14 @@ async function fullUpdate(b) {     // a new Electron runtime: fetch the whole ap
 
 Menu.setApplicationMenu(null);           // no menu, so no Ctrl+W "close window" accelerator
 app.whenReady().then(() => {
-  session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(["notifications", "clipboard-read", "clipboard-sanitized-write"].includes(perm)));
+  const fromBaton = u => { try { return [origin, httpOrigin].includes(new URL(u).origin); } catch (e) { return false; } };
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb, d) => {
+    if (perm === "media")                  // voice dictation: the microphone only (never the camera), and only for baton
+      return cb(fromBaton(d.requestingUrl) && (d.mediaTypes || []).length > 0 && d.mediaTypes.every(t => t === "audio"));
+    cb(["notifications", "clipboard-read", "clipboard-sanitized-write"].includes(perm));
+  });
+  session.defaultSession.setPermissionCheckHandler((wc, perm, org, d) =>
+    perm === "media" ? fromBaton(org) && (!d.mediaType || d.mediaType === "audio") : ["notifications", "clipboard-read", "clipboard-sanitized-write"].includes(perm));
   create();
   setTimeout(checkUpdate, 10 * 1000);
   setInterval(checkUpdate, 15 * 60 * 1000);
