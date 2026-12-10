@@ -8333,6 +8333,16 @@ class HFront(H):
 
 FRONT_HOSTS = set()
 
+
+class Srv(ThreadingHTTPServer):
+    """a client that hangs up mid-reply (a page reload, a poll it gave up on) is normal: no traceback for it"""
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
+
 # cross-origin isolation (multithreaded WASM for speech-to-text) and the mic for this page only. credentialless, not
 # require-corp: nothing cross-origin the page might show breaks
 ISOLATED = [("Cross-Origin-Opener-Policy", "same-origin"), ("Cross-Origin-Embedder-Policy", "credentialless"),
@@ -8462,11 +8472,11 @@ def main():
         if not name.endswith(".ts.net"):
             sys.exit("--https-front: no *.ts.net name for this machine (is Tailscale up, with HTTPS certificates on?)")
         FRONT_HOSTS.add(f"{name.lower()}:{public}")
-        fs = ThreadingHTTPServer(("127.0.0.1", front), HFront)
+        fs = Srv(("127.0.0.1", front), HFront)
         fs.daemon_threads = True
         threading.Thread(target=fs.serve_forever, daemon=True).start()
         print(f"baton also on https://{name}:{public}/ (via tailscale serve → 127.0.0.1:{front})", flush=True)
-    srv = ThreadingHTTPServer((bind, port), H)
+    srv = Srv((bind, port), H)
     srv.daemon_threads = True
     print(f"baton on http://{bind}:{port}/", flush=True)
     srv.serve_forever()
