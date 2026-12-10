@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# A throwaway baton for tests: same code, its own state dir and port, never the real one's.
+#   tokenbaton-board-test start [--port 7462]   start it (a systemd --user unit), print its sign-in link
+#   tokenbaton-board-test stop                  stop it and delete its state
+#   tokenbaton-board-test url                   print the sign-in link again
+# What it can't do (enforced by the server with TOKENBATON_BOARD_TEST=1):
+#   - act on any session it didn't create itself (send, keys, archive, label, close, resize, uploads)
+#   - see or change the real shared layout, copilot conversation, copilot tasks, memory or uploads:
+#     those live in the test state dir, which starts empty
+# It shares only what it needs to read: the account files and the panes' working/waiting state.
+set -euo pipefail
+BIN="$(dirname "$(readlink -f "$0")")"
+REAL="${TOKENBATON_HOME:-$HOME/.tokenbaton}"
+TEST="${TOKENBATON_TEST_HOME:-$HOME/.cache/tokenbaton-board-test}"
+UNIT=tokenbaton-board-test
+[[ "$(readlink -f "$TEST")" == "$(readlink -f "$REAL")" ]] && { echo "test state dir must not be the real one" >&2; exit 1; }
+
+case "${1:-}" in
+  start)
+    shift; port=7462
+    [[ "${1:-}" == --port ]] && port="$2"
+    [[ "$port" == 7461 ]] && { echo "7461 is the real baton's port" >&2; exit 1; }
+    systemctl --user stop "$UNIT" 2>/dev/null || true
+    rm -rf "$TEST"; mkdir -p "$TEST"
+    # read-only shares: accounts, usage, hook state. Never baton-*, board-*, copilot: those stay empty here.
+    for f in "$REAL"/*; do
+      n="$(basename "$f")"
+      case "$n" in baton-*|board-*|copilot|test-own-panes.json) continue ;; esac
+      ln -s "$f" "$TEST/$n"
+    done
+    [[ -f "$REAL/board-web.json" ]] && cp "$REAL/board-web.json" "$TEST/"   # session names, as a copy
+    systemd-run --user --unit="$UNIT" --collect --quiet \
+      -E TOKENBATON_HOME="$TEST" -E TOKENBATON_BOARD_TEST=1 -E PATH="$PATH" \
+      -E TOKENBATON_BOARD_UNTRUSTED="${TOKENBATON_BOARD_UNTRUSTED:-}" \
+      "$BIN/tokenbaton-board-web" --port "$port"
+    sleep 2
+    TOKENBATON_HOME="$TEST" "$BIN/tokenbaton-board-web" --url --port "$port" ;;
+  url)
+    shift; TOKENBATON_HOME="$TEST" "$BIN/tokenbaton-board-web" --url --port "${2:-7462}" ;;
+  stop)
+    systemctl --user stop "$UNIT" 2>/dev/null || true
+    # sessions a test created are scratch: kill them
+    if [[ -f "$TEST/test-own-panes.json" ]]; then
+      for p in $(python3 -c "import json,sys;print(' '.join(json.load(open(sys.argv[1]))))" "$TEST/test-own-panes.json"); do
+        tmux kill-pane -t "$p" 2>/dev/null || true
+      done
+    fi
+    rm -rf "$TEST"; echo "stopped" ;;
+  *) sed -n '2,10p' "$0"; exit 1 ;;
+esac

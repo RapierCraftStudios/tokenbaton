@@ -99,14 +99,36 @@ def hook_states():
     return out
 
 
+def runs_claude(pid, depth=4):
+    """is a `claude` process running in this pane's process tree? (independent of what's on screen)"""
+    todo, seen = [str(pid)], set()
+    for _ in range(depth):
+        nxt = []
+        for p in todo:
+            if p in seen:
+                continue
+            seen.add(p)
+            try:
+                with open(f"/proc/{p}/comm") as f:
+                    if f.read().strip() == "claude":
+                        return True
+                for t in os.listdir(f"/proc/{p}/task"):
+                    with open(f"/proc/{p}/task/{t}/children") as f:
+                        nxt += f.read().split()
+            except OSError:
+                continue
+        todo = nxt
+    return False
+
+
 def scan():
     out = []
     hooks = hook_states()
     multi = len(tmux("list-sessions", "-F", "x").split()) > 1
     fmt = "#{pane_id}\t" + ("#{session_name}:" if multi else "") + \
-          "#{window_index}.#{pane_index}\t#{b:pane_current_path}"
+          "#{window_index}.#{pane_index}\t#{b:pane_current_path}\t#{pane_pid}"
     for row in tmux("list-panes", "-a", "-F", fmt).splitlines():
-        pid, loc, cwd = row.split("\t")
+        pid, loc, cwd, ppid = row.split("\t")
         if pid == SELF:
             continue
         cap = tmux("capture-pane", "-p", "-e", "-S", "-120", "-t", pid).rstrip("\n").split("\n")
@@ -116,7 +138,9 @@ def scan():
             plain.pop()
         foot = "\n".join(plain[-6:])
         hook = hooks.get(pid)
-        if not hook and not UI_RE.search(foot):
+        # a session is a pane running claude; the hook and the footer are only fallbacks, since a menu or a
+        # long draft can cover the footer for minutes and the session must not drop out meanwhile
+        if not hook and not UI_RE.search(foot) and not runs_claude(ppid):
             continue
         acct = (re.search(r"account \d+", foot) or [""])[0]
         titles = [m.group(1) for l in plain[-40:] if (m := BORDER_TITLE_RE.match(l))]

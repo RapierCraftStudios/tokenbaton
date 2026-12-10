@@ -343,6 +343,33 @@ def events_load():
 # ── copilot tasks: what the copilot asked a session for the user, until the answer has been reported back ──
 COP_TASKS_F = os.path.join(ACC, "baton-cop-tasks.json")
 WS_F = os.path.join(ACC, "baton-ws.json")            # the one tabs/tiles layout every device resumes from
+WS_HIST = os.path.join(ACC, "baton-ws.history.jsonl")  # every layout it replaced, newest last (to undo a bad write)
+
+# Test instance (tokenbaton-board-test): its own state dir, and it may only act on the sessions it created itself,
+# so a test can never type into, resize, archive or label a real session.
+TEST_MODE = os.environ.get("TOKENBATON_BOARD_TEST") == "1"
+TEST_OWN_F = os.path.join(ACC, "test-own-panes.json")
+
+
+def test_own(add=None):
+    try:
+        own = set(json.load(open(TEST_OWN_F)))
+    except (OSError, ValueError):
+        own = set()
+    if add:
+        own.add(add)
+        with open(TEST_OWN_F, "w") as f:
+            json.dump(sorted(own), f)
+    return own
+
+
+def test_may(pid):
+    return not TEST_MODE or pid in test_own()
+
+
+def headless(ua):
+    """an automated browser: never allowed to write the shared layout of a real instance"""
+    return bool(re.search(r"Headless|HeadlessChrome|PhantomJS|Playwright|Puppeteer", ua or ""))
 
 
 def ws_stamp():
@@ -775,6 +802,8 @@ _fit_lock = threading.Lock()
 
 
 def _fit_apply(pid):
+    if not test_may(pid):
+        return
     info = panes_info().get(pid)
     if not info or info["npanes"] != 1:      # split windows keep their layout; the page scales the font
         return
@@ -1520,6 +1549,75 @@ def cop_proposed(card, before):
     return best
 
 
+def _card_id(c):
+    return (c.get("do"), c.get("to") or c.get("id") or c.get("tab") or c.get("name") or "", c.get("why", ""))
+
+
+def _card_sum(c):
+    do = c.get("do", "?")
+    tgt = c.get("to") or c.get("id") or ""
+    if do in ("send", "draft"):
+        what = re.sub(r"\s+", " ", str(c.get("text", "")))[:90]
+    elif do == "new":
+        what = f"{c.get('dir', '')}: " + re.sub(r"\s+", " ", str(c.get("prompt", "")))[:70]
+    elif do == "tab":
+        what = " ".join(str(c.get(k)) for k in ("op", "name", "tab", "kind", "rule") if c.get(k))
+    elif do == "key":
+        what = f"key {c.get('key', '')}"
+    elif do == "label":
+        what = " ".join(str(c.get(k)) for k in ("label", "group") if c.get(k))
+    else:
+        what = c.get("op", "") or ""
+    return tgt, what
+
+
+def cop_actions_section():
+    """every card proposed in this copilot conversation, what became of it, and the result"""
+    st = cop_state()
+    since = st.get("since") or 0
+    if not since:
+        for d in _jsonl(COP_LOG, 0):
+            if d.get("ev") == "reset":
+                since = d["t"]
+    cards, outcome = [], {}
+    for d in _jsonl(COP_LOG, since):
+        ev = d.get("ev")
+        if ev == "turn":
+            for a in d.get("actions") or []:
+                cards.append((d["t"], a))
+        elif ev in ("approve", "dismiss") and isinstance(d.get("card"), dict):
+            outcome[_card_id(d["card"])] = (ev, d)
+    if not cards:
+        return ""
+    tasks = {(t["to"], t["q"][:200]): t for t in cop_tasks()}
+    last_turn = max(t for t, _ in cards)
+    lines = ["ACTIONS (cards you proposed in this conversation, oldest first; what the user did and what happened):"]
+    for i, (t, a) in enumerate(cards[-25:]):
+        cid = _card_id(a)
+        tgt, what = _card_sum(a)
+        later = [b for tb, b in cards if tb > t and b.get("do") == a.get("do") and (b.get("to") or b.get("id")) == (a.get("to") or a.get("id"))]
+        if cid in outcome:
+            ev, d = outcome[cid]
+            if ev == "dismiss":
+                status = "dismissed"
+            else:
+                status = "edited+approved" if d.get("edited") else "approved"
+                res = (d.get("card") or {}).get("done")
+                if res:
+                    status += f" → {res}"
+                tk = tasks.get((tgt, str(d["card"].get("text") or d["card"].get("prompt") or "")[:200]))
+                if tk:
+                    status += f" · task {tk['id']} {tk['state']}"
+        elif t >= last_turn:
+            status = "pending"
+        elif later:
+            status = "superseded by a later card"
+        else:
+            status = "ignored"
+        lines.append(f"- {time.strftime('%H:%M', time.localtime(t))} {a.get('do')}{' → ' + tgt if tgt else ''}: {what} — {status}")
+    return "\n".join(lines)
+
+
 def card_key(c):
     do = c.get("do", "?")
     if do in ("send", "draft"):
@@ -1710,6 +1808,10 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=()):
     if not str(acct).isdigit():
         raise ValueError("no tokenbaton account available")
     extra = [mem_context(msg, focus)]
+    acts_sec = cop_actions_section()
+    if acts_sec:
+        extra.append(acts_sec)
+    flagged = [t for t in cop_tasks() if t.get("state") == "answered"]       # what this turn's snapshot tells it to report
     try:
         pat = cop_patterns()
     except Exception as ex:                       # stats never block a turn
@@ -1752,7 +1854,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=()):
                 continue
             raise ValueError((err or f"claude exited {p.returncode}")[:300])
         if new_sid and new_sid != sid:
-            st = cop_state({**st, "sid": new_sid, "acct": acct})
+            st = cop_state({**st, "sid": new_sid, "acct": acct, "since": time.time() if not sid or retried else st.get("since", time.time())})
         full += text
         reads = []
         for k, b in BLOCK_RE.findall(text):
@@ -1786,6 +1888,10 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=()):
             continue
         if isinstance(a, dict) and a.get("do") == "reported":
             done_ids.add(str(a.get("task", "")))
+    said = BLOCK_RE.sub("", full)
+    for t in flagged:                              # relayed = the reply names the session it came from
+        if re.search(re.escape(t["to"]) + r"(?!\d)", said):
+            done_ids.add(t["id"])
     if done_ids:
         def rep_(tasks):
             for t in tasks:
@@ -2323,7 +2429,7 @@ class H(BaseHTTPRequestHandler):
             return self.json({"error": f"files can be at most {UP_MAX >> 20} MB"}, 413)
         q = parse_qs(urlparse(self.path).query)
         target, name = q.get("for", [""])[0], q.get("name", ["file"])[0]
-        if target != "copilot" and not (re.fullmatch(r"%\d{1,6}", target) and target in panes_info()):
+        if target != "copilot" and not (re.fullmatch(r"%\d{1,6}", target) and target in panes_info() and test_may(target)):
             return self.json({"error": "that session is gone"}, 400)
         data = self.rfile.read(n)
         try:
@@ -2355,6 +2461,12 @@ class H(BaseHTTPRequestHandler):
         if not isinstance(req, dict):
             return self.json({"error": "bad request"}, 400)
         path = urlparse(self.path).path
+        if path == "/api/ws" and not TEST_MODE and (headless(self.headers.get("User-Agent")) or self.headers.get("X-Baton-Test")):
+            return self.json({"error": "a test browser can't change the shared layout; use the test instance"}, 403)
+        if TEST_MODE and path not in ("/api/copilot", "/api/copilot/reset", "/api/ws", "/api/copilot/log", "/api/copilot/memory",
+                                      "/api/copilot/memory/delete", "/api/copilot/tasks/dismiss", "/api/new", "/api/fit"):
+            if not test_may(str(req.get("id", ""))):
+                return self.json({"error": "test instance: only sessions this test created"}, 403)
         if path == "/api/copilot":
             return self.copilot(req)
         try:
@@ -2365,6 +2477,17 @@ class H(BaseHTTPRequestHandler):
                 if not isinstance(req.get("ws"), dict):
                     raise ValueError("bad layout")
                 t = time.time()
+                try:                                   # keep what this replaces, so any bad write can be undone
+                    prev = open(WS_F).read().strip()
+                    if prev:
+                        with open(WS_HIST, "a") as f:
+                            f.write(prev.replace("\n", " ") + "\n")
+                        if os.path.getsize(WS_HIST) > 4 << 20:
+                            lines = open(WS_HIST).readlines()[-200:]
+                            with open(WS_HIST, "w") as f:
+                                f.writelines(lines)
+                except OSError:
+                    pass
                 with open(WS_F + ".tmp", "w") as f:
                     json.dump({"ws": req["ws"], "t": t, "dev": str(req.get("dev", ""))[:40]}, f)
                 os.replace(WS_F + ".tmp", WS_F)
@@ -2410,6 +2533,8 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"ok": True})
             if path == "/api/new":
                 pid = new_session(req)
+                if TEST_MODE:
+                    test_own(add=pid)
                 sessions(fresh=True)
                 if req.get("cop") and str(req.get("prompt", "")).strip():
                     cop_task_add(pid, str(req["prompt"]), req["cop"])
