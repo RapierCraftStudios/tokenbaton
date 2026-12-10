@@ -1241,13 +1241,14 @@ function askHTML(q, mi, ci, it) {
     ${q.answered ? `<div class="cst ok">✓ answered: ${esc(q.answered)}</div>` : q.qdismissed ? `<div class="cst">dismissed</div>` : closed ? `<div class="cst">answered or dismissed</div>`
       : `<div class="dqo">${(q.options || []).map((o, oi) => `<button class="btn ${o === q.recommend || q.recommend?.startsWith(o) ? "pri" : ""}" data-qo="${oi}">${esc(o)}${cards.some(x => x.c.for === o) ? " ↵" : ""}</button>`).join("")}</div>
          <div class="dqt"><textarea rows="1" placeholder="Or answer in your own words…" data-qtxt>${esc(COP.qtxt[q.q] || "")}</textarea><button class="btn" data-qsend>Send</button><button class="btn" data-qdis title="Drop this question">Dismiss</button></div>`}
-    ${cards.map(x => cardHTML(x.c, mi, x.i)).join("")}</div>`;
+    ${cards.map(x => cardHTML(x.c, mi, x.i, true)).join("")}</div>`;
 }
-async function copAnswer(qid, title, text, card) {      // one item at a time, in any order; queued while the copilot is busy
-  if (card && cardOutdated(card.mi)) card = null;      // a stale card isn't run: the answer goes in and the copilot re-proposes
-  if (card) { const b = $(`[data-cx="ok"][data-m="${card.mi}"][data-c="${card.ci}"]`); if (b) await copApprove(card.mi, card.ci, b); }
+async function copAnswer(qid, title, text, cards) {     // one item at a time, in any order; queued while the copilot is busy
+  cards = (cards || []).filter(x => !cardOutdated(x.mi));   // a stale card isn't run: the answer goes in and the copilot re-proposes
+  let ran = 0;
+  for (const x of cards) { await copApprove(x.mi, x.ci, null, true); if (COP.items[x.mi].acts[x.ci].done) ran++; }   // only the picked option's cards
   api("/api/copilot/question", {id: qid, op: "answer", text}).then(j => { COP.qs = j.questions || []; copQsDraw(); }).catch(() => {});
-  const msg = `ANSWER [${qid}] ${title}: ${text}${card ? " (I approved the card for it)" : ""}`;
+  const msg = `ANSWER [${qid}] ${title}: ${text}${ran ? ` (I approved ${ran > 1 ? "its " + ran + " cards" : "the card for it"})` : ""}`;
   if (COP.busy) copQueue(msg, "answer " + qid); else copSend(msg);
 }
 async function copQsLoad(quiet) {       // quiet (the poll): redraw only when the open set changed
@@ -1269,18 +1270,18 @@ function copQClick(e) {
   const qid = box.dataset.qid, mi = +box.dataset.m, ci = +box.dataset.c;
   const q = mi >= 0 ? COP.items[mi].acts[ci] : (() => { const x = COP.qs.find(x => x.id === qid); return x && {q: x.id, title: x.title, options: x.options}; })();
   if (!q) return false;
-  const done = (how, keep = -1) => {
+  const done = (how, keep = []) => {
     if (mi >= 0) {
       if (how === "dismiss") q.qdismissed = true; else q.answered = how;
-      for (const [i, c] of COP.items[mi].acts.entries()) if (i !== keep && c.q === qid && c.do !== "ask" && !c.done && !c.dismissed && !c.busy) { c.dismissed = true; copLogCard("dismiss", c); }   // the other options' cards
+      for (const [i, c] of COP.items[mi].acts.entries()) if (!keep.includes(i) && c.q === qid && c.do !== "ask" && !c.done && !c.dismissed && !c.busy) { c.dismissed = true; copLogCard("dismiss", c); }   // the other options' cards
     }
     copDraw(); copQsDraw();
   };
   const o = e.target.closest("[data-qo]");
   if (o) {
     const opt = q.options[+o.dataset.qo], it = mi >= 0 ? COP.items[mi] : null;
-    const ci2 = it ? it.acts.findIndex(c => c.q === qid && c.for === opt && !c.done && !c.dismissed) : -1;
-    copAnswer(qid, q.title, opt, ci2 >= 0 ? {mi, ci: ci2} : null); done(opt, cardOutdated(mi) ? -1 : ci2); return true;
+    const mine = it && !cardOutdated(mi) ? it.acts.flatMap((c, i) => c.q === qid && c.do !== "ask" && c.for === opt && !c.done && !c.dismissed && !c.invalid ? [i] : []) : [];
+    copAnswer(qid, q.title, opt, mine.map(i => ({mi, ci: i}))); done(opt, mine); return true;
   }
   if (e.target.closest("[data-qsend]")) {
     const t = box.querySelector("[data-qtxt]").value.trim(); if (!t) return true;
@@ -1301,7 +1302,7 @@ function cardOutdated(mi) {
   if (it.at && Date.now() / 1000 - it.at > CARD_OLD) return `written ${age(it.at)} ago`;
   return "";
 }
-function cardHTML(c, mi, ci) {
+function cardHTML(c, mi, ci, opt) {      // opt: a question's option card: no buttons of its own, it runs with the pick
   const s = c.to ? byId(c.to) : null, who = c.do === "goal" ? "" : c.goal && !c.to ? `goal “${esc(goalName(c.goal))}”` : c.do === "tab" || c.do === "layout" || c.do === "watch" || c.do === "unwatch" ? "" : c.do === "new" ? esc(c.dir) : s ? `${esc(nm(s))} <span class="small">${TAG[s.state] || s.state}</span>` : esc(c.to || "");
   const od = !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" ? cardOutdated(mi) : "";
   const left = (c.do === "send" || c.do === "draft") && s && s.draft && !c.done ? `<div class="cwarn">its input box has “${esc(s.draft.slice(0, 80))}”: this replaces it</div>` : "";
@@ -1313,15 +1314,17 @@ function cardHTML(c, mi, ci) {
     : c.do === "tab" || c.do === "layout" ? `<div class="cline">${tabCardText(c)}</div>`
     : c.do === "key" ? `<div class="cline">press <kbd>${esc(c.key)}</kbd>${s ? " → " + esc((s.options.find(o => o[0] === c.key) || [])[1] || "") : ""}</div>`
     : "");
-  const st = c.aauto === "queued" && !c.done && !c.dismissed ? `<span class="cst auto" title="${esc(aaWhy(c.aa))}">✓ auto-approved · runs in <b data-due="${c.adue}">${Math.max(0, Math.round(c.adue - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="aundo" data-m="${mi}" data-c="${ci}">Undo</button>`
+  const st = opt && !c.done && !c.dismissed && !c.invalid ? `<span class="cst">${c.for ? `runs when you pick “${esc(c.for)}”` : "not tied to an option: never runs"}${c.stale ? " · " + esc(c.stale) : ""}</span>`
+    : opt && c.dismissed ? `<span class="cst">not picked</span>`
+    : c.aauto === "queued" && !c.done && !c.dismissed ? `<span class="cst auto" title="${esc(aaWhy(c.aa))}">✓ auto-approved · runs in <b data-due="${c.adue}">${Math.max(0, Math.round(c.adue - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="aundo" data-m="${mi}" data-c="${ci}">Undo</button>`
     : c.aauto === "checking" || c.aauto === "running" ? `<span class="cst auto">✓ auto-approved · running…</span>`
     : (c.auto === "queued" || c.auto === "page") && !c.dismissed ? `<span class="cst auto">⚡ runs by itself in <b data-due="${c.due}">${Math.max(0, Math.round(c.due - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="undo" data-m="${mi}" data-c="${ci}">Undo</button>`
     : c.auto === "done" ? `<span class="cst ok">⚡ ✓ ${esc(c.done || "done")} automatically</span>`
     : c.auto === "undone" ? `<span class="cst">undone</span>`
     : c.done ? `<span class="cst ok">✓ ${esc(c.done)}</span>` : c.dismissed ? `<span class="cst">dismissed</span>` : c.invalid ? `<span class="cst bad">✕ ${esc(c.invalid)}</span>`
     : `${c.stale ? `<span class="cst bad">${esc(c.stale)}</span>` : ""}${od ? `<span class="cst bad" title="${esc(od)}">may be outdated${c.confirm ? ": click again to approve" : ""}</span>` : ""}<button class="btn" data-cx="dismiss" data-m="${mi}" data-c="${ci}">Dismiss</button><button class="btn pri" data-cx="ok" data-m="${mi}" data-c="${ci}">${c.stale ? "Try again" : od && c.confirm ? "Approve anyway" : "Approve"}</button>`;
-  const hl = !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && copSel === `${mi}:${ci}`;
-  const whyNot = (c.wake && c.why_not && !c.done && !c.dismissed && c.auto !== "queued" ? `<div class="cauto">not automatic: ${esc(named(c.why_not))}</div>` : "") + aaLine(c);
+  const hl = !opt && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && copSel === `${mi}:${ci}`;
+  const whyNot = (!opt && c.wake && c.why_not && !c.done && !c.dismissed && c.auto !== "queued" ? `<div class="cauto">not automatic: ${esc(named(c.why_not))}</div>` : "") + (opt ? "" : aaLine(c));
   return `<div class="card ${c.done || c.dismissed || c.invalid ? "spent" : ""} ${hl ? "hl" : ""} k-${c.do}" data-card="${mi}:${ci}"${hl ? ` title="Enter approve · Esc dismiss · ↑↓"` : ""}><div class="ch"><b>${DO_LABEL[c.do] || c.do}</b><span>${who}</span>${c.goal && c.to ? `<span class="gtag">${esc(goalName(c.goal))}</span>` : ""}</div>${body}
     ${c.why ? `<div class="cwhy">${esc(named(c.why))}</div>` : ""}${whyNot}<div class="cacts">${st}</div></div>`;
 }
@@ -1389,7 +1392,7 @@ function aaDraw() {
 
 // ── approve with the keyboard: Enter approves the highlighted card, Esc dismisses it, ↑↓ move the highlight ──
 let copSel = null, copArmed = true;               // copArmed: Enter must be released before it can approve again
-const pendingCards = () => COP.items.flatMap((it, mi) => (it.acts || []).map((c, ci) => ({c, mi, ci}))).filter(x => x.c.do !== "ask" && !x.c.done && !x.c.dismissed && !x.c.invalid && x.c.auto !== "queued" && !aaBusy(x.c));
+const pendingCards = () => COP.items.flatMap((it, mi) => (it.acts || []).map((c, ci) => ({c, mi, ci}))).filter(x => x.c.do !== "ask" && !x.c.q && !x.c.done && !x.c.dismissed && !x.c.invalid && x.c.auto !== "queued" && !aaBusy(x.c));
 function copHl() {
   const P = pendingCards(); if (!P.length) { copSel = null; return null; }
   let x = P.find(p => `${p.mi}:${p.ci}` === copSel); if (!x) { x = P[0]; copSel = `${x.mi}:${x.ci}`; }
@@ -1501,10 +1504,14 @@ async function copSend(msg, opt = {}) {
       q.map(x => "- " + (x.tag ? `[${x.tag}] ` : "") + x.text).join("\n"), {corr: true, shown: "⤷ steer: " + copQueueText(q), orig: COP.orig}), 300);
   } else copFlush();
 }
-async function copApprove(mi, ci, btn) {
+async function copApprove(mi, ci, btn, pick) {
   const c = COP.items[mi].acts[ci], s = c.to ? byId(c.to) : null;
-  if (cardOutdated(mi) && !c.confirm) { c.confirm = true; copDraw(); return; }   // outdated: the first click only asks
-  const tb = btn.closest(".card").querySelector(".cbody"); if (tb) { if (c.do === "new") c.prompt = tb.value; else c.text = tb.value; }
+  // a question's option cards never run on their own (not by a click, a key, auto mode or approve-all): only the
+  // owner's pick of that option runs them, through copAnswer
+  if ((c.q || c.do === "ask") && !pick) { toast("pick an option in the question: that runs its cards"); return copDraw(); }
+  if (!pick && cardOutdated(mi) && !c.confirm) { c.confirm = true; copDraw(); return; }   // outdated: the first click only asks
+  btn = btn || {disabled: false, closest: () => $(`.card[data-card="${mi}:${ci}"]`) || {querySelector: () => null}};
+  const tb = btn.closest(".card")?.querySelector(".cbody"); if (tb) { if (c.do === "new") c.prompt = tb.value; else c.text = tb.value; }
   if (c.do === "watch" || c.do === "unwatch") {          // watches: baton validates and runs them, read-only
     btn.disabled = true;
     try { const j = await api("/api/watch/approve", Object.assign({card: c}, c.wake ? {wake: c.wake, i: c.wi} : {})); c.done = j.done; if (!c.wake) copLogCard("approve", c); WB.open = true; }
@@ -1811,8 +1818,8 @@ function copInit() {
     const al = e.target.closest("[data-all]");
     if (al) {
       const mi = +al.dataset.m, acts = COP.items[mi].acts;
-      if (al.dataset.all === "dismiss") { acts.forEach(c => { if (!c.done && !c.invalid && !aaBusy(c)) c.dismissed = true; }); copDraw(); return; }
-      (async () => { for (let ci = 0; ci < acts.length; ci++) { const c = acts[ci]; if (c.done || c.dismissed || c.invalid || c.auto === "queued" || aaBusy(c)) continue;
+      if (al.dataset.all === "dismiss") { acts.forEach(c => { if (!c.q && c.do !== "ask" && !c.done && !c.invalid && !aaBusy(c)) c.dismissed = true; }); copDraw(); return; }
+      (async () => { for (let ci = 0; ci < acts.length; ci++) { const c = acts[ci]; if (c.q || c.do === "ask" || c.done || c.dismissed || c.invalid || c.auto === "queued" || aaBusy(c)) continue;
         const b = $(`[data-cx="ok"][data-m="${mi}"][data-c="${ci}"]`); if (b) await copApprove(mi, ci, b); } })();
       return;
     }

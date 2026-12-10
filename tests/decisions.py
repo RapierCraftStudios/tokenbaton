@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """decision items: the copilot's "ask" action, its cards, pending questions and answers.   python3 tests/decisions.py"""
-import importlib.machinery, importlib.util, os, sys, tempfile, types
+import importlib.machinery, importlib.util, os, sys, tempfile, time, types
 
 os.environ["TOKENBATON_HOME"] = tempfile.mkdtemp(prefix="baton-dec-test-")
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -61,6 +61,38 @@ st = {q["id"]: q["state"] for q in bw.cop_questions()}
 check("answers close their questions only", st == {"q1": "open", "q2": "answered", "q1-2": "answered"}, st)
 bw.cop_question_close("q1", "dismissed")
 check("dismissed leaves no pending questions", bw.cop_questions_section() == "")
+
+# ── regression (2026-12-10 22:26): an ask's four option cards (same do/to, no why) must not read as one card, and
+# auto mode must never take them: only the owner's pick runs an option's cards ──
+opt_reply = """```baton-action
+{"do": "ask", "id": "qc", "title": "Which concept?", "options": ["A + B", "A", "B", "C"], "recommend": "A + B", "to": "%38",
+ "cards": [{"do": "send", "to": "%38", "text": "pick A+B", "for": "A + B"}, {"do": "send", "to": "%38", "text": "pick A", "for": "A"},
+           {"do": "send", "to": "%38", "text": "pick B", "for": "B"}, {"do": "send", "to": "%38", "text": "pick C", "for": "C"}]}
+```"""
+oacts = bw.cop_actions(opt_reply)
+ocards = [c for c in oacts if c.get("q") and c["do"] == "send"]
+check("four option cards, each tied to its option", [c.get("for") for c in ocards] == ["A + B", "A", "B", "C"], ocards)
+check("option cards have distinct identities", len({bw._card_id(c) for c in ocards}) == 4, [bw._card_id(c) for c in ocards])
+called = []
+fake = lambda p: (called.append(p), ('{"decision": "approve", "reason": "routine", "confidence": 0.99}', 0.0))[1]
+bw.aa_settings = lambda: {"on": True, "types": {}}
+bw.aa_type_on = lambda k, st=None, types=None: True
+res = [bw.aa_decide(c, classify=fake, types={}) for c in oacts]
+check("auto mode never approves an ask or its option cards", all(r["decision"] == "ask" for r in res), res)
+check("the classifier is not even asked about them", not called, len(called))
+check("their reason says only the pick runs them", all(r["rule"] == "question" for r in res), [r["rule"] for r in res])
+plain = bw.aa_decide({"do": "label", "label": "x"}, classify=fake, types={})
+check("an ordinary card still reaches the classifier", plain["decision"] == "approve" and len(called) == 1, plain)
+check("the run-time recheck holds an option card too", bw.aa_recheck(ocards[3]).startswith("always asks: question"), bw.aa_recheck(ocards[3]))
+# the copilot's ACTIONS section: approving C must not report A+B, A and B as approved
+bw.cop_log(ev="reset")
+bw.cop_log(ev="turn", msg="w", actions=oacts)
+bw.cop_log(ev="approve", card={**ocards[3], "done": "sent"})
+sec = bw.cop_actions_section()
+lines = [l for l in sec.splitlines() if l.startswith("- ") and " send " in l]
+check("ACTIONS shows exactly one option sent", sum("approved" in l for l in lines) == 1 and "pick C" in next((l for l in lines if "approved" in l), ""), sec)
+check("the other options are not reported as sent", all("approved" not in l for l in lines if "pick C" not in l), sec)
+check("the edit check compares with the same option's card", (bw.cop_proposed({**ocards[1], "text": "pick A"}, time.time() + 1) or {}).get("text") == "pick A")
 
 print(f"\n{'all passed' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)

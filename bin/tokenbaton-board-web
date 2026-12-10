@@ -2343,13 +2343,16 @@ def cop_proposed(card, before):
             continue
         for a in d.get("actions") or []:
             if a.get("do") == card.get("do") and (a.get("to") or a.get("id")) == (card.get("to") or card.get("id")) \
-                    and a.get("why", "") == card.get("why", ""):
+                    and a.get("why", "") == card.get("why", "") and (a.get("q") or "", a.get("for") or "") == (card.get("q") or "", card.get("for") or ""):
                 best = a
     return best
 
 
 def _card_id(c):
-    return (c.get("do"), c.get("to") or c.get("id") or c.get("tab") or c.get("name") or "", c.get("why", ""))
+    """a card's identity across the turn log and the approve/dismiss log. A question's option cards often share
+    do/to/why, so the question and option are part of it (else one approved option read as all of them approved)"""
+    return (c.get("do"), c.get("to") or c.get("id") or c.get("tab") or c.get("name") or "", c.get("why", ""),
+            c.get("q") or "", c.get("for") or "")
 
 
 def _card_sum(c):
@@ -3317,11 +3320,11 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     track_notes = track_apply(full)
     goal_notes = goal_apply(full, True)
     rec["watches"] = cop_watch_apply(full, rec["id"])
-    cop_log(ev="turn", msg=msg[:2000], focus=focus, answer=full[-4000:], actions=acts)
-    try:
+    try:                                           # first: a reused question id is renamed on its cards, then logged
         cop_questions_add(acts, rec["id"])
     except (OSError, ValueError) as ex:
         print("questions:", ex, file=sys.stderr, flush=True)
+    cop_log(ev="turn", msg=msg[:2000], focus=focus, answer=full[-4000:], actions=acts)
     rec.update(rounds=rnd, mem=mem_notes, track=track_notes, cards=[{**{k: c.get(k) for k in ("do", "to", "id", "goal", "text", "prompt", "name", "title")},
                                                   "what": str(c.get("why") or c.get("text") or c.get("prompt") or "")[:120]} for c in acts])
     try:
@@ -4104,6 +4107,8 @@ def aa_hard(c, s=None, meta=None, pid=""):
     do = c.get("do")
     if c.get("invalid"):
         return "invalid", str(c["invalid"])
+    if do == "ask" or c.get("q"):                        # a question's option cards run only with the owner's pick
+        return "question", f"an option of question {c.get('q') or '?'}: only your pick runs it"
     if do in AA_NEVER or do not in COP_ACTIONS:
         return "always yours", f"{do} cards always ask"
     txt = "\n".join(aa_strings(c))
@@ -4387,7 +4392,7 @@ def aa_public():
         pass
     return {"settings": st, "types": rows, "model": AA_MODEL, "undo": AA_UNDO, "min_conf": AA_MIN_CONF,
             "default_pct": AA_DEFAULT_PCT, "min_n": AA_MIN_N, "rules": [r[0] for r in AA_RULES] +
-            ["permission prompt", "unpushed work", "flagged risky", "always yours"], "recent": recent[::-1]}
+            ["question", "permission prompt", "unpushed work", "flagged risky", "always yours"], "recent": recent[::-1]}
 
 
 # ── watches: the copilot asks baton to keep an eye on an outcome; each result becomes a wake event ──
