@@ -1,0 +1,1 @@
+import{d as r}from"./chunk-RVU7IQGH.js";r();var a=async()=>{throw new Error("Mermaid import is not part of baton's Excalidraw bundle")},t={parseMermaidToExcalidraw:a};export{t as default,a as parseMermaidToExcalidraw};

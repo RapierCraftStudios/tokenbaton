@@ -19,7 +19,7 @@ yourself; delete the token file to sign every device out.
 TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 """
 import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
-import datetime, glob, sys, threading, time, uuid
+import datetime, glob, hashlib, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -1848,7 +1848,24 @@ then put each decision in its own ask block, then any background as plain text (
    your reasons go in "context". The panel shows each option as a big button, marks the recommended one and also
    takes a free-text answer. "cards" are the ordinary cards that carry an option out; "for" ties a card to the
    option it performs (the label). Option cards never run on their own, not even in auto mode: only the user's
-   click on that option runs that option's cards, and the other options' cards are dropped. For a session's on-screen question,
+   click on that option runs that option's cards, and the other options' cards are dropped.
+
+Sketches: when a picture explains better than prose (options side by side, an architecture, a flow, a timeline),
+draw it. A ```baton-sketch``` block holds Excalidraw skeleton elements; baton draws it in a Sketch panel next to
+you as soon as the block closes, keeps every version, and links it from your reply. Give an ask "sketch": "<id>"
+to put a sketch button on the decision. The same id again redraws that sketch (a new version).
+```baton-sketch
+{"id": "concepts", "title": "Ad concepts A, B, C", "elements": [
+ {"type": "rectangle", "id": "a", "x": 0, "y": 0, "width": 220, "height": 90, "backgroundColor": "#a5d8ff", "fillStyle": "solid",
+  "label": {"text": "A: Two visitors\nbrowser | terminal"}},
+ {"type": "rectangle", "id": "b", "x": 260, "y": 0, "width": 220, "height": 90, "label": {"text": "B: Weight\n3D layers fall away"}},
+ {"type": "arrow", "x": 110, "y": 90, "width": 0, "height": 70, "start": {"id": "a"}, "end": {"type": "ellipse", "label": {"text": "ship"}}},
+ {"type": "text", "x": 0, "y": 200, "text": "Recommended: A", "fontSize": 16}]}
+```
+   Types: rectangle, ellipse, diamond, text, arrow, line, frame. Shapes take x, y, width, height and a "label"
+   {"text"}; arrows/lines take x, y with width/height (or "points") and may bind "start"/"end" to a shape "id".
+   Colors are hex. Keep it small (under ~40 elements), laid out left to right or top to bottom, with short labels.
+   No images or links: baton drops them. For a session's on-screen question,
    use its options and "key" cards ({"do": "key", "to": "%N", "key": "2", "for": "<that option>"}). The user answers
    each item on its own, in any order; an answer comes back as a message starting with ANSWER [q1]. Open ones are in
    PENDING QUESTIONS: never ask them again. Plain answers without decisions need no ask.
@@ -3136,6 +3153,198 @@ def cop_tool_env(turn):
     return e
 
 
+# ── sketches: the copilot draws what it explains or asks about (```baton-sketch``` blocks with Excalidraw skeleton
+# elements). baton keeps every version (copilot/sketches/<id>.json) and the page renders them in the Sketch panel
+# with the self-hosted Excalidraw bundle (bin/sketch). Read-only data: no links, images or embeds survive cleaning. ──
+SKETCH_DIR = os.path.join(COP_DIR, "sketches")
+SKETCHBLK_RE = re.compile(r"```baton-sketch\s*\n(.*?)```", re.S)
+SKETCH_TYPES = {"rectangle", "ellipse", "diamond", "text", "arrow", "line", "frame"}
+SKETCH_MAX_EL, SKETCH_MAX_VER, SKETCH_MAX_FILES = 400, 20, 200
+SK_COLOR = re.compile(r"^(#[0-9a-fA-F]{3,8}|transparent|[a-z]{3,20})$")
+SK_ENUM = {"fillStyle": {"hachure", "cross-hatch", "solid", "zigzag"}, "strokeStyle": {"solid", "dashed", "dotted"},
+           "textAlign": {"left", "center", "right"}, "verticalAlign": {"top", "middle", "bottom"}}
+SK_HEAD = {"arrow", "bar", "dot", "circle", "circle_outline", "triangle", "triangle_outline", "diamond", "diamond_outline"}
+SK_NUM = {"x": (-1e5, 1e5), "y": (-1e5, 1e5), "width": (0, 1e5), "height": (0, 1e5), "angle": (-7, 7), "strokeWidth": (0.5, 8),
+          "roughness": (0, 2), "opacity": (0, 100), "fontSize": (6, 96), "fontFamily": (1, 9)}
+_sk_lock = threading.Lock()
+_sk_stamp = {"t": 0.0, "id": "", "v": 0}
+
+
+def _sk_id(v):
+    return re.sub(r"[^A-Za-z0-9_-]", "", str(v or ""))[:32]
+
+
+def _sk_text(v, n=500):
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", str(v or ""))[:n]
+
+
+def _sk_label(lb):
+    if not isinstance(lb, dict):
+        return None
+    out = {"text": _sk_text(lb.get("text"), 300)}
+    for k in ("fontSize", "fontFamily"):
+        if isinstance(lb.get(k), (int, float)):
+            lo, hi = SK_NUM[k]
+            out[k] = min(hi, max(lo, lb[k]))
+    if isinstance(lb.get("strokeColor"), str) and SK_COLOR.match(lb["strokeColor"]):
+        out["strokeColor"] = lb["strokeColor"]
+    for k in ("textAlign", "verticalAlign"):
+        if lb.get(k) in SK_ENUM[k]:
+            out[k] = lb[k]
+    return out if out["text"] else None
+
+
+def sketch_clean_el(e):
+    """one skeleton element with only the keys baton knows, each checked; None when it can't be drawn"""
+    if not isinstance(e, dict) or e.get("type") not in SKETCH_TYPES:
+        return None
+    o = {"type": e["type"]}
+    if _sk_id(e.get("id")):
+        o["id"] = _sk_id(e["id"])
+    for k, (lo, hi) in SK_NUM.items():
+        v = e.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float("inf"):
+            o[k] = min(hi, max(lo, v))
+    o.setdefault("x", 0)
+    o.setdefault("y", 0)
+    for k in ("strokeColor", "backgroundColor"):
+        if isinstance(e.get(k), str) and SK_COLOR.match(e[k]):
+            o[k] = e[k]
+    for k, allowed in SK_ENUM.items():
+        if e.get(k) in allowed:
+            o[k] = e[k]
+    if isinstance(e.get("roundness"), dict) and e["roundness"].get("type") in (1, 2, 3):
+        o["roundness"] = {"type": e["roundness"]["type"]}
+    if e["type"] == "text":
+        o["text"] = _sk_text(e.get("text"), 1000)
+        if not o["text"]:
+            return None
+    elif _sk_label(e.get("label")):
+        o["label"] = _sk_label(e["label"])
+    if e["type"] in ("arrow", "line"):
+        pts = e.get("points")
+        if isinstance(pts, list) and 2 <= len(pts) <= 50 and all(isinstance(p, list) and len(p) == 2 and all(isinstance(c, (int, float)) and not isinstance(c, bool) for c in p) for p in pts):
+            o["points"] = [[min(1e5, max(-1e5, c)) for c in p] for p in pts]
+        for k in ("start", "end"):
+            b = e.get(k)
+            if isinstance(b, dict):
+                if _sk_id(b.get("id")):
+                    o[k] = {"id": _sk_id(b["id"])}
+                elif b.get("type") in SKETCH_TYPES - {"arrow", "line", "frame"}:
+                    o[k] = {"type": b["type"], **({"label": _sk_label(b.get("label"))} if _sk_label(b.get("label")) else {})}
+        for k in ("startArrowhead", "endArrowhead"):
+            if k in e and (e[k] is None or e[k] in SK_HEAD):
+                o[k] = e[k]
+    if e["type"] == "frame":
+        o["name"] = _sk_text(e.get("name"), 120)
+        if isinstance(e.get("children"), list):
+            o["children"] = [_sk_id(c) for c in e["children"][:SKETCH_MAX_EL] if _sk_id(c)]
+    if isinstance(e.get("groupIds"), list):
+        o["groupIds"] = [_sk_id(g) for g in e["groupIds"][:8] if _sk_id(g)]
+    return o
+
+
+def sketch_clean(obj):
+    """a baton-sketch block → {id, title, elements}; raises ValueError when there is nothing to draw"""
+    if not isinstance(obj, dict):
+        raise ValueError("a sketch is a JSON object")
+    els = [x for x in (sketch_clean_el(e) for e in (obj.get("elements") or [])[:SKETCH_MAX_EL]) if x]
+    if not els:
+        raise ValueError("a sketch needs elements")
+    sid = _sk_id(obj.get("id")) or "s" + hashlib.sha1(json.dumps(els, sort_keys=True).encode()).hexdigest()[:6]
+    return {"id": sid, "title": _sk_text(obj.get("title"), 120) or sid, "elements": els}
+
+
+def sketch_save(sk, turn=""):
+    """a new version of sketch sk['id'] (the same id again redraws it); returns its {id, v, title, t}"""
+    with _sk_lock:
+        os.makedirs(SKETCH_DIR, exist_ok=True)
+        f = os.path.join(SKETCH_DIR, sk["id"] + ".json")
+        try:
+            d = json.load(open(f))
+        except (OSError, ValueError):
+            d = {"id": sk["id"], "versions": []}
+        v = (d["versions"][-1]["v"] + 1) if d["versions"] else 1
+        meta = {"id": sk["id"], "v": v, "title": sk["title"], "t": time.time(), "turn": turn}
+        d["versions"] = (d["versions"] + [{**meta, "elements": sk["elements"]}])[-SKETCH_MAX_VER:]
+        with open(f + ".tmp", "w") as fh:
+            json.dump(d, fh)
+        os.replace(f + ".tmp", f)
+        fs = sorted(glob.glob(os.path.join(SKETCH_DIR, "*.json")), key=os.path.getmtime)
+        for old in fs[:-SKETCH_MAX_FILES]:
+            try:
+                os.unlink(old)
+            except OSError:
+                pass
+        _sk_stamp.update(t=meta["t"], id=sk["id"], v=v)
+        return meta
+
+
+def sketch_get(sid, v=0):
+    try:
+        d = json.load(open(os.path.join(SKETCH_DIR, _sk_id(sid) + ".json")))
+    except (OSError, ValueError):
+        return None
+    vs = d.get("versions") or []
+    pick = next((x for x in vs if x["v"] == v), None) if v else (vs[-1] if vs else None)
+    return pick and {**pick, "versions": [{k: x[k] for k in ("v", "t", "title")} for x in vs]}
+
+
+def sketch_list():
+    out = []
+    for f in glob.glob(os.path.join(SKETCH_DIR, "*.json")):
+        try:
+            d = json.load(open(f))
+            last = d["versions"][-1]
+            out.append({k: last[k] for k in ("id", "v", "title", "t")})
+        except (OSError, ValueError, KeyError, IndexError):
+            continue
+    return sorted(out, key=lambda x: -x["t"])[:SKETCH_MAX_FILES]
+
+
+def sketch_stamp():
+    if not _sk_stamp["t"]:
+        ls = sketch_list()
+        if ls:
+            _sk_stamp.update(t=ls[0]["t"], id=ls[0]["id"], v=ls[0]["v"])
+    return dict(_sk_stamp)
+
+
+def sketch_streamer(emit, turn, made, done):
+    """wraps a turn's emit: passes every event on and, as the answer streams, saves each baton-sketch block the
+    moment it closes and emits {t: sketch, id, v, title} (or {t: sketch, error}) right after it"""
+    buf = [""]
+
+    def em(ev):
+        emit(ev)
+        if ev.get("t") == "delta":
+            buf[0] += ev.get("text", "")
+            if "`" in ev.get("text", "") and "baton-sketch" in buf[0]:
+                for m in sketch_apply(buf[0], turn, done):
+                    made.append(m)
+                    emit({**m, "at": m.get("t"), "t": "sketch"})
+    return em
+
+
+def sketch_apply(text, turn, done=None):
+    """save the finished baton-sketch blocks of text that aren't in done (block texts already saved); returns
+    [(meta or {'error'})] for the new ones. Called while the answer streams, so a sketch shows up as soon as its
+    block closes, and once more at the end."""
+    out = []
+    for b in SKETCHBLK_RE.findall(text):
+        if done is not None:
+            if b in done:
+                continue
+            done.add(b)
+        try:
+            out.append(sketch_save(sketch_clean(json.loads(b)), turn))
+        except (ValueError, TypeError) as ex:
+            out.append({"error": str(ex)[:160]})
+        except OSError as ex:
+            out.append({"error": f"couldn't save: {ex}"[:160]})
+    return out
+
+
 def cop_watch_apply(text, turn):
     """baton-watch blocks: start or cancel the copilot's own monitor scripts (external watches); no card"""
     notes = []
@@ -3261,6 +3470,8 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
                              "text": text[:24000]})
     full, retried = "", False
     rnd, pm_reads = 0, 0
+    rec["sketches"], sk_done = [], set()
+    sk_emit = sketch_streamer(emit, rec["id"], rec["sketches"], sk_done)
     while rnd < 4:
         sid = st.get("sid")
         cmd = [PROFILE, str(acct), "-p", "--setting-sources", "project", *cop_tool_flags(), "--strict-mcp-config",
@@ -3279,7 +3490,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         killer.daemon = True
         killer.start()
         try:
-            text, new_sid, err = cop_read_stream(p, prompt, sid, emit, imgs, rec["tools"])
+            text, new_sid, err = cop_read_stream(p, prompt, sid, sk_emit, imgs, rec["tools"])
             p.wait(timeout=30)
         except BaseException:                    # the page went away mid-answer (emit raised), or claude hung: no stray process
             p.kill()
@@ -3353,6 +3564,9 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     track_notes = track_apply(full)
     goal_notes = goal_apply(full, True)
     rec["watches"] = cop_watch_apply(full, rec["id"])
+    for m in sketch_apply(full, rec["id"], sk_done):   # any the stream missed
+        rec["sketches"].append(m)
+        emit({**m, "at": m.get("t"), "t": "sketch"})
     try:                                           # first: a reused question id is renamed on its cards, then logged
         cop_questions_add(acts, rec["id"])
     except (OSError, ValueError) as ex:
@@ -3372,7 +3586,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         cop_last_turn(rec["t"])                   # answers that come in after this point are new to the next turn
     except OSError as ex:
         print("last turn:", ex, file=sys.stderr, flush=True)
-    emit({"t": "done", "actions": acts, "memory": mem_notes, "trackers": track_notes, "text": full, "goals": goal_notes,
+    emit({"t": "done", "actions": acts, "memory": mem_notes, "trackers": track_notes, "text": full, "goals": goal_notes, "sketches": rec["sketches"],
           "activity": cop_act_public(rec, log_tail=[])})
     if acts and not wk:                            # auto mode: the page runs approved cards after a 10 s undo window
         try:
@@ -6110,6 +6324,34 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def sketch_file(self, path):
+        """the Sketch panel's frame (bin/sketch/view.*) and the self-hosted Excalidraw bundle (bin/sketch/vendor).
+        The frame may load nothing but baton's own files: no CDN, not even Excalidraw's font fallback."""
+        rel = os.path.normpath(path[len("/sketch/"):]).lstrip("/")
+        if rel.startswith("..") or not (rel in ("view.html", "view.js") or rel.startswith("vendor/")):
+            return self.reply("not here", "text/plain", 404)
+        f = os.path.join(SKETCH_UI, rel)
+        if not os.path.isfile(f) or not os.path.realpath(f).startswith(SKETCH_UI + os.sep):
+            return self.reply("not here", "text/plain", 404)
+        ctype = {".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".html": "text/html; charset=utf-8",
+                 ".woff2": "font/woff2", ".ttf": "font/ttf", ".png": "image/png", ".svg": "image/svg+xml"}.get(os.path.splitext(f)[1], "application/octet-stream")
+        body = open(f, "rb").read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "private, max-age=31536000, immutable" if rel.startswith("vendor/") else "no-store")
+        for k, v in ISOLATED:
+            self.send_header(k, v)
+        if rel == "view.html":
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                             "font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; "
+                             "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+        else:
+            self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def voice_file(self, path):
         """voice dictation's own files: the page module and worker (bin/voice), and the runtime and models
         tokenbaton-stt-fetch put in ~/.cache/baton-stt. Only listed files; models only at their pinned revision."""
@@ -6165,6 +6407,14 @@ class H(BaseHTTPRequestHandler):
             return self.reply(page(), "text/html; charset=utf-8", extra=ISOLATED)
         if u.path.startswith("/voice/") or u.path.startswith("/stt/"):
             return self.voice_file(u.path)
+        if u.path.startswith("/sketch/"):
+            return self.sketch_file(u.path)
+        if u.path == "/api/sketches":
+            return self.json({"sketches": sketch_list(), "stamp": sketch_stamp()})
+        if u.path == "/api/sketch":
+            v = (q.get("v") or ["0"])[0]
+            sk = sketch_get((q.get("id") or [""])[0], int(v) if v.isdigit() else 0)
+            return self.json(sk) if sk else self.json({"error": "no such sketch"}, 404)
         if u.path == "/api/apps":
             return self.json(APPS_SEEN)
         if u.path == "/app/bundle.json":
@@ -6196,7 +6446,7 @@ class H(BaseHTTPRequestHandler):
                               "tmux": board.tmux("list-sessions", "-F", "#{session_name}").split(),
                               "events": events_since(float(q.get("since", ["0"])[0] or 0))[-200:],
                               "coptasks": cop_tasks_public(), "ws": ws_stamp(),
-                              "copauto": auto_stamp(), "goals": goals_public(),
+                              "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(),
                               "watches": watches_public(), "trackers": trackers_public()})
         if u.path == "/api/copilot/memory":
             return self.json({"memories": mem_list(), "dir": COP_MEM})
@@ -6790,6 +7040,7 @@ FRONT_HOSTS = set()
 ISOLATED = [("Cross-Origin-Opener-Policy", "same-origin"), ("Cross-Origin-Embedder-Policy", "credentialless"),
             ("Cross-Origin-Resource-Policy", "same-origin"), ("Permissions-Policy", "microphone=(self)")]
 VOICE_DIR = os.path.join(HERE, "voice")
+SKETCH_UI = os.path.realpath(os.path.join(HERE, "sketch"))
 STT_DIR = os.environ.get("BATON_STT_DIR") or os.path.expanduser("~/.cache/baton-stt")
 _vf = {}
 
