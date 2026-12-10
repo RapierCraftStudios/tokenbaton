@@ -151,11 +151,57 @@ def meta_prune(live):
 _cache, _cache_t, _lock = [], 0.0, threading.Lock()
 
 
+# ── waiting on job: the turn is over, but the session only waits on its own CI run, check, background job or
+# monitor and will carry on by itself; that isn't "your move" ──
+JOB_WAIT_RE = re.compile(
+    r"\b(?:waiting (?:for|on)|wait(?:ing)? (?:until|till)|"
+    r"(?:I'll|I will|I'm going to|will) (?:check|report|reply|resume|continue|follow up|update you|let you know|look again|"
+    r"pick (?:it|this) (?:up|back up))\b[^.\n]{0,80}?\b(?:when|once|after|as soon as)\b|"
+    r"(?:when|once|as soon as)\b[^.\n]{0,80}?\b(?:finish(?:es)?|completes?|is done|pass(?:es)?|lands?|goes green|turns green|"
+    r"reports? back|comes back|returns)\b|I'll be notified|I'll get a notification|"
+    r"(?:monitor|watcher|background (?:job|task|shell|run|command)) (?:is )?(?:running|watching|polling|armed)|"
+    r"(?:still )?running in the background)", re.I)
+JOB_NOUN_RE = re.compile(r"\b(?:CI|checks?|background|jobs?|monitor|watcher|builds?|workflows?|pipelines?|tests?|"
+                         r"test suite|deploy\w*|lanes?|batch|agents?|runs?|PR)\b", re.I)
+JOB_ASK_RE = re.compile(r"\?\s*$|\b(?:your (?:call|go|approval|decision|OK)|let me know|should I|do you want|want me to|"
+                        r"shall I|which (?:one|option)|approve|confirm|(?:waiting|wait) (?:on|for) (?:you|your)|from you|needs? (?:you|your)|"
+                        r"pending (?:from|on) you|over to you)\b", re.I)
+JOB_FOOT_RE = re.compile(r"\b\d+ (?:shells?|background|monitors?|bash)\b|← \d+ agents?|\bmonitor\b", re.I)
+
+
+def job_reason(s):
+    """the line saying what a finished session waits on, when that is its own job (not you); else ''"""
+    if s.state != "idle":
+        return ""
+    para, seen = [], False
+    for l in reversed(s.body[-30:]):
+        if not l.strip():
+            if seen:
+                break
+            continue
+        seen = True
+        para.insert(0, l.strip().lstrip("●⎿ ").strip())
+        if len(para) >= 6:
+            break
+    text = " ".join(para)
+    if not text or JOB_ASK_RE.search(text):
+        return ""
+    m = JOB_WAIT_RE.search(text)
+    if not m or not (JOB_NOUN_RE.search(text) or JOB_FOOT_RE.search(getattr(s, "foot", "") or "")):
+        return ""
+    a = max(0, text.rfind(".", 0, m.start()) + 1)
+    return text[a:a + 160].strip()
+
+
 def sessions(fresh=False):
     global _cache, _cache_t
     with _lock:
         if fresh or time.time() - _cache_t > 1.0:
             _cache, _cache_t = board.scan(), time.time()
+            for s_ in _cache:
+                s_.job = job_reason(s_)
+                if s_.job:
+                    s_.state = "job"
         return _cache
 
 
@@ -193,6 +239,7 @@ def ser(s, info, meta):
         "auto": e.get("auto", False), "labeling": s.id in _labeling,
         "fullscreen": i.get("alt", False), "restart": RESTARTS.get(s.id, ""), "archived": bool(e.get("archived")),
         "queue": _queue_now.get(s.id, (0, 0))[0], "hung": hung_info(s.id) if s.state == "busy" else None,
+        "job": getattr(s, "job", ""),
     }
 
 
@@ -617,7 +664,7 @@ _queue_now = {}           # {pid: (open tasks, oldest)}, refreshed by the monito
 def cop_tasks_check(ss):
     """called by the monitor: close asked tasks whose answer is complete"""
     now = time.time()
-    st = {s.id: s.state for s in ss}
+    st = {s.id: "idle" if s.state == "job" else s.state for s in ss}     # waiting on its own job: its turn is over
     for pid, state in st.items():
         if state == "busy":
             _idle_since.pop(pid, None)
@@ -808,7 +855,7 @@ def monitor():
                 prev = _last_state.get(s.id)
                 ts = int(s.since.timestamp()) if s.since else 0
                 # a whole turn can start and end between two looks: still idle, but its turn-end time moved on
-                quick = s.id in _last_since and prev == s.state and s.state in ("idle", "ask") and ts > _last_since[s.id]
+                quick = s.id in _last_since and prev == s.state and s.state in ("idle", "ask", "job") and ts > _last_since[s.id]
                 if ts or s.id not in _last_since:
                     _last_since[s.id] = ts           # first sight in this run: whatever ended before isn't news
                 if prev != s.state or quick:
@@ -1499,7 +1546,8 @@ user keep track of every session, think things through with them, and prepare pr
 What you can see: every user turn starts with a fresh BATON SNAPSHOT (all sessions: id, name, group, state, folder,
 branch, time in that state, the end of what each last said, options on screen), plus the focused session's recent
 conversation. States: "needs you" = a permission prompt or question is on screen; "your move" = finished and
-waiting for a prompt; "working" = busy.
+waiting for a prompt; "working" = busy; "waiting on its own job" = its turn ended but it waits on its own CI run,
+check, background job or monitor and will carry on by itself (don't nudge it, and don't count it as waiting on the user).
 
 Tools: you have Bash, Read, Grep, Glob, Write and Edit, under a fixed permission guard (deny by default):
 - Read-only checks run without asking: gh run/pr/issue view|list, gh pr checks|diff, gh api GET (no -f/-F/--input, no
@@ -1737,7 +1785,7 @@ def snapshot_tasks(all_tasks, since=None, now=None):
 
 def cop_snapshot(focus="", tiles=(), tabs=None):
     info, meta = panes_info(), meta_load()["panes"]
-    tag = {"ask": "needs you", "idle": "your move", "busy": "working"}
+    tag = {"ask": "needs you", "idle": "your move", "busy": "working", "job": "waiting on its own job"}
     ss = sessions()
     all_tasks = cop_tasks()
     queue = cop_queue(all_tasks)
@@ -1775,6 +1823,8 @@ def cop_snapshot(focus="", tiles=(), tabs=None):
         if h:
             lines.append(f"    POSSIBLY HUNG: no new tokens or transcript output for {h['min']} min"
                          + (f"; running {h['running'][:160]}" if h["running"] else ""))
+        if d.get("job"):
+            lines.append(f"    waiting on its own job, not on the user: {d['job'][:160]}")
         if d["draft"]:
             lines.append(f"    reply box has: {d['draft'][:160]}")
         if last:
@@ -3202,7 +3252,7 @@ def auto_block(c, st):
     if TEST_MODE and s.id not in test_own():
         return "test instance: not a test session"
     if c["do"] == "send":
-        if s.state != "idle":
+        if s.state not in ("idle", "job"):
             return "session is mid-turn" if s.state == "busy" else "session is on a prompt"
         m = AUTO_RISKY_SCREEN.search("\n".join(s.body[-40:]))
         if m:
@@ -4647,7 +4697,7 @@ def goal_block(c, st, manual=False):
             return "session gone"
         if TEST_MODE and tgt and tgt not in test_own():
             return "test instance: not a test session"
-        if do in ("send", "retry") and s and s.state != "idle" and not manual:
+        if do in ("send", "retry") and s and s.state not in ("idle", "job") and not manual:
             return "session is mid-turn" if s.state == "busy" else "session is on a prompt"
         if do in ("send", "retry") and s and not manual:
             m = GOAL_RISKY.search("\n".join(s.body[-40:]))
