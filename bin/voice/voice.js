@@ -304,7 +304,7 @@ function strip() {
   const words = rec.partial.split(" "), tail = words.splice(-3).join(" ");
   s.innerHTML = `${busy ? `<span class="vspin"></span>` : `<span class="vdot"></span>`}<span class="vt">${rec.partial
     ? `${H.esc(words.join(" "))} <i>${H.esc(tail)}</i>${busy ? ` <i>· ${H.esc(what)}</i>` : ""}` : `<i>${H.esc(cap)}${what === "listening" ? "…" : ""}</i>`}</span>
-    <span class="vk">${rec.target ? "→ " + H.esc(H.targetName(rec.target)) + " · " : ""}${rec.state === "finishing" ? "" : rec.mode === "ptt" ? "release to finish · " : keyName(S.toggle) + " or the mic to finish · "}Esc cancels</span>`;
+    <span class="vk">${rec.target ? "→ " + H.esc(H.targetName(rec.target)) + " · " : ""}${rec.state === "finishing" ? "" : rec.mode === "ptt" ? "release to finish · " : H.esc(keyName(S.toggle)) + " or the mic to finish · "}Esc cancels</span>`;
   place(s, rec.target && H.anchor(rec.target));
 }
 
@@ -363,8 +363,8 @@ async function drawerDraw() {
     ${why ? `<div class="vwarn">${H.esc(why)}${H.httpsHint ? "<br>" + H.httpsHint() : ""}</div>` : ""}
     <label class="tog"><input type="checkbox" id="ven" ${S.enabled ? "checked" : ""} ${why ? "disabled" : ""}> Voice dictation on this device</label>
     <div class="vsec">Keys</div>
-    <div class="vrow"><span>Hold to talk</span><button class="btn vkey" data-k="ptt">${keyName(S.ptt)}</button></div>
-    <div class="vrow"><span>Start / stop</span><button class="btn vkey" data-k="toggle">${keyName(S.toggle)}</button></div>
+    <div class="vrow"><span>Hold to talk</span><button class="btn vkey" data-k="ptt">${H.esc(keyName(S.ptt))}</button></div>
+    <div class="vrow"><span>Start / stop</span><button class="btn vkey" data-k="toggle">${H.esc(keyName(S.toggle))}</button></div>
     <div class="vrow small">Esc cancels. Keys only work while baton has focus.</div>
     <div class="vsec">Microphone</div>
     <div class="vrow"><select id="vmic">${opt("default", "System default", S.mic)}${mics.filter(m => m.deviceId && m.deviceId !== "default").map(m => opt(m.deviceId, m.label || "Microphone", S.mic)).join("")}</select>
