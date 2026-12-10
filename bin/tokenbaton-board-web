@@ -165,6 +165,7 @@ _cache, _cache_t, _lock = [], 0.0, threading.Lock()
 # One shared snapshot: a scan takes seconds on a loaded box, so polls get the last snapshot right away and a single
 # background thread rescans (stale-while-revalidate). fresh=True (after actions) still scans and waits.
 _scan_lock, _scan_kick = threading.Lock(), threading.Event()
+_snap_json = [None]                       # the scan-dependent part of /api/sessions, serialized once per scan
 
 
 # ── waiting on job: the turn is over, but the session only waits on its own CI run, check, background job or
@@ -220,9 +221,29 @@ def _rescan():
         ss = board.scan()
         for s_ in ss:
             _with_job(s_)
+        try:
+            frag = _snap_build(ss)
+        except Exception as e:            # the request path falls back to building it itself
+            print("sessions snapshot build failed:", e, file=sys.stderr)
+            frag = None
         with _lock:
             _cache, _cache_t = ss, time.time()
+            _snap_json[0] = frag
         return ss
+
+
+def _snap_build(ss):
+    """'"sessions": [...], "clients": ..., ...' (no braces): every client poll shares it until the next scan"""
+    return json.dumps(_snap_part(ss), ensure_ascii=False)[1:-1]
+
+
+def _snap_part(ss):
+    info, meta = panes_info(), meta_load()["panes"]
+    autolabel_new(ss)
+    return {"sessions": [ser(s, info, meta) for s in ss], "clients": clients(),
+            "groups": sorted({e.get("group") for e in meta.values() if e.get("group")}),
+            "tags": sorted({t for e in meta.values() for t in e.get("tags", [])}),
+            "dirs": recent_dirs(info), "tmux": board.tmux("list-sessions", "-F", "#{session_name}").split()}
 
 
 def _scan_loop():
@@ -7435,19 +7456,28 @@ class H(BaseHTTPRequestHandler):
                     self.wfile.write(chunk)
             return
         if u.path == "/api/sessions":
-            ss, info = sessions(), panes_info()
-            meta = meta_load()["panes"]
-            autolabel_new(ss)
-            groups = sorted({e.get("group") for e in meta.values() if e.get("group")})
-            tags = sorted({t for e in meta.values() for t in e.get("tags", [])})
-            return self.json({"now": int(time.time()), "ver": ui_version(), "https": https_url(), "sessions": [ser(s, info, meta) for s in ss],
-                              "clients": clients(), "groups": groups, "tags": tags,
-                              "dirs": recent_dirs(info),
-                              "tmux": board.tmux("list-sessions", "-F", "#{session_name}").split(),
-                              "events": events_since(float(q.get("since", ["0"])[0] or 0))[-200:],
-                              "coptasks": cop_tasks_public(), "ws": ws_stamp(),
-                              "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(),
-                              "watches": watches_public(), "trackers": trackers_public()})
+            t0 = time.perf_counter()
+            ss = sessions()
+            with _lock:
+                frag = _snap_json[0]
+            t1 = time.perf_counter()
+            live = {"now": int(time.time()), "ver": ui_version(), "https": https_url(),
+                    "events": events_since(float(q.get("since", ["0"])[0] or 0))[-200:],
+                    "coptasks": cop_tasks_public(), "ws": ws_stamp(),
+                    "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(),
+                    "watches": watches_public(), "trackers": trackers_public()}
+            if frag is None:
+                live.update(_snap_part(ss))
+                body = json.dumps(live, ensure_ascii=False)
+            else:
+                body = json.dumps(live, ensure_ascii=False)[:-1] + ", " + frag + "}"
+            t2 = time.perf_counter()
+            self.reply(body, "application/json; charset=utf-8")
+            t3 = time.perf_counter()
+            if t3 - t0 > 1.0:
+                print(f"slow /api/sessions {t3 - t0:.2f}s: snapshot {t1 - t0:.2f} build {t2 - t1:.2f} send {t3 - t2:.2f}"
+                      f"{'' if frag else ' (no snapshot)'}", file=sys.stderr, flush=True)
+            return
         if u.path == "/api/copilot/memory":
             return self.json({"memories": mem_list(), "dir": COP_MEM})
         if u.path == "/api/ws":
