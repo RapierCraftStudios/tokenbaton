@@ -24,7 +24,9 @@ B = types.SimpleNamespace(id="%2", state="job", since=ago(10), body=["● Waitin
 C = types.SimpleNamespace(id="%3", state="idle", since=ago(60), body=[], title="Fresh", job="")
 D = types.SimpleNamespace(id="%4", state="idle", since=ago(900), body=[], title="Tasked", job="")
 SS = [A, B, C, D]
+ORIG = (m.sessions, m.sessions_last)
 m.sessions = lambda fresh=False: SS
+m.sessions_last = lambda: SS
 m.find = lambda pid: next((s for s in SS if s.id == pid), None)
 m.test_own = lambda add=None: {"%1", "%2", "%3", "%4"}
 m.meta_load = lambda: {"panes": {"%1": {"label": "Auth refactor"}}}
@@ -46,6 +48,11 @@ ok(lines and "IDLE 3m: %1 \"Auth refactor\", your move" in lines[0] and "last sa
 m._auto_q.clear()
 ok(not any(e["id"] == "%1" for e in m.auto_idle(st, SS, now + 300)), "no second wake for the same session within 10 min")
 ok([e["id"] for e in m.auto_idle(st, SS, now + 601)] == ["%1"], "…and again after 10 min if still idle")
+m._auto_q.clear(); m.auto_idle(st, SS, now + 1202); m._auto_q.clear()
+ok(not any(e["id"] == "%1" for e in m.auto_idle(st, SS, now + 1803)), "at most 3 wakes per idle stretch")
+A.since = ago(190); m._auto_q.clear()
+ok(any(e["id"] == "%1" for e in m.auto_idle(st, SS, now + 1804)), "a new turn end starts a new stretch")
+A.since = ago(200)
 m._auto_q.clear()
 B.body = ["● Waiting on the CI run"]
 m.auto_idle(st, SS, now + 1000)
@@ -123,5 +130,12 @@ ok(m.auto_stale_cards(None, time.time() + 301) == 2, "a dismissed card no longer
 SS.remove(A)
 ok(m.auto_stale_cards(None, time.time() + 301) == 0, "cards for a closed session no longer count")
 ok("stale" in m.auto_stamp(), "the poll stamp carries the count")
+# cheap: the stamp and the idle scan ride on the monitor's last scan, even when it is old; they never scan tmux again
+m.sessions, m.sessions_last = ORIG
+scans = []
+m.board.scan = lambda *a, **k: scans.append(1) or []
+m._cache, m._cache_t = list(SS), 0.0
+m.auto_stamp(); m.auto_stale_cards(); m.auto_idle(m.auto_settings(), m.sessions_last())
+ok(not scans, f"the stamp and the idle scan never start a tmux scan of their own ({len(scans)})")
 import sys; sys.exit(1 if fails else 0)
 PY
