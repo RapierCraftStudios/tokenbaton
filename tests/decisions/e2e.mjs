@@ -125,7 +125,7 @@ try {
   await ev(`(() => { const t = document.querySelector('.dq[data-qid="q2"] [data-qtxt]'); t.value = "Keep it, but raise it next sprint"; document.querySelector('.dq[data-qid="q2"] [data-qsend]').click(); })()`);
   await sleep(300);
   const m2 = await ev(`__rec.filter(r => r[0] === "copSend" || r[0] === "copQueue").map(r => r[1]).find(m => m.includes("[q2]"))`);
-  check("a free-text answer goes to the copilot", /^ANSWER \[q2\] Keep the 85% coverage gate\?: Keep it, but raise it next sprint$/.test(m2 || ""), m2);
+  check("a free-text answer goes to the copilot", /^ANSWER \[q2\] Keep the 85% coverage gate\?: Keep it, but raise it next sprint \(my own words, not one of the options: none of the option cards ran, nothing was sent to the session\)$/.test(m2 || ""), m2);
   check("and collapses the card to it", await ev(`/You chose “Keep it, but raise it next sprint”/.test(document.querySelector('.dq[data-qid="q2"]').textContent)`));
   check("a free-text answer sends no option card", (await sends()).length === 1);
   await shot("2b-other-answered", '.dq[data-qid="q2"]');

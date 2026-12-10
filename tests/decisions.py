@@ -110,5 +110,40 @@ sq = next(x for x in bw.cop_questions() if x["id"] == "qd")
 check("stored questions keep descriptions and the recommended option", sq["descs"][1] == "two visitors only" and sq["rec"] == 0, sq)
 check("the copilot is told how to write options", '"desc"' in bw.COP_SYSTEM and "Option cards never run on their own" in bw.COP_SYSTEM)
 
+# ── a pick from the question's record (the page has no cards for it: after a reload, or an old turn) ──
+typed = []
+bw.type_soon = lambda pid, text, enter: typed.append((pid, text, enter))
+bw.cop_task_add = lambda *a, **k: None
+idle = types.SimpleNamespace(id="%51", state="idle", since=None, draft="", title="ep1", body=[])
+bw.sessions = lambda fresh=False: [sess, idle]
+bw.find = lambda pid: next((x for x in (sess, idle) if x.id == pid), None)
+r3 = bw.cop_actions("""```baton-action
+{"do": "ask", "id": "qp", "title": "Say ~18 or around twenty?", "options": ["Around twenty", "About  18"], "to": "%51",
+ "cards": [{"do": "send", "to": "%51", "text": "keep twenty", "for": "Around twenty"}, {"do": "send", "to": "%51", "text": "say 18", "for": "about 18"}]}
+```""")
+check("an option card's 'for' is matched like the option's label (spacing, case)", [c.get("for") for c in r3[1:]] == ["Around twenty", "About 18"], r3)
+bw.cop_questions_add(r3, "turn4"); bw.cop_log(ev="turn", msg="w2", actions=r3)
+qp = next(x for x in bw.cop_questions() if x["id"] == "qp")
+check("the record keeps its option cards whole", [c.get("text") for c in qp["cards"]] == ["keep twenty", "say 18"] and all(c.get("q") == "qp" for c in qp["cards"]), qp["cards"])
+ran = bw.cop_question_pick("qp", "About 18")
+check("a pick runs exactly that option's card, now", ran == [{"do": "send", "to": "%51", "done": "sent"}] and typed == [("%51", "say 18", True)], (ran, typed))
+check("a second pick runs nothing", bw.cop_question_pick("qp", "About 18") == [] and len(typed) == 1)
+bw.cop_question_close("qp", "answered", "About 18")
+sec = bw.cop_actions_section()
+check("ACTIONS reports the picked card approved and the other dismissed", "say 18 — approved → sent" in sec and "keep twenty — dismissed" in sec, sec)
+r4 = bw.cop_actions("""```baton-action
+{"do": "ask", "id": "qf", "title": "Counts?", "options": ["Show", "Round"], "to": "%51",
+ "cards": [{"do": "send", "to": "%51", "text": "show", "for": "Show"}, {"do": "send", "to": "%51", "text": "round", "for": "Round"}]}
+```""")
+bw.cop_questions_add(r4, "turn5")
+check("an answer in the owner's own words runs no card", bw.cop_question_pick("qf", "") == [] and len(typed) == 1)
+gone = bw.cop_actions("""```baton-action
+{"do": "ask", "id": "qg", "title": "Go?", "options": ["Yes"], "to": "%51", "cards": [{"do": "send", "to": "%51", "text": "go", "for": "Yes"}]}
+```""")
+bw.cop_questions_add(gone, "turn6")
+bw.find = lambda pid: None
+r = bw.cop_question_pick("qg", "Yes")
+check("a card whose session is gone reports why", r == [{"do": "send", "to": "%51", "error": "that session is gone"}], r)
+
 print(f"\n{'all passed' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)

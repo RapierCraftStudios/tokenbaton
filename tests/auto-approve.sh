@@ -117,6 +117,7 @@ ok(A[1]["auto"] == "page" and A[1]["aa"]["decision"] == "approve", "wake: tab ca
 ok(A[2]["auto"] == "needs you" and A[2]["aa"]["rule"] == "merge to main", "wake: hard rule still first")
 ok(A[3]["auto"] == "needs you" and A[3]["aa"]["decision"] == "ask" and "goal" in A[3]["aa"]["reason"], "wake: goal limit keeps the card with the owner")
 calls = []
+m.auto_quiet = lambda st: False     # this checks the run, not the clock: quiet hours (23:00-08:00) would hold it
 m.board.tmux = lambda *a: calls.append(a) or ""
 m.kick = lambda pid: None
 def setdue(feed):

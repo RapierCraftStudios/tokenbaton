@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""A stand-in Claude session sitting idle at its input box, for a test instance only: it sets its pane state to idle
+like tokenbaton-hook, shows a ❯ prompt, and appends every line it receives (what baton typed and sent with Enter) to
+$FAKE_OUT. Usage: FAKE_SID=<uuid> FAKE_OUT=<file> fake-idle.py"""
+import os, sys, time
+open("/proc/self/comm", "w").write("claude")          # baton tells a session by a claude process in the pane
+home, sid, out = os.environ["TOKENBATON_HOME"], os.environ["FAKE_SID"], os.environ["FAKE_OUT"]
+pane, sock = os.environ["TMUX_PANE"].lstrip("%"), os.environ["TMUX"].split(",")[0]
+f = f"{home}/panes/{pane}"
+open(f + ".tmp", "w").write(f"idle {int(time.time())} {sid} {sock}\n")
+os.replace(f + ".tmp", f)
+sys.stdout.write("● Ready for the next step.\n\n❯ "); sys.stdout.flush()
+for line in sys.stdin:                                 # cooked mode: C-u/BSpace from baton's clear_input edit the line
+    line = line.rstrip("\n")
+    if line.strip():
+        with open(out, "a") as o:
+            o.write(line + "\n")
+    sys.stdout.write("❯ "); sys.stdout.flush()

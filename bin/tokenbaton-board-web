@@ -2866,8 +2866,10 @@ def cop_ask(a, live):
             card = cop_card(c, live)
             if card:
                 card["q"] = qid
-                if str(c.get("for") or "") in opts:
-                    card["for"] = str(c["for"])
+                f = re.sub(r"\s+", " ", str(c.get("for") or "")).strip()[:120]
+                f = f if f in opts else next((o for o in opts if o.lower() == f.lower()), "")
+                if f:                                  # the option label as shown (spacing and case as the button has it)
+                    card["for"] = f
                 out.append(card)
     return out
 
@@ -2892,8 +2894,65 @@ def cop_questions_add(acts, aid):
             qs.append({"id": qid, "t": time.time(), "state": "open", "turn": aid, "title": c["title"], "context": c["context"],
                        "recommend": c["recommend"], "rec": c.get("rec", -1), "options": c["options"], "descs": c.get("descs", []),
                        "to": c.get("to", ""), "sketch": c.get("sketch", ""),
-                       "cards": [{k: x.get(k) for k in ("do", "to", "key", "text", "for")} for x in acts if x.get("q") == qid and x is not c]})
+                       "cards": [dict(x) for x in acts if x.get("q") == qid and x is not c]})     # whole: a pick runs them from here
     cop_questions(add)
+
+
+def cop_question_pick(qid, pick):
+    """the owner picked an option of an open question the page has no cards for (shown from the record, e.g. after a
+    reload): run exactly the record's cards whose "for" is that option, now, as approved by the owner; log the others
+    as dismissed. pick "" (an answer in their own words) runs nothing and drops them all. Returns [{do, to, done|error}]"""
+    take = []
+
+    def m(qs):
+        q = next((x for x in reversed(qs) if x["id"] == qid and x.get("state") == "open"), None)
+        if not q:
+            return
+        for c in q.get("cards") or []:
+            if not c.get("ran"):                       # once: a second tab or a double click runs nothing again
+                c["ran"] = "picked" if pick and c.get("for") == pick else "dropped"
+                take.append(dict(c, q=c.get("q") or qid))
+    cop_questions(m)
+    out = []
+    for c in take:
+        if c["ran"] == "dropped":
+            cop_log(ev="dismiss", card={k: v for k, v in c.items() if k != "ran"}, pick=pick or "(own words)")
+            continue
+        c.pop("ran")
+        try:
+            res = cop_pick_run(c, qid, pick)
+            cop_log(ev="approve", card={**c, "done": res}, pick=pick)
+            out.append({"do": c.get("do"), "to": c.get("to", ""), "done": res})
+        except Exception as ex:                        # noqa: BLE001 — reported to the page and the copilot
+            cop_log(ev="pick-failed", card=c, pick=pick, error=str(ex)[:200])
+            out.append({"do": c.get("do"), "to": c.get("to", ""), "error": str(ex)[:200]})
+    return out
+
+
+def cop_pick_run(c, qid, pick):
+    """one card of the owner's pick, carried out the way the page does on approve"""
+    do = c.get("do")
+    s = find(c.get("to", "")) if c.get("to") else None
+    if c.get("to") and not s:
+        raise ValueError("that session is gone")
+    if s and TEST_MODE and s.id not in test_own():
+        raise ValueError("test instance: not a test session")
+    if do == "send":
+        text = str(c.get("text", "")).strip("\n")
+        if not text.strip():
+            raise ValueError("empty reply")
+        t0 = time.time()
+        type_soon(s.id, text, enter=True)
+        cop_task_add(s.id, text, {"why": c.get("why", ""), "user": f"(your pick for {qid}: {pick})"}, t0)
+        return "sent"
+    if do == "draft":
+        if s.state == "ask":
+            raise ValueError("that session is showing a prompt; answer it first")
+        type_soon(s.id, str(c.get("text", "")).strip("\n"), enter=False)
+        return "typed into its input box, not sent"
+    if do in ("key", "label", "archive", "unarchive", "new", "watch", "unwatch") or (goal_tag(c) and do in GOAL_ACTS):
+        return aa_run_card(c)
+    raise ValueError(f"a {do} card can only run from the reply it came with")
 
 
 def cop_question_close(qid, state, answer=""):
@@ -7155,9 +7214,13 @@ class H(BaseHTTPRequestHandler):
                 qid = str(req.get("id", ""))[:20]
                 if req.get("op") == "dismiss":
                     cop_question_close(qid, "dismissed")
-                elif req.get("op") == "answer":                # also closed when the ANSWER turn reaches the copilot
+                ran = None
+                if req.get("op") == "answer":                  # also closed when the ANSWER turn reaches the copilot
+                    if req.get("server"):                      # the page has no cards for it: the record's run here
+                        ran = cop_question_pick(qid, str(req.get("pick") or ""))
                     cop_question_close(qid, "answered", str(req.get("text", "")))
-                return self.json({"ok": True, "questions": [q for q in cop_questions() if q.get("state") == "open"]})
+                return self.json({"ok": True, "questions": [q for q in cop_questions() if q.get("state") == "open"],
+                                  **({"ran": ran} if ran is not None else {})})
             if path == "/api/copilot/tasks/read":
                 ids = {str(x) for x in req.get("ids", [])} if isinstance(req.get("ids"), list) else set()
 

@@ -103,7 +103,7 @@ try {
   ok = false; console.log("FAIL  " + e.message);
 } finally {
   try { ws?.close(); } catch (e) {}
-  proc.kill(); await sleep(300); rmSync(prof, {recursive: true, force: true});
+  proc.kill(); await sleep(300); rmSync(prof, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
 }
 console.log(ok ? "\nALL PASS" : "\nSOME FAILED");
 process.exit(ok ? 0 : 1);

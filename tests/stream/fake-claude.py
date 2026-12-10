@@ -13,7 +13,7 @@ sys.stdin.read()
 if partial and os.environ.get("FAKE_REJECT") == "1":      # an older CLI: the streaming flag is unknown
     sys.stderr.write("error: unknown option '--include-partial-messages'\n")
     sys.exit(1)
-delay = float(os.environ.get("FAKE_DELAY", "0.08"))
+delay = float(os.environ.get("FAKE_DELAY") or "0.08")       # the test launcher passes it empty when unset
 
 
 def out(o):

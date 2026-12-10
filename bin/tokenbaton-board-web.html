@@ -1451,12 +1451,22 @@ function askHTML(q, mi, ci, it) {
     <div class="dqf"><button class="lnk" data-qdis title="Drop this question">Dismiss question</button></div>
     ${loose.map(x => cardHTML(x.c, mi, x.i, true)).join("")}</div>`;
 }
-async function copAnswer(qid, title, text, cards) {     // one item at a time, in any order; queued while the copilot is busy
-  cards = (cards || []).filter(x => !cardOutdated(x.mi));   // a stale card isn't run: the answer goes in and the copilot re-proposes
-  let ran = 0;
-  for (const x of cards) { await copApprove(x.mi, x.ci, null, true); if (COP.items[x.mi].acts[x.ci].done) ran++; }   // only the picked option's cards
-  api("/api/copilot/question", {id: qid, op: "answer", text}).then(j => { COP.qs = j.questions || []; copQsDraw(); }).catch(() => {});
-  const msg = `ANSWER [${qid}] ${title}: ${text}${ran ? ` (I approved ${ran > 1 ? "its " + ran + " cards" : "the card for it"})` : ""}`;
+async function copAnswer(qid, title, text, cards, pick) {   // one item at a time, in any order; queued while the copilot is busy
+  // the pick is the owner's approval: the picked option's cards run now, however old the reply (no outdated gate).
+  // cards: that option's cards on this page; null: the page has none (the question is shown from its record, e.g.
+  // after a reload), so the server runs the record's cards for the pick. pick undefined: an answer in their own words
+  let ran = 0; const bad = [];
+  for (const x of cards || []) { await copApprove(x.mi, x.ci, null, true); const c = COP.items[x.mi].acts[x.ci];
+    if (c.done && !/…$/.test(c.done)) ran++; else bad.push(c.stale || c.invalid || "it didn't run"); }
+  try { const j = await api("/api/copilot/question", Object.assign({id: qid, op: "answer", text}, cards ? {} : {server: true, pick: pick || ""}));
+    COP.qs = j.questions || []; copQsDraw();
+    for (const r of j.ran || []) { if (r.done) ran++; else bad.push(r.error); }
+    if ((j.ran || []).length) { toast(j.ran.map(r => r.done ? `✓ ${r.done} → ${pidName(r.to)}` : `✕ ${r.error}`).join(" · "), !!bad.length); setTimeout(poll, 400); }
+  } catch (e) { toast(e.message, true); }
+  const note = pick === undefined ? " (my own words, not one of the options: none of the option cards ran, nothing was sent to the session)"
+    : bad.length ? ` (${ran ? `${ran} of its cards ran; ` : ""}${bad.length > 1 ? bad.length + " cards" : "its card"} didn't: ${bad.join("; ")}${ran ? "" : "; nothing was sent"})`
+    : ran ? ` (I approved ${ran > 1 ? "its " + ran + " cards" : "the card for it"})` : " (no card was tied to this option: nothing was sent)";
+  const msg = `ANSWER [${qid}] ${title}: ${text}${note}`;
   if (COP.busy) copQueue(msg, "answer " + qid); else copSend(msg);
 }
 async function copQsLoad(quiet) {       // quiet (the poll): redraw only when the open set changed
@@ -1491,12 +1501,12 @@ function copQClick(e) {
   const o = e.target.closest("[data-qo]");
   if (o) {
     const opt = q.options[+o.dataset.qo], it = mi >= 0 ? COP.items[mi] : null;
-    const mine = it && !cardOutdated(mi) ? it.acts.flatMap((c, i) => c.q === qid && c.do !== "ask" && c.for === opt && !c.done && !c.dismissed && !c.invalid ? [i] : []) : [];
-    copAnswer(qid, q.title, opt, mine.map(i => ({mi, ci: i}))); done(opt, mine); return true;
+    const mine = it ? it.acts.flatMap((c, i) => c.q === qid && c.do !== "ask" && c.for === opt && !c.done && !c.dismissed && !c.invalid ? [i] : []) : [];
+    copAnswer(qid, q.title, opt, it ? mine.map(i => ({mi, ci: i})) : null, opt); done(opt, mine); return true;
   }
   if (e.target.closest("[data-qsend]")) {
     const t = box.querySelector("[data-qtxt]").value.trim(); if (!t) return true;
-    delete COP.qtxt[qid]; copAnswer(qid, q.title, t, null); done(t); return true;
+    delete COP.qtxt[qid]; copAnswer(qid, q.title, t, mi >= 0 ? [] : null); done(t); return true;
   }
   if (e.target.closest("[data-qdis]")) {
     api("/api/copilot/question", {id: qid, op: "dismiss"}).then(j => { COP.qs = j.questions || []; copQsDraw(); }).catch(() => {});
