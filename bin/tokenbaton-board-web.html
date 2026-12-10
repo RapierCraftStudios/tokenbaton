@@ -678,12 +678,6 @@ pre.scr .g,pre.sbk .g{display:inline-block;width:1ch;height:1.22em;line-height:1
 .mcsec{display:flex;gap:12px;align-items:baseline;margin:26px 0 0;font-size:11px;letter-spacing:.16em;color:var(--hl)} .mcsec span{letter-spacing:0;color:var(--faint)}
 .kpis.wk .kpi .v,.kpis.fdk .kpi .v{text-shadow:0 0 14px oklch(from currentColor l c h / .35);font-variant-numeric:tabular-nums}
 .kpis .crit{color:var(--ask)}
-svg.flow{width:100%;display:block} svg.flow text{font-family:var(--mono)}
-.fnode rect{fill:var(--panel2);stroke:var(--line2)} .fnode.on rect{stroke:var(--hl);fill:oklch(from var(--hl) 0.22 calc(c * .25) h)}
-.fnode .fl{fill:var(--dim);font-size:10px;letter-spacing:.12em} .fnode .fc{fill:var(--faint);font-size:30px;font-weight:700} .fnode.on .fc{fill:var(--text)} .fnode .fc.sm{font-size:22px}
-.fnode .fid{fill:var(--sug);font-size:10.5px} .fnode .fid:hover{text-decoration:underline}
-.fnode.ship.on rect{stroke:#0aac23;fill:oklch(0.24 0.05 145)} .fnode.human.on rect{stroke:var(--idle);fill:oklch(from var(--idle) 0.22 calc(c * .3) h)} .fnode.human.on .fc{fill:var(--idle)}
-.flw{stroke:var(--line2);stroke-width:1.5} .flw.on{stroke:var(--faint)} .flw.esc{stroke-dasharray:3 4} .flw.esc.on{stroke:var(--idle)}
 svg.swim,svg.bars{width:100%;display:block} svg .gl{stroke:var(--line);stroke-dasharray:2 4} svg .base{stroke:var(--line2)} svg .ax{fill:var(--faint);font:10px var(--mono)}
 svg .lane{stroke:var(--line)} svg .lnl{fill:var(--text2);font:11px var(--mono)} svg .mgd{fill:var(--text);stroke:var(--bg);stroke-width:1.5}
 svg.bars{height:170px} svg.bars rect:hover,svg.swim rect:hover{filter:brightness(1.3)}
@@ -711,7 +705,17 @@ svg.bars{height:170px} svg.bars rect:hover,svg.swim rect:hover{filter:brightness
 .kpis.wk .kpi .spark{position:absolute;right:10px;top:10px;bottom:auto;opacity:.9} .kpis.wk .kpi{position:relative}
 .ml svg{margin-top:18px} .mlv{top:5px}
 .mch>span{white-space:nowrap;flex:none} .mch small{min-width:0}
-svg.bars{height:auto} .fnode .fmore{fill:var(--faint);font-size:10px}
+svg.bars{height:auto} 
+.pb{position:relative;padding-left:22px}.pb::before{content:"";position:absolute;left:6px;top:8px;bottom:12px;width:2px;background:var(--line2)}
+.pb-st{position:relative;padding:2px 0 12px}.pb-dot{position:absolute;left:-21px;top:5px;width:12px;height:12px;border-radius:50%;border:2px solid var(--line2);background:var(--bg)}
+.pb-st.on .pb-dot{border-color:var(--hl);background:var(--hl);box-shadow:0 0 8px var(--hl)}.pb-st.hum.on .pb-dot{border-color:var(--idle);background:var(--idle);box-shadow:0 0 8px var(--idle)}.pb-st.ship .pb-dot{border-color:#0aac23;background:#0aac23;box-shadow:0 0 8px #0aac23}
+.pb-h{display:flex;gap:10px;align-items:baseline;font-size:11px;letter-spacing:.12em;color:var(--dim)}.pb-h span{font-size:15px;font-weight:700;color:var(--faint);letter-spacing:0;font-variant-numeric:tabular-nums}
+.pb-st.on .pb-h span{color:var(--text)}.pb-st.hum.on .pb-h span{color:var(--idle)}.pb-h small{letter-spacing:0;color:var(--faint)}
+.pb-it{display:grid;grid-template-columns:62px minmax(0,1fr) auto 64px;gap:10px;align-items:center;font-size:12px;padding:3px 0 3px 2px;border-bottom:1px solid var(--line)}
+.pb-it a{color:var(--sug);text-decoration:none}.pb-it a:hover{text-decoration:underline}.pb-t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text2)}.pb-it small{color:var(--faint);text-align:right}
+.pb-more{font-size:11px;color:var(--hl);padding:4px 0}.pb-more:hover{text-decoration:underline}
+.pb-ship{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:4px}.pd-r{font-size:10.5px;color:var(--text2);border-left:3px solid var(--c);padding-left:5px;white-space:nowrap}.pd-r b{color:var(--text)}
+@media (max-width:1000px){.pb-it{grid-template-columns:56px minmax(0,1fr) 54px}.pb-it .pd-r{display:none}}
 </style></head>
 <body>
 <div id="app">
@@ -1113,32 +1117,22 @@ function stageOf(x) {
   for (const l of x.labels) if (/^(workflow|status|stage)[:/]/i.test(l)) { const n = l.toLowerCase(); const s = STAGES.find(([, re]) => re.test(n)); if (s) return s[0]; }
   return "";
 }
-function flowChart(R, issues, merged7) {
-  const W_ = 1000, nodes = [...STAGES.map(s => s[0]), "shipped"], nw = 104, gap = (W_ - nodes.length * nw) / (nodes.length - 1), top = 14, nh = 118;
-  const by = {}; for (const x of issues) { const s = stageOf(x); if (s) (by[s] ??= []).push(x); }
-  by.shipped = merged7;
-  const x0 = k => k * (nw + gap);
-  let svg = `<defs><marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--faint)"/></marker></defs>`;
-  nodes.forEach((n, k) => {
-    const xs = by[n] || [], x = x0(k), live = xs.length > 0, isShip = n === "shipped";
-    if (k < nodes.length - 1) svg += `<line x1="${x + nw + 3}" y1="${top + nh / 2}" x2="${x + nw + gap - 4}" y2="${top + nh / 2}" class="flw ${live ? "on" : ""}" marker-end="url(#arr)"/>`;
-    // the share of this stage held by each repo, as a strip of repo colours (identity is also in the tooltip)
-    const per = R.map((r, i) => [r, i, xs.filter(z => z.repo === r).length]).filter(z => z[2]);
-    let sx = x + 10; const strip = per.map(([r, i, c]) => { const w = (nw - 20) * c / xs.length, s = `<rect x="${sx.toFixed(1)}" y="${top + 66}" width="${Math.max(1, w - 2).toFixed(1)}" height="5" rx="1" fill="${repoCol(i)}"/>`; sx += w; return s; }).join("");
-    const ids = isShip ? "" : xs.slice(0, 2).map((z, j) => `<a href="${esc(z.url || "")}" target="_blank"><text x="${x + 10 + j * 46}" y="${top + 92}" class="fid">#${z.n}</text></a>`).join("") + (xs.length > 2 ? `<text x="${x + 10}" y="${top + 108}" class="fmore">+${xs.length - 2} more</text>` : "");
-    const tip = `${n === "shipped" ? "merged in the last 7 days" : n + " · open issues in this stage"}: ${xs.length}\n` + per.map(([r, , c]) => `${r.name} ${c}`).join(" · ") + (xs.length && !isShip ? "\n" + xs.slice(0, 8).map(z => `#${z.n} ${z.title}`).join("\n") : "");
-    svg += `<g class="fnode ${live ? "on" : ""} ${isShip ? "ship" : ""}"${tipA(tip)}><rect x="${x}" y="${top}" width="${nw}" height="${nh}" rx="3"/>
-      <text x="${x + 10}" y="${top + 19}" class="fl">${n.toUpperCase()}</text><text x="${x + 10}" y="${top + 54}" class="fc">${xs.length}</text>${strip}${ids}</g>`;
-  });
-  // the escape route: work that stopped for a human
-  const hx = x0(3) + (nw + gap) / 2, hy = top + nh + 34, hum = by.human || [];
-  for (const k of [3, 4, 5]) svg += `<path d="M${x0(k) + nw / 2},${top + nh + 2} L${x0(k) + nw / 2},${hy - 12} L${hx + nw / 2},${hy - 12} L${hx + nw / 2},${hy - 3}" class="flw esc ${hum.length ? "on" : ""}" fill="none"/>`;
-  svg += `<g class="fnode human ${hum.length ? "on" : ""}"${tipA(`needs a human: ${hum.length}\n` + hum.slice(0, 10).map(z => `#${z.n} ${z.repo.name} · ${z.title}`).join("\n"))}><rect x="${hx}" y="${hy}" width="${nw}" height="54" rx="3"/>
-    <text x="${hx + 10}" y="${hy + 18}" class="fl">NEEDS HUMAN</text><text x="${hx + 10}" y="${hy + 44}" class="fc sm">${hum.length}</text>
-    ${hum.slice(0, 2).map((z, j) => `<a href="${esc(z.url || "")}" target="_blank"><text x="${hx + 46}" y="${hy + 34 + j * 14}" class="fid">#${z.n}</text></a>`).join("")}</g>`;
+function pipeTimeline(R, issues, merged7) {    // the pipeline read top to bottom: every open issue sits under its ForgeDock stage
+  const ORDER = STAGES.map(st => st[0]), by = {};
+  for (const x of issues) { const st = stageOf(x); if (st) (by[st] ??= []).push(x); }
+  for (const k in by) by[k].sort((a, b) => ts(a.updated) - ts(b.updated));          // longest idle first
+  const item = x => `<div class="pb-it"><a href="${esc(x.url || "")}" target="_blank">#${x.n}</a><span class="pb-t"${tipA(x.title)}>${esc(x.title)}</span><span class="pd-r" style="--c:${repoCol(x.ri)}">${esc(x.repo.name)}</span><small${tipA("idle since the last update")}>${age(ts(x.updated))}</small></div>`;
+  const stage = (k, label, cls) => {
+    const xs = by[k] || [], open = wkOpen["pb:" + k], show = open ? xs : xs.slice(0, 4);
+    return `<div class="pb-st ${xs.length ? "on" : ""} ${cls || ""}"><div class="pb-dot"></div><div class="pb-h"><b>${label}</b><span>${xs.length}</span>${xs.length ? `<small>oldest ${age(ts(xs[0].updated))}</small>` : ""}</div>
+      ${show.map(item).join("")}${xs.length > 4 ? `<button class="pb-more" data-pbmore="${k}">${open ? "show fewer" : `+${xs.length - 4} more`}</button>` : ""}</div>`;
+  };
+  const perRepo = R.map((r, i) => [r, i, merged7.filter(m => m.repo === r).length]).filter(z => z[2]);
   const unl = issues.filter(x => !stageOf(x)).length;
-  return `<svg class="flow" viewBox="0 0 ${W_} ${hy + 60}" preserveAspectRatio="xMidYMin meet">${svg}</svg>
-    <div class="mcfoot">${unl} open issues carry no pipeline label and aren't drawn · stage counts are issues sitting in that stage now, not flow between stages</div>`;
+  return `<div class="pb">${ORDER.map(k => stage(k, k.toUpperCase())).join("")}${stage("human", "NEEDS HUMAN", "hum")}
+    <div class="pb-st on ship"><div class="pb-dot"></div><div class="pb-h"><b>SHIPPED · 7D</b><span>${merged7.length}</span><small>PRs merged</small></div>
+      <div class="pb-ship">${perRepo.map(([r, i, n]) => `<span class="pd-r" style="--c:${repoCol(i)}">${esc(r.name)} <b>${n}</b></span>`).join("")}</div></div></div>
+    <div class="mcfoot">${unl} open issues carry no pipeline label and aren't listed · oldest first in each stage</div>`;
 }
 function swimlanes(R, nowS) {
   const span = 86400, t0 = nowS - span, W_ = 1000, lab = 110, pw = W_ - lab - 10, lh = 26;
@@ -1289,7 +1283,7 @@ function renderWork() {
     ${kpi(pass24 === null ? "–" : Math.round(pass24 * 100) + "%", "CI pass · 24h", `${r24.length - pass} failed of ${r24.length} finished runs`, pass24 !== null && pass24 < 0.8 ? "ask" : "busy")}
     ${kpi(`${busy}<small>/${S.length}</small>`, "agents working", `${S.filter(s => s.state === "ask").length} need you · ${S.filter(s => s.state === "idle").length} your move`, busy ? "busy" : "")}
   </div>`;
-  h += mcp("pipeline", `open issues by ForgeDock stage · all repos`, flowChart(R, issues, m7), "wide");
+  h += mcp("pipeline", `open issues by ForgeDock stage · all repos`, pipeTimeline(R, issues, m7), "wide");
   h += `<div class="mcrow">${mcp("last 24 hours", "every CI run and merge, per repo · hover for detail", swimlanes(R, nowS), "grow")}${mcp("CI · last 40 runs", "newest right · pass rate of finished runs", ciStrips(R))}</div>`;
   h += mcp("merged PRs · 21 days", `${merged.length} merged · stacked by repo`, mergeBars(R, merged, nowS), "wide");
   for (const r of fdRepos) h += fdPanel(r);
@@ -3088,6 +3082,7 @@ if (ws.mode === "work") loadWork();
 $("#ovw").addEventListener("click", e => {
   if (ws.mode !== "work") return;
   if (e.target.closest("#wkref")) { toast("Refreshing from git and GitHub…"); loadWork(true); return; }
+  const pm = e.target.closest("[data-pbmore]"); if (pm) { const k = "pb:" + pm.dataset.pbmore; wkOpen[k] = !wkOpen[k]; localStorage.setItem("baton.wkopen", JSON.stringify(wkOpen)); renderWork(); return; }
   const wa = e.target.closest("[data-wtall]"); if (wa) { const k = "all:" + wa.dataset.wtall; wkOpen[k] = !wkOpen[k]; localStorage.setItem("baton.wkopen", JSON.stringify(wkOpen)); renderWork(); return; }
   const fv = e.target.closest("[data-fdv]"); if (fv) { fdVer[fv.dataset.slug] = fv.dataset.fdv; localStorage.setItem("baton.fdver", JSON.stringify(fdVer)); renderWork(); return; }
   const nw = e.target.closest("[data-rnew]"); if (nw) { e.stopPropagation(); newSession(nw.dataset.rnew); return; }
