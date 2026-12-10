@@ -1,0 +1,9 @@
+{
+  "name": "baton",
+  "productName": "baton",
+  "version": "0.3.0",
+  "description": "baton, the tokenbaton console, as a desktop app",
+  "main": "main.js",
+  "private": true,
+  "electron": "45.7.0"
+}

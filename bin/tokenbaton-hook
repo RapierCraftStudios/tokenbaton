@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Claude Code hook that tokenbaton passes with --settings: records whether the
+# Claude in this tmux pane is working or waiting for you, for tokenbaton-board.
+#   $TOKENBATON_HOME/panes/<pane number>: <state> <since epoch> <session id> <tmux socket>
+# States: busy (working), idle (finished its turn: your move), ask (waiting on
+# a permission prompt or a question).
+#   tokenbaton-hook <Stop|Notification|UserPromptSubmit|PostToolUse|SessionEnd>
+[[ -n "${TMUX_PANE:-}" ]] || { cat >/dev/null; exit 0; }
+dir="${TOKENBATON_HOME:-$HOME/.tokenbaton}/panes"
+f="$dir/${TMUX_PANE#%}"
+in="$(cat)"
+case "$1" in
+  Stop) st=idle ;;
+  Notification)
+    case "$in" in
+      *'"permission_prompt"'*|*'"elicitation_dialog"'*|*'needs your permission'*) st=ask ;;
+      *) exit 0 ;;
+    esac ;;
+  UserPromptSubmit) st=busy ;;
+  PostToolUse)
+    # a subagent's tools don't mean the main conversation is working
+    [[ "$in" == *'"agent_id"'* ]] && exit 0
+    st=busy ;;
+  SessionEnd) rm -f "$f"; exit 0 ;;
+  *) exit 0 ;;
+esac
+if [[ $st == busy && -r $f ]]; then
+  read -r cur _ < "$f"
+  [[ $cur == busy ]] && exit 0          # the common case: nothing to write
+fi
+[[ "$in" =~ \"session_id\":\"([^\"]*)\" ]] && sid="${BASH_REMATCH[1]}" || sid=-
+mkdir -p "$dir"
+printf '%s %s %s %s\n' "$st" "${EPOCHSECONDS:-$(date +%s)}" "$sid" "${TMUX%%,*}" > "$f.$$" && mv -f "$f.$$" "$f"
+exit 0

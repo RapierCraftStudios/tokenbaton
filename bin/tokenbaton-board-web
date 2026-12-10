@@ -1,0 +1,1908 @@
+#!/usr/bin/env python3
+"""baton: a web control room for your Claude Code sessions in tmux.
+
+Phone, tablet or desktop, over the tailnet. Built on tokenbaton-board's code:
+  - an inbox of the sessions waiting for you, and every session, grouped
+  - a chat view per session: read, reply (or take Claude's suggested prompt),
+    answer permission prompts and menus, stop it, or see its raw terminal
+  - start new sessions (claude-go in a new tmux window) and close old ones
+  - name, group and tag sessions; Haiku labels and groups new ones by itself
+
+  tokenbaton-board-web [--bind IP] [--port 7461]   serve (default: the tailnet IP)
+  tokenbaton-board-web --url                        print the sign-in link
+
+Sign-in is a secret link (token in $TOKENBATON_HOME/board-web.token) that sets a
+cookie on the device. Anyone with it can type into your sessions: keep it to
+yourself; delete the token file to sign every device out.
+TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
+"""
+import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
+import sys, threading, time, uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+_loader = importlib.machinery.SourceFileLoader("board", os.path.join(HERE, "tokenbaton-board"))
+board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", _loader))
+_loader.exec_module(board)
+
+ACC = board.ACC
+TOKEN_F = os.path.join(ACC, "board-web.token")
+META_F = os.path.join(ACC, "board-web.json")
+LABEL_DIR = os.path.join(ACC, "labeler")
+TOKENBATON = os.path.join(HERE, "tokenbaton")
+PROFILE = os.path.join(HERE, "tokenbaton-profile")
+AUTOLABEL = os.environ.get("TOKENBATON_BOARD_AUTOLABEL", "1") != "0"
+HOME = os.path.expanduser("~")
+KEYS_OK = {"Escape", "Enter", "Up", "Down", "Left", "Right", "Tab", "BTab",
+           "1", "2", "3", "4", "5", "6", "7", "8", "9"}
+OPT_RE = re.compile(r"^\s*(?:❯\s*)?(\d)\.\s+(.+?)\s*$")
+
+
+def token():
+    try:
+        t = open(TOKEN_F).read().strip()
+        if t:
+            return t
+    except OSError:
+        pass
+    os.makedirs(ACC, exist_ok=True)
+    t = secrets.token_urlsafe(24)
+    fd = os.open(TOKEN_F, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.write(fd, (t + "\n").encode()); os.close(fd)
+    return t
+
+
+# ── no sign-in on your own devices: Tailscale says who is asking ──
+# A request from a tailnet device owned by the same Tailscale user as this box is let in. Shared-in nodes,
+# tagged nodes and other users' devices still need the sign-in link, and so do compute boxes that run other
+# people's or CI code (TOKENBATON_BOARD_UNTRUSTED, hostnames, comma-separated; set it in the service unit).
+UNTRUSTED = {h.strip().lower() for h in os.environ.get("TOKENBATON_BOARD_UNTRUSTED", "").split(",") if h.strip()}
+_trust = {}               # ip -> (ok, when)
+
+
+def _ts_json(*a):
+    try:
+        return json.loads(subprocess.run(["tailscale", a[0], "--json", *a[1:]], capture_output=True, text=True, timeout=5).stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def tailnet_trusted(ip):
+    if not ip.startswith("100."):
+        return False
+    hit = _trust.get(ip)
+    if hit and time.time() - hit[1] < 300:
+        return hit[0]
+    me = _ts_json("status").get("Self", {}).get("UserID")
+    w = _ts_json("whois", ip)
+    node = w.get("Node") or {}
+    host = (node.get("Hostinfo") or {}).get("Hostname") or node.get("ComputedName") or node.get("Name", "")
+    ok = bool(me) and (w.get("UserProfile") or {}).get("ID") == me and not node.get("Tags") \
+        and not node.get("Sharer") and host.split(".")[0].lower() not in UNTRUSTED \
+        and node.get("Name", "").split(".")[0].lower() not in UNTRUSTED
+    _trust[ip] = (ok, time.time())
+    return ok
+
+
+def tailnet_ip():
+    try:
+        return subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True,
+                              timeout=5).stdout.split()[0]
+    except (OSError, IndexError, subprocess.SubprocessError):
+        return ""
+
+
+# ── names, groups and tags (per tmux pane) ──────────────────────────────────
+_meta_lock = threading.Lock()
+
+
+def meta_load():
+    try:
+        return json.load(open(META_F))
+    except (OSError, ValueError):
+        return {"panes": {}}
+
+
+def meta_save(m):
+    tmp = META_F + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(m, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, META_F)
+
+
+def meta_update(pid, **kw):
+    with _meta_lock:
+        m = meta_load()
+        e = m["panes"].setdefault(pid, {})
+        e.update({k: v for k, v in kw.items() if v is not None})
+        meta_save(m)
+        return e
+
+
+def meta_prune(live):
+    with _meta_lock:
+        m = meta_load()
+        gone = [p for p in m["panes"] if p not in live]
+        if gone:
+            for p in gone:
+                del m["panes"][p]
+            meta_save(m)
+
+
+# ── sessions ────────────────────────────────────────────────────────────────
+_cache, _cache_t, _lock = [], 0.0, threading.Lock()
+
+
+def sessions(fresh=False):
+    global _cache, _cache_t
+    with _lock:
+        if fresh or time.time() - _cache_t > 1.0:
+            _cache, _cache_t = board.scan(), time.time()
+        return _cache
+
+
+def panes_info():
+    fmt = "#{pane_id}\t#{pane_current_path}\t#{session_name}\t#{window_name}\t#{window_panes}\t#{alternate_on}"
+    out = {}
+    for row in board.tmux("list-panes", "-a", "-F", fmt).splitlines():
+        pid, cwd, sess, win, n, alt = row.split("\t")
+        out[pid] = {"cwd": cwd, "session": sess, "window": win, "npanes": int(n), "alt": alt == "1"}
+    return out
+
+
+def options(s):
+    """numbered choices of a permission prompt, question or menu on screen"""
+    if s.state != "ask":
+        return []
+    out = []
+    for l in s.body[-15:]:
+        m = OPT_RE.match(l)
+        if m and m.group(1) not in [o[0] for o in out]:
+            out.append((m.group(1), m.group(2)))
+    return out
+
+
+def ser(s, info, meta):
+    i, e = info.get(s.id, {}), meta.get(s.id, {})
+    cwd = i.get("cwd", "")
+    return {
+        "id": s.id, "loc": s.loc, "title": s.title, "acct": s.acct, "state": s.state,
+        "since": int(s.since.timestamp()) if s.since else None,
+        "draft": s.draft, "suggest": s.suggest, "options": options(s),
+        "paras": board.reflow(s.body)[-300:],
+        "cwd": cwd.replace(HOME, "~", 1), "dir": os.path.basename(cwd), "tmux": i.get("session", ""),
+        "label": e.get("label", ""), "group": e.get("group", ""), "tags": e.get("tags", []),
+        "auto": e.get("auto", False), "labeling": s.id in _labeling,
+        "fullscreen": i.get("alt", False), "restart": RESTARTS.get(s.id, ""), "archived": bool(e.get("archived")),
+    }
+
+
+def clients():
+    fmt = "#{client_tty}\t#{client_width}\t#{client_height}\t#{client_activity}\t#{session_name}"
+    out = []
+    for row in board.tmux("list-clients", "-F", fmt).splitlines():
+        tty, w, h, act, sess = row.split("\t")
+        out.append({"tty": tty, "size": f"{w}×{h}", "width": int(w), "activity": int(act), "session": sess})
+    return out
+
+
+def recent_dirs(info):
+    seen, out = set(), []
+    for i in info.values():                       # where sessions already run
+        d = i["cwd"]
+        if d not in seen and d.startswith(HOME):
+            seen.add(d); out.append(d)
+    proj = os.path.join(HOME, "Projects")
+    try:
+        ds = [os.path.join(proj, n) for n in os.listdir(proj)]
+        ds = [d for d in ds if os.path.isdir(d) and not os.path.basename(d).startswith(".")]
+        ds.sort(key=lambda d: os.path.getmtime(d), reverse=True)
+    except OSError:
+        ds = []
+    for d in ds[:40]:
+        if d not in seen:
+            seen.add(d); out.append(d)
+    return [d.replace(HOME, "~", 1) for d in out]
+
+
+def find(pid):
+    return next((s for s in sessions(fresh=True) if s.id == pid), None)
+
+
+# ── automatic labels ────────────────────────────────────────────────────────
+_labeling, _label_q, _label_cv = set(), [], threading.Condition()
+
+LABEL_PROMPT = """You name sessions of a coding agent so its user can tell them apart at a glance.
+From the session below, reply with ONLY a JSON object:
+{"label": "<2-5 words: what this session is working on>", "group": "<1-2 words: the area of work>"}
+The label is specific ("Invoice export bug", "Flaky API tests"), no quotes or emoji.
+The group is the area inside the project, never the project or repo name itself; good groups
+look like "Payments", "Releases", "CI", "Extension", "SEO", "Billing", "Infra", "Scraping".
+Groups in use: %s. Reuse one only when this session is plainly the same area;
+otherwise name a new one. No catch-all groups."""
+
+
+def label_text(s, info):
+    i = info.get(s.id, {})
+    lines = [f"working directory: {i.get('cwd', '')}", f"session title: {s.title}", ""]
+    for kind, t in board.reflow(s.body)[-60:]:
+        if kind == "you":
+            lines.append("user: " + t)
+        elif kind == "text":
+            lines.append(t)
+    return "\n".join(lines)[-4000:]
+
+
+def run_label(pid):
+    s = find(pid)
+    if not s:
+        return
+    info, meta = panes_info(), meta_load()["panes"]
+    groups = sorted({e.get("group") for e in meta.values() if e.get("group")})
+    try:
+        acct = subprocess.run([TOKENBATON, "--pick"], capture_output=True, text=True,
+                              timeout=30).stdout.strip().split()[-1]
+    except (OSError, IndexError, subprocess.SubprocessError):
+        acct = ""
+    if not acct.isdigit():
+        return
+    os.makedirs(LABEL_DIR, exist_ok=True)
+    cmd = [PROFILE, acct, "-p", "--setting-sources", "project", "--no-session-persistence",
+           "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--model", "haiku",
+           LABEL_PROMPT % (", ".join(groups) or "none yet")]
+    try:
+        r = subprocess.run(["nice", "-n10", *cmd], input=label_text(s, info), capture_output=True,
+                           text=True, timeout=120, cwd=LABEL_DIR)
+        m = re.search(r"\{.*\}", r.stdout, re.S)
+        j = json.loads(m.group(0)) if m else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        j = {}
+    label, group = str(j.get("label", "")).strip()[:48], str(j.get("group", "")).strip()[:24]
+    if not label:
+        return
+    with _meta_lock:
+        mm = meta_load()
+        e = mm["panes"].setdefault(pid, {})
+        if e.get("label") and not e.get("auto"):
+            return                                # named by hand in the meantime
+        e.update(label=label, auto=True)
+        if not e.get("group"):
+            e["group"] = group
+        meta_save(mm)
+
+
+def labeler():
+    while True:
+        with _label_cv:
+            while not _label_q:
+                _label_cv.wait()
+            pid = _label_q.pop(0)
+        try:
+            run_label(pid)
+        finally:
+            _labeling.discard(pid)
+
+
+def queue_label(pid):
+    with _label_cv:
+        if pid not in _labeling:
+            _labeling.add(pid); _label_q.append(pid); _label_cv.notify()
+
+
+def autolabel_new(ss):
+    if not AUTOLABEL:
+        return
+    meta = meta_load()["panes"]
+    for s in ss:
+        e = meta.get(s.id, {})
+        if not e.get("label") and not e.get("noauto") and len(s.body) > 2:
+            queue_label(s.id)
+
+
+# ── state changes: what happened when (notifications, wait times) ───────────
+EVENTS_F = os.path.join(ACC, "board-events.jsonl")
+_events, _ev_lock, _last_state = [], threading.Lock(), {}
+
+
+def events_load():
+    cutoff = time.time() - 3 * 86400
+    try:
+        for line in open(EVENTS_F):
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get("t", 0) >= cutoff:
+                _events.append(e)
+    except OSError:
+        pass
+    for e in _events:                         # where each pane was last seen
+        _last_state[e["id"]] = e["to"]
+    if len(_events) > 20000:                  # keep the file small
+        del _events[:-20000]
+        with open(EVENTS_F, "w") as f:
+            f.writelines(json.dumps(e) + "\n" for e in _events)
+
+
+def monitor():
+    """every few seconds: record each pane's state changes as events"""
+    while True:
+        try:
+            ss, meta = sessions(), meta_load()["panes"]
+            live = set()
+            new = []
+            for s in ss:
+                live.add(s.id)
+                prev = _last_state.get(s.id)
+                if prev != s.state:
+                    e = meta.get(s.id, {})
+                    new.append({"t": time.time(), "id": s.id, "from": prev, "to": s.state,
+                                "label": e.get("label") or s.title, "group": e.get("group", "")})
+                    _last_state[s.id] = s.state
+            for pid in [p for p in _last_state if p not in live and _last_state[p] != "gone"]:
+                new.append({"t": time.time(), "id": pid, "from": _last_state[pid], "to": "gone",
+                            "label": meta.get(pid, {}).get("label", pid), "group": ""})
+                _last_state[pid] = "gone"
+            if new:
+                with _ev_lock:
+                    _events.extend(new)
+                    with open(EVENTS_F, "a") as f:
+                        f.writelines(json.dumps(e) + "\n" for e in new)
+        except Exception as ex:                   # keep monitoring whatever happens
+            print("monitor:", ex, file=sys.stderr, flush=True)
+        time.sleep(3)
+
+
+def events_since(t):
+    with _ev_lock:
+        return [e for e in _events if e["t"] > t]
+
+
+def accounts():
+    out, cur = [], ""
+    try:
+        cur = open(os.path.join(ACC, "current")).read().strip()
+    except OSError:
+        pass
+    for n in range(1, 10):
+        try:
+            p5, r5, p7, r7, at = (int(x) for x in open(os.path.join(ACC, f"live.{n}")).read().split()[:5])
+        except (OSError, ValueError):
+            continue
+        now = time.time()
+        out.append({"n": n, "p5": 0 if r5 and r5 < now else p5, "r5": r5, "p7": 0 if r7 and r7 < now else p7,
+                    "r7": r7, "at": at, "current": str(n) == cur})
+    return out
+
+
+# ── live terminals ──────────────────────────────────────────────────────────
+KEY_RE = re.compile(r"^((C|M|S)-)*([A-Za-z0-9]|Enter|BSpace|Tab|BTab|Escape|Up|Down|Left|Right|Home|End|"
+                    r"PPage|NPage|DC|IC|Space|F[0-9]{1,2})$")
+
+
+def capture_many(ids):
+    """{id: {w, h, cx, cy, text}} for these panes, in one tmux call"""
+    live = set(board.tmux("list-panes", "-a", "-F", "#{pane_id}").split())
+    ids = [i for i in ids if i in live]
+    if not ids:
+        return {}
+    args = []
+    for i in ids:
+        args += ["display", "-p", "-t", i, "\x01#{pane_id} #{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{history_size} #{alternate_on} #{mouse_sgr_flag}",
+                 ";", "capture-pane", "-p", "-e", "-t", i, ";"]
+    out, cur = {}, None
+    for line in board.tmux(*args[:-1]).split("\n"):
+        if line.startswith("\x01"):
+            pid, w, h, cx, cy, hs, alt, mouse = line[1:].split()
+            cur = out[pid] = {"w": int(w), "h": int(h), "cx": int(cx), "cy": int(cy), "hs": int(hs),
+                              "alt": alt == "1", "mouse": mouse == "1", "lines": []}
+        elif cur is not None:
+            cur["lines"].append(line)
+    for v in out.values():
+        v["text"] = "\n".join(v.pop("lines")[: v["h"]])
+    return out
+
+
+# ── full history: Claude's transcript, and tmux scrollback ──────────────────
+_hist_cache = {}
+NOISE_RE = re.compile(r"^\s*<(system-reminder|local-command|command-message|task-notification|bash-|user-prompt-submit-hook)")
+
+
+def session_id_for(pid):
+    """the Claude session running in this pane: Claude's own registry, then our hook's note"""
+    best = None
+    for f in os.listdir(os.path.expanduser("~/.claude/sessions")):
+        if not f.endswith(".json"):
+            continue
+        try:
+            d = json.load(open(os.path.expanduser("~/.claude/sessions/" + f)))
+        except (OSError, ValueError):
+            continue
+        if str(d.get("tmux", "")).endswith("." + pid) and os.path.isdir("/proc/" + f[:-5]):
+            if not best or d.get("updatedAt", 0) > best.get("updatedAt", 0):
+                best = d
+    if best:
+        return best.get("sessionId")
+    try:
+        parts = open(os.path.join(board.PANES, pid.lstrip("%"))).read().split()
+        return parts[2] if len(parts) > 2 and parts[2] != "-" else None
+    except OSError:
+        return None
+
+
+def transcript_path(sid):
+    if not sid or not re.fullmatch(r"[0-9a-f-]{36}", sid):
+        return None
+    hits = []
+    for base in [os.path.expanduser("~/.claude")] + sorted(
+            os.path.join(HOME, d) for d in os.listdir(HOME) if d.startswith(".claude-")):
+        pdir = os.path.join(base, "projects")
+        if not os.path.isdir(pdir):
+            continue
+        for proj in os.listdir(pdir):
+            f = os.path.join(pdir, proj, sid + ".jsonl")
+            if os.path.exists(f):
+                hits.append(f)
+        if hits:
+            break
+    return max(hits, key=os.path.getmtime) if hits else None
+
+
+def tool_line(b):
+    i = b.get("input") or {}
+    arg = (i.get("description") or i.get("command") or i.get("file_path") or i.get("pattern")
+           or i.get("url") or i.get("query") or i.get("prompt") or i.get("skill") or "")
+    arg = " ".join(str(arg).split())
+    return b.get("name", "tool") + (": " + arg[:160] if arg else "")
+
+
+def transcript_items(path):
+    """[{k: you|ai|tool|meta, t, ts}] from a Claude Code transcript, cached by size"""
+    st = os.stat(path)
+    c = _hist_cache.get(path)
+    if c and c[0] == (st.st_size, st.st_mtime):
+        return c[1]
+    items = []
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            ty = d.get("type")
+            if d.get("isSidechain") or d.get("isMeta") or ty not in ("user", "assistant", "system"):
+                continue
+            ts = d.get("timestamp", "")
+            if ty == "system":
+                if d.get("subtype") == "compact_boundary":
+                    items.append({"k": "meta", "t": "context compacted", "ts": ts})
+                continue
+            cont = (d.get("message") or {}).get("content")
+            if isinstance(cont, str):
+                cont = [{"type": "text", "text": cont}]
+            for b in cont or []:
+                bt = b.get("type")
+                if bt == "text":
+                    t = (b.get("text") or "").strip()
+                    if not t:
+                        continue
+                    if ty == "user":
+                        m = re.search(r"<command-name>(/[^<]+)</command-name>", t)
+                        if m:
+                            items.append({"k": "meta", "t": m.group(1), "ts": ts}); continue
+                        if NOISE_RE.match(t) or t.startswith("This session is being continued") \
+                                or t.startswith("[Request interrupted"):
+                            continue
+                    items.append({"k": "you" if ty == "user" else "ai", "t": t, "ts": ts})
+                elif bt == "tool_use" and ty == "assistant":
+                    items.append({"k": "tool", "t": tool_line(b), "ts": ts})
+    # fold runs of tool calls into one line each so the story reads well
+    out = []
+    for it in items:
+        if it["k"] == "tool" and out and out[-1]["k"] == "tool":
+            out[-1].setdefault("more", []).append(it["t"])
+        else:
+            out.append(it)
+    _hist_cache[path] = ((st.st_size, st.st_mtime), out)
+    if len(_hist_cache) > 24:
+        _hist_cache.pop(next(iter(_hist_cache)))
+    return out
+
+
+def history(pid, before=None, n=150):
+    path = transcript_path(session_id_for(pid))
+    if not path:
+        return {"items": [], "start": 0, "total": 0, "error": "no transcript found for this session"}
+    items = transcript_items(path)
+    end = len(items) if before is None else max(0, min(int(before), len(items)))
+    start = max(0, end - n)
+    return {"items": items[start:end], "start": start, "total": len(items)}
+
+
+# ── typing: look at the screen right after a key goes in, not on the next tick ──
+_kick = threading.Condition()
+_kick_at = {}             # pane id -> when input last went in
+ECHO_TIMES = (0.008, 0.03, 0.07, 0.15, 0.3, 0.6)   # after a key: when to look for the program's redraw
+
+
+def kick(pid):
+    with _kick:
+        _kick_at[pid] = time.time()
+        _kick.notify_all()
+
+
+# ── fit each tmux window to the web panel showing it ────────────────────────
+# A panel open on a session holds its window at the panel's size (Claude reflows
+# to it); when the last such panel goes away the window follows tmux clients again.
+FITS = {}                 # pane id -> [(stream token, (cols, rows))], newest last
+_fit_lock = threading.Lock()
+
+
+def _fit_apply(pid):
+    info = panes_info().get(pid)
+    if not info or info["npanes"] != 1:      # split windows keep their layout; the page scales the font
+        return
+    holds = FITS.get(pid)
+    if holds:
+        w, h = holds[-1][1]
+        board.tmux("resize-window", "-t", pid, "-x", str(w), "-y", str(h))
+    else:
+        board.tmux("resize-window", "-A", "-t", pid, ";", "set-option", "-wu", "-t", pid, "window-size")
+
+
+def fit_hold(tok, sizes):
+    with _fit_lock:
+        for pid, wh in sizes.items():
+            FITS.setdefault(pid, []).append((tok, wh))
+            _fit_apply(pid)
+
+
+def fit_release(tok):
+    with _fit_lock:
+        for pid in list(FITS):
+            before = FITS[pid]
+            FITS[pid] = [x for x in before if x[0] != tok]
+            if len(FITS[pid]) != len(before):
+                if FITS[pid]:
+                    _fit_apply(pid)
+                else:                        # a panel resizing reconnects at once: give it a moment first
+                    del FITS[pid]
+                    threading.Timer(2.0, _fit_release_late, [pid]).start()
+
+
+def _fit_release_late(pid):
+    with _fit_lock:
+        if pid not in FITS:
+            _fit_apply(pid)
+
+
+def parse_term_ids(raw):
+    """"%1:120x40,%2" -> ([ids], {id: (cols, rows)})"""
+    ids, sizes = [], {}
+    for part in raw.split(",")[:16]:
+        pid, _, wh = part.partition(":")
+        if not re.fullmatch(r"%\d+", pid):
+            continue
+        ids.append(pid)
+        m = re.fullmatch(r"(\d+)x(\d+)", wh)
+        if m:
+            sizes[pid] = (max(24, min(400, int(m[1]))), max(6, min(200, int(m[2]))))
+    return ids, sizes
+
+
+# ── slash commands, for autocomplete in the reply and new-session boxes ─────────
+BUILTIN_CMDS = [
+    ("add-dir", "Add a working directory"), ("agents", "Manage agents"), ("clear", "Clear the conversation"),
+    ("compact", "Compact the conversation, keep a summary"), ("config", "Settings"), ("context", "Show what fills the context"),
+    ("cost", "Token use and cost"), ("doctor", "Check the install"), ("effort", "Set reasoning effort"), ("exit", "Quit"),
+    ("export", "Export the conversation"), ("fast", "Toggle fast mode"), ("help", "Help"), ("hooks", "Manage hooks"),
+    ("init", "Write a CLAUDE.md for this repo"), ("mcp", "Manage MCP servers"), ("memory", "Edit memory"),
+    ("model", "Switch model"), ("permissions", "Permission rules"), ("plugin", "Manage plugins"), ("resume", "Resume a conversation"),
+    ("review", "Review a pull request"), ("rewind", "Rewind the conversation or code"), ("status", "Status"),
+    ("statusline", "Set up the status line"), ("todos", "Show the todo list"), ("usage", "Plan usage limits"),
+]
+_cmd_cache = {}
+FRONT_RE = re.compile(r"^---\s*\n(.*?)\n---", re.S)
+
+
+def _front(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            head = fh.read(4000)
+    except OSError:
+        return {}
+    m = FRONT_RE.match(head)
+    out = {}
+    for line in (m.group(1).splitlines() if m else []):
+        k, _, v = line.partition(":")
+        if v and not line.startswith(" "):
+            out[k.strip()] = v.strip().strip('"\'')
+    if not out.get("description"):
+        body = head[m.end():] if m else head
+        out["description"] = next((l.strip("# ").strip() for l in body.splitlines() if l.strip()), "")
+    return out
+
+
+def _scan_cmds(root, prefix=""):
+    out = []
+    cdir, sdir = os.path.join(root, "commands"), os.path.join(root, "skills")
+    if os.path.isdir(cdir):
+        for dp, _, fs in os.walk(cdir, followlinks=True):
+            for f in fs:
+                if f.endswith(".md"):
+                    rel = os.path.relpath(os.path.join(dp, f), cdir)[:-3].replace(os.sep, ":")
+                    fm = _front(os.path.join(dp, f))
+                    out.append({"name": prefix + rel, "desc": fm.get("description", "")[:140], "hint": fm.get("argument-hint", "")})
+    if os.path.isdir(sdir):
+        for dp, _, fs in os.walk(sdir, followlinks=True):
+            if "SKILL.md" in fs:
+                fm = _front(os.path.join(dp, "SKILL.md"))
+                if fm.get("user-invocable", "true").lower() == "false":
+                    continue
+                name = fm.get("name") or os.path.basename(dp)
+                out.append({"name": prefix + name, "desc": fm.get("description", "")[:140], "hint": fm.get("argument-hint", "")})
+    return out
+
+
+def slash_commands(cwd=""):
+    key = cwd
+    hit = _cmd_cache.get(key)
+    if hit and time.time() - hit[0] < 120:
+        return hit[1]
+    cmds = [{"name": n, "desc": d, "hint": "", "kind": "built-in"} for n, d in BUILTIN_CMDS]
+    for c in _scan_cmds(os.path.expanduser("~/.claude")):
+        cmds.append({**c, "kind": "yours"})
+    try:
+        plugs = json.load(open(os.path.expanduser("~/.claude/plugins/installed_plugins.json"))).get("plugins", {})
+    except (OSError, ValueError):
+        plugs = {}
+    for full, inst in plugs.items():
+        name = full.split("@")[0]
+        for i in inst[:1]:
+            for c in _scan_cmds(i.get("installPath", ""), name + ":"):
+                cmds.append({**c, "kind": name})
+    if cwd and os.path.isdir(os.path.join(cwd, ".claude")):
+        for c in _scan_cmds(os.path.join(cwd, ".claude")):
+            cmds.append({**c, "kind": "project"})
+    seen, uniq = set(), []
+    for c in cmds:
+        if c["name"] not in seen:
+            seen.add(c["name"]); uniq.append(c)
+    _cmd_cache[key] = (time.time(), uniq)
+    return uniq
+
+
+# ── projects, for the new-session launcher ──────────────────────────────────
+_proj_cache = [0, []]
+
+
+def projects():
+    if time.time() - _proj_cache[0] < 30:
+        return _proj_cache[1]
+    root, out = os.path.join(HOME, "Projects"), []
+    live = {}
+    for i in panes_info().values():
+        live[i["cwd"]] = live.get(i["cwd"], 0) + 1
+    cands = []
+    for a in sorted(os.listdir(root)):
+        pa = os.path.join(root, a)
+        if not os.path.isdir(pa) or a.startswith("."):
+            continue
+        cands.append(pa)
+        try:
+            cands += [os.path.join(pa, b) for b in os.listdir(pa) if not b.startswith(".") and os.path.isdir(os.path.join(pa, b, ".git"))]
+        except OSError:
+            pass
+    for d in cands:
+        g = os.path.join(d, ".git")
+        if not os.path.exists(g):
+            continue
+        wt = os.path.isfile(g)
+        gitdir = g
+        if wt:
+            try:
+                gitdir = open(g).read().split("gitdir:", 1)[1].strip()
+            except (OSError, IndexError):
+                continue
+        try:
+            head = open(os.path.join(gitdir, "HEAD")).read().strip()
+            branch = head.rsplit("/", 1)[-1] if head.startswith("ref:") else head[:8]
+            act = max(os.path.getmtime(os.path.join(gitdir, f)) for f in ("HEAD", "index", "logs/HEAD")
+                      if os.path.exists(os.path.join(gitdir, f)))
+        except (OSError, ValueError):
+            continue
+        n = sum(v for k, v in live.items() if k == d or k.startswith(d + "/"))
+        out.append({"dir": d.replace(HOME, "~", 1), "name": os.path.relpath(d, root), "branch": branch,
+                    "worktree": wt, "active": int(act), "sessions": n,
+                    "claude": os.path.exists(os.path.join(d, "CLAUDE.md")) or os.path.isdir(os.path.join(d, ".claude"))})
+    out.sort(key=lambda p: (-(p["sessions"] > 0), p["worktree"], -p["active"]))
+    _proj_cache[0], _proj_cache[1] = time.time(), out
+    return out
+
+
+def project_detail(d):
+    d = os.path.realpath(os.path.expanduser(d))
+    if not d.startswith(HOME + "/") or not os.path.isdir(d):
+        raise ValueError("not a folder in your home")
+    def git(*a):
+        r = subprocess.run(["git", "-C", d, *a], capture_output=True, text=True, timeout=4)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    st = git("status", "--porcelain=v1", "-b")
+    lines = st.splitlines()
+    return {"dir": d.replace(HOME, "~", 1), "head": lines[0][3:] if lines else "",
+            "dirty": len(lines) - 1 if lines else 0,
+            "log": git("log", "-5", "--format=%h\x1f%s\x1f%cr").split("\n") if git("rev-parse", "HEAD") else []}
+
+
+# ── actions ─────────────────────────────────────────────────────────────────
+def new_session(req):
+    d = os.path.realpath(os.path.expanduser(str(req.get("dir") or "~/Projects").strip()))
+    if not (d == HOME or d.startswith(HOME + os.sep)) or not os.path.isdir(d):
+        raise ValueError(f"no such folder in your home: {d}")
+    target = str(req.get("tmux") or "0")
+    if target not in board.tmux("list-sessions", "-F", "#{session_name}").split():
+        raise ValueError(f"no tmux session {target!r}")
+    name = str(req.get("name") or "").strip()[:48]
+    args = ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"{target}:", "-c", d]
+    if name:
+        args += ["-n", name[:24]]
+    pid = board.tmux(*args).strip()
+    if not pid.startswith("%"):
+        raise ValueError("tmux could not open a window")
+    cmd = shlex.quote(TOKENBATON)
+    prompt = str(req.get("prompt") or "").strip()
+    if prompt:
+        cmd += " " + shlex.quote(prompt)
+    time.sleep(0.3)                                 # let the shell start
+    board.tmux("send-keys", "-t", pid, "-l", cmd)
+    board.tmux("send-keys", "-t", pid, "Enter")
+    tags = [t.strip() for t in str(req.get("tags") or "").split(",") if t.strip()][:8]
+    meta_update(pid, label=name or None, auto=False if name else None,
+                group=str(req.get("group") or "").strip()[:24] or None, tags=tags or None)
+    return pid
+
+
+def clear_input(pid, draft=""):
+    """empty Claude's input box, however many lines are in it: end of line, delete to its start, join the line above"""
+    rounds = max(3, draft.count("\n") + 3, len(draft) // 100 + 3)
+    args = []
+    for _ in range(min(rounds, 40)):
+        args += ["send-keys", "-t", pid, "C-e", ";", "send-keys", "-t", pid, "C-u", ";", "send-keys", "-t", pid, "BSpace", ";"]
+    board.tmux(*args[:-1])
+    time.sleep(0.12)
+
+
+def type_text(s, text, enter):
+    """replace whatever is in the session's input box with text; Enter to send it"""
+    if s.state == "ask":               # a question on screen: a reply goes to it as before; no drafting into it
+        if not enter:
+            raise ValueError("that session is showing a prompt; answer it first")
+        board.send(s, text); kick(s.id); return
+    clear_input(s.id, s.draft or "x")
+    if "\n" in text:                   # paste, so newlines don't submit early
+        subprocess.run(["tmux", "load-buffer", "-b", "tokenbaton-board", "-"], input=text, text=True)
+        board.tmux("paste-buffer", "-p", "-d", "-b", "tokenbaton-board", "-t", s.id)
+        time.sleep(0.15)
+    else:
+        board.tmux("send-keys", "-t", s.id, "-l", text)
+    if enter:
+        time.sleep(0.05)
+        board.tmux("send-keys", "-t", s.id, "Enter")
+    kick(s.id)
+
+
+def close_session(pid):
+    info = panes_info().get(pid)
+    if not info:
+        raise ValueError("that session is gone")
+    if info["npanes"] > 1:
+        board.tmux("kill-pane", "-t", pid)
+    else:
+        board.tmux("kill-window", "-t", pid)
+    with _meta_lock:
+        m = meta_load(); m["panes"].pop(pid, None); meta_save(m)
+
+
+# ── restart a session outside fullscreen, so tmux holds its whole conversation ──
+RESTARTS = {}            # pane id -> "exiting" | "resuming" | "error: ..."
+SHELLS = {"bash", "zsh", "fish", "sh", "dash"}
+
+
+def _claude_pid(pid):
+    root = board.tmux("display", "-p", "-t", pid, "#{pane_pid}").strip()
+    todo, seen = [root], set()
+    while todo:
+        p = todo.pop()
+        if p in seen or not p.isdigit():
+            continue
+        seen.add(p)
+        try:
+            if open(f"/proc/{p}/comm").read().strip() == "claude":
+                return p
+            todo += open(f"/proc/{p}/task/{p}/children").read().split()
+        except OSError:
+            pass
+    return None
+
+
+def _wait(cond, secs, step=0.25):
+    end = time.time() + secs
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(step)
+    return cond()
+
+
+def restart_session(pid):
+    """/exit, decline tokenbaton's offer to continue, then `claude-go --resume <id>` in the same pane"""
+    sid = session_id_for(pid)
+    try:
+        if not sid:
+            raise ValueError("can't tell which Claude session runs here")
+        cp = _claude_pid(pid)
+        if not cp:
+            raise ValueError("Claude isn't running in this pane")
+        RESTARTS[pid] = "exiting"
+        board.tmux("send-keys", "-t", pid, "Escape")
+        time.sleep(0.4)
+        board.tmux("send-keys", "-t", pid, "-l", "/exit")
+        time.sleep(0.8)
+        board.tmux("send-keys", "-t", pid, "Enter")
+        if not _wait(lambda: not os.path.exists(f"/proc/{cp}"), 15):
+            raise ValueError("Claude didn't exit; left it as it was")
+        if _wait(lambda: "q to quit" in board.tmux("capture-pane", "-p", "-t", pid), 4):
+            board.tmux("send-keys", "-t", pid, "q", "Enter")
+        if not _wait(lambda: board.tmux("display", "-p", "-t", pid, "#{pane_current_command}").strip() in SHELLS, 6):
+            raise ValueError("no shell came back in this pane; resume it by hand: claude-go --resume " + sid)
+        RESTARTS[pid] = "resuming"
+        board.tmux("send-keys", "-t", pid, "-l", f"{shlex.quote(TOKENBATON)} --resume {sid}")
+        board.tmux("send-keys", "-t", pid, "Enter")
+        _wait(lambda: _claude_pid(pid) is not None, 20)
+        RESTARTS.pop(pid, None)
+    except Exception as e:  # noqa: BLE001 - reported to the page
+        RESTARTS[pid] = "error: " + str(e)
+
+
+_restart_q = []
+_restart_lock = threading.Lock()
+_restart_running = [False]
+
+
+def queue_restart(pids):
+    """one at a time, a few seconds apart, so a dozen Claudes don't start at once"""
+    with _restart_lock:
+        for p in pids:
+            if p not in _restart_q and RESTARTS.get(p) not in ("exiting", "resuming"):
+                _restart_q.append(p); RESTARTS[p] = "queued"
+        if _restart_running[0]:
+            return
+        _restart_running[0] = True
+
+    def run():
+        while True:
+            with _restart_lock:
+                if not _restart_q:
+                    _restart_running[0] = False
+                    return
+                p = _restart_q.pop(0)
+            restart_session(p)
+            time.sleep(3)
+    threading.Thread(target=run, daemon=True).start()
+
+
+# ── HTTP ────────────────────────────────────────────────────────────────────
+
+# ── copilot: a Claude conversation that knows baton and your sessions, reads freely, and only ever PROPOSES ──
+# It runs with no tools at all (--tools ""), so it can't touch files, shells or panes. It asks baton for more
+# context with ```baton-read``` blocks (answered here, a few rounds a turn at most), and it suggests actions with
+# ```baton-action``` blocks, which become cards in the page; nothing happens until you approve one there.
+COP_DIR = os.path.join(ACC, "copilot")
+COP_STATE = os.path.join(COP_DIR, "state.json")
+COP_LOG = os.path.join(COP_DIR, "log.jsonl")
+COP_MODEL = os.environ.get("TOKENBATON_COPILOT_MODEL", "")
+COP_ACTIONS = {"send", "draft", "new", "open", "label", "key", "tab", "layout", "archive", "unarchive"}
+COP_KEYS = {"Escape", "Enter", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
+_cop_lock = threading.Lock()
+
+COP_SYSTEM = """You are the copilot inside baton, the web console of tokenbaton. The user runs many Claude Code
+sessions ("agents") at once, each in its own tmux window on a dev box, working on their projects. baton shows them
+as tiles in tabs, an inbox of sessions waiting for the user, and an overview. You sit in a side panel. You help the
+user keep track of every session, think things through with them, and prepare prompts for sessions.
+
+What you can see: every user turn starts with a fresh BATON SNAPSHOT (all sessions: id, name, group, state, folder,
+branch, time in that state, the end of what each last said, options on screen), plus the focused session's recent
+conversation. States: "needs you" = a permission prompt or question is on screen; "your move" = finished and
+waiting for a prompt; "working" = busy.
+
+You have NO tools: you cannot run commands, read files, or touch sessions yourself. You have two kinds of blocks.
+
+1. To read more before answering, output ONLY read blocks (no other text) and stop; baton replies with results:
+```baton-read
+{"read": "%54"}
+```
+   (a session's recent conversation; add "more": true for a longer stretch)
+```baton-read
+{"search": "proxy timeout"}
+```
+   (searches the conversations of all live sessions; gives matching lines with session ids)
+   Use at most a few reads per answer.
+
+2. To suggest something, add an action block. The user sees it as a card and must approve it; until then nothing
+happens. Allowed actions, exactly these:
+```baton-action
+{"do": "send", "to": "%54", "text": "the prompt", "why": "one short reason"}
+```
+   "send": type the prompt into that session and press Enter.
+   "draft": put the text in that session's reply box, unsent, for the user to edit ("to", "text").
+   "new": start a session ("dir": "~/Projects/x", "prompt": "...").
+   "open": open that session as a tile ("id").
+   "label": rename or regroup ("id", "label", "group").
+   "key": answer an on-screen prompt in a "needs you" session ("to", "key": "1".."9", "Enter" or "Escape");
+   always say in "why" exactly what that option does.
+   "tab": organise the terminal tabs (the TABS section of the snapshot shows them). Fields:
+     {"do": "tab", "op": "create", "name": "MyApp", "kind": "project", "rule": "~/Projects/MyApp"}
+       kind "project" (rule = a folder; every session in it or below joins, now and later),
+       kind "group" (rule = a group name; same, by group), or kind "manual" with "ids": ["%54", "%60"].
+       Prefer project/group tabs: they keep themselves up to date. A tab holds at most 12 sessions.
+     {"do": "tab", "op": "move", "id": "%54", "tab": "Main"}   (into a manual tab)
+     {"do": "tab", "op": "rename", "tab": "Tab 2", "name": "Infra"}
+     {"do": "tab", "op": "close", "tab": "Old"}   (closing a tab never stops sessions)
+   "layout": {"do": "layout", "op": "equalize" | "retile"} for the tiles of the current tab.
+   "archive" / "unarchive": {"do": "archive", "id": "%0", "why": "..."}. Archiving only hides a session from tiles,
+     tabs, the inbox, waiting counts and notifications; it keeps running. Archived sessions are marked ARCHIVED
+     in the snapshot. Never propose sending to an archived session without saying it is archived.
+   "send" and "draft" replace whatever is already typed in that session's input box (the snapshot shows it as
+   "reply box has"); mention it if that text looks like something the user meant to keep.
+   For a reorganisation, propose one card per tab; the user can approve them all at once.
+
+Rules:
+- Never claim a session did or said something unless it is in the snapshot or in something you read. Name the
+  session ("%54 Shadow rollout") whenever you state a fact about it. If you don't know, say so, or read first.
+- Prefer "draft" over "send" while the user is still deciding, and for long or consequential prompts.
+- Never propose approving destructive commands, force-pushes, production changes or data deletion, or anything a
+  session flagged as risky: point it out to the user instead.
+- At most one action per session per answer, unless the user asked for a batch. Prompts you write must be specific
+  and self-contained: the session can't see this conversation.
+- Be brief and concrete. Short lines; markdown lists and `code` are fine; no headings for short answers."""
+
+
+def _branch(cwd):
+    d = os.path.expanduser(cwd)
+    for _ in range(6):
+        h = os.path.join(d, ".git")
+        try:
+            if os.path.isfile(h):
+                g = open(h).read().split("gitdir:", 1)[1].strip()
+                h = g if os.path.isabs(g) else os.path.join(d, g)
+            ref = open(os.path.join(h, "HEAD")).read().strip()
+            return ref.rsplit("/", 1)[-1] if ref.startswith("ref:") else ref[:8]
+        except (OSError, IndexError):
+            pass
+        nd = os.path.dirname(d)
+        if nd == d:
+            break
+        d = nd
+    return ""
+
+
+def _ago(t):
+    if not t:
+        return "?"
+    s = max(0, time.time() - t)
+    return f"{int(s)}s" if s < 90 else f"{int(s / 60)}m" if s < 5400 else f"{s / 3600:.1f}h"
+
+
+def cop_snapshot(focus="", tiles=(), tabs=None):
+    info, meta = panes_info(), meta_load()["panes"]
+    tag = {"ask": "needs you", "idle": "your move", "busy": "working"}
+    ss = sessions()
+    lines = [f"BATON SNAPSHOT {time.strftime('%Y-%m-%d %H:%M')} (focused: {focus or 'none'}; "
+             f"on screen: {', '.join(tiles) or 'none'})"]
+    for s in ss:
+        d = ser(s, info, meta)
+        name = d["label"] or d["title"] or d["dir"]
+        last = next((t for kind, t in reversed(d["paras"]) if kind == "text"), "")
+        extra = ("  options on screen: " + " | ".join(f"{k}. {v}" for k, v in d["options"])) if d["options"] else ""
+        lines.append(f"- {d['id']} \"{name}\"{' ARCHIVED' if d['archived'] else ''} [{d['group'] or 'no group'}] {tag.get(d['state'], d['state'])} for "
+                     f"{_ago(d['since'])} · {d['cwd']} ⎇{_branch(d['cwd']) or '-'} · acct {d['acct'] or '?'}{extra}")
+        if d["draft"]:
+            lines.append(f"    reply box has: {d['draft'][:160]}")
+        if last:
+            lines.append("    last said: " + re.sub(r"\s+", " ", last)[:300])
+    if tabs:
+        lines += ["", "TABS (terminal view; * = the one on screen):"]
+        for t in tabs[:30]:
+            rule = f" fills itself from {t.get('kind')} {t.get('rule')}" if t.get("kind") in ("group", "project") else " manual"
+            lines.append(f"- {'*' if t.get('on') else ' '}{t.get('name')!s:.40}:{rule}; holds {', '.join(map(str, t.get('ids', [])[:12])) or 'nothing'}")
+    if focus and focus in {s.id for s in ss}:
+        lines += ["", f"FOCUSED SESSION {focus}, recent conversation:", cop_read(focus)]
+    return "\n".join(lines)
+
+
+def cop_read(pid, more=False):
+    h = history(pid, n=80 if more else 30)
+    out = []
+    for it in h["items"]:
+        t = re.sub(r"\n{3,}", "\n\n", it["t"])
+        who = {"you": "USER", "ai": "CLAUDE", "tool": "tool", "meta": "·"}[it["k"]]
+        out.append(f"{who}: {t[:160] if it['k'] == 'tool' else t[:1500]}")
+    txt = "\n".join(out) or h.get("error", "(nothing yet)")
+    return txt[-(24000 if more else 9000):]
+
+
+def cop_search(q):
+    q = q.strip().lower()
+    if len(q) < 3:
+        return "search needs at least 3 characters"
+    hits = []
+    for s in sessions():
+        path = transcript_path(session_id_for(s.id))
+        if not path:
+            continue
+        for it in transcript_items(path):
+            if it["k"] in ("you", "ai") and q in it["t"].lower():
+                i = it["t"].lower().index(q)
+                hits.append(f"{s.id} {'USER' if it['k'] == 'you' else 'CLAUDE'} {it['ts'][:16]}: "
+                            f"…{it['t'][max(0, i - 120):i + 200]}…")
+    return "\n".join(hits[-30:]) or "no matches"
+
+
+def cop_state(new=None):
+    os.makedirs(COP_DIR, exist_ok=True)
+    if new is not None:
+        with open(COP_STATE + ".tmp", "w") as f:
+            json.dump(new, f)
+        os.replace(COP_STATE + ".tmp", COP_STATE)
+        return new
+    try:
+        return json.load(open(COP_STATE))
+    except (OSError, ValueError):
+        return {}
+
+
+def cop_log(**kw):
+    os.makedirs(COP_DIR, exist_ok=True)
+    with open(COP_LOG, "a") as f:
+        f.write(json.dumps({"t": time.time(), **kw}) + "\n")
+
+
+BLOCK_RE = re.compile(r"```baton-(read|action)\s*\n(.*?)```", re.S)
+
+
+def cop_actions(text):
+    live = {s.id: s for s in sessions()}
+    out = []
+    for kind, body in BLOCK_RE.findall(text):
+        if kind != "action":
+            continue
+        try:
+            a = json.loads(body)
+        except ValueError:
+            continue
+        do = a.get("do")
+        if do not in COP_ACTIONS:
+            continue
+        card = {"do": do, "why": str(a.get("why", ""))[:240]}
+        if do == "layout":
+            card["op"] = a.get("op") if a.get("op") in ("equalize", "retile") else ""
+            if not card["op"]:
+                card["invalid"] = "unknown layout op"
+            out.append(card)
+            continue
+        if do == "tab":
+            op = a.get("op")
+            card.update(op=op, name=str(a.get("name", ""))[:40], tab=str(a.get("tab", ""))[:40], kind=a.get("kind", "manual"),
+                        rule=str(a.get("rule", ""))[:200], ids=[i for i in map(str, a.get("ids") or []) if i in live][:12],
+                        id=str(a.get("id", "")))
+            if op not in ("create", "move", "rename", "close"):
+                card["invalid"] = "unknown tab op"
+            elif op == "create" and card["kind"] not in ("group", "project", "manual"):
+                card["invalid"] = "unknown tab kind"
+            elif op == "create" and card["kind"] != "manual" and not card["rule"]:
+                card["invalid"] = "a smart tab needs a rule"
+            elif op == "move" and card["id"] not in live:
+                card["invalid"] = f"no live session {card['id']}"
+            out.append(card)
+            continue
+        if do == "new":
+            card.update(dir=str(a.get("dir") or "~/Projects"), prompt=str(a.get("prompt", "")))
+            out.append(card)
+            continue
+        tgt = str(a.get("to") or a.get("id") or "")
+        s = live.get(tgt)
+        card.update(to=tgt, state=s.state if s else "", since=int(s.since.timestamp()) if s and s.since else None,
+                    boxed=(s.draft or "") if s else "")
+        if s and do in ("archive", "unarchive"):
+            arch = bool(meta_load()["panes"].get(tgt, {}).get("archived"))
+            if arch == (do == "archive"):
+                card["invalid"] = "already archived" if arch else "isn't archived"
+        if not s:
+            card["invalid"] = f"no live session {tgt}"
+        if do in ("send", "draft"):
+            card["text"] = str(a.get("text", ""))
+            if not card["text"].strip():
+                card["invalid"] = "empty prompt"
+        elif do == "label":
+            card.update(label=str(a.get("label", ""))[:48], group=str(a.get("group", ""))[:24])
+        elif do == "key":
+            card["key"] = str(a.get("key", ""))
+            if card["key"] not in COP_KEYS:
+                card["invalid"] = "key not allowed"
+            elif s and s.state != "ask":
+                card["invalid"] = "that session isn't waiting on a prompt"
+        out.append(card)
+    return out
+
+
+def cop_turn(msg, focus, tiles, emit, tabs=None):
+    """one user turn, maybe with a few read rounds; emit(dict) streams events to the page"""
+    st = cop_state()
+    acct = st.get("acct", "")
+    if not str(acct).isdigit():
+        try:
+            acct = subprocess.run([TOKENBATON, "--pick"], capture_output=True, text=True,
+                                  timeout=30).stdout.strip().split()[-1]
+        except (OSError, IndexError, subprocess.SubprocessError):
+            acct = ""
+    if not str(acct).isdigit():
+        raise ValueError("no tokenbaton account available")
+    prompt = cop_snapshot(focus, tiles, tabs) + "\n\n---\nUSER: " + msg
+    full, retried = "", False
+    rnd = 0
+    while rnd < 4:
+        sid = st.get("sid")
+        cmd = [PROFILE, str(acct), "-p", "--setting-sources", "project", "--tools", "", "--strict-mcp-config",
+               "--disable-slash-commands", "--output-format", "stream-json", "--verbose",
+               "--include-partial-messages", "--append-system-prompt", COP_SYSTEM]
+        if COP_MODEL:
+            cmd += ["--model", COP_MODEL]
+        cmd += ["--resume", sid] if sid else ["--session-id", str(uuid.uuid4())]
+        p = subprocess.Popen(["nice", "-n5", *cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True, cwd=COP_DIR)
+        p.stdin.write(prompt)
+        p.stdin.close()
+        text, new_sid, err = "", sid, ""
+        for line in p.stdout:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if d.get("session_id"):
+                new_sid = d["session_id"]
+            if d.get("type") == "stream_event":
+                ev = d.get("event", {})
+                if ev.get("type") == "content_block_delta" and ev.get("delta", {}).get("type") == "text_delta":
+                    t = ev["delta"]["text"]
+                    text += t
+                    emit({"t": "delta", "text": t})
+            elif d.get("type") == "result":
+                if d.get("is_error"):
+                    err = str(d.get("result") or d.get("subtype"))
+                elif not text and d.get("result"):
+                    text = d["result"]
+                    emit({"t": "delta", "text": text})
+        p.wait()
+        if err or (p.returncode and not text):
+            if sid and not retried:              # a conversation that can't be resumed: start a fresh one once
+                retried = True
+                st = cop_state({"acct": acct})
+                continue
+            raise ValueError((err or f"claude exited {p.returncode}")[:300])
+        if new_sid and new_sid != sid:
+            st = cop_state({**st, "sid": new_sid, "acct": acct})
+        full += text
+        reads = []
+        for k, b in BLOCK_RE.findall(text):
+            if k == "read":
+                try:
+                    reads.append(json.loads(b))
+                except ValueError:
+                    pass
+        if not reads or rnd == 3:
+            break
+        res = []
+        for r in reads[:4]:
+            if "read" in r:
+                rid = str(r["read"])
+                emit({"t": "status", "text": f"reading {rid}…"})
+                res.append(f"READ {rid}:\n" + (cop_read(rid, bool(r.get("more"))) if find(rid) else "no such live session"))
+            elif "search" in r:
+                emit({"t": "status", "text": f"searching “{r['search']}”…"})
+                res.append(f"SEARCH {r['search']!r}:\n" + cop_search(str(r["search"])))
+        emit({"t": "round"})
+        full += "\n\n"
+        prompt = "BATON READ RESULTS (now answer the user):\n\n" + "\n\n".join(res)
+        rnd += 1
+    acts = cop_actions(full)
+    cop_log(ev="turn", msg=msg[:2000], focus=focus, answer=full[-4000:], actions=acts)
+    emit({"t": "done", "actions": acts})
+
+
+def cop_history():
+    """the visible copilot conversation from its transcript, for a page reload"""
+    sid = cop_state().get("sid")
+    path = transcript_path(sid) if sid else None
+    if not path:
+        return []
+    out = []
+    for it in transcript_items(path):
+        t = it["t"]
+        if it["k"] == "you":
+            if t.startswith("BATON READ RESULTS"):
+                continue
+            if t.startswith("BATON SNAPSHOT"):
+                t = t.split("\n---\nUSER: ", 1)[-1]
+            out.append({"k": "you", "t": t})
+        elif it["k"] == "ai":
+            if out and out[-1]["k"] == "ai":
+                out[-1]["t"] += "\n\n" + t
+            else:
+                out.append({"k": "ai", "t": t})
+    return out[-60:]
+
+
+
+# ── work view: repos, worktrees, PRs, CI and ForgeDock in one picture ──
+# Local git is read on request (fast, cached 20 s). GitHub is fetched in the background with gh every few
+# minutes for the repos you're active in, so the page never waits on the network. ForgeDock stats are slow
+# (a GitHub crawl), so they refresh hourly, also in the background.
+GH_TTL, GIT_TTL, FD_TTL = 180, 20, 3600
+_work_lock = threading.Lock()
+_gh = {}                  # "owner/repo" -> {"t": when, "data": {...}, "busy": bool}
+_git = {}                 # main repo dir -> (when, data)
+_fd = {}                  # "owner/repo" -> {"t", "data", "busy"}
+_fd_one = threading.Semaphore(1)   # one ForgeDock crawl at a time
+
+
+def _git_out(d, *a, timeout=10):
+    try:
+        return subprocess.run(["git", "-C", d, *a], capture_output=True, text=True, timeout=timeout).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def gh_slug(d):
+    u = _git_out(d, "remote", "get-url", "origin").strip()
+    m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?$", u)
+    return m.group(1) if m else ""
+
+
+def _gh_json(*a, timeout=40):
+    try:
+        r = subprocess.run(["nice", "-n10", "gh", *a], capture_output=True, text=True, timeout=timeout)
+        return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _gh_fetch(slug):
+    since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 21 * 86400))
+    prs = _gh_json("pr", "list", "-R", slug, "--state", "open", "--limit", "60", "--json",
+                   "number,title,headRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,createdAt,url,"
+                   "additions,deletions,labels,author,mergeable")
+    merged = _gh_json("pr", "list", "-R", slug, "--state", "merged", "--limit", "1000", "--search", f"merged:>={since}",
+                      "--json", "number,title,mergedAt,author", timeout=90)
+    issues = _gh_json("issue", "list", "-R", slug, "--state", "open", "--limit", "300", "--json",
+                      "number,title,labels,updatedAt,createdAt,url,assignees")
+    runs = _gh_json("run", "list", "-R", slug, "--limit", "60", "--json",
+                    "databaseId,name,displayTitle,status,conclusion,headBranch,createdAt,updatedAt,url,event,workflowName")
+    out = {"t": time.time(), "prs": [], "merged": [], "issues": [], "runs": [], "error": ""}
+    if prs is None and issues is None:
+        out["error"] = "gh couldn't read this repo"
+    for p in prs or []:
+        roll = p.get("statusCheckRollup") or []
+        res = [(c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in roll]
+        ci = ("fail" if any(r in ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED") for r in res)
+              else "run" if any(r in ("IN_PROGRESS", "QUEUED", "PENDING", "EXPECTED", "WAITING") for r in res)
+              else "ok" if res else "none")
+        out["prs"].append({"n": p["number"], "title": p["title"], "branch": p["headRefName"], "draft": p["isDraft"],
+                           "review": p.get("reviewDecision") or "", "ci": ci, "checks": len(res),
+                           "failing": sum(r in ("FAILURE", "ERROR", "TIMED_OUT") for r in res),
+                           "updated": p["updatedAt"], "created": p["createdAt"], "url": p["url"],
+                           "add": p.get("additions", 0), "del": p.get("deletions", 0),
+                           "bot": bool((p.get("author") or {}).get("is_bot")), "mergeable": p.get("mergeable", ""),
+                           "labels": [l["name"] for l in p.get("labels") or []]})
+    out["merged"] = [{"n": p["number"], "title": p["title"], "at": p["mergedAt"],
+                      "bot": bool((p.get("author") or {}).get("is_bot"))} for p in merged or []]
+    out["issues"] = [{"n": i["number"], "title": i["title"], "labels": [l["name"] for l in i.get("labels") or []],
+                      "updated": i["updatedAt"], "created": i["createdAt"], "url": i["url"]} for i in issues or []]
+    out["runs"] = [{"id": r["databaseId"], "name": r.get("workflowName") or r.get("name"), "title": r.get("displayTitle", ""),
+                    "status": r["status"], "conc": r.get("conclusion") or "", "branch": r.get("headBranch", ""),
+                    "at": r["createdAt"], "upd": r.get("updatedAt", ""), "url": r["url"], "event": r.get("event", "")}
+                   for r in runs or []]
+    return out
+
+
+def gh_data(slug):
+    """cached GitHub data; a stale entry is refreshed in the background and returned as it is meanwhile"""
+    with _work_lock:
+        e = _gh.setdefault(slug, {"t": 0, "data": None, "busy": False})
+        if not e["busy"] and time.time() - e["t"] > GH_TTL:
+            e["busy"] = True
+
+            def run():
+                try:
+                    d = _gh_fetch(slug)
+                    with _work_lock:
+                        e.update(data=d, t=time.time())
+                finally:
+                    e["busy"] = False
+                _work_cache["t"] = 0           # the next look gets the new numbers
+                if not _work_cache["busy"]:
+                    _work_cache["data"] = work()
+            threading.Thread(target=run, daemon=True).start()
+        return e["data"], e["busy"]
+
+
+def fd_stats(slug, d):
+    with _work_lock:
+        e = _fd.setdefault(slug, {"t": 0, "data": None, "busy": False, "err": ""})
+        if not e["busy"] and time.time() - e["t"] > FD_TTL and os.path.exists(os.path.join(d, "forge.yaml")):
+            e["busy"] = True
+
+            def run():
+                try:
+                    _fd_one.acquire()
+                    since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 14 * 86400))
+                    r = subprocess.run(["nice", "-n19", "ionice", "-c3", "forgedock", "stats", "--json", "--compact", "--since", since, "--repo", slug],
+                                       capture_output=True, text=True, timeout=900, cwd=d)
+                    data = json.loads(r.stdout) if r.stdout.strip().startswith(("{", "[")) else None
+                    with _work_lock:
+                        e.update(data=data, t=time.time(), err="" if data else (r.stderr.strip().splitlines() or ["no output"])[-1][:200])
+                except (OSError, ValueError, subprocess.SubprocessError) as ex:
+                    e.update(t=time.time(), err=str(ex)[:200])
+                finally:
+                    e["busy"] = False
+                    _fd_one.release()
+            threading.Thread(target=run, daemon=True).start()
+        return e["data"], e["busy"], e["err"]
+
+
+def worktrees(d, pane_cwds):
+    """worktrees of the repo at d with activity, sessions and (for the lively ones) dirty and ahead/behind counts"""
+    hit = _git.get(d)
+    if hit and time.time() - hit[0] < GIT_TTL:
+        wts = hit[1]
+    else:
+        wts, cur = [], {}
+        for line in _git_out(d, "worktree", "list", "--porcelain").splitlines() + [""]:
+            if not line:
+                if cur.get("path"):
+                    wts.append(cur)
+                cur = {}
+                continue
+            k, _, v = line.partition(" ")
+            if k == "worktree":
+                cur = {"path": v, "branch": "", "detached": False, "locked": False, "prunable": False}
+            elif k == "branch":
+                cur["branch"] = v.replace("refs/heads/", "", 1)
+            elif k == "HEAD":
+                cur["head"] = v[:10]
+            elif k in ("detached", "locked", "prunable"):
+                cur[k] = True
+        base = "origin/" + (_git_out(d, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip().split("/", 1)[-1] or "main")
+        for w in wts:
+            p = w["path"]
+            gd = p if not os.path.isfile(os.path.join(p, ".git")) else ""
+            try:
+                if os.path.isfile(os.path.join(p, ".git")):
+                    gd = open(os.path.join(p, ".git")).read().split("gitdir:", 1)[1].strip()
+                else:
+                    gd = os.path.join(p, ".git")
+                w["active"] = max(os.stat(os.path.join(gd, f)).st_mtime for f in ("HEAD", "index") if os.path.exists(os.path.join(gd, f)))
+            except (OSError, IndexError, ValueError):
+                w["active"] = 0
+            w["missing"] = not os.path.isdir(p)
+            w["internal"] = not p.startswith(os.path.join(HOME, "Projects"))
+        lively = sorted([w for w in wts if not w["missing"]], key=lambda w: -w["active"])[:16]
+        for w in lively:
+            if time.time() - w["active"] < 7 * 86400 or w is wts[0]:
+                w["dirty"] = sum(1 for l in _git_out(w["path"], "status", "--porcelain").splitlines() if l.strip())
+                ab = _git_out(w["path"], "rev-list", "--left-right", "--count", f"{base}...HEAD").split()
+                if len(ab) == 2:
+                    w["behind"], w["ahead"] = int(ab[0]), int(ab[1])
+                w["last"] = _git_out(w["path"], "log", "-1", "--format=%s\x1f%ct").strip().split("\x1f")
+        _git[d] = (time.time(), wts)
+    out = []
+    for w in wts:
+        x = dict(w)
+        x["sessions"] = [pid for pid, c in pane_cwds.items() if (c == w["path"] or c.startswith(w["path"] + "/"))
+                         and not any((c == o["path"] or c.startswith(o["path"] + "/")) for o in wts
+                                     if o is not w and len(o["path"]) > len(w["path"]))]
+        out.append(x)
+    return out
+
+
+_work_cache = {"t": 0, "data": None, "busy": False}
+
+
+def work_cached():
+    """the last picture at once; a fresh one is built in the background while the view is open"""
+    c = _work_cache
+    if c["data"] is None:
+        c["data"], c["t"] = work(), time.time()
+    elif not c["busy"] and time.time() - c["t"] > 10:
+        c["busy"] = True
+
+        def run():
+            try:
+                c["data"], c["t"] = work(), time.time()
+            finally:
+                c["busy"] = False
+        threading.Thread(target=run, daemon=True).start()
+    return c["data"]
+
+
+_slug_cache = {}
+
+
+def work(full=False):
+    info = panes_info()
+    live = {s.id for s in sessions()}
+    pane_cwds = {pid: i["cwd"] for pid, i in info.items() if pid in live}
+    repos, seen = [], set()
+    for p in projects():
+        d = os.path.expanduser(p["dir"])
+        if p.get("worktree"):
+            if d not in _slug_cache.setdefault("_main", {}):
+                common = _git_out(d, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+                _slug_cache["_main"][d] = os.path.dirname(common) if common.endswith("/.git") else d
+            d = _slug_cache["_main"][d]
+        if d in seen or not os.path.isdir(os.path.join(d, ".git")):
+            continue
+        seen.add(d)
+        slug = _slug_cache.get(d) or _slug_cache.setdefault(d, gh_slug(d))
+        recent = time.time() - p.get("active", 0) < 7 * 86400
+        if not (p.get("sessions") or recent):
+            continue
+        repos.append((d, slug))
+        if len(repos) >= 12:
+            break
+    out = []
+    for d, slug in repos:
+        wts = worktrees(d, pane_cwds)
+        gh, busy = gh_data(slug) if slug else (None, False)
+        fd, fbusy, ferr = fd_stats(slug, d) if slug else (None, False, "")
+        out.append({"dir": d.replace(HOME, "~", 1), "path": d, "name": os.path.basename(d), "slug": slug,
+                    "forge": os.path.exists(os.path.join(d, "forge.yaml")), "worktrees": wts,
+                    "gh": gh, "ghBusy": busy, "fd": fd if full else (fd is not None), "fdBusy": fbusy, "fdErr": ferr})
+    return {"repos": out, "now": time.time()}
+
+
+class H(BaseHTTPRequestHandler):
+    server_version = "baton"
+    protocol_version = "HTTP/1.1"     # keep connections open: no new handshake per keystroke
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def authed(self):
+        m = re.search(r"(?:^|;\s*)bt=([^;]+)", self.headers.get("Cookie", ""))
+        if m and hmac.compare_digest(m.group(1), token()):
+            return True
+        return tailnet_trusted(self.client_address[0])
+
+    def reply(self, body, ctype, code=200, extra=()):
+        b = body if isinstance(body, bytes) else body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for k, v in extra:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def json(self, obj, code=200):
+        self.reply(json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", code)
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        ua = self.headers.get("User-Agent", "")
+        m = re.search(r"baton-app/([\d.]+)|\bbaton/([\d.]+).*Electron", ua)
+        if m:                                   # which desktop apps are out there, on which version (see /api/apps)
+            APPS_SEEN[self.client_address[0]] = {"version": m.group(1) or m.group(2), "t": int(time.time()), "path": u.path}
+        q = parse_qs(u.query)
+        if u.path == "/" and "t" in q:
+            if hmac.compare_digest(q["t"][0], token()):
+                return self.reply("", "text/plain", 303, [
+                    ("Set-Cookie", f"bt={token()}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict"),
+                    ("Location", "/" + ("#" + q["h"][0] if "h" in q else ""))])
+            return self.reply(LOCKED, "text/html; charset=utf-8", 403)
+        if u.path == "/manifest.json":
+            return self.reply(MANIFEST, "application/manifest+json")
+        if u.path == "/icon.svg":
+            return self.reply(ICON, "image/svg+xml")
+        if not self.authed():
+            return self.reply(LOCKED, "text/html; charset=utf-8", 403)
+        if u.path == "/":
+            return self.reply(page(), "text/html; charset=utf-8")
+        if u.path == "/api/apps":
+            return self.json(APPS_SEEN)
+        if u.path == "/app/bundle.json":
+            try:
+                return self.json(app_bundle())
+            except (OSError, ValueError) as e:
+                return self.json({"error": str(e)}, 500)
+        if u.path == "/app/baton-win32-x64.zip":
+            f = os.path.join(APP_DIR, "dist", "baton-win32-x64.zip")
+            if not os.path.exists(f):
+                return self.json({"error": "no build"}, 404)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(os.path.getsize(f)))
+            self.end_headers()
+            with open(f, "rb") as fh:
+                while chunk := fh.read(1 << 20):
+                    self.wfile.write(chunk)
+            return
+        if u.path == "/api/sessions":
+            ss, info = sessions(), panes_info()
+            meta = meta_load()["panes"]
+            autolabel_new(ss)
+            groups = sorted({e.get("group") for e in meta.values() if e.get("group")})
+            tags = sorted({t for e in meta.values() for t in e.get("tags", [])})
+            return self.json({"now": int(time.time()), "ver": ui_version(), "sessions": [ser(s, info, meta) for s in ss],
+                              "clients": clients(), "groups": groups, "tags": tags,
+                              "dirs": recent_dirs(info),
+                              "tmux": board.tmux("list-sessions", "-F", "#{session_name}").split(),
+                              "events": events_since(float(q.get("since", ["0"])[0] or 0))[-200:]})
+        if u.path == "/api/events":
+            return self.json({"events": events_since(float(q.get("since", ["0"])[0] or 0))[-2000:],
+                              "now": time.time()})
+        if u.path == "/api/commands":
+            pid = q.get("id", [""])[0]
+            cwd = panes_info().get(pid, {}).get("cwd", "") if pid else os.path.realpath(os.path.expanduser(q.get("dir", [""])[0] or "~"))
+            if cwd and not (cwd + "/").startswith(HOME + "/"):
+                cwd = ""
+            return self.json({"commands": slash_commands(cwd)})
+        if u.path == "/api/copilot/history":
+            return self.json({"items": cop_history()})
+        if u.path == "/api/work":
+            return self.json(work_cached())
+        if u.path == "/api/work/fd":
+            slug = (q.get("slug") or [""])[0]
+            e = _fd.get(slug) or {}
+            return self.json({"data": e.get("data"), "err": e.get("err", ""), "t": e.get("t", 0)})
+        if u.path == "/api/work/refresh":
+            for e in _gh.values():
+                e["t"] = 0
+            _git.clear(); _work_cache["t"] = 0
+            return self.json({"ok": True})
+        if u.path == "/api/projects":
+            return self.json({"projects": projects()})
+        if u.path == "/api/project":
+            try:
+                return self.json(project_detail(q.get("dir", [""])[0]))
+            except (ValueError, subprocess.TimeoutExpired) as e:
+                return self.json({"error": str(e)}, 400)
+        if u.path == "/api/accounts":
+            return self.json({"accounts": accounts(), "now": int(time.time())})
+        if u.path == "/api/term":
+            return self.stream_terms(*parse_term_ids(q.get("ids", [""])[0]))
+        if u.path == "/api/history":
+            pid = q.get("id", [""])[0]
+            if pid not in panes_info():
+                return self.json({"error": "that session is gone"}, 404)
+            b = q.get("before", [""])[0]
+            return self.json(history(pid, int(b) if b.isdigit() else None))
+        if u.path == "/api/scrollback":
+            pid = q.get("id", [""])[0]
+            if pid not in panes_info():
+                return self.json({"error": "that session is gone"}, 404)
+            # the pane's tmux history above the screen: everything newer than the `have` lines the page holds
+            have = int(q.get("have", ["0"])[0] or 0)
+            hs = int(board.tmux("display", "-p", "-t", pid, "#{history_size}") or 0)
+            if hs < have:                      # history was cleared (/clear, or Claude wiped it): start over
+                have = -1
+            n = min(hs - max(have, 0), 20000)
+            if n <= 0:
+                return self.json({"hs": hs, "reset": have < 0, "text": ""})
+            text = board.tmux("capture-pane", "-p", "-e", "-S", f"-{n}", "-E", "-1", "-t", pid)
+            lines = text.split("\n")
+            if lines and lines[-1] == "":
+                lines.pop()
+            return self.json({"hs": hs, "reset": have <= 0, "text": "\n".join(lines[-n:])})
+        if u.path == "/api/screen":
+            pid = q.get("id", [""])[0]
+            if pid not in panes_info():
+                return self.json({"error": "that session is gone"}, 404)
+            text = board.tmux("capture-pane", "-p", "-J", "-S", "-300", "-t", pid)
+            return self.json({"text": text.rstrip("\n")})
+        self.json({"error": "not found"}, 404)
+
+    def copilot(self, req):
+        msg = str(req.get("msg", "")).strip()
+        if not msg:
+            return self.json({"error": "empty message"}, 400)
+        if not _cop_lock.acquire(blocking=False):
+            return self.json({"error": "the copilot is still answering"}, 409)
+        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
+            def emit(o):
+                self.wfile.write((json.dumps(o) + "\n").encode()); self.wfile.flush()
+            try:
+                tabs = req.get("tabs") if isinstance(req.get("tabs"), list) else None
+                cop_turn(msg, str(req.get("focus", "")), [str(x) for x in req.get("tiles", [])][:12], emit, tabs)
+            except ValueError as e:
+                emit({"t": "error", "text": str(e)})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            _cop_lock.release()
+
+    def stream_terms(self, ids, sizes=None):
+        """server-sent events: each pane's screen whenever it changes; holds windows at the panels' sizes"""
+        tok = object()
+        if sizes:
+            fit_hold(tok, sizes)
+        try:
+            self._stream_terms(ids)
+        finally:
+            if sizes:
+                fit_release(tok)
+
+    def _stream_terms(self, ids):
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        last, beat, seen, burst = {}, time.time(), time.time(), []
+        try:
+            while True:
+                snap = capture_many(ids)
+                changed = {k: v for k, v in snap.items() if last.get(k) != v}
+                if changed:
+                    self.wfile.write(b"data: " + json.dumps(changed, ensure_ascii=False).encode() + b"\n\n")
+                    self.wfile.flush()
+                    last.update(changed)
+                    beat = time.time()
+                elif time.time() - beat > 5:     # also how soon a closed tab is noticed
+                    self.wfile.write(b": ping\n\n"); self.wfile.flush(); beat = time.time()
+                now = time.time()
+                burst = [t for t in burst if t > now]
+                wait = (burst[0] - now) if burst else (0.25 if changed else 0.4)
+                with _kick:                     # sleep, but wake the moment a key goes into one of our panes
+                    end = now + wait
+                    while True:
+                        k = max((_kick_at.get(i, 0) for i in ids), default=0)
+                        if k > seen:
+                            seen = k
+                            burst = [k + x for x in ECHO_TIMES]
+                            break
+                        left = end - time.time()
+                        if left <= 0:
+                            break
+                        _kick.wait(left)
+                now = time.time()
+                if burst and burst[0] > now:
+                    time.sleep(burst[0] - now)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+    def do_POST(self):
+        # X-Board can't be sent cross-site without a CORS preflight, which is never allowed
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            n = -1
+        if not 0 <= n <= 200_000:            # can't keep this connection in step: answer and close it
+            self.close_connection = True
+            return self.json({"error": "bad request"}, 400)
+        body = self.rfile.read(n)            # always read the body, so the kept-alive connection stays in step
+        if not self.authed() or self.headers.get("X-Board") != "1":
+            return self.json({"error": "forbidden"}, 403)
+        try:
+            req = json.loads(body or b"{}")
+        except (ValueError, json.JSONDecodeError):
+            return self.json({"error": "bad request"}, 400)
+        path = urlparse(self.path).path
+        if path == "/api/copilot":
+            return self.copilot(req)
+        try:
+            if path == "/api/copilot/reset":
+                cop_state({}); cop_log(ev="reset")
+                return self.json({"ok": True})
+            if path == "/api/copilot/log":
+                cop_log(ev=str(req.get("ev", ""))[:20], card=req.get("card"))
+                return self.json({"ok": True})
+            if path == "/api/new":
+                pid = new_session(req)
+                sessions(fresh=True)
+                return self.json({"ok": True, "id": pid})
+            pid = str(req.get("id", ""))
+            if path == "/api/close":
+                close_session(pid)
+            elif path == "/api/wheel":
+                # scroll the program in the pane the way a terminal does: SGR mouse-wheel events
+                if pid not in panes_info():
+                    raise ValueError("that session is gone")
+                if board.tmux("display", "-p", "-t", pid, "#{mouse_sgr_flag}").strip() != "1":
+                    raise ValueError("this program doesn't take the mouse")
+                n = max(1, min(40, int(req.get("n", 1))))
+                x, y = max(1, min(500, int(req.get("x", 1)))), max(1, min(300, int(req.get("y", 1))))
+                code = 64 if req.get("dir") == "up" else 65
+                hexs = " ".join(f"{b:02x}" for b in f"\x1b[<{code};{x};{y}M".encode())
+                args = []
+                for _ in range(n):
+                    args += ["send-keys", "-t", pid, "-H", *hexs.split(), ";"]
+                board.tmux(*args[:-1])
+                kick(pid)
+            elif path == "/api/restart":
+                ids = [str(i) for i in req.get("ids", [])] or [pid]
+                ss = {x.id: x for x in sessions(fresh=True)}
+                bad = [i for i in ids if i not in ss or ss[i].state == "busy"]
+                ids = [i for i in ids if i not in bad]
+                if not ids:
+                    raise ValueError("it's working right now: restart it once it's waiting for you")
+                queue_restart(ids)
+                return self.json({"ok": True, "queued": ids, "skipped": bad})
+            elif path == "/api/meta":
+                if pid not in panes_info():
+                    raise ValueError("that session is gone")
+                kw = {}
+                if "label" in req:
+                    kw["label"] = str(req["label"]).strip()[:48]
+                    kw["auto"] = False
+                    kw["noauto"] = not kw["label"]
+                if "group" in req:
+                    kw["group"] = str(req["group"]).strip()[:24]
+                if "tags" in req:
+                    kw["tags"] = [str(t).strip()[:24] for t in req["tags"] if str(t).strip()][:8]
+                meta_update(pid, **kw)
+            elif path == "/api/autolabel":
+                with _meta_lock:
+                    m = meta_load(); e = m["panes"].setdefault(pid, {})
+                    e.pop("label", None); e["noauto"] = False; meta_save(m)
+                queue_label(pid)
+            elif path == "/api/input":
+                if not re.fullmatch(r"%\d+", pid):
+                    raise ValueError("bad pane")
+                args = []
+                for item in req.get("keys", [])[:500]:
+                    if "text" in item:
+                        args += ["send-keys", "-t", pid, "-l", str(item["text"]), ";"]
+                    elif "paste" in item:
+                        if args:
+                            board.tmux(*args[:-1]); args = []
+                        subprocess.run(["tmux", "load-buffer", "-b", "baton-paste", "-"],
+                                       input=str(item["paste"]), text=True)
+                        args += ["paste-buffer", "-p", "-d", "-b", "baton-paste", "-t", pid, ";"]
+                    elif KEY_RE.match(str(item.get("key", ""))):
+                        k = str(item["key"])
+                        if k in ("Escape", "M-Escape") or k.startswith("M-"):
+                            # a terminal sends Esc on its own and a beat passes before the next key; sent together,
+                            # Esc Esc reads as Alt+Esc and Claude's double-Esc (rewind) never happens
+                            if args:
+                                board.tmux(*args[:-1]); args = []
+                            board.tmux("send-keys", "-t", pid, k)
+                            time.sleep(0.09)
+                            continue
+                        args += ["send-keys", "-t", pid, k, ";"]
+                if args:
+                    r = subprocess.run(["tmux", *args[:-1]], capture_output=True, text=True)
+                    if r.returncode:
+                        raise ValueError("that session is gone")
+                kick(pid)
+                return self.json({"ok": True})
+            else:
+                s = find(pid)
+                if not s:
+                    raise ValueError("that session is gone")
+                if path == "/api/send":
+                    text = str(req.get("text", "")).strip("\n")
+                    if not text.strip():
+                        raise ValueError("empty reply")
+                    type_text(s, text, enter=True)
+                elif path == "/api/draft":
+                    type_text(s, str(req.get("text", "")).strip("\n"), enter=False)
+                elif path == "/api/archive":
+                    meta_update(pid, archived=bool(req.get("on", True)))
+                    sessions(fresh=True)
+                elif path == "/api/key":
+                    k = str(req.get("key", ""))
+                    if k not in KEYS_OK:
+                        raise ValueError("key not allowed")
+                    board.tmux("send-keys", "-t", s.id, k)
+                    kick(s.id)
+                elif path == "/api/open":
+                    board.jump(s, str(req.get("client", "")))
+                else:
+                    return self.json({"error": "not found"}, 404)
+        except ValueError as e:
+            return self.json({"error": str(e)}, 400)
+        if path != "/api/input":
+            sessions(fresh=True)
+        self.json({"ok": True})
+
+
+# ── page ────────────────────────────────────────────────────────────────────
+LOCKED = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<title>baton · tokenbaton</title><body style="background:#0a0a0a;color:#e8e8e8;font:15px ui-monospace,monospace;padding:2em">
+<h2>baton is locked</h2><p>Open your sign-in link once on this device, or paste it here:</p>
+<form onsubmit="var m=/[?&]t=([^&#\\s]+)/.exec(this.l.value);if(m)location.href='/?t='+m[1];else alert('That is not a sign-in link');return false">
+<input name=l placeholder="http://…:7461/?t=…" autofocus style="width:min(560px,90vw);padding:8px;background:#151515;color:#eee;border:1px solid #444;font:inherit">
+<button style="padding:8px 14px;font:inherit">Sign in</button></form>
+<p style="color:#888">On the dev box: <code>tokenbaton-board-web --url</code></p></body>"""
+
+MANIFEST = json.dumps({
+    "name": "baton · tokenbaton", "short_name": "baton", "start_url": "/", "display": "standalone",
+    "background_color": "#0a0a0a", "theme_color": "#0a0a0a",
+    "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}]})
+
+ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#0a0a0a"/>
+<path d="M13 51L44 20" stroke="#f2f2f2" stroke-width="8" stroke-linecap="square"/><rect x="41" y="8" width="15" height="15" fill="#e59a3c"/></svg>"""
+
+# ── updates: open pages reload into a new UI by themselves; the desktop app pulls its own new code from here ──
+APP_DIR = os.path.join(os.path.dirname(HERE), "app")
+
+
+def ui_version():
+    """changes whenever the page or this server changes on disk"""
+    try:
+        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web")) * 1000)
+    except OSError:
+        return "0"
+
+
+SERVER_VER = ui_version()
+APPS_SEEN = {}            # what this running server was started from
+
+
+def app_bundle():
+    """the desktop app's own code, which it installs over itself when the version is newer"""
+    import base64, hashlib
+    pkg = json.load(open(os.path.join(APP_DIR, "package.json")))
+    files, h = {}, hashlib.sha256()
+    for f in ("main.js", "package.json", "icon.png"):
+        b = open(os.path.join(APP_DIR, f), "rb").read()
+        files[f] = base64.b64encode(b).decode()
+        h.update(f.encode() + b"\0" + b)
+    zipf = os.path.join(APP_DIR, "dist", "baton-win32-x64.zip")
+    return {"version": pkg["version"], "runtime": pkg.get("electron", ""), "files": files, "sha256": h.hexdigest(),
+            "full": "/app/baton-win32-x64.zip" if os.path.exists(zipf) else ""}
+
+
+def page():
+    try:
+        return open(os.path.join(HERE, "tokenbaton-board-web.html")).read()
+    except OSError:
+        return "<p>missing tokenbaton-board-web.html</p>"
+
+
+def main():
+    args = sys.argv[1:]
+    port = int(args[args.index("--port") + 1]) if "--port" in args else 7461
+    bind = args[args.index("--bind") + 1] if "--bind" in args else tailnet_ip()
+    if "--url" in args:
+        print(f"http://{bind or tailnet_ip()}:{port}/?t={token()}")
+        return
+    if not bind or not (bind.startswith("100.") or bind in ("127.0.0.1", "::1")):
+        sys.exit(f"refusing to serve on {bind!r}: give a tailnet (100.x) or loopback --bind")
+    token()
+    events_load()
+    threading.Thread(target=monitor, daemon=True).start()
+    if AUTOLABEL:
+        threading.Thread(target=labeler, daemon=True).start()
+    threading.Thread(target=lambda: [time.sleep(600) or meta_prune(set(panes_info())) for _ in iter(int, 1)],
+                     daemon=True).start()
+    threading.Thread(target=work_cached, daemon=True).start()     # warm the Work view so its first open is instant
+    srv = ThreadingHTTPServer((bind, port), H)
+    srv.daemon_threads = True
+    print(f"baton on http://{bind}:{port}/", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
