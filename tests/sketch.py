@@ -71,7 +71,8 @@ p = types.SimpleNamespace(stdin=io.StringIO(), stdout=iter(lines))
 p.stdin.close = lambda: None
 evs, made, done = [], [], set()
 em = bw.sketch_streamer(evs.append, "turnL", made, done)
-text, _, err = bw.cop_read_stream(p, "prompt", "", em)
+cs = bw.cop_read_stream(p, "prompt", "", em)
+text, err = cs.text, cs.err
 sk_ev = [i for i, e in enumerate(evs) if e["t"] == "sketch"]
 check("the stream is passed on whole", "".join(e["text"] for e in evs if e["t"] == "delta") == answer and not err)
 check("one sketch event per block", len(sk_ev) == 2 and evs[sk_ev[0]].get("id") == "flow" and "error" in evs[sk_ev[1]], [evs[i] for i in sk_ev])
