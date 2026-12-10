@@ -319,7 +319,7 @@ async function drawerDraw() {
     <div class="vsec">Speech model</div>
     <div class="vrow"><select id="vmodel">${opt("auto", "Automatic (best this device can run)", S.model)}${opt("best", "Best: Whisper large-v3 turbo (needs a GPU)", S.model)}${opt("balanced", "Balanced: Whisper small", S.model)}${opt("fast", "Fast: Whisper base", S.model)}${opt("fast-en", "Fast English: Moonshine base", S.model)}</select></div>
     <div class="vrow small" id="vmstate">${modelState(key)}</div>
-    <div class="vrow"><button class="btn" id="vdl" ${why ? "disabled" : ""}>Download now</button><button class="btn" id="vdel">Delete downloaded models</button></div>
+    <div class="vrow"><button class="btn" id="vdl" ${why ? "disabled" : ""}>Download now</button><button class="btn" id="vdel">Delete downloaded models</button>${why ? "" : `<a class="btn" href="/voice/bench.html" target="_blank">Benchmark this device</a>`}</div>
     <label class="tog"><input type="checkbox" id="v2p" ${S.twoPass ? "checked" : ""}> On CPU: re-check with Whisper small after you finish (if it takes under 3 s)</label>
     <div class="vrow"><span>Language</span><select id="vlang">${LANGS.map(([v, l]) => opt(v, l, S.language)).join("")}</select></div>
     <div class="vsec">Where the text goes</div>

@@ -1,0 +1,107 @@
+// baton voice end-to-end, against the TEST instance only (tokenbaton-board-test start --https). Never :7461.
+//   node tests/voice/e2e.mjs https://<machine>.ts.net:7464 [--bench fast,fast-en]
+// A fresh headless Chromium profile whose fake microphone plays bin/voice/clips/jfk.wav, driven over the DevTools protocol.
+import {spawn} from "node:child_process";
+import {mkdtempSync, rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join, dirname} from "node:path";
+import {fileURLToPath} from "node:url";
+
+const base = process.argv[2];
+if (!base || /:7461\b/.test(base) || !/:746[24]\b/.test(base)) { console.error("give the test instance's address (:7462 / :7464), never the real baton"); process.exit(2); }
+const benchArg = process.argv.includes("--bench") ? process.argv[process.argv.indexOf("--bench") + 1] : "";
+const here = dirname(fileURLToPath(import.meta.url));
+const wav = join(here, "../../bin/voice/clips/jfk.wav");
+const chrome = process.env.CHROME || `${process.env.HOME}/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome`;
+const prof = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "baton-voice-e2e-"));
+const host = new URL(base).hostname;
+const port = 9300 + Math.floor(Math.random() * 600);
+const proc = spawn(chrome, ["--headless=new", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${prof}`, `--remote-debugging-port=${port}`,
+  `--host-resolver-rules=MAP ${host} 100.105.62.23`, "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+  `--use-file-for-fake-audio-capture=${wav}`, "--autoplay-policy=no-user-gesture-required", "about:blank"], {stdio: "ignore"});
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let ws, seq = 0; const pend = {};
+const cdp = (method, params = {}) => new Promise((res, rej) => { const id = ++seq; pend[id] = {res, rej}; ws.send(JSON.stringify({id, method, params})); });
+const ev = async (expr) => { const r = await cdp("Runtime.evaluate", {expression: expr, awaitPromise: true, returnByValue: true}); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
+async function until(expr, ms, every = 500) { const end = Date.now() + ms; while (Date.now() < end) { const v = await ev(expr).catch(() => null); if (v) return v; await sleep(every); } throw new Error("timed out: " + expr); }
+const key = (type, k) => cdp("Input.dispatchKeyEvent", {type, ...k});
+const RCTRL = {key: "Control", code: "ControlRight", windowsVirtualKeyCode: 17, location: 2};
+const results = {};
+let ok = true;
+const check = (name, cond, info) => { results[name] = {pass: !!cond, info}; if (!cond) ok = false; console.log(`${cond ? "PASS" : "FAIL"}  ${name}${info ? "  · " + info : ""}`); };
+
+try {
+  let list;
+  for (let i = 0; i < 40 && !list; i++) { await sleep(250); list = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json()).catch(() => null); }
+  const page = list.find(t => t.type === "page");
+  ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise(r => ws.onopen = r);
+  ws.onmessage = m => { const d = JSON.parse(m.data);
+    if (d.method === "Runtime.exceptionThrown") console.log("  [page exception]", (d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text || "").slice(0, 300));
+    if (d.method === "Runtime.consoleAPICalled" && /error|warn/.test(d.params.type)) console.log(`  [console.${d.params.type}]`, d.params.args.map(a => a.value ?? a.description ?? "").join(" ").slice(0, 300));
+    if (d.method === "Log.entryAdded" && d.params.entry.level === "error") console.log("  [log]", d.params.entry.text.slice(0, 300), d.params.entry.url || "");
+    if (d.id && pend[d.id]) { d.error ? pend[d.id].rej(new Error(d.error.message)) : pend[d.id].res(d.result); delete pend[d.id]; } };
+  await cdp("Page.enable"); await cdp("Runtime.enable"); await cdp("Log.enable");
+  await cdp("Target.setAutoAttach", {autoAttach: true, waitForDebuggerOnStart: false, flatten: true}).catch(() => {});
+  const go = async url => { await cdp("Page.navigate", {url}); await sleep(1500); await until("document.readyState === 'complete'", 30000); };
+
+  if (benchArg) {
+    await go(`${base}/voice/bench.html?auto=1&models=${benchArg}`);
+    const b = await until("window.__bench", 8 * 60000, 2000).catch(async e => { console.log("  status:", await ev("document.getElementById('st').textContent").catch(() => "?")); throw e; });
+    results.bench = b;
+    console.log(`bench: gpu=${b.gpu} isolated=${b.isolated} cores=${b.cores}`);
+    for (const r of b.results) console.log(r.error ? `  ${r.key}: ERROR ${r.error}` : `  ${r.key}: load ${r.loadMs} ms · 11 s clip in ${r.ms} ms (${(1 / r.rtf).toFixed(1)}x real time) · WER ${(r.wer * 100).toFixed(0)}% · "${r.text}"`);
+    check("bench ran every model", b.results.length && b.results.every(r => !r.error));
+  }
+
+  await go(`${base}/`);
+  check("secure context + isolated", await ev("isSecureContext && crossOriginIsolated"));
+  await ev(`localStorage.setItem("baton.voice", JSON.stringify({enabled: true, model: "fast", language: "en", target: "session"})); true`);
+  await go(`${base}/`);
+  await until("!!document.body.classList.contains('voice')", 20000);
+  check("mic buttons shown when on", await ev("getComputedStyle(document.getElementById('micbtn')).display !== 'none'"));
+
+  // hold Right Ctrl: talk for ~7 s, release
+  await ev("document.body.focus(); true");
+  await key("rawKeyDown", RCTRL);
+  await until("document.getElementById('vstrip')", 15000, 200);
+  check("hold-to-talk starts after the hold", true);
+  let partial = "";
+  try { partial = await until("(() => { const t = document.querySelector('#vstrip .vt')?.textContent || ''; return /\\w{3,}/.test(t.replace(/Listening|Loading|Starting|speech model|first time|device|mic/gi, '')) && t; })()", 60000, 300); } catch (e) {}
+  check("live partial text appears", !!partial, partial.slice(0, 80));
+  await sleep(4000);
+  await key("keyUp", RCTRL);
+  const text = await until("document.querySelector('.veditor textarea')?.value", 60000, 300);
+  const w = text.toLowerCase();
+  check("final text lands in the editor (no target in this view)", /ask not what your country/.test(w), text);
+  await ev("document.querySelector('.veditor [data-vx]').click(); true");
+
+  // a Ctrl combination must not start talking
+  await key("rawKeyDown", RCTRL); await key("rawKeyDown", {key: "w", code: "KeyW", windowsVirtualKeyCode: 87, modifiers: 2});
+  await key("keyUp", {key: "w", code: "KeyW", windowsVirtualKeyCode: 87, modifiers: 2}); await sleep(600); await key("keyUp", RCTRL);
+  check("Ctrl+W does not start dictation", !(await ev("!!document.getElementById('vstrip')")));
+
+  // toggle with Alt+Shift+V, then Esc cancels: nothing inserted
+  const V = {key: "V", code: "KeyV", windowsVirtualKeyCode: 86, modifiers: 1 | 8};
+  await key("rawKeyDown", V); await key("keyUp", V);
+  await until("document.getElementById('vstrip')", 15000, 200);
+  await sleep(2500);
+  await key("rawKeyDown", {key: "Escape", code: "Escape", windowsVirtualKeyCode: 27}); await key("keyUp", {key: "Escape", code: "Escape", windowsVirtualKeyCode: 27});
+  await sleep(4000);
+  check("Esc cancels: no strip, no text", !(await ev("!!document.getElementById('vstrip') || !!document.querySelector('.veditor')")));
+  check("mic released after use", !(await ev("document.getElementById('micbtn').classList.contains('rec')")));
+
+  // the worker that holds audio can't reach anything but baton
+  const leak = await ev(`new Promise(r => { const w = new Worker(URL.createObjectURL(new Blob(["fetch('https://example.com').then(()=>postMessage('reached'),()=>postMessage('blocked'))"], {type: "text/javascript"}))); w.onmessage = e => r(e.data); setTimeout(() => r('timeout'), 8000); })`).catch(e => "err " + e.message);
+  console.log(`(info) a blob worker on this page reaching example.com: ${leak}. The STT worker itself is served with connect-src 'self'.`);
+  const sttCsp = await ev(`fetch('/voice/stt-worker.js').then(r => r.headers.get('content-security-policy'))`);
+  check("speech worker is limited to baton (CSP)", sttCsp === "connect-src 'self'", sttCsp);
+} catch (e) {
+  ok = false; console.log("ERROR", e.message);
+} finally {
+  try { ws?.close(); } catch (e) {}
+  proc.kill("SIGTERM"); await sleep(500); try { proc.kill("SIGKILL"); } catch (e) {}
+  rmSync(prof, {recursive: true, force: true});
+}
+console.log(ok ? "ALL PASS" : "SOME FAILED");
+process.exit(ok ? 0 : 1);

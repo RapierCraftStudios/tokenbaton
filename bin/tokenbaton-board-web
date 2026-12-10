@@ -5281,7 +5281,7 @@ class H(BaseHTTPRequestHandler):
             return self.reply("not here", "text/plain", 404)
         ext = os.path.splitext(f)[1]
         ctype = {".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm",
-                 ".html": "text/html; charset=utf-8"}.get(ext, "application/octet-stream")
+                 ".html": "text/html; charset=utf-8", ".wav": "audio/wav"}.get(ext, "application/octet-stream")
         hdrs = list(ISOLATED)
         if path == "/voice/stt-worker.js":                 # the worker that holds the audio can only talk to baton
             hdrs.append(("Content-Security-Policy", "connect-src 'self'"))
@@ -5935,7 +5935,7 @@ def voice_files():
     if _vf.get("mt") == mt:
         return _vf["map"]
     conf = json.load(open(mf))
-    m = {f"/voice/{n}": os.path.join(VOICE_DIR, n) for n in ("voice.js", "vocab.js", "stt-worker.js", "capture-worklet.js", "models.json", "bench.html", "bench.js")}
+    m = {f"/voice/{n}": os.path.join(VOICE_DIR, n) for n in ("voice.js", "vocab.js", "stt-worker.js", "capture-worklet.js", "models.json", "bench.html", "bench.js", "clips/jfk.wav")}
     for v in conf["vendor"].values():
         for dst in v["files"].values():
             m[f"/stt/vendor/{dst}"] = os.path.join(STT_DIR, "vendor", dst)

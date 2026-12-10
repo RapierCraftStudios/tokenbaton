@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>baton voice: benchmark this device</title>
+<style>body{background:#0e0f11;color:#e6e6e6;font:14px/1.5 system-ui,sans-serif;max-width:860px;margin:30px auto;padding:0 16px}
+table{border-collapse:collapse;width:100%}td,th{border:1px solid #2a2d32;padding:5px 8px;text-align:left}th{background:#16181b}.d{color:#9aa0a6}button{font:inherit;padding:6px 14px}</style></head>
+<body><h2>Voice: benchmark this device</h2>
+<p class="d">Runs each speech model this device can use on an 11-second test clip (JFK, public domain), here in this browser. First run per model includes the download from baton (cached afterwards). Nothing is sent anywhere.</p>
+<p><button id="go">Run</button> <span id="st" class="d"></span></p>
+<table><thead><tr><th>Model</th><th>Runs on</th><th>Load</th><th>Transcribe 11 s</th><th>Speed</th><th>Word error</th><th>Text</th></tr></thead><tbody id="rows"></tbody></table>
+<script type="module" src="/voice/bench.js"></script></body></html>
