@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # A throwaway baton for tests: same code, its own state dir and port, never the real one's.
-#   tokenbaton-board-test start [--port 7462]   start it (a systemd --user unit), print its sign-in link
+#   tokenbaton-board-test start [--port 7462] [--https]   start it (a systemd --user unit), print its sign-in link
+#                                               --https: also https://<this>.ts.net:7464 through `tailscale serve`
+#                                               (real cert; needs sudo for serve; stop removes it again)
 #   tokenbaton-board-test stop                  stop it and delete its state
 #   tokenbaton-board-test url                   print the sign-in link again
 #   tokenbaton-board-test lock                  show who holds the test instance
@@ -43,6 +45,7 @@ lock_take() {
   printf 'owner=%s\nstart=%s\nexpires=%s\n' "$OWNER" "$now" "$(( now + ${HOURS%.*} * 3600 ))" > "$LOCK.$$" && mv -f "$LOCK.$$" "$LOCK"
 }
 SOCK="${TOKENBATON_TEST_TMUX:-baton-test}"
+HTTPS_PORT="${TOKENBATON_TEST_HTTPS_PORT:-7464}" FRONT="${TOKENBATON_TEST_FRONT:-7472}"   # the test's HTTPS address; 7465/7471 are kept for the real baton
 [[ -z "$SOCK" || "$SOCK" == default ]] && { echo "the test tmux server must not be the default one" >&2; exit 1; }
 [[ "$(readlink -f "$TEST")" == "$(readlink -f "$REAL")" ]] && { echo "test state dir must not be the real one" >&2; exit 1; }
 
@@ -54,9 +57,10 @@ case "${1:-}" in
   start)
     exec 9>"$LOCK.flock"; flock -w 10 9 || { echo "another start is in progress" >&2; exit 2; }
     lock_take
-    shift; port=7462
-    [[ "${1:-}" == --port ]] && port="$2"
+    shift; port=7462; https=""
+    while [[ $# -gt 0 ]]; do case "$1" in --port) port="$2"; shift 2 ;; --https) https=1; shift ;; *) echo "unknown: $1" >&2; exit 1 ;; esac; done
     [[ "$port" == 7461 ]] && { echo "7461 is the real baton's port" >&2; exit 1; }
+    front=(); [[ -n "$https" ]] && front=(--https-front "$FRONT" --https-port "$HTTPS_PORT")
     systemctl --user stop "$UNIT" 2>/dev/null || true
     rm -rf "$TEST"; mkdir -p "$TEST"
     # shares: the account files. Never baton-*, board-*, copilot, panes: those are the test's own.
@@ -73,8 +77,13 @@ case "${1:-}" in
     systemd-run --user --unit="$UNIT" --collect --quiet \
       -E TOKENBATON_HOME="$TEST" -E TOKENBATON_BOARD_TEST=1 -E TOKENBATON_TMUX_SOCKET="$SOCK" -E PATH="$PATH" \
       -E TOKENBATON_BOARD_UNTRUSTED="${TOKENBATON_BOARD_UNTRUSTED:-}" -E TOKENBATON_HUNG_MIN="${TOKENBATON_HUNG_MIN:-}" \
-      "$BIN/tokenbaton-board-web" --port "$port" 9>&-
+      "$BIN/tokenbaton-board-web" --port "$port" "${front[@]}" 9>&-
     sleep 2
+    if [[ -n "$https" ]]; then
+      sudo tailscale serve --bg --https="$HTTPS_PORT" "http://127.0.0.1:$FRONT" >/dev/null
+      name="$(tailscale status --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+      echo "https://$name:$HTTPS_PORT/   (tailnet devices that are yours get in without the link)"
+    fi
     TOKENBATON_HOME="$TEST" "$BIN/tokenbaton-board-web" --url --port "$port" ;;
   url)
     shift; TOKENBATON_HOME="$TEST" "$BIN/tokenbaton-board-web" --url --port "${2:-7462}" ;;
@@ -85,7 +94,10 @@ case "${1:-}" in
     fi
     rm -f "$LOCK"
     systemctl --user stop "$UNIT" 2>/dev/null || true
+    if tailscale serve status 2>/dev/null | grep -q ":$HTTPS_PORT "; then
+      sudo tailscale serve --https="$HTTPS_PORT" off >/dev/null || echo "couldn't remove the :$HTTPS_PORT serve entry (sudo tailscale serve --https=$HTTPS_PORT off)" >&2
+    fi
     tmux -L "$SOCK" kill-server 2>/dev/null || true    # every test session goes with its tmux server
     rm -rf "$TEST"; echo "stopped" ;;
-  *) sed -n '2,17p' "$0"; exit 1 ;;
+  *) sed -n '2,19p' "$0"; exit 1 ;;
 esac
