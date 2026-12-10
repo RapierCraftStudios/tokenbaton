@@ -3,6 +3,12 @@
 #   tokenbaton-board-test start [--port 7462]   start it (a systemd --user unit), print its sign-in link
 #   tokenbaton-board-test stop                  stop it and delete its state
 #   tokenbaton-board-test url                   print the sign-in link again
+#   tokenbaton-board-test lock                  show who holds the test instance
+#   tokenbaton-board-test renew [hours]         extend your hold (default 2 h)
+# The instance is shared by every session on this machine, so start takes a lock (owner, start time, expiry) and
+# refuses while another owner's lock is live; stop releases it (only the owner, or --force). A lock past its expiry
+# is stale and may be taken over. Owner = $TOKENBATON_TEST_OWNER, else the tmux pane ($TMUX_PANE), else the parent pid.
+# Hours: $TOKENBATON_TEST_HOURS (default 2).
 # What it can't do (enforced by the server with TOKENBATON_BOARD_TEST=1):
 #   - act on any session it didn't create itself (send, keys, archive, label, close, resize, uploads)
 #   - see or change the real shared layout, copilot conversation, copilot tasks, memory or uploads:
@@ -15,12 +21,39 @@ BIN="$(dirname "$(readlink -f "$0")")"
 REAL="${TOKENBATON_HOME:-$HOME/.tokenbaton}"
 TEST="${TOKENBATON_TEST_HOME:-$HOME/.cache/tokenbaton-board-test}"
 UNIT="${TOKENBATON_TEST_UNIT:-tokenbaton-board-test}"      # a second instance: its own unit, home, tmux and port
+LOCK="${TOKENBATON_TEST_LOCK:-$HOME/.cache/$UNIT.lock}"   # one per instance; outside $TEST: start wipes that
+OWNER="${TOKENBATON_TEST_OWNER:-${TMUX_PANE:+pane $TMUX_PANE}}"; OWNER="${OWNER:-pid $PPID}"
+HOURS="${TOKENBATON_TEST_HOURS:-2}"
+
+lock_read() {   # sets L_OWNER L_START L_EXP (empty when there is no lock)
+  L_OWNER= L_START= L_EXP=
+  [[ -r "$LOCK" ]] || return 0
+  L_OWNER="$(sed -n 's/^owner=//p' "$LOCK")"; L_START="$(sed -n 's/^start=//p' "$LOCK")"; L_EXP="$(sed -n 's/^expires=//p' "$LOCK")"
+}
+lock_live() { lock_read; [[ -n "$L_OWNER" && "${L_EXP:-0}" =~ ^[0-9]+$ && "$L_EXP" -gt "$(date +%s)" ]]; }
+lock_show() { lock_read; if [[ -z "$L_OWNER" ]]; then echo "test instance: free"; else
+  echo "test instance: held by '$L_OWNER' since $(date -d "@$L_START" +%H:%M), expires $(date -d "@$L_EXP" +%H:%M)$( (( L_EXP <= $(date +%s) )) && echo ' (stale)')"; fi; }
+lock_take() {
+  if lock_live && [[ "$L_OWNER" != "$OWNER" ]]; then
+    echo "the test instance is held by '$L_OWNER' until $(date -d "@$L_EXP" +%H:%M): not taking it over" >&2
+    echo "(ask that session, or wait; a lock past its expiry is stale and can be taken)" >&2; exit 2
+  fi
+  local now; now="$(date +%s)"
+  mkdir -p "$(dirname "$LOCK")"
+  printf 'owner=%s\nstart=%s\nexpires=%s\n' "$OWNER" "$now" "$(( now + ${HOURS%.*} * 3600 ))" > "$LOCK.$$" && mv -f "$LOCK.$$" "$LOCK"
+}
 SOCK="${TOKENBATON_TEST_TMUX:-baton-test}"
 [[ -z "$SOCK" || "$SOCK" == default ]] && { echo "the test tmux server must not be the default one" >&2; exit 1; }
 [[ "$(readlink -f "$TEST")" == "$(readlink -f "$REAL")" ]] && { echo "test state dir must not be the real one" >&2; exit 1; }
 
 case "${1:-}" in
+  lock) lock_show; exit 0 ;;
+  renew)
+    lock_read; [[ "$L_OWNER" == "$OWNER" ]] || { echo "you don't hold the test instance" >&2; lock_show >&2; exit 2; }
+    HOURS="${2:-$HOURS}"; lock_take; lock_show ;;
   start)
+    exec 9>"$LOCK.flock"; flock -w 10 9 || { echo "another start is in progress" >&2; exit 2; }
+    lock_take
     shift; port=7462
     [[ "${1:-}" == --port ]] && port="$2"
     [[ "$port" == 7461 ]] && { echo "7461 is the real baton's port" >&2; exit 1; }
@@ -35,19 +68,24 @@ case "${1:-}" in
     mkdir -p "$TEST/panes"
     # the test's own tmux server: sessions started here are invisible to the real baton and its notifications
     tmux -L "$SOCK" kill-server 2>/dev/null || true
-    TOKENBATON_HOME="$TEST" tmux -L "$SOCK" -f /dev/null new-session -d -s test -x 200 -y 50 -c "$HOME"
+    TOKENBATON_HOME="$TEST" tmux -L "$SOCK" -f /dev/null new-session -d -s test -x 200 -y 50 -c "$HOME" 9>&-
     tmux -L "$SOCK" set-environment -g TOKENBATON_HOME "$TEST"
     systemd-run --user --unit="$UNIT" --collect --quiet \
       -E TOKENBATON_HOME="$TEST" -E TOKENBATON_BOARD_TEST=1 -E TOKENBATON_TMUX_SOCKET="$SOCK" -E PATH="$PATH" \
-      -E TOKENBATON_BOARD_UNTRUSTED="${TOKENBATON_BOARD_UNTRUSTED:-}" \
-      "$BIN/tokenbaton-board-web" --port "$port"
+      -E TOKENBATON_BOARD_UNTRUSTED="${TOKENBATON_BOARD_UNTRUSTED:-}" -E TOKENBATON_HUNG_MIN="${TOKENBATON_HUNG_MIN:-}" \
+      "$BIN/tokenbaton-board-web" --port "$port" 9>&-
     sleep 2
     TOKENBATON_HOME="$TEST" "$BIN/tokenbaton-board-web" --url --port "$port" ;;
   url)
     shift; TOKENBATON_HOME="$TEST" "$BIN/tokenbaton-board-web" --url --port "${2:-7462}" ;;
   stop)
+    exec 9>"$LOCK.flock"; flock -w 10 9 || { echo "another start is in progress" >&2; exit 2; }
+    if lock_live && [[ "$L_OWNER" != "$OWNER" && "${2:-}" != --force ]]; then
+      echo "the test instance is held by '$L_OWNER': not stopping it (stop --force overrides)" >&2; exit 2
+    fi
+    rm -f "$LOCK"
     systemctl --user stop "$UNIT" 2>/dev/null || true
     tmux -L "$SOCK" kill-server 2>/dev/null || true    # every test session goes with its tmux server
     rm -rf "$TEST"; echo "stopped" ;;
-  *) sed -n '2,10p' "$0"; exit 1 ;;
+  *) sed -n '2,17p' "$0"; exit 1 ;;
 esac
