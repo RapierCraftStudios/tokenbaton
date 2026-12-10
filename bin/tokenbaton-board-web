@@ -370,6 +370,8 @@ def cop_task_add(pid, text, cop):
     label = e.get("label") or (s.title if s else "") or pid
 
     def add(tasks):
+        if any(t["to"] == pid and t["q"] == text[:4000] and time.time() - t["t"] < 300 for t in tasks):
+            return
         n = max([int(t["id"][1:]) for t in tasks if t.get("id", "")[1:].isdigit()] or [0]) + 1
         tasks.append({"id": f"t{n}", "to": pid, "label": str(label)[:80], "q": text[:4000],
                       "why": str(cop.get("why", ""))[:300], "user": str(cop.get("user", ""))[:1000],
@@ -431,6 +433,97 @@ def cop_tasks_public():
     keep = lambda t: t["state"] in ("asked", "answered") or time.time() - t.get("tc", t["t"]) < 7200
     return [{k: t.get(k) for k in ("id", "to", "label", "q", "why", "user", "t", "state", "answer", "ta", "tc", "waiting")}
             for t in cop_tasks() if keep(t)][-30:]
+
+
+# ── attachments: files dropped, pasted or picked in a reply box; the session reads them by path ──
+UPLOADS = os.path.join(ACC, "baton-uploads")
+UP_MAX = 25 << 20
+UP_DAYS = 30
+UP_TEXT = {".txt", ".md", ".log", ".json", ".jsonl", ".csv", ".tsv", ".yaml", ".yml", ".toml", ".ini", ".xml", ".html",
+           ".css", ".js", ".ts", ".tsx", ".jsx", ".py", ".sh", ".go", ".rs", ".java", ".rb", ".php", ".sql", ".diff", ".patch", ".env.example"}
+UP_MAGIC = [(b"\x89PNG\r\n\x1a\n", "image", ".png", "image/png"), (b"\xff\xd8\xff", "image", ".jpg", "image/jpeg"),
+            (b"GIF87a", "image", ".gif", "image/gif"), (b"GIF89a", "image", ".gif", "image/gif"), (b"%PDF-", "pdf", ".pdf", "application/pdf")]
+
+
+def up_kind(data):
+    """(kind, ext, mime) from the bytes themselves, never from the name or the browser's claim"""
+    for magic, kind, ext, mime in UP_MAGIC:
+        if data.startswith(magic):
+            return kind, ext, mime
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image", ".webp", "image/webp"
+    if b"\0" not in data[:65536]:
+        try:
+            data.decode("utf-8")
+            return "text", "", "text/plain"
+        except UnicodeDecodeError:
+            pass
+    return None
+
+
+def save_upload(target, name, data):
+    k = up_kind(data)
+    if not k:
+        raise ValueError("only images (PNG, JPEG, GIF, WebP), PDFs and text files can be attached")
+    kind, ext, mime = k
+    base = os.path.basename(name.replace("\\", "/")) or "file"
+    stem, oext = os.path.splitext(base)
+    if kind == "text":
+        ext = oext.lower() if oext.lower() in UP_TEXT else ".txt"
+    stem = re.sub(r"[^\w.-]+", "_", stem).strip("._")[:60] or kind
+    if target == "copilot":
+        folder = "copilot"
+    else:
+        sid = session_id_for(target)
+        folder = f"session-{sid}" if sid and re.fullmatch(r"[\w-]{8,64}", sid) else f"pane-{target[1:]}"
+    d = os.path.join(UPLOADS, folder)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    stamp = time.strftime("%H%M%S")
+    path = os.path.join(d, f"{stem}-{stamp}{ext}")
+    i = 1
+    while os.path.exists(path):
+        i += 1
+        path = os.path.join(d, f"{stem}-{stamp}-{i}{ext}")
+    with open(path, "xb") as f:
+        f.write(data)
+    os.chmod(path, 0o600)
+    return {"ok": True, "path": path, "kind": kind, "mime": mime, "name": os.path.basename(path), "size": len(data)}
+
+
+def up_clean():
+    """daily: drop attachments older than UP_DAYS, and folders left empty"""
+    while True:
+        cut = time.time() - UP_DAYS * 86400
+        for root, dirs, files in os.walk(UPLOADS, topdown=False):
+            for f in files:
+                fp = os.path.join(root, f)
+                try:
+                    if os.lstat(fp).st_mtime < cut:
+                        os.unlink(fp)
+                except OSError:
+                    pass
+            if root != UPLOADS:
+                try:
+                    os.rmdir(root)                 # only succeeds when empty
+                except OSError:
+                    pass
+        time.sleep(86400)
+
+
+def up_image(path):
+    """(mime, base64) of an attachment for the copilot to see, or None if it isn't one of ours or is too big"""
+    rp = os.path.realpath(path)
+    if not rp.startswith(os.path.realpath(UPLOADS) + os.sep) or not os.path.isfile(rp):
+        return None
+    if os.path.getsize(rp) > 3_700_000:             # the API's 5 MB limit on an image, after base64
+        return None
+    with open(rp, "rb") as f:
+        data = f.read()
+    k = up_kind(data)
+    if not k or k[0] != "image":
+        return None
+    import base64
+    return k[2], base64.b64encode(data).decode()
 
 
 def monitor():
@@ -1277,9 +1370,14 @@ def cop_actions(text):
 COP_TIMEOUT = 300                       # seconds one copilot answer may take
 
 
-def cop_read_stream(p, prompt, sid, emit):
+def cop_read_stream(p, prompt, sid, emit, imgs=()):
     """feed the prompt to claude -p and stream its answer to the page"""
-    p.stdin.write(prompt)
+    if imgs:
+        content = [{"type": "image", "source": {"type": "base64", "media_type": m, "data": b}} for m, b in imgs]
+        content.append({"type": "text", "text": prompt})
+        p.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n")
+    else:
+        p.stdin.write(prompt)
     p.stdin.close()
     text, new_sid, err = "", sid, ""
     for line in p.stdout:
@@ -1304,7 +1402,7 @@ def cop_read_stream(p, prompt, sid, emit):
     return text, new_sid, err
 
 
-def cop_turn(msg, focus, tiles, emit, tabs=None):
+def cop_turn(msg, focus, tiles, emit, tabs=None, images=()):
     """one user turn, maybe with a few read rounds; emit(dict) streams events to the page"""
     st = cop_state()
     acct = st.get("acct", "")
@@ -1326,6 +1424,9 @@ def cop_turn(msg, focus, tiles, emit, tabs=None):
                "--include-partial-messages", "--append-system-prompt", COP_SYSTEM]
         if COP_MODEL:
             cmd += ["--model", COP_MODEL]
+        imgs = [im for im in (up_image(x) for x in images) if im] if rnd == 0 else []
+        if imgs:                                   # attached images go in as real images, not just paths
+            cmd += ["--input-format", "stream-json"]
         cmd += ["--resume", sid] if sid else ["--session-id", str(uuid.uuid4())]
         p = subprocess.Popen(["nice", "-n5", *cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, text=True, cwd=COP_DIR)
@@ -1333,7 +1434,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None):
         killer.daemon = True
         killer.start()
         try:
-            text, new_sid, err = cop_read_stream(p, prompt, sid, emit)
+            text, new_sid, err = cop_read_stream(p, prompt, sid, emit, imgs)
             p.wait(timeout=30)
         except BaseException:                    # the page went away mid-answer (emit raised), or claude hung: no stray process
             p.kill()
@@ -1830,7 +1931,8 @@ class H(BaseHTTPRequestHandler):
                 self.wfile.write((json.dumps(o) + "\n").encode()); self.wfile.flush()
             try:
                 tabs = req.get("tabs") if isinstance(req.get("tabs"), list) else None
-                cop_turn(msg, str(req.get("focus", "")), [str(x) for x in req.get("tiles", [])][:12], emit, tabs)
+                cop_turn(msg, str(req.get("focus", "")), [str(x) for x in req.get("tiles", [])][:12], emit, tabs,
+                         images=[str(x) for x in req.get("images", []) if isinstance(x, str)][:8])
             except ValueError as e:
                 emit({"t": "error", "text": str(e)})
         except (BrokenPipeError, ConnectionResetError):
@@ -1889,11 +1991,36 @@ class H(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 
+    def upload(self):
+        """a file for a session or the copilot: checked before any of it is read, stored under the state dir"""
+        self.close_connection = True                 # a refused body is never read, so this connection can't be reused
+        if not self.authed() or self.headers.get("X-Board") != "1":
+            return self.json({"error": "forbidden"}, 403)
+        try:
+            n = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            n = -1
+        if n == 0:
+            return self.json({"error": "that file is empty"}, 400)
+        if not 0 < n <= UP_MAX:
+            return self.json({"error": f"files can be at most {UP_MAX >> 20} MB"}, 413)
+        q = parse_qs(urlparse(self.path).query)
+        target, name = q.get("for", [""])[0], q.get("name", ["file"])[0]
+        if target != "copilot" and not (re.fullmatch(r"%\d{1,6}", target) and target in panes_info()):
+            return self.json({"error": "that session is gone"}, 400)
+        data = self.rfile.read(n)
+        try:
+            return self.json(save_upload(target, name, data))
+        except ValueError as e:
+            return self.json({"error": str(e)}, 415)
+
     def do_POST(self):
         if self.foreign():
             self.close_connection = True
             return self.reply("not here", "text/plain", 403)
         # X-Board can't be sent cross-site without a CORS preflight, which is never allowed
+        if urlparse(self.path).path == "/api/upload":
+            return self.upload()
         try:
             n = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -1926,6 +2053,15 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"ok": True})
             if path == "/api/copilot/log":
                 cop_log(ev=str(req.get("ev", ""))[:20], card=req.get("card"))
+                c = req.get("card") if isinstance(req.get("card"), dict) else {}
+                # every page version logs its approvals, so tasks are recorded even by a page that predates them
+                if req.get("ev") == "approve" and c.get("do") in ("send", "new"):
+                    pid = str(c.get("to") or c.get("id") or "")
+                    text = str(c.get("text") if c.get("do") == "send" else c.get("prompt") or "")
+                    if c.get("do") == "new":
+                        pid = str(c.get("newid", ""))
+                    if re.fullmatch(r"%\d{1,6}", pid) and text.strip():
+                        cop_task_add(pid, text, {"why": c.get("why", ""), "user": c.get("user", "")})
                 return self.json({"ok": True})
             if path == "/api/new":
                 pid = new_session(req)
@@ -2121,6 +2257,7 @@ def main():
     token()
     events_load()
     threading.Thread(target=monitor, daemon=True).start()
+    threading.Thread(target=up_clean, daemon=True).start()
     if AUTOLABEL:
         threading.Thread(target=labeler, daemon=True).start()
     threading.Thread(target=lambda: [time.sleep(600) or meta_prune(set(panes_info())) for _ in iter(int, 1)],

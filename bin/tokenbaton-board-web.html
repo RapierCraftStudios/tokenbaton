@@ -733,6 +733,13 @@ svg.bars{height:auto}
 .ctq{color:var(--text2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ctwait{color:var(--ask)}
 .ctmore{color:var(--hl);font-size:11px;margin-top:2px;cursor:pointer}.cta{margin-top:4px;padding:6px 8px;background:var(--panel2);max-height:240px;overflow-y:auto;font-size:12px}
 .copbtn.ctnew{position:relative}.copbtn.ctnew::after{content:attr(data-n);position:absolute;top:-6px;right:-6px;min-width:15px;height:15px;padding:0 3px;border-radius:8px;background:var(--idle);color:#000;font-size:10px;line-height:15px;text-align:center}
+.att{display:flex;flex-wrap:wrap;gap:6px}.att:empty{display:none}.pf .att,.copf .att{padding:4px 0 6px}
+.achip{display:inline-flex;align-items:center;gap:6px;max-width:220px;padding:3px 4px 3px 3px;border:1px solid var(--line2);background:var(--panel2);font-size:11px;color:var(--text2)}
+.achip img{width:36px;height:36px;object-fit:cover;display:block}.achip b{width:36px;height:36px;display:grid;place-items:center;background:var(--line);color:var(--dim);font-size:10px}
+.achip .an{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.achip .x{padding:0 4px;color:var(--faint)}.achip .x:hover{color:var(--text)}
+.achip.busy{opacity:.55}.achip.busy .an::after{content:" · uploading…"}
+.attbtn{align-self:flex-end;padding:6px;color:var(--dim)}.attbtn:hover{color:var(--text)}.tk.attk svg{vertical-align:middle}
+.dropok{outline:2px dashed var(--hl);outline-offset:-4px}
 </style></head>
 <body>
 <div id="app">
@@ -973,11 +980,12 @@ function copDraw(live) {
 async function copSend(msg) {
   msg = msg.trim(); if (!msg || COP.busy) return;
   COP.busy = true; $("#copin").value = ""; $("#copgo").disabled = true;
+  const images = (ATTS.copilot || []).filter(c => c.kind === "image" && c.path).map(c => c.path); attClear("copilot");
   const f = W().slots?.[W().focus], focus = f ? (f.cur || f.pin || "") : "";
   const tiles = (W().slots || []).map(sl => sl.cur || sl.pin).filter(Boolean);
   COP.items.push({k: "you", t: msg}); const a = {k: "ai", t: "", acts: [], status: "thinking…"}; COP.items.push(a); copDraw(true);
   try {
-    const r = await fetch("/api/copilot", {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({msg, focus, tiles,
+    const r = await fetch("/api/copilot", {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({msg, focus, tiles, images,
       tabs: ws.tabs.map(t => ({name: t.name, kind: t.kind, rule: t.rule || "", on: t.id === curTab().id, ids: tabIds(t)}))})});
     if (!r.ok) { let j = {}; try { j = await r.json(); } catch (e) {} throw new Error(j.error || "HTTP " + r.status); }
     const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "", last = 0;
@@ -1009,7 +1017,7 @@ async function copApprove(mi, ci, btn) {
   if (c.do === "key" && s.state !== "ask") { c.invalid = "it isn't waiting on that prompt any more"; return copDraw(); }
   btn.disabled = true;
   let ask = ""; for (let i = mi; i >= 0; i--) if (COP.items[i].k === "you") { ask = COP.items[i].t; break; }
-  const cop = {why: c.why || "", user: ask};            // recorded as an open copilot task until its answer is reported
+  const cop = {why: c.why || "", user: ask}; c.user = ask;            // recorded as an open copilot task until its answer is reported
   try {
     if (c.do === "send") { await api("/api/send", {id: c.to, text: c.text, cop}); c.done = "sent"; }
     else if (c.do === "draft") {
@@ -1019,7 +1027,7 @@ async function copApprove(mi, ci, btn) {
       c.done = "typed into its input box, not sent";
     }
     else if (c.do === "archive" || c.do === "unarchive") { await archive(c.to, c.do === "archive"); c.done = c.do === "archive" ? "archived" : "unarchived"; }
-    else if (c.do === "new") { const j = await api("/api/new", {dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}); pendingNew = j.id; setTimeout(poll, 600); c.done = "started"; }
+    else if (c.do === "new") { const j = await api("/api/new", {dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}); pendingNew = c.newid = j.id; setTimeout(poll, 600); c.done = "started"; }
     else if (c.do === "open") { place(c.to); c.done = "opened"; }
     else if (c.do === "label") { await api("/api/meta", Object.assign({id: c.to}, c.label ? {label: c.label} : {}, c.group ? {group: c.group} : {})); c.done = "updated"; }
     else if (c.do === "key") { await api("/api/key", {id: c.to, key: c.key}); c.done = "pressed " + c.key; }
@@ -1073,8 +1081,8 @@ function copInit() {
       <button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
     <div class="coptasks" id="coptasks"></div>
     <div class="coplog" id="coplog"></div>
-    <div class="copf"><div class="copctx" id="copctx"></div>
-      <div class="cmp"><textarea id="copin" rows="2" placeholder="Ask, plan, or say what to tell a session…  (↵ send · ⇧↵ new line)"></textarea>
+    <div class="copf"><div class="copctx" id="copctx"></div><div class="att" data-att="copilot"></div>
+      <div class="cmp"><button class="attbtn" data-attach title="Attach a screenshot, photo or file: the copilot sees images">${ICON.clip}</button><textarea id="copin" rows="2" placeholder="Ask, plan, or say what to tell a session…  (↵ send · ⇧↵ new line)"></textarea>
       <button class="send" id="copgo" title="Send">↑</button></div></div>
     <div class="copgrip" id="copgrip" title="Drag to resize"></div>`;
   $("#copx").onclick = () => copToggle(false);
@@ -1971,6 +1979,7 @@ function placeGutters() {
   $$(".gutter", el).forEach((g, k) => { const p = ps[k]; if (p) g.style.left = (p.offsetLeft + p.offsetWidth + 4) + "px"; });
 }
 const ICON = {
+  clip: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M13 7.5 8 12.5a3.2 3.2 0 0 1-4.5-4.5l5.3-5.3a2.1 2.1 0 0 1 3 3L6.6 10.9a1 1 0 0 1-1.5-1.5L10 4.6"/></svg>`,
   pin: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M9.5 2.5l4 4-2 1-2.5 2.5.5 3-1.5 1.5-2.5-3.5L2 14.5l3.5-4L2 8l1.5-1.5 3 .5L9 4.5z"/></svg>`,
   term: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M4.5 6.5l2 1.5-2 1.5M8.5 10h3"/></svg>`,
   chat: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg>`,
@@ -2035,11 +2044,13 @@ function common(p, sl, i, build) {
 function patchPanel(p, sl, i) {
   const s = common(p, sl, i, (s, i) => headHTML(i, "term") +
     `<div class="pb"><div class="pin2"></div><button class="newer hidden">↓ newer</button></div>
-    <div class="pf"><div class="chips"></div>
+    <div class="pf"><div class="chips"></div><div class="att" data-att="${esc(s.id)}"></div>
       <div class="cmp"><textarea rows="1" enterkeyhint="send"></textarea>
+        <button class="attbtn" data-attach title="Attach a screenshot, photo or file (or drop / paste it here)">${ICON.clip}</button>
         <button class="keysbtn" data-act="keys" title="Keys: esc, arrows, tab…">${ICON.keys}</button>
         <button class="send" disabled title="Send (Enter)">↑</button></div></div>`);
   if (!s) return;
+  if (ATTS[s.id]) attDraw(s.id);                  // a rebuilt panel gets its attachment chips back
   const H = hist[s.id];
   if (!H || (H.state !== s.state && !H.loading)) loadHist(s.id);
   const sig = s.state + "|" + s.paras.length + "|" + JSON.stringify(s.paras.slice(-4)) + "|" + (H ? H.total + ":" + H.start : "-");
@@ -2176,7 +2187,7 @@ function patchTile(p, sl, i) {
     `<div class="tb"><div class="scrwrap"><pre class="sbk"></pre><pre class="scr"></pre></div><div class="stale">connecting…</div>
        <textarea class="kin" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type into the terminal"></textarea>
        <div class="hint">click to type</div></div>
-     <div class="tkeys ${phone() ? "" : "hidden"}">${tkeys()}</div>`);
+     <div class="tkeys ${phone() ? "" : "hidden"}"><button class="tk attk" data-attach title="Attach a screenshot, photo or file">${ICON.clip}</button>${tkeys()}</div>`);
   if (!s) return;
   fsBar(p, s);
   const typing = document.activeElement && p.contains(document.activeElement) && document.activeElement.classList.contains("kin");
@@ -2489,6 +2500,88 @@ function renderMobile(full) {
 }
 addEventListener("popstate", () => { if (mobId) { saveDraft($(".panel.mob")); mobId = null; renderMobile(); syncStream(); } });
 
+// ── attachments: drop, paste or pick a file; it's stored on the server and its path goes in the box ──
+const ATTS = {};                                  // box key (session id | "copilot") → [{name, path, kind, url, tag}]
+const attTag = r => `[${r.kind === "image" ? "image" : "file"}: ${r.path}]`;
+function attBox(el) {                             // which box an element belongs to
+  if (!el?.closest) return null;
+  if (el.closest("#cop")) return {key: "copilot", ta: $("#copin")};
+  const p = el.closest(".panel"); if (!p || !p.dataset.key || p.dataset.key === "empty") return null;
+  const ta = $("textarea:not(.kin)", p);
+  return ta ? {key: p.dataset.key, ta} : {key: p.dataset.key, term: true};
+}
+function insertAt(ta, text) {
+  const a = ta.selectionStart ?? ta.value.length, b = ta.selectionEnd ?? a, pre = ta.value.slice(0, a);
+  const ins = (pre && !/\s$/.test(pre) ? " " : "") + text + " ";
+  ta.value = pre + ins + ta.value.slice(b); ta.setSelectionRange(pre.length + ins.length, pre.length + ins.length);
+  ta.dispatchEvent(new Event("input", {bubbles: true}));
+}
+async function attach(box, files) {
+  for (const f of files) {
+    if (f.size > 25 << 20) { toast(`${f.name}: files can be at most 25 MB`, true); continue; }
+    const c = {name: f.name || "file", url: /^image\//.test(f.type) ? URL.createObjectURL(f) : "", busy: true};
+    if (!box.term) { (ATTS[box.key] ??= []).push(c); attDraw(box.key); }
+    try {
+      const r = await fetch(`/api/upload?for=${encodeURIComponent(box.key)}&name=${encodeURIComponent(c.name)}`,
+        {method: "POST", headers: {"X-Board": "1", "Content-Type": "application/octet-stream"}, body: f});
+      let j = {}; try { j = await r.json(); } catch (e) {}
+      if (!r.ok || !j.ok) throw new Error(`${c.name}: ${j.error || "upload failed (HTTP " + r.status + ")"}`);
+      Object.assign(c, j, {busy: false, tag: attTag(j)});
+      if (box.term) { queueKey(box.key, {paste: c.tag + " "}); toast("Attached " + j.name); }
+      else { insertAt(box.ta, c.tag); attDraw(box.key); }
+    } catch (e) {
+      toast(e.message, true);
+      if (!box.term) { ATTS[box.key] = (ATTS[box.key] || []).filter(x => x !== c); if (c.url) URL.revokeObjectURL(c.url); attDraw(box.key); }
+    }
+  }
+}
+function attDraw(key) {
+  const L = ATTS[key] || [];
+  const h = L.map((c, i) => `<span class="achip ${c.busy ? "busy" : ""}" title="${esc(c.path || "uploading…")}">${c.url ? `<img src="${c.url}" alt="">` : `<b>${c.kind === "pdf" ? "PDF" : "TXT"}</b>`}<span class="an">${esc(c.name)}</span><button class="x" data-attx="${i}" title="Remove">✕</button></span>`).join("");
+  for (const el of $$(`.att[data-att="${CSS.escape(key)}"]`)) if (el.innerHTML !== h) el.innerHTML = h;
+}
+function attRemove(box, i) {
+  const c = (ATTS[box.key] || [])[i]; if (!c) return;
+  if (c.tag && box.ta) { box.ta.value = box.ta.value.replace(c.tag + " ", "").replace(c.tag, ""); box.ta.dispatchEvent(new Event("input", {bubbles: true})); }
+  if (c.url) URL.revokeObjectURL(c.url); ATTS[box.key].splice(i, 1); attDraw(box.key);
+}
+function attClear(key) { for (const c of ATTS[key] || []) if (c.url) URL.revokeObjectURL(c.url); delete ATTS[key]; attDraw(key); }
+const attPick = Object.assign(document.createElement("input"), {type: "file", multiple: true, hidden: true,
+  accept: "image/*,application/pdf,text/*,.md,.log,.json,.csv,.yaml,.yml,.txt,.diff,.patch"});   // on phones: camera, photos or files
+let attFor = null;
+attPick.onchange = () => { if (attFor && attPick.files.length) attach(attFor, [...attPick.files]); attPick.value = ""; };
+document.addEventListener("DOMContentLoaded", () => document.body.appendChild(attPick));
+document.addEventListener("click", e => {
+  const b = e.target.closest?.("[data-attach]");
+  if (b) { e.preventDefault(); e.stopPropagation(); attFor = attBox(b); if (attFor) attPick.click(); return; }
+  const x = e.target.closest?.("[data-attx]");
+  if (x) { e.preventDefault(); e.stopPropagation(); const box = attBox(x); if (box) attRemove(box, +x.dataset.attx); }
+}, true);
+let dropT = 0;
+document.addEventListener("dragover", e => {
+  const box = attBox(e.target), ty = [...(e.dataTransfer?.types || [])];
+  if (!box || !ty.some(t => t === "Files" || t === "text/uri-list")) return;
+  e.preventDefault(); e.dataTransfer.dropEffect = "copy";
+  const z = e.target.closest("#cop, .panel"); z.classList.add("dropok");
+  clearTimeout(dropT); dropT = setTimeout(() => $$(".dropok").forEach(x => x.classList.remove("dropok")), 200);
+});
+document.addEventListener("drop", e => {
+  const box = attBox(e.target); if (!box) return;
+  $$(".dropok").forEach(x => x.classList.remove("dropok"));
+  const files = [...(e.dataTransfer?.files || [])];
+  if (files.length) { e.preventDefault(); attach(box, files); return; }
+  const url = (e.dataTransfer.getData("text/uri-list") || "").split(/\r?\n/).find(l => l && !l.startsWith("#"));   // a link goes in as plain text
+  if (!url) return;
+  e.preventDefault();
+  if (box.term) queueKey(box.key, {paste: url}); else insertAt(box.ta, url.trim());
+});
+document.addEventListener("paste", e => {          // a screenshot or file on the clipboard: attach it instead of pasting
+  const files = [...(e.clipboardData?.files || [])]; if (!files.length) return;
+  const box = attBox(e.target); if (!box) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  attach(box, files.map(f => f.name && f.name !== "image.png" ? f : new File([f], "screenshot.png", {type: f.type})));
+}, true);
+
 // ── chat actions ──
 const panelSession = p => byId(p.dataset.key);
 const slotIndex = p => p.dataset.slot === "m" ? -1 : +p.dataset.slot;
@@ -2499,7 +2592,7 @@ async function send(p, text) {
   const ta = $("textarea", p); $(".send", p).disabled = true;
   try {
     await api("/api/send", {id: s.id, text});
-    ta.value = ""; drafts[s.id] = ""; saveDrafts(); grow(ta);
+    ta.value = ""; drafts[s.id] = ""; saveDrafts(); grow(ta); attClear(s.id);
     s.state = "busy"; navigator.vibrate?.(10); readFor(s.id);
     const i = slotIndex(p);
     if (i === -1) {
