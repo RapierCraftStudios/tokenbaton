@@ -41,6 +41,26 @@ CHROME_RE = re.compile(
     r"^  settings\.json|⎿\s+(Referenced file|Skills|Read )|^\s+[\w/.-]+\.(py|ts|md)$|"
     r"^\s*Ran \d+ |skills? available|Tip: |[▐▛▜▝▘▙▟]{2}")
 SGR = re.compile(r"\x1b\[[0-9;:]*m")
+# OSC 8 links (Claude Code wraps URLs in them): ESC ]8;params;URL ST text ESC ]8;; ST, one per screen line
+OSC8 = re.compile(r"\x1b\]8;([^;\x07\x1b]*);([^\x07\x1b]*)(?:\x07|\x1b\\)(.*?)\x1b\]8;;(?:\x07|\x1b\\)")
+OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def unlink(lines):
+    """plain text for reading: a link whose text is the URL (wrapped over several lines) becomes the whole URL once"""
+    seen, out = set(), []
+
+    def one(m):
+        params, url, text = m.group(1), m.group(2), SGR.sub("", m.group(3))
+        if url and text.strip() and text.strip() in url:
+            if (params, url) in seen:
+                return ""
+            seen.add((params, url))
+            return url
+        return text
+    for l in lines:
+        out.append(SGR.sub("", OSC.sub("", OSC8.sub(one, l))))
+    return out
 
 
 # ── tmux ─────────────────────────────────────────────────────────────────────
@@ -84,7 +104,7 @@ def scan():
             continue
         cap = tmux("capture-pane", "-p", "-e", "-S", "-120", "-t", pid).rstrip("\n").split("\n")
         styled_prompt = next((l for l in reversed(cap) if "❯" in l), "")
-        plain = [SGR.sub("", l).rstrip() for l in cap]
+        plain = [l.rstrip() for l in unlink(cap)]
         while plain and not plain[-1]:
             plain.pop()
         foot = "\n".join(plain[-6:])
@@ -116,7 +136,7 @@ def scan():
             body.pop(0)
         # a draft is text you typed in the box; Claude's own suggestion is dim
         after = styled_prompt.split("❯", 1)[-1]
-        text = SGR.sub("", after).strip()
+        text = unlink([after])[0].strip()
         dim = "\x1b[2m" in after
         draft = "" if dim else text
         suggest = text if dim and not text.startswith('Try "') else ""

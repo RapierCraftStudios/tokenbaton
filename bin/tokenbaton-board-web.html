@@ -1830,7 +1830,8 @@ async function loadHist(id, older) {
 const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+/g;
 function urlEnd(u) { let m = /[.,;:!?)\]}]+$/.exec(u); if (m && m[0].startsWith(")") && u.includes("(")) m = null; return m ? [u.slice(0, -m[0].length), m[0]] : [u, ""]; }
 function linkHTML(html, hrefOf) {
-  return html.split(/(<[^>]+>)/).map((x, k) => k % 2 ? x : x.replace(URL_RE, m => { const [u, tail] = urlEnd(m); return `<a class="ul" href="${hrefOf ? hrefOf(u) : u}" target="_blank" rel="noopener">${u}</a>${tail}`; })).join("");
+  let inA = 0;
+  return html.split(/(<[^>]+>)/).map((x, k) => k % 2 ? (/^<a[\s>]/i.test(x) ? inA++ : /^<\/a>/i.test(x) ? inA-- : 0, x) : inA ? x : x.replace(URL_RE, m => { const [u, tail] = urlEnd(m); return `<a class="ul" href="${hrefOf ? hrefOf(u) : u}" target="_blank" rel="noopener">${u}</a>${tail}`; })).join("");
 }
 function md(t) {
   const parts = esc(t).split(/```[^\n]*\n?/);
@@ -2030,6 +2031,7 @@ function c256(n) {
   const g = 8 + (n - 232) * 10; return `rgb(${g},${g},${g})`;
 }
 function linkTerm(lines, outs) {
+  if (lines.some(l => l.includes("\x1b]8;"))) return;     // the program marks its own links: those are used as they are
   const plain = lines.map(l => l.replace(/\x1b\[[0-9;:?]*[A-Za-z]/g, "")), width = Math.max(...plain.map(l => l.trimEnd().length));
   let carry = null;                                   // {href, rest}: a URL cut by the wrap, continued on this line
   plain.forEach((l, y) => {
@@ -2062,20 +2064,28 @@ function ansiLines(text, cy, cx) {
     let fg = s.fg, bg = s.bg; if (s.inv) [fg, bg] = [bg || "var(--term)", fg || "var(--tfg)"];
     const css = (fg ? `color:${fg};` : "") + (bg ? `background:${bg};` : "") + (s.b ? "font-weight:700;" : "") + (s.dim ? "opacity:.6;" : "")
       + (s.it ? "font-style:italic;" : "") + (s.u ? "text-decoration:underline;" : "");
-    const h = cellGlyphs(esc(t));
-    return css ? `<span style="${css}">${h}</span>` : h;
+    let h = cellGlyphs(esc(t));
+    if (css) h = `<span style="${css}">${h}</span>`;
+    return s.href ? `<a class="ul" href="${esc(s.href)}" target="_blank" rel="noopener">${h}</a>` : h;
   };
   lines.forEach((line, y) => {
     let col = 0, buf = "", i = 0;
     const flush = () => { out += span(buf, st); buf = ""; };
     while (i < line.length) {
+      if (line[i] === "\x1b" && line[i + 1] === "]") {      // OSC: 8 = hyperlink (Claude's links); others (titles…) are dropped
+        const m = /^\x1b\]([^\x07\x1b]*)(?:\x07|\x1b\\)/.exec(line.slice(i));
+        if (!m) { i = line.length; continue; }
+        const o = /^8;[^;]*;(.*)$/.exec(m[1]);
+        if (o) { flush(); st.href = /^https?:\/\//i.test(o[1]) ? o[1] : null; }
+        i += m[0].length; continue;
+      }
       if (line[i] === "\x1b" && line[i + 1] === "[") {
         const m = /^\x1b\[([0-9;:]*)m/.exec(line.slice(i));
         if (m) {
           flush(); const ps = m[1] === "" ? [0] : m[1].split(/[;:]/).map(Number);
           for (let k = 0; k < ps.length; k++) {
             const c = ps[k];
-            if (c === 0) st = {}; else if (c === 1) st.b = 1; else if (c === 2) st.dim = 1; else if (c === 3) st.it = 1; else if (c === 4) st.u = 1;
+            if (c === 0) st = {href: st.href}; else if (c === 1) st.b = 1; else if (c === 2) st.dim = 1; else if (c === 3) st.it = 1; else if (c === 4) st.u = 1;
             else if (c === 7) st.inv = 1; else if (c === 22) { st.b = 0; st.dim = 0; } else if (c === 23) st.it = 0; else if (c === 24) st.u = 0; else if (c === 27) st.inv = 0;
             else if (c >= 30 && c <= 37) st.fg = PAL16[c - 30]; else if (c >= 90 && c <= 97) st.fg = PAL16[c - 82];
             else if (c >= 40 && c <= 47) st.bg = PAL16[c - 40]; else if (c >= 100 && c <= 107) st.bg = PAL16[c - 92];
@@ -2687,6 +2697,23 @@ ws_.addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey && !(phone() && matchMedia("(pointer:coarse)").matches)) { e.preventDefault(); send(p, ta.value); }
   else if (e.key === "Tab" && !e.shiftKey && !ta.value && s && (s.suggest || s.draft)) { e.preventDefault(); ta.value = s.suggest || s.draft; grow(ta); }
   else if (e.key === "Escape") { if (ta.value) { ta.value = ""; grow(ta); saveDraft(p); } else ta.blur(); }
+});
+// select = copy, as in a terminal over SSH (Ctrl+C belongs to Claude). Trailing padding is trimmed off each line.
+let selCopy = false;
+document.addEventListener("mouseup", e => {
+  if (e.button !== 0 || /INPUT|TEXTAREA/.test(document.activeElement?.tagName) && document.activeElement.selectionEnd !== document.activeElement.selectionStart) return;
+  setTimeout(() => {
+    const sel = getSelection(), t = String(sel);
+    if (!t.trim() || !sel.anchorNode || !document.body.contains(sel.anchorNode)) return;
+    if (sel.anchorNode.parentElement?.closest("#ov,textarea,input")) return;
+    selCopy = true; const ok = document.execCommand("copy"); selCopy = false;
+    if (ok) toast(`Copied ${t.length > 40 ? [...t].length + " characters" : "“" + t.trim() + "”"}`);
+  }, 0);
+});
+document.addEventListener("copy", e => {
+  const t = String(getSelection()); if (!t || !e.clipboardData) return;
+  if (!selCopy && !getSelection().anchorNode?.parentElement?.closest("pre.scr,pre.sbk")) return;
+  e.preventDefault(); e.clipboardData.setData("text/plain", t.split("\n").map(l => l.trimEnd()).join("\n").replace(/\n+$/, ""));
 });
 let drag = null;
 document.addEventListener("dragstart", e => {
