@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# tokenbaton-live-https: the live baton's HTTPS address (real *.ts.net cert; voice dictation needs it for the mic).
+#   tokenbaton-live-https show   print the exact change, touch nothing
+#   tokenbaton-live-https on     add the loopback front listener (unit drop-in, restarts the unit) and `tailscale serve`
+#   tokenbaton-live-https off    rollback: remove the serve entry and the drop-in, restart the unit
+# Only at an owner-approved live switch, and only once the live checkout has --https-front (a0e24b5 or later).
+# http://100.105.62.23:7461 keeps working unchanged: the drop-in only adds a 127.0.0.1 listener that `tailscale serve`
+# proxies to. That listener trusts X-Forwarded-For (serve overwrites it); the 100.x one never reads forwarding headers.
+# Ports: 7465 public HTTPS, 7471 loopback front (reserved for the live baton; the test instance uses 7464/7472).
+# The env overrides exist only for checking this script on a throwaway instance; live uses the defaults.
+set -euo pipefail
+UNIT="${LIVE_UNIT:-tokenbaton-board-web}"
+BIN="${LIVE_BIN:-$HOME/Projects/tokenbaton-live/bin}"
+BIND="${LIVE_BIND:-100.105.62.23}" PORT="${LIVE_PORT:-7461}"
+FRONT="${LIVE_FRONT:-7471}" PUBLIC="${LIVE_PUBLIC:-7465}"
+DROPIN="$HOME/.config/systemd/user/$UNIT.service.d/live-https.conf"   # sorts after live-checkout.conf, so its ExecStart wins
+EXEC="/usr/bin/nice -n10 $BIN/tokenbaton-board-web --bind $BIND --port $PORT --https-front $FRONT --https-port $PUBLIC"
+
+dropin() {
+  printf '%s\n' "# HTTPS front door for $UNIT (bin/tokenbaton-live-https). Rollback: tokenbaton-live-https off" \
+    "[Service]" "ExecStart=" "ExecStart=$EXEC"
+}
+
+case "${1:-}" in
+  show)
+    echo "# 1) $DROPIN"; dropin
+    echo "# 2) systemctl --user daemon-reload && systemctl --user restart $UNIT"
+    echo "# 3) sudo tailscale serve --bg --https=$PUBLIC http://127.0.0.1:$FRONT"
+    echo "# rollback: sudo tailscale serve --https=$PUBLIC off; rm $DROPIN; systemctl --user daemon-reload; systemctl --user restart $UNIT" ;;
+  on)
+    grep -q -- '--https-front' "$BIN/tokenbaton-board-web" || { echo "$BIN has no --https-front yet: switch the live checkout first" >&2; exit 1; }
+    mkdir -p "$(dirname "$DROPIN")"; dropin > "$DROPIN"
+    systemctl --user daemon-reload; systemctl --user restart "$UNIT"
+    for _ in $(seq 30); do ss -ltn "sport = :$FRONT" | grep -q LISTEN && break; sleep 1; done
+    ss -ltn "sport = :$FRONT" | grep -q "127.0.0.1:$FRONT" || { echo "front listener not up: tokenbaton-live-https off" >&2; exit 1; }
+    sudo tailscale serve --bg --https="$PUBLIC" "http://127.0.0.1:$FRONT" >/dev/null
+    name="$(tailscale status --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+    echo "https://$name:$PUBLIC/   and still http://$BIND:$PORT/" ;;
+  off)
+    sudo tailscale serve --https="$PUBLIC" off >/dev/null 2>&1 || true
+    rm -f "$DROPIN"; systemctl --user daemon-reload; systemctl --user restart "$UNIT"; echo "HTTPS front door removed" ;;
+  *) sed -n '2,10p' "$0"; exit 1 ;;
+esac
