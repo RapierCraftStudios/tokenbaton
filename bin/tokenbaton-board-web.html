@@ -1163,7 +1163,7 @@ function cardHTML(c, mi, ci) {
     : "");
   const st = c.aauto === "queued" && !c.done && !c.dismissed ? `<span class="cst auto" title="${esc(aaWhy(c.aa))}">✓ auto-approved · runs in <b data-due="${c.adue}">${Math.max(0, Math.round(c.adue - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="aundo" data-m="${mi}" data-c="${ci}">Undo</button>`
     : c.aauto === "checking" || c.aauto === "running" ? `<span class="cst auto">✓ auto-approved · running…</span>`
-    : c.auto === "queued" && !c.dismissed ? `<span class="cst auto">⚡ runs by itself in <b data-due="${c.due}">${Math.max(0, Math.round(c.due - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="undo" data-m="${mi}" data-c="${ci}">Undo</button>`
+    : (c.auto === "queued" || c.auto === "page") && !c.dismissed ? `<span class="cst auto">⚡ runs by itself in <b data-due="${c.due}">${Math.max(0, Math.round(c.due - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="undo" data-m="${mi}" data-c="${ci}">Undo</button>`
     : c.auto === "done" ? `<span class="cst ok">⚡ ✓ ${esc(c.done || "done")} automatically</span>`
     : c.auto === "undone" ? `<span class="cst">undone</span>`
     : c.done ? `<span class="cst ok">✓ ${esc(c.done)}</span>` : c.dismissed ? `<span class="cst">dismissed</span>` : c.invalid ? `<span class="cst bad">✕ ${esc(c.invalid)}</span>`
@@ -1183,7 +1183,7 @@ const copLogCard = (ev, c) => api("/api/copilot/log", Object.assign({ev, card: c
 
 // ── auto mode: low-risk cards approve themselves (hard rules in baton, then a Haiku classifier); 10 s to undo ──
 const AA = {on: true, data: null, undo: 10};
-const aaBusy = c => ["queued", "checking", "running"].includes(c.aauto);
+const aaBusy = c => ["queued", "checking", "running"].includes(c.aauto) || ["page", "claimed"].includes(c.auto);
 const aaWhy = a => a ? `${a.reason || ""}${a.model ? ` · ${a.model}` : ""}${a.conf ? ` · ${Math.round(a.conf * 100)}%` : ""}` : "";
 function aaLine(c) {
   const a = c.aa; if (!a || c.dismissed) return "";
@@ -1191,17 +1191,17 @@ function aaLine(c) {
   if (c.done) return "";
   if (c.aauto === "held") return `<div class="cauto">auto mode held it back: ${esc(named(c.aheld || ""))}</div>`;
   if (c.aauto === "undone") return `<div class="cauto">auto-run undone: it's yours to approve</div>`;
-  if (aaBusy(c) || c.auto === "queued") return `<div class="cauto">auto: ${esc(named(aaWhy(a)))}</div>`;
+  if (aaBusy(c) || c.auto === "queued") return `<div class="cauto">auto-approved: ${esc(named(aaWhy(a)))}</div>`;
   return a.decision === "ask" ? `<div class="cauto">asks you: ${esc(named(a.reason || ""))}</div>` : "";
 }
 function aaSet(c, a) {
   c.aa = a;
   if (a.decision === "approve" && AA.on && !c.done && !c.dismissed && !c.invalid && !c.wake) { c.aauto = "queued"; c.adue = Date.now() / 1000 + AA.undo; }
 }
-const aaLog = (ev, c, result) => api("/api/copilot/aa/log", {ev, card: c, result: result || ""}).catch(() => {});
+const aaLog = (ev, c, result) => api("/api/copilot/aa/log", Object.assign({ev, card: c, result: result || ""}, c.wake ? {wake: c.wake, i: c.wi} : {})).catch(() => {});
 async function aaRun(mi, ci) {
   const c = COP.items[mi].acts[ci]; if (c.aauto !== "queued") return;
-  if (!AA.on) { c.aauto = "off"; return copDraw(); }
+  if (!AA.on) { c.aauto = "off"; if (c.wake) aaLog("held", c, "auto mode was switched off"); return copDraw(); }
   c.aauto = "checking"; copDraw();
   let why = ""; try { why = (await api("/api/copilot/aa/check", {card: c})).why; } catch (e) { why = e.message; }
   if (c.aauto !== "checking") return;
@@ -1213,7 +1213,13 @@ async function aaRun(mi, ci) {
   aaLog(c.done ? "run" : "failed", c, c.done || c.aheld); copDraw();
 }
 setInterval(() => { if (!COP.items) return; const now = Date.now() / 1000;
-  COP.items.forEach((it, mi) => (it.acts || []).forEach((c, ci) => { if (c.aauto === "queued" && c.adue <= now) aaRun(mi, ci); })); }, 500);
+  COP.items.forEach((it, mi) => (it.acts || []).forEach((c, ci) => {
+    if (c.aauto === "queued" && c.adue <= now) aaRun(mi, ci);
+    else if (c.wake && c.auto === "page" && c.due <= now && !c.aclaim && !c.done && !c.dismissed) {   // a tab/tile card from an automatic update: one panel takes it
+      c.aclaim = true;
+      api("/api/copilot/aa/claim", {wake: c.wake, i: c.wi}).then(j => { if (j.ok) { c.auto = "claimed"; c.aauto = "queued"; c.adue = 0; aaRun(mi, ci); } }).catch(() => {});
+    }
+  })); }, 500);
 async function aaLoad() { try { AA.data = await api("/api/copilot/aa"); AA.on = AA.data.settings.on; AA.undo = AA.data.undo || 10; } catch (e) {} aaBtn(); }
 async function aaSave(patch) {
   try { AA.data = await api("/api/copilot/aa/settings", patch); AA.on = AA.data.settings.on; } catch (e) { toast(e.message); }
@@ -1562,7 +1568,7 @@ function copInit() {
     }
     const b = e.target.closest("[data-cx]"); if (!b) return;
     const c = COP.items[+b.dataset.m].acts[+b.dataset.c];
-    if (b.dataset.cx === "aundo") { if (c.aauto === "queued") { c.aauto = "undone"; aaLog("undo", c); } copDraw(); return; }
+    if (b.dataset.cx === "aundo") { if (c.aauto === "queued") { c.aauto = "undone"; aaLog("undone", c); } copDraw(); return; }
     if (b.dataset.cx === "undo") { b.disabled = true; api("/api/copilot/auto/undo", {wake: c.wake, i: c.wi}).then(j => { if (j.ok) { c.auto = "undone"; c.dismissed = true; } else toast("too late: it already ran"); copAutoSync(true); }); return; }
     if (b.dataset.cx === "dismiss") { c.dismissed = true; copLogCard("dismiss", c); copDraw(); }
     else copApprove(+b.dataset.m, +b.dataset.c, b);

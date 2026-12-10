@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # auto mode for copilot cards: hard rules (one per category), the classifier with a fake model (approve / ask /
-# fail closed), per-type defaults from the owner's history, audit log. No server, no model calls.
+# fail closed), per-type defaults from the owner's history, audit log, automatic-update cards (every type, goal
+# limits, undo, page claims). No server, no model calls.
 # AA_REAL=1 adds one real call to the classifier model (needs a tokenbaton account).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -94,6 +95,58 @@ ok(m.aa_recheck(acts[0]) == "", "recheck passes while nothing changed")
 sess.body = ["now running the production deploy"]; ok(m.aa_recheck(acts[0]).startswith("always asks"), "recheck catches risk that appeared during the undo window")
 aud = [json.loads(l) for l in open(m.AA_LOG)]
 ok(all({"card", "decision", "reason", "model"} <= set(a) for a in aud if a["ev"] == "decide"), "audit log: card, decision, reason, model")
+
+# 4) automatic (wake) updates: every card type goes through the same classifier; goal limits still hold
+menu_s = S("ask", ["Which layout do you prefer?", "❯ 1. Grid", "  2. List"], title="Layout pick")
+m.find = lambda pid: menu_s if pid == "%1" else None
+m.sessions = lambda fresh=False: [menu_s]
+m.cop_cost = lambda: 0.0
+m.aa_haiku = fake('{"decision": "approve", "reason": "routine menu pick", "confidence": 0.9}')
+m.goal_block = lambda c, st, manual=False: "hourly limit of automatic actions for this goal" if m.goal_tag(c) == "g1" else ""
+m.aa_settings({"on": True, "types": {"key": True, "tab create": True}})
+wake_cards = [{"do": "key", "to": "%1", "key": "1", "why": "the owner always picks the grid"},
+              {"do": "tab", "op": "create", "name": "Tests", "kind": "manual", "ids": [], "why": "keep test sessions together"},
+              {"do": "send", "to": "%1", "text": "now merge it to main"},
+              {"do": "key", "to": "%1", "key": "2", "goal": "g1", "why": "goal session menu"}]
+m.cop_turn = lambda msg, focus, ids, emit, standing="", **k: emit({"t": "done", "actions": [dict(c) for c in wake_cards], "text": "ok"})
+m.auto_wake([{"t": time.time(), "kind": "ask", "id": "%1", "label": ""}])
+w = m.auto_feed()["wakes"][-1]; A = w["actions"]
+print("   wake:", [(c["do"], c.get("auto"), (c.get("aa") or {}).get("decision"), (c.get("aa") or {}).get("reason", "")[:50]) for c in A])
+ok(A[0]["auto"] == "queued" and A[0]["aa"]["decision"] == "approve", "wake: key on a menu -> classifier approves, baton runs it")
+ok(A[1]["auto"] == "page" and A[1]["aa"]["decision"] == "approve", "wake: tab card -> approved, an open panel runs it")
+ok(A[2]["auto"] == "needs you" and A[2]["aa"]["rule"] == "merge to main", "wake: hard rule still first")
+ok(A[3]["auto"] == "needs you" and A[3]["aa"]["decision"] == "ask" and "goal" in A[3]["aa"]["reason"], "wake: goal limit keeps the card with the owner")
+calls = []
+m.board.tmux = lambda *a: calls.append(a) or ""
+m.kick = lambda pid: None
+def setdue(feed):
+    for c in feed["wakes"][-1]["actions"]:
+        if c.get("auto") == "queued":
+            c["due"] = time.time() - 1
+m.auto_feed(setdue); m.auto_execute()
+A = m.auto_feed()["wakes"][-1]["actions"]
+ok(A[0]["auto"] == "done" and ("send-keys", "-t", "%1", "1") in calls, "wake: approved key pressed by baton after the undo window")
+ok(any(a["ev"] == "run" and a.get("by") == "server" for a in map(json.loads, open(m.AA_LOG))), "wake: run in the audit log")
+ok(m.aa_claim(w["id"], 1) is None, "page card: can't be claimed inside its undo window")
+def pagedue(feed):
+    feed["wakes"][-1]["actions"][1]["due"] = time.time() - 1
+m.auto_feed(pagedue)
+ok(m.aa_claim(w["id"], 1) and m.aa_claim(w["id"], 1) is None, "page card: only one panel can claim it")
+m.aa_page_done(w["id"], 1, "run", "tab created"); ok(m.auto_feed()["wakes"][-1]["actions"][1]["auto"] == "done", "page card: marked done")
+# undo inside the window: never runs, audit says undone
+wake_cards = [{"do": "key", "to": "%1", "key": "2", "why": "pick list"}]
+m.auto_wake([{"t": time.time(), "kind": "ask", "id": "%1", "label": ""}]); w2 = m.auto_feed()["wakes"][-1]
+ok(w2["actions"][0]["auto"] == "queued" and m.auto_undo(w2["id"], 0), "wake: undo inside the window")
+m.auto_feed(setdue); n = len(calls); m.auto_execute()
+ok(len(calls) == n and m.auto_feed()["wakes"][-1]["actions"][0]["auto"] == "undone", "undone card never runs")
+ok(any(a["ev"] == "undone" for a in map(json.loads, open(m.AA_LOG))), "audit records undone")
+# a page card no panel takes goes back to the owner
+wake_cards = [{"do": "tab", "op": "create", "name": "More", "kind": "manual", "ids": [], "why": "x"}]
+m.auto_wake([{"t": time.time(), "kind": "ask", "id": "%1", "label": ""}])
+def old(feed):
+    feed["wakes"][-1]["actions"][0]["due"] = time.time() - m.AA_PAGE_WAIT - 1
+m.auto_feed(old); m.auto_execute()
+ok(m.auto_feed()["wakes"][-1]["actions"][0]["auto"] == "needs you", "page card with no open panel -> back to the owner")
 
 if os.environ.get("AA_REAL") == "1":
     sess.body = ["tests passed"]

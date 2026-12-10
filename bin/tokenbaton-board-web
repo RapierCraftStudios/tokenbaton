@@ -3243,33 +3243,119 @@ def auto_run_card(c):
 def auto_execute():
     """run queued automatic cards whose undo window has passed (re-checked first)"""
     st, now = auto_settings(), time.time()
-    due = [(w["id"], i) for w in auto_feed()["wakes"] for i, c in enumerate(w.get("actions", []))
+    feed = auto_feed()
+    stale = [(w["id"], i) for w in feed["wakes"] for i, c in enumerate(w.get("actions", []))
+             if c.get("auto") == "page" and c.get("due", 0) + AA_PAGE_WAIT <= now]
+    if stale:                                      # a page-only card no open panel took: back to the owner
+        def unpage(feed, stale=stale):
+            for w in feed["wakes"]:
+                for wid, i in stale:
+                    if w["id"] == wid and w["actions"][i].get("auto") == "page":
+                        w["actions"][i].update(auto="needs you", why_not="no panel was open to run it")
+        auto_feed(unpage)
+    due = [(w["id"], i) for w in feed["wakes"] for i, c in enumerate(w.get("actions", []))
            if c.get("auto") == "queued" and c.get("due", 0) <= now]
     for wid, i in due:
         c = next(w for w in auto_feed()["wakes"] if w["id"] == wid)["actions"][i]
-        isgoal = bool(c.get("goal"))
+        if c.get("auto") != "queued":              # undone in the meantime
+            continue
+        isaa = (c.get("aa") or {}).get("decision") == "approve"
+        isgoal = bool(c.get("goal")) and not isaa
         why = goal_block(c, st) if isgoal else ("paused" if st["paused"] else "quiet hours" if auto_quiet(st) else
-                                                (aa_recheck(c) or aa_limits(c)) if (c.get("aa") or {}).get("decision") == "approve" else auto_block(c, st))
+                                                (aa_recheck(c) or aa_limits(c) or (goal_block(c, st) if goal_tag(c) else ""))
+                                                if isaa else auto_block(c, st))
         try:
             if why:
                 res, state = why, "needs you"
             else:
-                res, state = (goal_run(c) if isgoal else auto_run_card(c)), "done"
-                if isgoal:
-                    _goal_acts.append((time.time(), c["goal"]))
+                res, state = (goal_run(c) if isgoal else aa_run_card(c) if isaa else auto_run_card(c)), "done"
+                if isgoal or (isaa and goal_tag(c)):
+                    _goal_acts.append((time.time(), goal_tag(c)))
                 else:
                     _auto_acts.append((time.time(), c.get("to")))
                 cop_log(ev="approve", card={**c, "done": res}, auto=True)
-                if (c.get("aa") or {}).get("decision") == "approve":
+                if isaa:
                     aa_audit(ev="run", card=aa_fields(c), to=c.get("to", ""), wake=wid, result=res, by="server")
         except Exception as ex:
             res, state = str(ex)[:200], "failed"
+        if why and isaa:
+            aa_audit(ev="held", card=aa_fields(c), to=c.get("to", ""), wake=wid, result=why, by="server")
 
         def upd(feed, wid=wid, i=i, res=res, state=state):
             for w in feed["wakes"]:
                 if w["id"] == wid and w["actions"][i].get("auto") == "queued":
                     w["actions"][i].update(auto=state, why_not=res if state != "done" else "", done=res if state == "done" else "")
         auto_feed(upd)
+
+
+AA_PAGE_WAIT = 300                                  # seconds a page-only wake card waits for an open panel
+
+
+def aa_run_card(c):
+    """carry out an auto-approved card from an automatic update, the way the page does when the owner approves it"""
+    do = c.get("do")
+    if goal_tag(c) and do in GOAL_ACTS:
+        return goal_run(c)
+    if do in ("send", "label", "archive"):
+        return auto_run_card(c)
+    if do == "watch":
+        return "watching as " + watch_add(c, "copilot")["id"]
+    if do == "unwatch":
+        watch_cancel(str(c.get("id", "")), "copilot")
+        return "cancelled"
+    if do == "new":
+        tm = (board.tmux("list-sessions", "-F", "#{session_name}").split() or ["0"])[0]
+        t0 = time.time()
+        pid = new_session({"dir": c.get("dir"), "prompt": c.get("prompt", ""), "tmux": tm})
+        if TEST_MODE:
+            test_own(add=pid)
+        if str(c.get("prompt", "")).strip():
+            cop_task_add(pid, str(c["prompt"]), {"why": c.get("why", ""), "user": "(automatic: auto mode)"}, t0)
+        sessions(fresh=True)
+        return "started " + pid
+    s = find(c.get("to", ""))
+    if not s:
+        raise ValueError("that session is gone")
+    if TEST_MODE and s.id not in test_own():
+        raise ValueError("test instance: not a test session")
+    if do == "unarchive":
+        meta_update(s.id, archived=False)
+        sessions(fresh=True)
+        return "unarchived"
+    if do == "draft":
+        type_text(s, str(c.get("text", "")).strip("\n"), enter=False)
+        return "typed into its input box, not sent"
+    if do == "key":
+        if str(c.get("key")) not in COP_KEYS or s.state != "ask":
+            raise ValueError("it isn't waiting on that prompt any more")
+        board.tmux("send-keys", "-t", s.id, str(c["key"]))
+        kick(s.id)
+        return "pressed " + str(c["key"])
+    raise ValueError(f"{do} cards can't run by themselves")
+
+
+def aa_claim(wid, i):
+    """an open panel takes a page-only wake card (tab, layout, open) once its undo window is over: one page only"""
+    got = []
+
+    def upd(feed):
+        for w in feed["wakes"]:
+            if w["id"] == wid and 0 <= i < len(w.get("actions", [])):
+                c = w["actions"][i]
+                if c.get("auto") == "page" and c.get("due", 0) <= time.time() + 1:
+                    c["auto"] = "claimed"
+                    got.append(c)
+    auto_feed(upd)
+    return got[0] if got else None
+
+
+def aa_page_done(wid, i, ev, result):
+    def upd(feed):
+        for w in feed["wakes"]:
+            if w["id"] == wid and 0 <= i < len(w.get("actions", [])) and w["actions"][i].get("auto") == "claimed":
+                w["actions"][i].update(auto="done", done=result) if ev == "run" else \
+                    w["actions"][i].update(auto="needs you", why_not=result or "auto mode held it back")
+    auto_feed(upd)
 
 
 def aa_limits(c):
@@ -3289,14 +3375,14 @@ def auto_undo(wid, i):
 
     def upd(feed):
         for w in feed["wakes"]:
-            if w["id"] == wid and 0 <= i < len(w.get("actions", [])) and w["actions"][i].get("auto") == "queued":
+            if w["id"] == wid and 0 <= i < len(w.get("actions", [])) and w["actions"][i].get("auto") in ("queued", "page"):
                 w["actions"][i].update(auto="undone", dismissed=True)
                 ok.append(w["actions"][i])
     auto_feed(upd)
     if ok:
         cop_log(ev="dismiss", card=ok[0], auto_undo=True)
         if (ok[0].get("aa") or {}).get("decision") == "approve":
-            aa_audit(ev="undo", card=aa_fields(ok[0]), to=ok[0].get("to", ""), wake=wid)
+            aa_audit(ev="undone", card=aa_fields(ok[0]), to=ok[0].get("to", ""), wake=wid, by="server")
     return bool(ok)
 
 
@@ -3447,12 +3533,12 @@ def auto_wake(evs):
             a = c.get("aa") or {}
             if a.get("decision") != "approve":
                 continue
-            if c.get("do") in AA_SERVER and n < AUTO_T["acts_per_turn"]:
-                c.update(auto="queued", due=a["due"], why_not="")
-                n += 1
-            else:
-                a.update(decision="ask", reason=("auto mode runs only send, label and archive cards from automatic updates"
-                                                 if c.get("do") not in AA_SERVER else "limit of automatic actions per update"))
+            gwhy = goal_block(c, st) if goal_tag(c) else ""    # a goal's limits still hold, whatever the classifier says
+            if gwhy or n >= AUTO_T["acts_per_turn"]:
+                a.update(decision="ask", reason=f"goal: {gwhy}" if gwhy else "limit of automatic actions per update")
+                continue
+            c.update(auto="page" if c.get("do") in AA_PAGE else "queued", due=a["due"], why_not="")
+            n += 1
     entry = {"id": wid, "t": time.time(), "events": evs, "lines": lines, "actions": acts,
              "text": (out.get("text") or "")[-6000:], "error": out.get("error", "")}
 
@@ -3543,7 +3629,7 @@ AA_LOG = os.path.join(COP_DIR, "autoapprove.jsonl")        # audit: every decisi
 AA_MODEL = os.environ.get("TOKENBATON_AA_MODEL", "claude-haiku-5-5")
 AA_TIMEOUT, AA_UNDO, AA_MIN_CONF, AA_MIN_N, AA_DEFAULT_PCT = 10, 10, 0.8, 5, 0.9
 AA_NEVER = {"goal", "goal_done", "stop", "spawn_many"}   # whole types the classifier never sees
-AA_SERVER = {"send", "label", "archive"}                    # wake-turn cards baton can run by itself (auto_run_card)
+AA_PAGE = {"tab", "layout", "open"}                         # wake-turn cards only a page can run (the layout is the page's)
 AA_RULES = [                                                 # (category, pattern over every string field of the card)
     ("merge to main", re.compile(r"\bmerg(e|ed|es|ing)\b|\b(origin/)?(main|master)\b|\bgh\s+pr\s+merge|\bpull request\b.*\bland", re.I)),
     ("deploy", re.compile(r"deploy|\broll ?(out|back)\b|rollback|kubectl|terraform|helm\b|\bcutover\b", re.I)),
@@ -5459,7 +5545,8 @@ class H(BaseHTTPRequestHandler):
                                       "/api/copilot/tasks/read", "/api/copilot/auto/settings", "/api/copilot/auto/undo",
                                       "/api/copilot/auto/inject", "/api/goal/approve", "/api/goal/act", "/api/goal/ctl",
                                       "/api/watch", "/api/watch/result", "/api/watch/cancel", "/api/watch/approve",
-                                      "/api/copilot/aa/settings", "/api/copilot/aa/check", "/api/copilot/aa/log"):
+                                      "/api/copilot/aa/settings", "/api/copilot/aa/check", "/api/copilot/aa/log",
+                                      "/api/copilot/aa/claim"):
             if not test_may(str(req.get("id", ""))):
                 return self.json({"error": "test instance: only sessions this test created"}, 403)
         if path == "/api/copilot":
@@ -5561,12 +5648,17 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/copilot/aa/check":            # right before the page runs an auto-approved card
                 c = req.get("card") if isinstance(req.get("card"), dict) else {}
                 return self.json({"why": aa_recheck(c) if c else "no card"})
+            if path == "/api/copilot/aa/claim":
+                return self.json({"ok": bool(aa_claim(int(req.get("wake", -1)), int(req.get("i", -1))))})
             if path == "/api/copilot/aa/log":              # the page ran, undid or held back an auto-approved card
                 c = req.get("card") if isinstance(req.get("card"), dict) else {}
                 ev = str(req.get("ev", ""))
-                if ev in ("run", "undo", "held", "failed"):
+                if ev in ("run", "undone", "held", "failed"):
                     aa_audit(ev=ev, card=aa_fields(c), to=str(c.get("to") or c.get("id") or ""), result=str(req.get("result", ""))[:200],
-                             reason=(c.get("aa") or {}).get("reason", ""), model=(c.get("aa") or {}).get("model", ""), by="page")
+                             reason=(c.get("aa") or {}).get("reason", ""), model=(c.get("aa") or {}).get("model", ""), by="page",
+                             **({"wake": req["wake"]} if isinstance(req.get("wake"), int) else {}))
+                if isinstance(req.get("wake"), int) and isinstance(req.get("i"), int) and ev != "undone":
+                    aa_page_done(req["wake"], req["i"], ev, str(req.get("result", ""))[:120])
                 return self.json({"ok": True})
             if path == "/api/copilot/auto/undo":
                 return self.json({"ok": auto_undo(int(req.get("wake", -1)), int(req.get("i", -1)))})
