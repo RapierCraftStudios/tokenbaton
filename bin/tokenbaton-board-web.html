@@ -784,7 +784,7 @@ svg.bars{height:auto}
 .trlist{overflow-y:auto;min-height:0}#coptasks .tr{padding:4px 12px}#coptasks .trh{align-items:baseline}#coptasks .trh b{flex:0 1 auto;max-width:40%}#coptasks .trh .trg{flex:1;min-width:0;margin:0}#coptasks .tr.open .trh .trg{color:var(--dim)}#coptasks .tr.open{opacity:1}
 #copwatches .trh b{flex:none}#copwatches .trh .trg{flex:1;min-width:0;margin:0}
 .coph{flex-wrap:nowrap}.coph .small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.trbar .ib.tx{white-space:nowrap}
-#copautob.on{color:var(--hl)}#copautob.off{color:var(--faint)}.note.cop{border-left-color:var(--hl)}
+#copautob.on{color:var(--hl)}#copautob.off{color:var(--faint)}#copaab{width:auto;padding:0 6px;font-size:10.5px;font-weight:700;letter-spacing:.04em}#copaab.on{color:var(--busy)}#copaab.off{color:var(--faint);text-decoration:line-through}.aat{display:grid;grid-template-columns:auto 1fr auto;gap:2px 8px;align-items:center;font-size:11.5px;padding:2px 10px}.aat small{color:var(--faint)}.note.cop{border-left-color:var(--hl)}
 </style></head>
 <body>
 <div id="app">
@@ -1074,7 +1074,7 @@ function copToggle(on = !COP.open) {
 async function copLoad() {
   COP.items = [];
   try { COP.items = (await api("/api/copilot/history")).items.map(it => ({k: it.k, t: it.t, id: it.id, lines: it.k === "wake" ? wakeLines(it.t) : undefined, acts: [], activity: it.activity})); } catch (e) {}
-  await copAutoSync(true, true);
+  await Promise.all([copAutoSync(true, true), aaLoad()]);
   copDraw();
 }
 // ── automatic mode: wake turns arrive from the server; their cards keep their automatic state ──
@@ -1088,7 +1088,7 @@ function copAutoAttach(w) {
   const ai = COP.items[i + 1]; if (!ai || ai.k !== "ai") return;
   const acts = (w.actions || []).map((c, ci) => Object.assign({}, c, {wake: w.id, wi: ci}));
   if (!ai.acts.length) ai.acts = acts;
-  else acts.forEach((c, ci) => { const o = ai.acts[ci]; if (o) Object.assign(o, {auto: c.auto, due: c.due, why_not: c.why_not}, c.done ? {done: c.done} : {}, c.dismissed ? {dismissed: true} : {}); });
+  else acts.forEach((c, ci) => { const o = ai.acts[ci]; if (o) Object.assign(o, {auto: c.auto, due: c.due, why_not: c.why_not, aa: c.aa}, c.done ? {done: c.done} : {}, c.dismissed ? {dismissed: true} : {}); });
 }
 async function copAutoSync(force, quiet) {
   let j; try { j = await api("/api/copilot/auto"); } catch (e) { return; }
@@ -1106,7 +1106,7 @@ async function copAutoSync(force, quiet) {
   }
   if (j.seq > AUTO.seq) { AUTO.seq = j.seq; localStorage.setItem("baton.autoseen", JSON.stringify(j.seq)); }
   if (AUTO.open) autoDraw();
-  autoBtn();
+  autoBtn(); aaBtn();
   if (COP.open && !COP.busy) copDraw();
 }
 function copAutoCheck(stamp) {
@@ -1138,7 +1138,7 @@ function autoDraw() {
     <div class="arow"><span>Flag tasks with no progress for</span><input type="number" min="5" max="240" data-aq="stall_min" value="${st.stall_min}" style="width:52px"><span>min</span></div>
     <div class="cth" title="Run after a ${L.undo} s undo window. Never automatic: merges, main, deploys, releases, force-push, production, deleting, secrets, migrations, permission prompts, new or closed sessions, busy or risky sessions."><b>standing approvals</b></div>
     ${Object.entries(AUTO.feed.classes).map(([k, d]) => `<label class="arow"><input type="checkbox" data-ac="${k}" ${st.classes[k] ? "checked" : ""}><span>${esc(d)}</span></label>`).join("")}
-`;
+    ${aaDraw()}`;
 }
 async function autoSave(patch) { try { AUTO.feed.settings = (await api("/api/copilot/auto/settings", patch)).settings; } catch (e) { toast(e.message); } autoDraw(); poll(); }
 setInterval(() => $$("[data-due]").forEach(b => { b.textContent = Math.max(0, Math.round(+b.dataset.due - Date.now() / 1000)); }), 1000);
@@ -1161,13 +1161,15 @@ function cardHTML(c, mi, ci) {
     : c.do === "tab" || c.do === "layout" ? `<div class="cline">${tabCardText(c)}</div>`
     : c.do === "key" ? `<div class="cline">press <kbd>${esc(c.key)}</kbd>${s ? " → " + esc((s.options.find(o => o[0] === c.key) || [])[1] || "") : ""}</div>`
     : "");
-  const st = c.auto === "queued" && !c.dismissed ? `<span class="cst auto">⚡ runs by itself in <b data-due="${c.due}">${Math.max(0, Math.round(c.due - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="undo" data-m="${mi}" data-c="${ci}">Undo</button>`
+  const st = c.aauto === "queued" && !c.done && !c.dismissed ? `<span class="cst auto" title="${esc(aaWhy(c.aa))}">✓ auto-approved · runs in <b data-due="${c.adue}">${Math.max(0, Math.round(c.adue - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="aundo" data-m="${mi}" data-c="${ci}">Undo</button>`
+    : c.aauto === "checking" || c.aauto === "running" ? `<span class="cst auto">✓ auto-approved · running…</span>`
+    : c.auto === "queued" && !c.dismissed ? `<span class="cst auto">⚡ runs by itself in <b data-due="${c.due}">${Math.max(0, Math.round(c.due - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="undo" data-m="${mi}" data-c="${ci}">Undo</button>`
     : c.auto === "done" ? `<span class="cst ok">⚡ ✓ ${esc(c.done || "done")} automatically</span>`
     : c.auto === "undone" ? `<span class="cst">undone</span>`
     : c.done ? `<span class="cst ok">✓ ${esc(c.done)}</span>` : c.dismissed ? `<span class="cst">dismissed</span>` : c.invalid ? `<span class="cst bad">✕ ${esc(c.invalid)}</span>`
     : `${c.stale ? `<span class="cst bad">${esc(c.stale)}</span>` : ""}<button class="btn" data-cx="dismiss" data-m="${mi}" data-c="${ci}">Dismiss</button><button class="btn pri" data-cx="ok" data-m="${mi}" data-c="${ci}">${c.stale ? "Try again" : "Approve"}</button>`;
   const hl = !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && copSel === `${mi}:${ci}`;
-  const whyNot = c.wake && c.why_not && !c.done && !c.dismissed && c.auto !== "queued" ? `<div class="cauto">not automatic: ${esc(named(c.why_not))}</div>` : "";
+  const whyNot = (c.wake && c.why_not && !c.done && !c.dismissed && c.auto !== "queued" ? `<div class="cauto">not automatic: ${esc(named(c.why_not))}</div>` : "") + aaLine(c);
   return `<div class="card ${c.done || c.dismissed || c.invalid ? "spent" : ""} ${hl ? "hl" : ""} k-${c.do}" data-card="${mi}:${ci}"${hl ? ` title="Enter approve · Esc dismiss · ↑↓"` : ""}><div class="ch"><b>${DO_LABEL[c.do] || c.do}</b><span>${who}</span>${c.goal && c.to ? `<span class="gtag">${esc(goalName(c.goal))}</span>` : ""}</div>${body}
     ${c.why ? `<div class="cwhy">${esc(named(c.why))}</div>` : ""}${whyNot}<div class="cacts">${st}</div></div>`;
 }
@@ -1179,9 +1181,57 @@ function copCtx() {
 }
 const copLogCard = (ev, c) => api("/api/copilot/log", Object.assign({ev, card: c}, c.wake ? {wake: c.wake, i: c.wi} : {})).catch(() => {});
 
+// ── auto mode: low-risk cards approve themselves (hard rules in baton, then a Haiku classifier); 10 s to undo ──
+const AA = {on: true, data: null, undo: 10};
+const aaBusy = c => ["queued", "checking", "running"].includes(c.aauto);
+const aaWhy = a => a ? `${a.reason || ""}${a.model ? ` · ${a.model}` : ""}${a.conf ? ` · ${Math.round(a.conf * 100)}%` : ""}` : "";
+function aaLine(c) {
+  const a = c.aa; if (!a || c.dismissed) return "";
+  if (c.aauto === "ran" || (c.done && a.decision === "approve" && (c.auto === "done" || c.aauto))) return `<div class="cauto">auto-approved: ${esc(named(aaWhy(a)))}</div>`;
+  if (c.done) return "";
+  if (c.aauto === "held") return `<div class="cauto">auto mode held it back: ${esc(named(c.aheld || ""))}</div>`;
+  if (c.aauto === "undone") return `<div class="cauto">auto-run undone: it's yours to approve</div>`;
+  if (aaBusy(c) || c.auto === "queued") return `<div class="cauto">auto: ${esc(named(aaWhy(a)))}</div>`;
+  return a.decision === "ask" ? `<div class="cauto">asks you: ${esc(named(a.reason || ""))}</div>` : "";
+}
+function aaSet(c, a) {
+  c.aa = a;
+  if (a.decision === "approve" && AA.on && !c.done && !c.dismissed && !c.invalid && !c.wake) { c.aauto = "queued"; c.adue = Date.now() / 1000 + AA.undo; }
+}
+const aaLog = (ev, c, result) => api("/api/copilot/aa/log", {ev, card: c, result: result || ""}).catch(() => {});
+async function aaRun(mi, ci) {
+  const c = COP.items[mi].acts[ci]; if (c.aauto !== "queued") return;
+  if (!AA.on) { c.aauto = "off"; return copDraw(); }
+  c.aauto = "checking"; copDraw();
+  let why = ""; try { why = (await api("/api/copilot/aa/check", {card: c})).why; } catch (e) { why = e.message; }
+  if (c.aauto !== "checking") return;
+  if (why || !AA.on || c.done || c.dismissed) { c.aauto = "held"; c.aheld = why || "auto mode was switched off"; aaLog("held", c, c.aheld); return copDraw(); }
+  c.aauto = "running";
+  const el = $(`.card[data-card="${mi}:${ci}"]`);
+  await copApprove(mi, ci, {disabled: false, closest: () => ({querySelector: () => null}), _el: el});
+  c.aauto = c.done ? "ran" : "held"; if (!c.done) c.aheld = c.stale || c.invalid || "it didn't run";
+  aaLog(c.done ? "run" : "failed", c, c.done || c.aheld); copDraw();
+}
+setInterval(() => { if (!COP.items) return; const now = Date.now() / 1000;
+  COP.items.forEach((it, mi) => (it.acts || []).forEach((c, ci) => { if (c.aauto === "queued" && c.adue <= now) aaRun(mi, ci); })); }, 500);
+async function aaLoad() { try { AA.data = await api("/api/copilot/aa"); AA.on = AA.data.settings.on; AA.undo = AA.data.undo || 10; } catch (e) {} aaBtn(); }
+async function aaSave(patch) {
+  try { AA.data = await api("/api/copilot/aa/settings", patch); AA.on = AA.data.settings.on; } catch (e) { toast(e.message); }
+  if (!AA.on && COP.items) COP.items.forEach(it => (it.acts || []).forEach(c => { if (c.aauto === "queued") c.aauto = "off"; }));
+  aaBtn(); autoDraw(); copDraw();
+}
+function aaBtn() { const b = $("#copaab"); if (!b) return; b.classList.toggle("on", AA.on); b.classList.toggle("off", !AA.on);
+  b.title = AA.on ? "Auto mode on: low-risk cards approve themselves after a 10 s undo window; merges, deploys, releases, production, secrets, deleting, force-push, permission prompts and risky sessions always ask. Click to turn off." : "Auto mode off: every card waits for you. Click to turn on."; }
+function aaDraw() {
+  const d = AA.data; if (!d) return "";
+  return `<div class="cth" title="Hard rules first (always ask: ${esc(d.rules.join(", "))}), then ${esc(d.model)} sees only the card and the session's name, group and state. Unsure, error or timeout: asks."><b>auto mode</b><span class="sp"></span><label><input type="checkbox" data-aaon="1" ${d.settings.on ? "checked" : ""}> on</label></div>
+    ${d.types.length ? d.types.map(r => `<label class="aat"><input type="checkbox" data-aat="${esc(r.type)}" ${r.on ? "checked" : ""} ${d.settings.on ? "" : "disabled"}><span>${esc(r.type)}</span><small>${Math.round(r.pct * 100)}% as-is of ${r.n}${r.set ? "" : " · default"}</small></label>`).join("")
+      : `<div class="arow small">no history yet: every card type starts off</div>`}`;
+}
+
 // ── approve with the keyboard: Enter approves the highlighted card, Esc dismisses it, ↑↓ move the highlight ──
 let copSel = null, copArmed = true;               // copArmed: Enter must be released before it can approve again
-const pendingCards = () => COP.items.flatMap((it, mi) => (it.acts || []).map((c, ci) => ({c, mi, ci}))).filter(x => !x.c.done && !x.c.dismissed && !x.c.invalid && x.c.auto !== "queued");
+const pendingCards = () => COP.items.flatMap((it, mi) => (it.acts || []).map((c, ci) => ({c, mi, ci}))).filter(x => !x.c.done && !x.c.dismissed && !x.c.invalid && x.c.auto !== "queued" && !aaBusy(x.c));
 function copHl() {
   const P = pendingCards(); if (!P.length) { copSel = null; return null; }
   let x = P.find(p => `${p.mi}:${p.ci}` === copSel); if (!x) { x = P[0]; copSel = `${x.mi}:${x.ci}`; }
@@ -1223,7 +1273,7 @@ function copDraw(live) {
       : it.k === "wake" ? `<div class="cm wake"><b>⚡ automatic update</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, "")).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
       : `<div class="cm ai"><div class="ctext">${md(copText(it.t, live && mi === COP.items.length - 1).trim()) || (it.status ? "" : "…")}</div>${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
           ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${it.activity ? actLine(it) : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">◉ ${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => cardHTML(c, mi, ci)).join("")}
-          ${(it.acts || []).filter(c => !c.done && !c.dismissed && !c.invalid && c.auto !== "queued").length > 1 ? `<div class="cacts all"><button class="btn" data-all="dismiss" data-m="${mi}">Dismiss all</button><button class="btn pri" data-all="ok" data-m="${mi}">Approve all ${(it.acts || []).filter(c => !c.done && !c.dismissed && !c.invalid && c.auto !== "queued").length}</button></div>` : ""}</div>`).join("");
+          ${(it.acts || []).filter(c => !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length > 1 ? `<div class="cacts all"><button class="btn" data-all="dismiss" data-m="${mi}">Dismiss all</button><button class="btn pri" data-all="ok" data-m="${mi}">Approve all ${(it.acts || []).filter(c => !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length}</button></div>` : ""}</div>`).join("");
   if (atEnd || live) el.scrollTop = el.scrollHeight;
 }
 async function copSend(msg) {
@@ -1251,6 +1301,7 @@ async function copSend(msg) {
         else if (ev.t === "tool") { (a.tools = a.tools || []).push({name: ev.name, what: ev.what}); a.status = `${ev.name}: ${ev.what.slice(0, 80)}…`; }
         else if (ev.t === "tool_done") { const x = (a.tools || []).filter(t => t.name === ev.name && t.ok === undefined)[0]; if (x) { x.ok = ev.ok; x.denied = ev.denied; } }
         else if (ev.t === "done") { a.acts = ev.actions || []; a.mem = ev.memory || []; a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
+        else if (ev.t === "aa") { const c = (a.acts || [])[ev.i]; if (c) aaSet(c, ev.aa); }
         else if (ev.t === "error") { a.err = ev.text; a.status = ""; }
       }
       if (Date.now() - last > 60) { last = Date.now(); copDraw(true); }
@@ -1431,7 +1482,7 @@ async function goalCtl(b) {
 }
 function copInit() {
   $("#cop").innerHTML = `<div class="coph"><b>✦ copilot</b><span class="sp"></span>
-      <button class="ib" id="copautob" title="Automatic mode">⚡</button><button class="ib" id="copmemb" title="Memory: what the copilot remembers about you and your projects">◉</button><button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
+      <button class="ib" id="copaab" title="Auto mode">AUTO</button><button class="ib" id="copautob" title="Automatic mode">⚡</button><button class="ib" id="copmemb" title="Memory: what the copilot remembers about you and your projects">◉</button><button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
     <div class="copmem hidden" id="copmem"></div>
     <div class="copmem hidden" id="copauto"></div>
     <div class="coptasks" id="copgoals"></div>
@@ -1448,13 +1499,17 @@ function copInit() {
   $("#cop").addEventListener("keydown", e => { copCardKey(e); }, true);   // first, so the input's own Enter/Esc don't also fire
   $("#coplog").tabIndex = -1;                     // clicking a card puts focus on the cards
   $("#copin").addEventListener("keydown", e => { if (e.defaultPrevented) return; if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); copSend($("#copin").value); } if (e.key === "Escape") { e.preventDefault(); copToggle(false); } });
-  $("#copautob").onclick = async () => { AUTO.open = !AUTO.open; if (AUTO.open) await copAutoSync(true, true); autoDraw(); autoBtn(); };
+  $("#copaab").onclick = () => aaSave({on: !AA.on});
+  $("#copautob").onclick = async () => { AUTO.open = !AUTO.open; if (AUTO.open) await Promise.all([copAutoSync(true, true), aaLoad()]); autoDraw(); autoBtn(); };
+  aaLoad();
   $("#copauto").addEventListener("click", e => { if (e.target.closest("[data-ax]")) { AUTO.open = false; autoDraw(); } });
   $("#copauto").addEventListener("change", e => {
     const t = e.target, st = AUTO.feed?.settings; if (!st) return;
     if (t.dataset.as) autoSave({[t.dataset.as]: t.checked});
     else if (t.dataset.ac) autoSave({classes: {[t.dataset.ac]: t.checked}});
     else if (t.dataset.aq) autoSave({[t.dataset.aq]: t.type === "number" ? +t.value : t.value});
+    else if (t.dataset.aat) aaSave({types: {[t.dataset.aat]: t.checked}});
+    else if (t.dataset.aaon) aaSave({on: t.checked});
   });
   $("#copmemb").onclick = () => { MEM.open = !MEM.open; MEM.edit = null; MEM.open ? memLoad() : memDraw(); };
   $("#copmem").addEventListener("click", e => {
@@ -1500,13 +1555,14 @@ function copInit() {
     const al = e.target.closest("[data-all]");
     if (al) {
       const mi = +al.dataset.m, acts = COP.items[mi].acts;
-      if (al.dataset.all === "dismiss") { acts.forEach(c => { if (!c.done && !c.invalid) c.dismissed = true; }); copDraw(); return; }
-      (async () => { for (let ci = 0; ci < acts.length; ci++) { const c = acts[ci]; if (c.done || c.dismissed || c.invalid || c.auto === "queued") continue;
+      if (al.dataset.all === "dismiss") { acts.forEach(c => { if (!c.done && !c.invalid && !aaBusy(c)) c.dismissed = true; }); copDraw(); return; }
+      (async () => { for (let ci = 0; ci < acts.length; ci++) { const c = acts[ci]; if (c.done || c.dismissed || c.invalid || c.auto === "queued" || aaBusy(c)) continue;
         const b = $(`[data-cx="ok"][data-m="${mi}"][data-c="${ci}"]`); if (b) await copApprove(mi, ci, b); } })();
       return;
     }
     const b = e.target.closest("[data-cx]"); if (!b) return;
     const c = COP.items[+b.dataset.m].acts[+b.dataset.c];
+    if (b.dataset.cx === "aundo") { if (c.aauto === "queued") { c.aauto = "undone"; aaLog("undo", c); } copDraw(); return; }
     if (b.dataset.cx === "undo") { b.disabled = true; api("/api/copilot/auto/undo", {wake: c.wake, i: c.wi}).then(j => { if (j.ok) { c.auto = "undone"; c.dismissed = true; } else toast("too late: it already ran"); copAutoSync(true); }); return; }
     if (b.dataset.cx === "dismiss") { c.dismissed = true; copLogCard("dismiss", c); copDraw(); }
     else copApprove(+b.dataset.m, +b.dataset.c, b);
