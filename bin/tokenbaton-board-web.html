@@ -331,7 +331,7 @@ table.stbl td.lbl{max-width:320px;overflow:hidden;text-overflow:ellipsis}
   .mtabs{display:flex;gap:4px;padding:0 10px 4px}
   .mtabs button{flex:1;height:34px;border-radius:9px;font-size:13px;font-weight:650;color:var(--dim);background:var(--panel);border:1px solid var(--line)}
   .mtabs button.on{background:var(--accent2);color:var(--sel);border-color:var(--focus)}
-  .ugrid{gap:8px} td.ubarc,table.utbl .uo{display:none} table.utbl td.lbl{max-width:150px}
+  .ugrid{gap:8px} td.ubarc,table.utbl .uo{display:none} table.utbl td.lbl{max-width:150px} table.usess .ut{display:none}
   .ufm{display:block;font-size:11px;color:var(--dim);max-width:105px;overflow:hidden;text-overflow:ellipsis} table.utbl td,table.utbl th{padding:7px 6px} .uscroll{padding:0 6px 8px}
   .ovw{padding:14px 12px 90px} .lane{grid-template-columns:110px 1fr} .ticks{grid-template-columns:110px 1fr}
   .notes{top:auto;bottom:calc(80px + var(--safe-b));left:50%;right:auto;transform:translateX(-50%)}
@@ -3546,9 +3546,9 @@ function usageHtml(S) {
   if (!sm) return `<section id="usage">${h}</section>`;
   // breakdowns
   const det = (k, title, body) => `<details class="ubd" data-uk="${k}"${UOPEN.has(k) ? " open" : ""}><summary>${title}</summary><div class="uscroll">${body}</div></details>`;
-  const th = `<th class="n">Tokens</th><th class="n uo">Output</th><th class="n uo">Cache read</th><th class="n">Est. spend</th>`;
-  const td = a => `<td class="n" title="${esc(tokTitle(a))}">${fmtTok(a.tok)}</td><td class="n uo">${fmtTok(a.out)}</td><td class="n uo">${fmtTok(a.cr)}</td><td class="n">${fmtUsd(a.cost, a.unpriced)}</td>`;
-  const tbl = (head, rows) => `<table class="stbl utbl"><tr>${head}${th}</tr>${rows}</table>`;
+  const th = `<th class="n ut">Tokens</th><th class="n uo">Output</th><th class="n uo">Cache read</th><th class="n">Est. spend</th>`;
+  const td = a => `<td class="n ut" title="${esc(tokTitle(a))}">${fmtTok(a.tok)}</td><td class="n uo">${fmtTok(a.out)}</td><td class="n uo">${fmtTok(a.cr)}</td><td class="n">${fmtUsd(a.cost, a.unpriced)}</td>`;
+  const tbl = (head, rows, cls = "") => `<table class="stbl utbl ${cls}"><tr>${head}${th}</tr>${rows}</table>`;
   h += det("model", `By model <small>${sm.models.length}</small>`, tbl("<th>Model</th>", sm.models.map(m => `<tr><td>${esc(m.model)}${m.priced ? "" : ` <span class="mode">NO KNOWN PRICE</span>`}</td>${td(m)}</tr>`).join("")) +
     `<div class="small unote">Prices (USD per million tokens, as of ${esc(sm.prices_date)}): ${Object.entries(sm.prices).map(([k, p]) => `${esc(k)} in ${p.in} · out ${p.out} · cache write ${p.cw5m}/${p.cw1h} (5 m/1 h) · cache read ${p.cr}`).join("; ")}.${sm.unpriced.length ? " No known price: " + sm.unpriced.map(esc).join(", ") + " (counted in tokens, not in spend; marked *)." : ""}</div>`);
   h += det("acct", `By account <small>${sm.accounts.length}</small>`, tbl("<th>Account</th>", sm.accounts.map(a => `<tr><td>${esc(a.acct)}</td>${td(a)}</tr>`).join("")) +
@@ -3560,7 +3560,7 @@ function usageHtml(S) {
   h += det("day", `By day <small>last 30 days</small>`, `<div class="uspark">${sm.days.map(d => `<i title="${esc(dname(d.day))}: ${fmtUsd(d.cost)} · ${fmtTok(d.tok)} tokens" style="height:${Math.max(1.5, d.cost / mx * 100)}%"></i>`).join("")}</div>` +
     tbl("<th>Day</th><th class=\"ubarc\"></th>", sm.days.slice().reverse().map(d => `<tr><td>${esc(dname(d.day))}</td><td class="ubarc"><i style="width:${d.cost / mx * 100}%"></i></td>${td(d)}</tr>`).join("")));
   h += det("session", `By session <small>top 20 of ${sm.sessions_total}</small>`, tbl("<th>Session</th><th class=\"uo\">Folder</th><th class=\"uo\">Account</th><th>Last active</th>",
-    sm.sessions.map(x => `<tr><td title="${esc(x.session)}"><code>${esc(x.session.slice(0, 8))}</code><div class="ufm">${esc(x.label)}</div></td><td class="lbl uo" title="${esc(x.project)}">${esc(x.label)}</td><td class="uo">${esc(x.acct)}</td><td>${ago(x.last)}</td>${td(x)}</tr>`).join("")));
+    sm.sessions.map(x => `<tr><td title="${esc(x.session)}"><code>${esc(x.session.slice(0, 8))}</code><div class="ufm">${esc(x.label)}</div></td><td class="lbl uo" title="${esc(x.project)}">${esc(x.label)}</td><td class="uo">${esc(x.acct)}</td><td>${ago(x.last)}</td>${td(x)}</tr>`).join(""), "usess"));
   const sc = sm.scan || {}, f = sc.first;
   h += `<div class="small unote">${sm.messages.toLocaleString()} distinct messages in ${(sc.files || 0).toLocaleString()} transcript files${
     f ? ` · first full scan: ${(f.bytes / 1e9).toFixed(1)} GB in ${Math.round(f.secs)} s` : ""} · updated ${ago(sm.generated)} · duplicate copies across files counted once (message id + request id).</div>`;
