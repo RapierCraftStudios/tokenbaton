@@ -740,12 +740,22 @@ svg.bars{height:auto}
 .achip.busy{opacity:.55}.achip.busy .an::after{content:" · uploading…"}
 .attbtn{align-self:flex-end;padding:6px;color:var(--dim)}.attbtn:hover{color:var(--text)}.tk.attk svg{vertical-align:middle}
 .dropok{outline:2px dashed var(--hl);outline-offset:-4px}
+.copmem{max-height:55%;overflow-y:auto;border-bottom:1px solid var(--line2);flex-shrink:0;padding-bottom:6px}.copmem.hidden{display:none}
+.copmem .cth{align-items:center}.copmem .cth .sp,.memf .sp{flex:1}
+.mem{display:flex;gap:8px;align-items:baseline;padding:5px 12px;border-top:1px solid var(--line);font-size:12px;cursor:pointer}.mem:hover{background:var(--panel2)}
+.mem b{color:var(--text);white-space:nowrap}.memds{color:var(--dim);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.memty{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;padding:0 4px;border:1px solid var(--line2);color:var(--dim)}.memty.t-feedback{color:var(--idle);border-color:var(--idle)}.memty.t-user{color:var(--hl);border-color:var(--hl)}
+.memf{display:flex;flex-direction:column;gap:5px;padding:8px 12px;border-top:1px solid var(--line);background:var(--panel2)}.memr{display:flex;gap:6px}.memr .memn{flex:1}
+.memf input,.memf select,.memf textarea{background:var(--bg);color:var(--text);border:1px solid var(--line2);font:inherit;font-size:12px;padding:4px 6px}.memf textarea{resize:vertical}
+.memempty{padding:6px 12px;color:var(--faint);font-size:12px}
+.cmemn{font-size:11px;color:var(--dim);margin-top:4px}.cmemn b{color:var(--hl);font-weight:600;cursor:pointer}.cmemn.bad{color:var(--ask)}
+#copmemb.on{color:var(--hl)}
 </style></head>
 <body>
 <div id="app">
   <header class="top">
     <button class="ib hide-m" id="railbtn" title="Toggle the session list ( [ )">☰</button>
-    <div class="logo" title="RapierCraft TokenBaton"><svg class="mark" viewBox="0 0 24 24" width="18" height="18"><path d="M5 19L17 7" stroke="currentColor" stroke-width="3" stroke-linecap="square"/><rect x="16" y="3" width="5" height="5" fill="var(--idle)"/></svg><span class="wm"><span class="rc">RapierCraft </span>TokenBaton</span><i></i> <span class="live" id="live"></span></div>
+    <div class="logo" title="RapierCraft TokenBaton"><svg class="mark" viewBox="0 0 433 302" width="26" height="18" aria-hidden="true"><path fill="currentColor" d="M293,125 L236,125 L222,127 L201,135 L181,149 L166,164 L149,185 L122,227 L96,277 L95,291 L97,295 L106,301 L193,301 L203,298 L217,289 L229,273 L235,257 L286,144Z M0,103 L5,109 L10,111 L142,111 L151,93 L164,79 L174,72 L193,64 L203,62 L300,62 L314,58 L322,54 L330,48 L340,37 L358,1 L352,0 L141,0 L140,1 L103,0 L98,1 L95,0 L81,2 L71,5 L57,12 L47,19 L35,31 L28,41 L1,90Z"/><path fill="#3ef5b0" d="M430,7 L424,2 L415,0 L359,0 L347,28 L340,39 L327,52 L313,60 L302,63 L209,63 L200,64 L183,69 L166,79 L159,85 L151,95 L143,112 L99,268 L120,228 L149,183 L176,152 L192,139 L202,133 L217,127 L231,124 L352,124 L369,119 L384,110 L397,97 L405,84 L418,52 L431,25 L432,12Z"/></svg><span class="wm"><span class="rc">RapierCraft </span>TokenBaton</span><i></i> <span class="live" id="live"></span></div>
     <div class="modes" id="modes">
       <button class="md" data-mode="term" title="Alt+T">Terminals<kbd>M-t</kbd></button>
       <button class="md" data-mode="inbox" title="Alt+W">Waiting <b id="mwait"></b><kbd>M-w</kbd></button>
@@ -973,7 +983,7 @@ function copDraw(live) {
       <div class="csug">${["What needs me right now, in order?", "Summarise what each working session is doing", "Split my sessions into tabs per project", "Draft a follow-up for the focused session"].map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`
     : COP.items.map((it, mi) => it.k === "you" ? `<div class="cm you">${esc(it.t)}</div>`
       : `<div class="cm ai"><div class="ctext">${md(copText(it.t, live && mi === COP.items.length - 1).trim()) || (it.status ? "" : "…")}</div>${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
-          ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${(it.acts || []).map((c, ci) => cardHTML(c, mi, ci)).join("")}
+          ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">◉ ${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => cardHTML(c, mi, ci)).join("")}
           ${(it.acts || []).filter(c => !c.done && !c.dismissed && !c.invalid).length > 1 ? `<div class="cacts all"><button class="btn" data-all="dismiss" data-m="${mi}">Dismiss all</button><button class="btn pri" data-all="ok" data-m="${mi}">Approve all ${(it.acts || []).filter(c => !c.done && !c.dismissed && !c.invalid).length}</button></div>` : ""}</div>`).join("");
   if (atEnd || live) el.scrollTop = el.scrollHeight;
 }
@@ -998,7 +1008,7 @@ async function copSend(msg) {
         if (ev.t === "delta") { a.t += ev.text; a.status = ""; }
         else if (ev.t === "status") a.status = ev.text;
         else if (ev.t === "round") a.t += "\n\n";
-        else if (ev.t === "done") { a.acts = ev.actions || []; a.status = ""; }
+        else if (ev.t === "done") { a.acts = ev.actions || []; a.mem = ev.memory || []; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
         else if (ev.t === "error") { a.err = ev.text; a.status = ""; }
       }
       if (Date.now() - last > 60) { last = Date.now(); copDraw(true); }
@@ -1056,6 +1066,38 @@ async function copApprove(mi, ci, btn) {
   } catch (e) { c.stale = e.message; btn.disabled = false; }
   copDraw(); setTimeout(poll, 400);
 }
+// ── copilot memory: list, edit, add, delete ──
+const MEM = {open: false, list: [], edit: null};
+async function memLoad() { try { MEM.list = (await api("/api/copilot/memory")).memories || []; } catch (e) { MEM.list = []; } memDraw(); }
+function memDraw() {
+  const el = $("#copmem"); if (!el) return;
+  el.classList.toggle("hidden", !MEM.open); $("#copmemb")?.classList.toggle("on", MEM.open);
+  if (!MEM.open) return;
+  const T = ["user", "feedback", "project", "reference"];
+  const form = m => `<div class="memf" data-old="${esc(m.name || "")}">
+      <div class="memr"><input class="memn" placeholder="short-name" value="${esc(m.name || "")}"><select class="memt">${T.map(t => `<option ${t === (m.type || "feedback") ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+      <input class="memd" placeholder="one-line description (optional)" value="${esc(m.description || "")}">
+      <textarea class="memx" rows="5" placeholder="What to remember. For feedback and project memories: a Why: line and a How to apply: line.">${esc(m.text || "")}</textarea>
+      <div class="cacts">${m.name ? `<button class="btn" data-mem="del">Delete</button>` : ""}<span class="sp"></span><button class="btn" data-mem="cancel">Cancel</button><button class="btn pri" data-mem="save">Save</button></div></div>`;
+  el.innerHTML = `<div class="cth"><b>memory</b><span>${MEM.list.length} kept across conversations</span><span class="sp"></span><button class="btn" data-mem="new">+ add</button></div>
+    ${MEM.edit === "" ? form({}) : ""}
+    ${MEM.list.length ? MEM.list.map(m => MEM.edit === m.name ? form(m) : `<div class="mem" data-memgo="${esc(m.name)}"><span class="memty t-${esc(m.type)}">${esc(m.type)}</span><b>${esc(m.name)}</b><span class="memds">${esc(m.description)}</span></div>`).join("")
+      : `<div class="memempty">Nothing yet. The copilot saves what it learns about you and your projects here; you can add, edit or delete any of it.</div>`}`;
+}
+async function memAct(b) {
+  const op = b.dataset.mem, f = b.closest(".memf");
+  try {
+    if (op === "new") MEM.edit = "";
+    else if (op === "cancel") MEM.edit = null;
+    else if (op === "del") { if (!confirm("Delete this memory?")) return; MEM.list = (await api("/api/copilot/memory/delete", {name: f.dataset.old})).memories; MEM.edit = null; }
+    else if (op === "save") {
+      const j = await api("/api/copilot/memory", {old: f.dataset.old, name: $(".memn", f).value, type: $(".memt", f).value, description: $(".memd", f).value, text: $(".memx", f).value});
+      MEM.list = j.memories; MEM.edit = null; toast("Saved " + j.name);
+    }
+  } catch (e) { toast(e.message, true); return; }
+  memDraw();
+}
+
 // ── copilot tasks: asked → answered → reported (or dismissed) ──
 const CT_OPEN = new Set();
 function copTasks() {
@@ -1078,7 +1120,8 @@ function copTasks() {
 }
 function copInit() {
   $("#cop").innerHTML = `<div class="coph"><b>✦ copilot</b><span class="small">reads · suggests · you approve</span><span class="sp"></span>
-      <button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
+      <button class="ib" id="copmemb" title="Memory: what the copilot remembers about you and your projects">◉</button><button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
+    <div class="copmem hidden" id="copmem"></div>
     <div class="coptasks" id="coptasks"></div>
     <div class="coplog" id="coplog"></div>
     <div class="copf"><div class="copctx" id="copctx"></div><div class="att" data-att="copilot"></div>
@@ -1089,6 +1132,11 @@ function copInit() {
   $("#copnew").onclick = async () => { if (COP.busy) return; await api("/api/copilot/reset", {}); COP.items = []; copDraw(); toast("New copilot conversation"); };
   $("#copgo").onclick = () => copSend($("#copin").value);
   $("#copin").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); copSend($("#copin").value); } if (e.key === "Escape") { e.preventDefault(); copToggle(false); } });
+  $("#copmemb").onclick = () => { MEM.open = !MEM.open; MEM.edit = null; MEM.open ? memLoad() : memDraw(); };
+  $("#copmem").addEventListener("click", e => {
+    const b = e.target.closest("[data-mem]"); if (b) { memAct(b); return; }
+    const g = e.target.closest(".mem[data-memgo]"); if (g) { MEM.edit = g.dataset.memgo; memDraw(); }
+  });
   $("#coptasks").addEventListener("click", async e => {
     const x = e.target.closest("[data-ctx]");
     if (x) { e.stopPropagation(); await api("/api/copilot/tasks/dismiss", {id: x.dataset.ctx}); const t = (D.coptasks || []).find(t => t.id === x.dataset.ctx); if (t) { t.state = "dismissed"; t.tc = now; } copTasks(); return; }
@@ -1096,6 +1144,7 @@ function copInit() {
   });
   $("#coplog").addEventListener("click", e => {
     const q = e.target.closest("[data-q]"); if (q) { copSend(q.dataset.q); return; }
+    const mg = e.target.closest("[data-memgo]"); if (mg) { MEM.open = true; MEM.edit = mg.dataset.memgo; memLoad(); return; }
     const al = e.target.closest("[data-all]");
     if (al) {
       const mi = +al.dataset.m, acts = COP.items[mi].acts;
@@ -2662,13 +2711,14 @@ function chime(urgent) {
     });
   } catch (e) {}
 }
+const LOGO_N = "M293,125 L236,125 L222,127 L201,135 L181,149 L166,164 L149,185 L122,227 L96,277 L95,291 L97,295 L106,301 L193,301 L203,298 L217,289 L229,273 L235,257 L286,144Z M0,103 L5,109 L10,111 L142,111 L151,93 L164,79 L174,72 L193,64 L203,62 L300,62 L314,58 L322,54 L330,48 L340,37 L358,1 L352,0 L141,0 L140,1 L103,0 L98,1 L95,0 L81,2 L71,5 L57,12 L47,19 L35,31 L28,41 L1,90Z", LOGO_M = "M430,7 L424,2 L415,0 L359,0 L347,28 L340,39 L327,52 L313,60 L302,63 L209,63 L200,64 L183,69 L166,79 L159,85 L151,95 L143,112 L99,268 L120,228 L149,183 L176,152 L192,139 L202,133 L217,127 L231,124 L352,124 L369,119 L384,110 L397,97 L405,84 L418,52 L431,25 L432,12Z";
 function badge() {
   const n = unread(), key = String(n);
   if (badge.k === key) return; badge.k = key;
   const c = document.createElement("canvas"); c.width = c.height = 64; const x = c.getContext("2d");
-  x.fillStyle = "oklch(0.115 0 0)"; x.fillRect(0, 0, 64, 64);
-  x.strokeStyle = "oklch(0.96 0 0)"; x.lineWidth = 8; x.lineCap = "square"; x.beginPath(); x.moveTo(13, 51); x.lineTo(44, 20); x.stroke();
-  x.fillStyle = "oklch(0.8 0.14 62)"; x.fillRect(41, 8, 15, 15);
+  x.fillStyle = "#0d1126"; x.beginPath(); x.roundRect(0, 0, 64, 64, 14); x.fill();
+  x.save(); x.translate(10, 16.6); x.scale(0.1016, 0.1016);
+  x.fillStyle = "#f4f6fb"; x.fill(new Path2D(LOGO_N)); x.fillStyle = "#3ef5b0"; x.fill(new Path2D(LOGO_M)); x.restore();
   if (n) { x.fillStyle = "oklch(0.71 0.17 15)"; x.beginPath(); x.arc(46, 18, 17, 0, 7); x.fill(); x.fillStyle = "oklch(0.14 0 0)"; x.font = "bold 22px system-ui"; x.textAlign = "center"; x.textBaseline = "middle"; x.fillText(n > 9 ? "9+" : n, 46, 19); }
   $("#favicon").href = c.toDataURL();
 }
