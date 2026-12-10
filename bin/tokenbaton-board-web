@@ -1372,9 +1372,20 @@ def gh_data(slug):
         return e["data"], e["busy"]
 
 
+def _fd_file(slug):
+    return os.path.join(ACC, "baton-fd", re.sub(r"[^\w.-]", "_", slug) + ".json")
+
+
 def fd_stats(slug, d):
     with _work_lock:
-        e = _fd.setdefault(slug, {"t": 0, "data": None, "busy": False, "err": ""})
+        if slug not in _fd:                       # a crawl takes minutes: the last one survives restarts
+            e = _fd[slug] = {"t": 0, "data": None, "busy": False, "err": ""}
+            try:
+                saved = json.load(open(_fd_file(slug)))
+                e.update(t=saved["t"], data=saved["data"])
+            except (OSError, ValueError, KeyError):
+                pass
+        e = _fd[slug]
         if not e["busy"] and time.time() - e["t"] > FD_TTL and os.path.exists(os.path.join(d, "forge.yaml")):
             e["busy"] = True
 
@@ -1387,6 +1398,11 @@ def fd_stats(slug, d):
                     data = json.loads(r.stdout) if r.stdout.strip().startswith(("{", "[")) else None
                     with _work_lock:
                         e.update(data=data, t=time.time(), err="" if data else (r.stderr.strip().splitlines() or ["no output"])[-1][:200])
+                    if data:
+                        os.makedirs(os.path.dirname(_fd_file(slug)), exist_ok=True)
+                        with open(_fd_file(slug) + ".tmp", "w") as fh:
+                            json.dump({"t": e["t"], "data": data}, fh)
+                        os.replace(_fd_file(slug) + ".tmp", _fd_file(slug))
                 except (OSError, ValueError, subprocess.SubprocessError) as ex:
                     e.update(t=time.time(), err=str(ex)[:200])
                 finally:
