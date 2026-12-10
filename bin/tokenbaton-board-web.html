@@ -824,6 +824,9 @@ svg.bars{height:auto}
 .dqrb{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ink);background:var(--busy);border-radius:3px;padding:1px 5px}
 .dqpv summary,.dqmore summary{cursor:pointer;font-size:11px;color:var(--dim);padding-left:4px}.dqpv .card,.dqmore .card{margin-top:4px}
 .dqf{display:flex;justify-content:flex-end}.lnk{background:none;border:0;color:var(--dim);font:inherit;font-size:11px;cursor:pointer;text-decoration:underline;padding:0}
+.dqb.sel{border-color:var(--hl);background:var(--hover);box-shadow:inset 3px 0 0 var(--hl)}.dq.locked .dqb{cursor:default}.dq.locked .dqb:not(.sel){opacity:.5}
+.dqst{font-size:12px;color:var(--dim);display:flex;gap:8px;align-items:center}.dqst.error{color:var(--ask)}.dqst.sending::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--hl);animation:dqpulse 1s infinite}
+@keyframes dqpulse{50%{opacity:.25}}
 .dqchosen{font-size:13px;color:var(--busy)}.dqchosen b{color:var(--text)}.dqcd{color:var(--text2);font-weight:400}
 .dq.done .dqti{font-size:13px;color:var(--text2)}.dqt{display:flex;gap:4px}.dqt textarea{flex:1;font:inherit;font-size:12px;resize:vertical;padding:3px 5px;border-radius:4px;border:1px solid var(--line,rgba(127,127,127,.3));background:transparent;color:inherit}
 .ctl{font-weight:600}.cfyi summary{cursor:pointer;font-size:11px;color:var(--faint)}.cqs:empty{display:none}.cqs .dq{margin:4px 0}
@@ -1694,7 +1697,11 @@ function askRec(q) {                     // which option is recommended: the ser
 }
 function askHTML(q, mi, ci, it) {
   // closed: answered/dismissed here, or missing from an open list fetched after this reply ended (another tab answered it)
-  const sv = COP.qs.find(x => x.id === q.q), closed = q.answered || q.qdismissed || (it && !sv && !q.invalid && COP.qsT > (it.doneAt ?? 0));
+  // a reply reloaded from the transcript or the feed (no doneAt) stays locked until the open list says otherwise
+  const qst = askState(q), sv = COP.qs.find(x => x.id === q.q);
+  const shut = it && !sv && !q.invalid && (!it.doneAt || COP.qsT > it.doneAt);
+  if (shut && !q.answered && !q.qdismissed && !qst) { const x = askClosed(q.q); if (x?.state === "answered") q.answered = x.answer; }
+  const closed = q.answered || q.qdismissed || qst?.st === "done" || shut;
   const cards = (it?.acts || []).map((c, i) => ({c, i})).filter(x => x.c.q === q.q && x.c.do !== "ask");
   const s = q.to ? byId(q.to) : null, opts = q.options || [], descs = q.descs || [], rec = askRec(q);
   const sends = o => { const L = cards.filter(x => x.c.for === o); if (!L.length) return "";
@@ -1702,15 +1709,21 @@ function askHTML(q, mi, ci, it) {
     return `${L.length === 1 ? DO_LABEL[L[0].c.do]?.toLowerCase() || L[0].c.do : L.length + " actions"}${ss.length === 1 ? " → " + esc(nm(ss[0])) : ""}`; };
   const head = `<div class="dqh"><span class="ctag">${esc(q.q)}</span><span class="dqk">decision</span>${s ? `<span class="dqs">${esc(nm(s))}</span>` : ""}${q.sketch ? `<button class="btn dqsk" data-sketch="${esc(q.sketch)}" title="Open the sketch for this decision">✎ sketch</button>` : ""}</div>
     <div class="dqti">${esc(named(q.title))}</div>`;
+  const T = ` data-t="${esc(String(q.t ?? ""))}"`;
+  if (qst && qst.st !== "done") return `<div class="dq locked" data-qid="${esc(q.q)}" data-m="${mi}" data-c="${ci}"${T}>${head}
+    <div class="dqol">${opts.map((o, oi) => `<div class="dqow"><button class="dqb ${oi === qst.oi ? "sel" : ""}" data-qo="${oi}" disabled><span class="dqbl">${esc(o)}</span>${descs[oi] ? `<span class="dqbd">${esc(named(descs[oi]))}</span>` : ""}</button></div>`).join("")}</div>
+    ${qst.oi < 0 ? `<div class="dqchosen">“${esc(qst.pick)}”</div>` : ""}${askStHTML(qst)}</div>`;
   if (closed) {
+    if (qst?.st === "done" && !q.answered) q.answered = qst.pick;
     const pi = opts.indexOf(q.answered), how = q.answered ? (pi >= 0 ? `<b>${esc(q.answered)}</b>${descs[pi] ? ` <span class="dqcd">${esc(named(descs[pi]))}</span>` : ""}` : `“${esc(q.answered)}”`) : "";
     const ran = cards.filter(x => x.c.done);
-    return `<div class="dq done" data-qid="${esc(q.q)}" data-m="${mi}" data-c="${ci}">${head}
-      <div class="dqchosen">${q.answered ? `✓ You chose ${how}${ran.length ? ` <span class="dqcd">· ${ran.map(x => esc(x.c.done)).join(", ")}</span>` : ""}` : q.qdismissed ? "Dismissed" : "Answered or dismissed"}</div>
+    const res = ran.length ? ran.map(x => esc(x.c.done)).join(", ") : qst?.res ? esc(qst.res) : "";
+    return `<div class="dq done" data-qid="${esc(q.q)}" data-m="${mi}" data-c="${ci}"${T}>${head}
+      <div class="dqchosen">${q.answered ? `✓ You chose ${how}${res ? ` <span class="dqcd">· ${res}</span>` : ""}` : q.qdismissed ? "Dismissed" : "Answered or dismissed"}</div>
       ${cards.length || q.context ? `<details class="dqmore"><summary>details</summary>${q.context ? `<div class="dqc">${esc(named(q.context))}</div>` : ""}${cards.map(x => cardHTML(x.c, mi, x.i, true)).join("")}</details>` : ""}</div>`;
   }
   const loose = cards.filter(x => !opts.includes(x.c.for));
-  return `<div class="dq" data-qid="${esc(q.q)}" data-m="${mi}" data-c="${ci}">${head}
+  return `<div class="dq" data-qid="${esc(q.q)}" data-m="${mi}" data-c="${ci}"${T}>${head}
     ${q.context ? `<div class="dqc">${esc(named(q.context))}</div>` : ""}
     <div class="dqol">${opts.map((o, oi) => { const mine = cards.filter(x => x.c.for === o), sd = sends(o);
       return `<div class="dqow"><button class="dqb ${oi === rec ? "rec" : ""}" data-qo="${oi}"><span class="dqbl">${esc(o)}${oi === rec ? `<span class="dqrb">Recommended</span>` : ""}</span>${descs[oi] ? `<span class="dqbd">${esc(named(descs[oi]))}</span>` : ""}${sd ? `<span class="dqbn">runs: ${sd}</span>` : ""}</button>
@@ -1720,63 +1733,98 @@ function askHTML(q, mi, ci, it) {
     <div class="dqf"><button class="lnk" data-qdis title="Drop this question">Dismiss question</button></div>
     ${loose.map(x => cardHTML(x.c, mi, x.i, true)).join("")}</div>`;
 }
-async function copAnswer(qid, title, text, cards, pick) {   // one item at a time, in any order; queued while the copilot is busy
+// an answer's state on this page, from the click on: sending -> done, or error (Retry). A reply's ask keeps it on its
+// card object; an ask shown from its record keeps it in COP.qst by "id@t" (ids are reused once a question closes)
+function askState(q) { return q.qst || COP.qst[q.q + "@" + q.t]; }
+function askClosed(qid) { return [...(COP.qclosed || [])].reverse().find(x => x.id === qid); }
+function askStHTML(S) {
+  return S.st === "sending" ? `<div class="dqst sending">sending…</div>`
+    : S.st === "error" ? `<div class="dqst error">✕ didn't go through: ${esc(S.err || "error")}<button class="btn" data-qretry>Retry</button></div>` : "";
+}
+// the click shows at once: the chosen option selected, the whole ask locked, "sending…": straight into the DOM, before
+// any redraw or server reply
+function askLockNow(box, o, S) {
+  box.classList.add("locked"); box.querySelectorAll("button[data-qo],[data-qsend],[data-qdis],textarea").forEach(b => { b.disabled = true; });
+  if (o) o.classList.add("sel");
+  box.insertAdjacentHTML("beforeend", askStHTML(S));
+}
+async function copAnswer(S) {       // one answer per question, once: the server takes the first (any tab, any retry)
   // the pick is the owner's approval: the picked option's cards run now, however old the reply (no outdated gate).
-  // cards: that option's cards on this page; null: the page has none (the question is shown from its record, e.g.
-  // after a reload), so the server runs the record's cards for the pick. pick undefined: an answer in their own words
-  let ran = 0; const bad = [];
+  // S.cards: that option's cards on this page; null: none here (shown from its record), so the server runs the
+  // record's cards for the pick. S.oi < 0: an answer in the owner's own words
+  const {qid, title, pick: text, cards} = S, opt = S.oi >= 0 ? text : undefined, redraw = () => { copDraw(); copQsDraw(); };
+  let j;
+  try { j = await api("/api/copilot/question", Object.assign({id: qid, op: "answer", text}, cards ? {} : {server: true, pick: opt || ""})); }
+  catch (e) { S.st = "error"; S.err = e.message; redraw(); return; }
+  COP.qs = j.questions || []; COP.qsT = Date.now();
+  let prev = null;
+  if (j.already !== undefined) {
+    // a repeat: the first answer stands and nothing more is said. Only this page's own retry after a lost reply
+    // (same answer) goes on, so the copilot still hears it; the server delivers an answer once in any case
+    if (!(S.tries > 1 && j.already === text)) { S.st = "done"; S.pick = j.already || S.pick; if (S.q) S.q.answered = S.pick; redraw(); return; }
+    prev = j.prev || [];
+  }
+  let ran = 0; const bad = [], res = [];
   for (const x of cards || []) { await copApprove(x.mi, x.ci, null, true); const c = COP.items[x.mi].acts[x.ci];
-    if (c.done && !/…$/.test(c.done)) ran++; else bad.push(c.stale || c.invalid || "it didn't run"); }
-  try { const j = await api("/api/copilot/question", Object.assign({id: qid, op: "answer", text}, cards ? {} : {server: true, pick: pick || ""}));
-    COP.qs = j.questions || []; copQsDraw();
-    for (const r of j.ran || []) { if (r.done) ran++; else bad.push(r.error); }
-    if ((j.ran || []).length) { toast(j.ran.map(r => r.done ? `✓ ${r.done} → ${pidName(r.to)}` : `✕ ${r.error}`).join(" · "), !!bad.length); setTimeout(poll, 400); }
-  } catch (e) { toast(e.message, true); }
-  const note = pick === undefined ? " (my own words, not one of the options: none of the option cards ran, nothing was sent to the session)"
+    if (c.done && !/…$/.test(c.done)) { ran++; res.push(c.done); } else bad.push(c.stale || c.invalid || "it didn't run"); }
+  for (const r of prev || j.ran || []) { if (r.done) { ran++; res.push(`${r.done} → ${pidName(r.to)}`); } else bad.push(r.error); }
+  if ((j.ran || []).length) setTimeout(poll, 400);
+  S.st = "done"; S.res = res.join(", ") || (bad.length ? "✕ " + bad.join("; ") : "");
+  if (S.q) {                                            // a reply's ask: answered, the other options' cards dropped
+    S.q.answered = text;
+    for (const [i, c] of COP.items[S.mi].acts.entries()) if (!(cards || []).some(x => x.ci === i) && c.q === qid && c.do !== "ask" && !c.done && !c.dismissed && !c.busy) { c.dismissed = true; copLogCard("dismiss", c); }
+  }
+  redraw();
+  const note = opt === undefined ? " (my own words, not one of the options: none of the option cards ran, nothing was sent to the session)"
     : bad.length ? ` (${ran ? `${ran} of its cards ran; ` : ""}${bad.length > 1 ? bad.length + " cards" : "its card"} didn't: ${bad.join("; ")}${ran ? "" : "; nothing was sent"})`
-    : ran ? ` (I approved ${ran > 1 ? "its " + ran + " cards" : "the card for it"})` : " (no card was tied to this option: nothing was sent)";
+    : ran ? ` (I approved ${ran > 1 ? "its " + ran + " cards" : "the card for it"})`
+    : j.norec ? " (baton has no record of this question's cards: nothing was sent)" : " (no card was tied to this option: nothing was sent)";
   const msg = `ANSWER [${qid}] ${title}: ${text}${note}`;
   if (COP.busy) copQueue(msg, "answer " + qid); else copSend(msg);
 }
 async function copQsLoad(quiet) {       // quiet (the poll): redraw only when the open set changed
   let ch = false;
-  try { const t = Date.now(), qs = (await api("/api/copilot/questions")).questions || [];
-    ch = qs.map(q => q.id).join() !== COP.qs.map(q => q.id).join(); COP.qs = qs; COP.qsT = t; } catch (e) {}
+  try { const t = Date.now(), j = await api("/api/copilot/questions"), qs = j.questions || [];
+    ch = qs.map(q => q.id).join() !== COP.qs.map(q => q.id).join(); COP.qs = qs; COP.qclosed = j.closed || []; COP.qsT = t; } catch (e) {}
   if (!quiet || ch) { copQsDraw(); copDraw(); }
 }
-COP.qsT = 0; COP.qtxt = {}; COP.pv = new Set();   // pv: option previews the user opened (kept across redraws)               // what the user typed into a question's reply box survives redraws
+COP.qsT = 0; COP.qtxt = {}; COP.pv = new Set(); COP.qst = {}; COP.qclosed = [];   // qst: answers given from this page ("id@t"); qclosed: closed questions   // pv: option previews the user opened (kept across redraws)               // what the user typed into a question's reply box survives redraws
 function copQsDraw() {                    // open questions not shown in a reply on this page (after a reload, older turns)
   const el = $("#copqs"); if (!el) return;
   const inline = new Set(COP.items?.flatMap(it => (it.acts || []).filter(c => c.do === "ask").map(c => c.q)) || []);
-  const L = COP.qs.filter(q => !inline.has(q.id));
+  const mine = Object.values(COP.qst).filter(S => S.rec && (S.st !== "done" || Date.now() - S.t0 < 600000)).map(S => S.rec);
+  const L = [...COP.qs.filter(q => !inline.has(q.id) && !COP.qst[q.id + "@" + q.t]), ...mine].sort((a, b) => a.t - b.t);
   el.innerHTML = !L.length ? "" : `<div class="cth"><b>Pending questions</b> <span class="small">${L.length}</span></div>` +
-    L.map(q => askHTML({do: "ask", q: q.id, title: q.title, context: q.context, recommend: q.recommend, rec: q.rec, options: q.options, descs: q.descs, to: q.to, sketch: q.sketch}, -1, -1, null)).join("");
+    L.map(q => askHTML({do: "ask", q: q.id, t: q.t, title: q.title, context: q.context, recommend: q.recommend, rec: q.rec, options: q.options, descs: q.descs, to: q.to, sketch: q.sketch}, -1, -1, null)).join("");
 }
 function copQClick(e) {
   const skb = e.target.closest("[data-sketch]"); if (skb) { skShow(skb.dataset.sketch); return true; }
   const box = e.target.closest(".dq"); if (!box) return false;
   const pv = e.target.closest("summary[data-pv]");
   if (pv) { const k = pv.dataset.pv; COP.pv.has(k) ? COP.pv.delete(k) : COP.pv.add(k); return false; }   // the <details> toggles itself
-  const qid = box.dataset.qid, mi = +box.dataset.m, ci = +box.dataset.c;
-  const q = mi >= 0 ? COP.items[mi].acts[ci] : (() => { const x = COP.qs.find(x => x.id === qid); return x && {q: x.id, title: x.title, options: x.options}; })();
+  const qid = box.dataset.qid, mi = +box.dataset.m, ci = +box.dataset.c, bt = box.dataset.t;
+  const rec = mi >= 0 ? null : COP.qs.find(x => x.id === qid && String(x.t) === bt) || Object.values(COP.qst).find(S => S.rec?.id === qid && String(S.rec.t) === bt)?.rec;
+  const q = mi >= 0 ? COP.items[mi].acts[ci] : rec && {q: rec.id, t: rec.t, title: rec.title, options: rec.options};
   if (!q) return false;
-  const done = (how, keep = []) => {
-    if (mi >= 0) {
-      if (how === "dismiss") q.qdismissed = true; else q.answered = how;
-      for (const [i, c] of COP.items[mi].acts.entries()) if (!keep.includes(i) && c.q === qid && c.do !== "ask" && !c.done && !c.dismissed && !c.busy) { c.dismissed = true; copLogCard("dismiss", c); }   // the other options' cards
-    }
-    copDraw(); copQsDraw();
+  const S0 = askState(q);
+  if (e.target.closest("[data-qretry]")) { if (S0?.st === "error") { S0.st = "sending"; S0.tries++; copDraw(); copQsDraw(); copAnswer(S0); } return true; }
+  // one answer per question: once picked (sending, done or failed) every further click, tap or key is ignored silently
+  if (e.target.closest("[data-qo],[data-qsend],[data-qdis]") && (q.answered || q.qdismissed || S0 || box.classList.contains("locked"))) return true;
+  const start = (pick, oi, o) => {
+    const it = mi >= 0 ? COP.items[mi] : null;
+    const cards = !it ? null : oi < 0 ? [] : it.acts.flatMap((c, i) => c.q === qid && c.do !== "ask" && c.for === pick && !c.done && !c.dismissed && !c.invalid ? [{mi, ci: i}] : []);
+    const S = {qid, title: q.title, pick, oi, cards, st: "sending", tries: 1, t0: Date.now(), mi, q: it ? q : null, rec};
+    if (it) q.qst = S; else COP.qst[qid + "@" + q.t] = S;
+    askLockNow(box, o, S);                                // within the frame of the click
+    requestAnimationFrame(() => setTimeout(() => copAnswer(S)));   // the network starts after the feedback is painted
   };
   const o = e.target.closest("[data-qo]");
-  if (o) {
-    const opt = q.options[+o.dataset.qo], it = mi >= 0 ? COP.items[mi] : null;
-    const mine = it ? it.acts.flatMap((c, i) => c.q === qid && c.do !== "ask" && c.for === opt && !c.done && !c.dismissed && !c.invalid ? [i] : []) : [];
-    copAnswer(qid, q.title, opt, it ? mine.map(i => ({mi, ci: i})) : null, opt); done(opt, mine); return true;
-  }
+  if (o) { start(q.options[+o.dataset.qo], +o.dataset.qo, o); return true; }
   if (e.target.closest("[data-qsend]")) {
     const t = box.querySelector("[data-qtxt]").value.trim(); if (!t) return true;
-    delete COP.qtxt[qid]; copAnswer(qid, q.title, t, mi >= 0 ? [] : null); done(t); return true;
+    delete COP.qtxt[qid]; start(t, -1, null); return true;
   }
+  const done = how => { if (mi >= 0) { q.qdismissed = true; for (const c of COP.items[mi].acts) if (c.q === qid && c.do !== "ask" && !c.done && !c.dismissed && !c.busy) { c.dismissed = true; copLogCard("dismiss", c); } } copDraw(); copQsDraw(); };
   if (e.target.closest("[data-qdis]")) {
     api("/api/copilot/question", {id: qid, op: "dismiss"}).then(j => { COP.qs = j.questions || []; copQsDraw(); }).catch(() => {});
     done("dismiss"); return true;
@@ -1961,6 +2009,7 @@ function copEvent(a, ev) {
 COP.queue = [];
 function copQueue(text, tag = "") {
   text = text.trim(); if (!text) return;
+  if (tag.startsWith("answer ")) COP.queue = COP.queue.filter(x => x.tag !== tag);   // one answer per question, the latest
   COP.queue.push({text, tag}); $("#copin").value = ""; copQueueDraw();
 }
 function copQueueDraw() {                 // its own box above the input: the log redraws while streaming, this doesn't

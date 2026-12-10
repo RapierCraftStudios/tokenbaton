@@ -1,11 +1,13 @@
 // a question's option pick in a real browser, against a TEST instance only (never :7461/:7465 or live).
 //   BATON_TEST_TOKEN=<token> node tests/decisions/pick-page.mjs http://<host>:<test port> <session pane id>
-// Started by tests/decisions/pick-e2e.sh, which seeded three open questions to a stand-in session and checks what
-// that session's pane received. The page here does it the way the owner does: real clicks, real /api calls; only
-// copSend/copQueue (a real copilot turn) are replaced by a recorder.
-//   q1 shown from its record (as after a reload): picking "About 18" runs that option's card on the server
+// Started by tests/decisions/pick-e2e.sh: the instance answers /api/copilot/question 2 s late (TOKENBATON_TEST_QDELAY),
+// and seeded open questions to a stand-in session; the shell checks what that session's pane received. Here the page
+// is driven the way the owner does: real mouse clicks (CDP), real /api calls; only copSend (a real copilot turn) is
+// replaced by a recorder.
+//   q1 shown from its record, triple-clicked while the copilot is busy: selected + locked + "sending…" within 50 ms,
+//      one card run on the server, exactly one ANSWER; a reload keeps it answered
 //   q2 shown from its record: an answer in the owner's own words runs no card, and the copilot is told so
-//   q3 in a 30-minute-old reply on the page: picking "Go" still runs its card (the pick is the approval)
+//   q3 in a 30-minute-old reply on the page, double-clicked: its card runs once (in-page), one ANSWER
 import {spawn} from "node:child_process";
 import {existsSync, mkdtempSync, readdirSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -25,52 +27,110 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 let ws, seq = 0; const pend = {};
 const cdp = (method, params = {}) => new Promise((res, rej) => { const id = ++seq; pend[id] = {res, rej}; ws.send(JSON.stringify({id, method, params})); });
 const ev = async expr => { const r = await cdp("Runtime.evaluate", {expression: expr, awaitPromise: true, returnByValue: true}); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
-async function until(expr, ms, every = 200) { const end = Date.now() + ms; while (Date.now() < end) { const v = await ev(expr).catch(() => null); if (v) return v; await sleep(every); } throw new Error("timed out: " + expr); }
+const evT = (expr, ms = 3000) => Promise.race([ev(expr), sleep(ms).then(() => null)]);   // a page mid-navigation may never answer
+async function until(expr, ms, every = 100) { const end = Date.now() + ms; while (Date.now() < end) { const v = await evT(expr).catch(() => null); if (v) return v; await sleep(every); } throw new Error("timed out: " + expr); }
 let ok = true;
 const check = (name, cond, info) => { if (!cond) ok = false; console.log(`${cond ? "PASS" : "FAIL"}  ${name}${info !== undefined && !cond ? "  · " + JSON.stringify(info).slice(0, 400) : ""}`); };
-const pick = (sel, label) => ev(`(() => { const b = [...document.querySelectorAll(${JSON.stringify(sel + " [data-qo]")})].find(b => b.querySelector(".dqbl").firstChild.textContent.trim() === ${JSON.stringify(label)}); if (!b) return false; b.click(); return true; })()`);
-const msg = q => until(`(__msgs.find(m => m.startsWith("ANSWER [${q}]")) || "")`, 15000);
+const optSel = (box, label) => `[...document.querySelectorAll(${JSON.stringify(box + " [data-qo]")})].find(b => b.querySelector(".dqbl").firstChild.textContent.trim() === ${JSON.stringify(label)})`;
+// n real mouse clicks on an option, `gap` ms apart (what a double/triple click or an impatient owner does)
+async function clicks(box, label, n, gap) {
+  const r = await ev(`(() => { const b = ${optSel(box, label)}; if (!b) return null; b.scrollIntoView({block: "center"}); const x = b.getBoundingClientRect(); return {x: x.x + x.width / 2, y: x.y + x.height / 2}; })()`);
+  if (!r) return false;
+  for (let i = 1; i <= n; i++) {
+    await cdp("Input.dispatchMouseEvent", {type: "mousePressed", x: r.x, y: r.y, button: "left", clickCount: i});
+    await cdp("Input.dispatchMouseEvent", {type: "mouseReleased", x: r.x, y: r.y, button: "left", clickCount: i});
+    if (i < n) await sleep(gap);
+  }
+  return true;
+}
+// click-to-feedback: the click (capture phase, before baton's handler) to the selected, locked, "sending…" state in
+// the DOM, and to the first frame painted after it
+const PROBE = `(() => { window.__fb = [];
+  document.addEventListener("click", e => { const b = e.target.closest("[data-qo]"); if (!b) return;
+    const r = {t0: performance.now(), qid: b.closest(".dq").dataset.qid}; __fb.push(r);
+    requestAnimationFrame(() => { r.frame = performance.now() - r.t0; }); }, true);
+  window.addEventListener("click", e => { const r = __fb[__fb.length - 1]; if (!r || r.dom !== undefined) return;   // after baton's handlers
+    const q = document.querySelector('.dq[data-qid="' + r.qid + '"]');
+    if (q && q.classList.contains("locked") && q.querySelector(".dqb.sel") && /sending/.test(q.textContent)) r.dom = performance.now() - r.t0; });
+  return 1; })()`;
+const ans = q => ev(`__msgs.reduce((n, m) => n + m.split("ANSWER [${q}]").length - 1, 0) + COP.queue.filter(x => x.tag === "answer ${q}").length`);
+const setup = async () => {
+  await until(`typeof D === "object" && typeof COP === "object" && !!D.sessions && D.sessions.some(s => s.id === ${JSON.stringify(T)})`, 60000, 300);
+  await ev(`window.__msgs = []; window.copSend = m => { __msgs.push(m); }; COP.open || copToggle(true); 1`);
+  await until(`Array.isArray(COP.items) && !COP.loading`, 10000);
+  await ev(`copQsLoad()`); await ev(PROBE);
+};
 
 try {
   let list;
   for (let i = 0; i < 40 && !list; i++) { await sleep(250); list = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json()).catch(() => null); }
   ws = new WebSocket(list.find(t => t.type === "page").webSocketDebuggerUrl);
   await new Promise(r => ws.addEventListener("open", r));
-  ws.addEventListener("message", m => { const j = JSON.parse(m.data); if (j.id && pend[j.id]) { (j.error ? pend[j.id].rej(new Error(j.error.message)) : pend[j.id].res(j.result)); delete pend[j.id]; } });
+  ws.addEventListener("message", m => { const j = JSON.parse(m.data);
+    if (j.method === "Page.javascriptDialogOpening") cdp("Page.handleJavaScriptDialog", {accept: true});   // "leave site?" on reload
+    if (j.id && pend[j.id]) { (j.error ? pend[j.id].rej(new Error(j.error.message)) : pend[j.id].res(j.result)); delete pend[j.id]; } });
   await cdp("Page.enable"); await cdp("Runtime.enable");
-  await cdp("Page.navigate", {url: base.replace(/\/$/, "") + "/" + (token ? "?t=" + token : "")});
-  await until(`typeof D === "object" && typeof COP === "object" && !!D.sessions && D.sessions.some(s => s.id === ${JSON.stringify(T)})`, 30000, 300);
-  await ev(`window.__msgs = []; window.copSend = m => { __msgs.push(m); }; window.copQueue = m => { __msgs.push(m); }; COP.open || copToggle(true); 1`);
-  await until(`Array.isArray(COP.items) && !COP.loading`, 10000);
-  await ev(`copQsLoad()`);
+  const url = base.replace(/\/$/, "") + "/" + (token ? "?t=" + token : "");
+  await cdp("Page.navigate", {url}); await setup();
 
-  // q1, shown from its record: a pick runs its card on the server
-  await until(`!!document.querySelector('#copqs .dq[data-qid="q1"] [data-qo]')`, 10000);
-  check("q1 is shown from its record (Pending questions)", await ev(`+document.querySelector('#copqs .dq[data-qid="q1"]').dataset.m === -1`));
-  check("q1: clicked 'About 18'", await pick('#copqs .dq[data-qid="q1"]', "About 18"));
-  const m1 = await msg("q1");
-  check("q1: the copilot hears the pick and that its card ran", /^ANSWER \[q1\] Say '~18' or 'around twenty' sessions\?: About 18 \(I approved the card for it\)$/.test(m1), m1);
+  // q1: from its record, the copilot busy, triple-clicked under a 2 s server delay
+  const B1 = '#copqs .dq[data-qid="q1"]';
+  await until(`!!document.querySelector('${B1} [data-qo]')`, 10000);
+  check("q1 is shown from its record (Pending questions)", await ev(`+document.querySelector('${B1}').dataset.m === -1`));
+  await ev(`COP.busy = true; 1`);
+  const t0 = Date.now();
+  check("q1: triple-clicked 'About 18'", await clicks(B1, "About 18", 3, 60));
+  await sleep(80);
+  const fb = await ev(`__fb.slice()`);
+  check("q1: selected + locked + 'sending…' in the DOM within 50 ms of the click", fb.length >= 1 && fb[0].dom !== undefined && fb[0].dom < 50, fb);
+  check("q1: and painted within 50 ms", fb[0]?.frame !== undefined && fb[0].frame < 50, fb);
+  console.log(`   click-to-feedback: DOM ${fb[0]?.dom?.toFixed(1)} ms, first frame ${fb[0]?.frame?.toFixed(1)} ms`);
+  check("q1: the other options are disabled while it sends", await ev(`[...document.querySelectorAll('${B1} [data-qo]')].every(b => b.disabled) && document.querySelectorAll('${B1} .dqb.sel').length === 1`));
+  await sleep(1000);
+  check("q1: still 'sending…' a second later (the server is slow), still locked", await ev(`/sending/.test(document.querySelector('${B1}').textContent) && document.querySelector('${B1}').classList.contains("locked")`));
+  await clicks(B1, "Around twenty", 2, 50);           // the owner, impatient, tries another option
+  await until(`/You chose/.test(document.querySelector('${B1}')?.textContent || "")`, 8000);
+  console.log(`   answer confirmed ${Date.now() - t0} ms after the click`);
+  check("q1: then reads done with what its card did", await ev(`/You chose About 18.*sent/.test(document.querySelector('${B1}').textContent)`), await ev(`document.querySelector('${B1}').textContent.replace(/\\s+/g, " ").slice(0, 200)`));
+  await sleep(2500);                                    // anything the extra clicks might have sent would be in by now
+  check("q1: exactly one ANSWER (queued while the copilot is busy), however many clicks", await ans("q1") === 1, await ev(`[__msgs, COP.queue]`));
+  await ev(`COP.busy = false; copFlush(); 1`);
+  const m1 = await ev(`__msgs.find(m => m.startsWith("ANSWER [q1]")) || ""`);
+  check("q1: the copilot gets it once and hears its card ran", await ans("q1") === 1 && /^ANSWER \[q1\] Say '~18' or 'around twenty' sessions\?: About 18 \(I approved the card for it\)$/.test(m1), m1);
 
-  // q2, shown from its record: an answer in the owner's own words runs nothing
-  await until(`!!document.querySelector('#copqs .dq[data-qid="q2"] [data-qtxt]')`, 10000);
-  await ev(`(() => { document.querySelector('#copqs .dq[data-qid="q2"] [data-qtxt]').value = "Round them to hundreds"; document.querySelector('#copqs .dq[data-qid="q2"] [data-qsend]').click(); return 1; })()`);
-  const m2 = await msg("q2");
+  // q2: from its record, an answer in the owner's own words
+  const B2 = '#copqs .dq[data-qid="q2"]';
+  await ev(`(() => { document.querySelector('${B2} [data-qtxt]').value = "Round them to hundreds"; document.querySelector('${B2} [data-qsend]').click(); document.querySelector('${B2} [data-qsend]').click(); return 1; })()`);
+  check("q2: locked at once with what was written", await ev(`(() => { const d = document.querySelector('${B2}'), t = d.querySelector("[data-qtxt]"); return d.classList.contains("locked") && t.disabled && t.value === "Round them to hundreds" && /sending/.test(d.textContent); })()`));
+  const m2 = await until(`__msgs.find(m => m.startsWith("ANSWER [q2]")) || ""`, 8000);
   check("q2: own words tell the copilot plainly that nothing was sent", /^ANSWER \[q2\] Show the PR counts\?: Round them to hundreds \(my own words, not one of the options: none of the option cards ran, nothing was sent to the session\)$/.test(m2), m2);
 
-  // q3, in a reply on this page written 30 minutes ago: the pick still runs its card (in-page, not twice)
+  // q3: in a reply on this page written 30 minutes ago, double-clicked: the card runs in the page, once
   await ev(`(() => { const at = Date.now() / 1000 - 1800;
     COP.items.push({k: "you", t: "ep001 review"}, {k: "ai", at, doneAt: (at + 60) * 1000, t: "One decision.", acts: [
       {do: "ask", q: "q3", title: "Keep the failing-check admission?", options: ["Go", "Cut it"], to: ${JSON.stringify(T)}, why: ""},
       {do: "send", to: ${JSON.stringify(T)}, q: "q3", for: "Go", text: "PICK-E2E q3 keep the admission", state: "idle", why: ""},
       {do: "send", to: ${JSON.stringify(T)}, q: "q3", for: "Cut it", text: "PICK-E2E q3 cut the admission", state: "idle", why: ""}]});
     copDraw(); return 1; })()`);
-  await until(`!!document.querySelector('#cop .dq[data-qid="q3"][data-m]:not([data-m="-1"]) [data-qo]')`, 5000);
-  check("q3: its old reply's option card is marked outdated-free (no Approve of its own)", await ev(`!document.querySelector('.dq[data-qid="q3"] [data-cx="ok"]')`));
-  check("q3: clicked 'Go'", await pick('#cop .dq[data-qid="q3"]:not([data-m="-1"])', "Go"));
-  const m3 = await msg("q3");
-  check("q3: the copilot hears the pick and that its card ran", /: Go \(I approved the card for it\)$/.test(m3), m3);
+  const B3 = '#coplog .dq[data-qid="q3"]';
+  await until(`!!document.querySelector('${B3} [data-qo]')`, 5000);
+  check("q3: an option card has no Approve of its own", await ev(`!document.querySelector('${B3} [data-cx="ok"]')`));
+  check("q3: double-clicked 'Go'", await clicks(B3, "Go", 2, 40));
+  await sleep(60);
+  const fb3 = await ev(`__fb.slice(-2)`);
+  check("q3: feedback within 50 ms in a reply too", fb3[0]?.dom !== undefined && fb3[0].dom < 50, fb3);
+  const m3 = await until(`__msgs.find(m => m.startsWith("ANSWER [q3]")) || ""`, 8000);
+  await sleep(1500);
+  check("q3: one ANSWER, and it says the card ran", await ans("q3") === 1 && /: Go \(I approved the card for it\)$/.test(m3), [m3, await ans("q3")]);
   check("q3: the picked card reads sent, the other is dropped", await ev(`(() => { const a = COP.items[COP.items.length - 1].acts; return a[1].done === "sent" && a[2].dismissed && !a[2].done; })()`));
-  console.log("MSGS " + JSON.stringify(await ev(`__msgs`)));
+  console.log("FB " + JSON.stringify(await ev(`__fb`)));
+
+  // after a reload: q1 isn't offered again; a reply carrying it (as a reloaded or automatic turn) shows it answered
+  await cdp("Page.reload"); await sleep(2500); await setup(); await sleep(800);
+  check("reload: q1 is no longer offered from its record", await ev(`!document.querySelector('#copqs .dq[data-qid="q1"]')`));
+  await ev(`COP.items.push({k: "ai", t: "earlier", acts: [{do: "ask", q: "q1", title: "Say '~18' or 'around twenty' sessions?", options: ["Around twenty", "About 18"], to: ${JSON.stringify(T)}}]}); copDraw(); 1`);
+  check("reload: a reply carrying q1 shows it locked with the first answer", await ev(`(() => { const d = document.querySelector('#coplog .dq[data-qid="q1"]'); return !!d && !d.querySelector("[data-qo]") && /You chose About 18/.test(d.textContent); })()`),
+    await ev(`document.querySelector('#coplog .dq[data-qid="q1"]')?.textContent.replace(/\\s+/g, " ").slice(0, 160)`));
 } catch (e) { ok = false; console.log("FAIL  " + e.message); }
 finally { try { ws?.close(); } catch (e) {} proc.kill(); await sleep(300); rmSync(prof, {recursive: true, force: true, maxRetries: 10, retryDelay: 200}); }
 console.log(ok ? "\npage: all passed" : "\npage: FAILED"); process.exit(ok ? 0 : 1);

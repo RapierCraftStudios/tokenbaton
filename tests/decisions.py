@@ -125,10 +125,11 @@ check("an option card's 'for' is matched like the option's label (spacing, case)
 bw.cop_questions_add(r3, "turn4"); bw.cop_log(ev="turn", msg="w2", actions=r3)
 qp = next(x for x in bw.cop_questions() if x["id"] == "qp")
 check("the record keeps its option cards whole", [c.get("text") for c in qp["cards"]] == ["keep twenty", "say 18"] and all(c.get("q") == "qp" for c in qp["cards"]), qp["cards"])
-ran = bw.cop_question_pick("qp", "About 18")
-check("a pick runs exactly that option's card, now", ran == [{"do": "send", "to": "%51", "done": "sent"}] and typed == [("%51", "say 18", True)], (ran, typed))
-check("a second pick runs nothing", bw.cop_question_pick("qp", "About 18") == [] and len(typed) == 1)
-bw.cop_question_close("qp", "answered", "About 18")
+ran = bw.cop_question_answer("qp", "About 18", True, "About 18")
+check("a pick runs exactly that option's card, now", ran == {"ran": [{"do": "send", "to": "%51", "done": "sent"}]} and typed == [("%51", "say 18", True)], (ran, typed))
+again = bw.cop_question_answer("qp", "About 18", True, "About 18")
+check("a second pick runs nothing and returns the first answer and what it did", again == {"already": "About 18", "prev": [{"do": "send", "to": "%51", "done": "sent"}]} and len(typed) == 1, again)
+check("a different later answer doesn't replace the first", bw.cop_question_answer("qp", "Around twenty", True, "Around twenty")["already"] == "About 18" and len(typed) == 1)
 sec = bw.cop_actions_section()
 check("ACTIONS reports the picked card approved and the other dismissed", "say 18 — approved → sent" in sec and "keep twenty — dismissed" in sec, sec)
 r4 = bw.cop_actions("""```baton-action
@@ -136,14 +137,47 @@ r4 = bw.cop_actions("""```baton-action
  "cards": [{"do": "send", "to": "%51", "text": "show", "for": "Show"}, {"do": "send", "to": "%51", "text": "round", "for": "Round"}]}
 ```""")
 bw.cop_questions_add(r4, "turn5")
-check("an answer in the owner's own words runs no card", bw.cop_question_pick("qf", "") == [] and len(typed) == 1)
+check("an answer in the owner's own words runs no card", bw.cop_question_answer("qf", "round, roughly", True, "") == {"ran": []} and len(typed) == 1)
 gone = bw.cop_actions("""```baton-action
 {"do": "ask", "id": "qg", "title": "Go?", "options": ["Yes"], "to": "%51", "cards": [{"do": "send", "to": "%51", "text": "go", "for": "Yes"}]}
 ```""")
 bw.cop_questions_add(gone, "turn6")
 bw.find = lambda pid: None
-r = bw.cop_question_pick("qg", "Yes")
+r = bw.cop_question_answer("qg", "Yes", True, "Yes")["ran"]
 check("a card whose session is gone reports why", r == [{"do": "send", "to": "%51", "error": "that session is gone"}], r)
+
+# ── each answer reaches the copilot once ──
+r5 = bw.cop_actions("""```baton-action
+{"do": "ask", "id": "qo", "title": "Re-run?", "options": ["A: re-run now", "B: hold"], "to": "%51"}
+```""")
+bw.cop_questions_add(r5, "turn7")
+m, ids = bw.cop_answers_once("ANSWER [qo] Re-run?: A: re-run now (I approved the card for it)\n- [answer qo] ANSWER [qo] Re-run?: A: re-run now (no card)\nthanks")
+check("a second copy in the same message is dropped", m == "ANSWER [qo] Re-run?: A: re-run now (I approved the card for it)\nthanks" and ids == {"qo"}, m)
+bw.cop_answers_mark(ids)
+m2, ids2 = bw.cop_answers_once("ANSWER [qo] Re-run?: A: re-run now\n\nCORRECTION (I stopped your previous answer to add this; it wins where it conflicts):\n- go on")
+check("an answer the copilot already has is dropped from a later turn (a restart after a correction)", "ANSWER" not in m2 and "- go on" in m2 and not ids2, m2)
+m3, ids3 = bw.cop_answers_once("ANSWER [qo] Re-run?: B: hold")
+check("a later, different answer to a delivered question is dropped too", ids3 == set() and m3 == "", (m3, ids3))
+bw.cop_question_close("qo", "answered", "A: re-run now")
+bw.cop_questions_add(bw.cop_actions("""```baton-action
+{"do": "ask", "id": "qo", "title": "Again?", "options": ["Yes", "No"], "to": "%51"}
+```"""), "turn8")
+m4, ids4 = bw.cop_answers_once("ANSWER [qo] Again?: Yes")
+check("a new question reusing a closed id is answered normally", ids4 == {"qo"} and m4 == "ANSWER [qo] Again?: Yes", (m4, ids4))
+check("the newest record is the one looked up", bw.cop_question_rec("qo")["title"] == "Again?")
+
+# concurrent answers (two tabs, a double click under lag): exactly one wins, its cards run once
+import threading
+rc = bw.cop_actions("""```baton-action
+{"do": "ask", "id": "qc", "title": "Both?", "options": ["Both", "One"], "to": "%51", "cards": [{"do": "send", "to": "%51", "text": "do both", "for": "Both"}]}
+```""")
+bw.cop_questions_add(rc, "turn9")
+bw.find = lambda pid: next((x for x in (sess, idle) if x.id == pid), None)
+n0, outs = len(typed), []
+th = [threading.Thread(target=lambda: outs.append(bw.cop_question_answer("qc", "Both", True, "Both"))) for _ in range(5)]
+[t.start() for t in th]; [t.join() for t in th]
+check("five concurrent picks: one runs, four are repeats", sum("ran" in o for o in outs) == 1 and sum("already" in o for o in outs) == 4, outs)
+check("its card ran exactly once", typed[n0:] == [("%51", "do both", True)], typed[n0:])
 
 print(f"\n{'all passed' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)

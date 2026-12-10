@@ -3175,21 +3175,34 @@ def cop_questions_add(acts, aid):
     cop_questions(add)
 
 
-def cop_question_pick(qid, pick):
-    """the owner picked an option of an open question the page has no cards for (shown from the record, e.g. after a
-    reload): run exactly the record's cards whose "for" is that option, now, as approved by the owner; log the others
-    as dismissed. pick "" (an answer in their own words) runs nothing and drops them all. Returns [{do, to, done|error}]"""
-    take = []
+def cop_question_answer(qid, text, server=False, pick=""):
+    """the owner's answer to a question; the first one wins, atomically (two tabs, a double click, a retry after lag):
+    the record is closed in the same locked step that checks it is open. A repeat gets {"already": the first answer,
+    "prev": what its cards did} and runs nothing. server: the page has no cards for it (shown from the record, e.g.
+    after a reload), so the record's cards for pick run here, once; the other options' cards are logged dismissed
+    (pick "": an answer in the owner's own words runs none). Returns {"ran": [{do, to, done|error}]} or {}."""
+    res, take = {}, []
 
     def m(qs):
-        q = next((x for x in reversed(qs) if x["id"] == qid and x.get("state") == "open"), None)
-        if not q:
+        q = next((x for x in reversed(qs) if x["id"] == qid), None)
+        if q is None:
+            res["norec"] = True
             return
-        for c in q.get("cards") or []:
-            if not c.get("ran"):                       # once: a second tab or a double click runs nothing again
-                c["ran"] = "picked" if pick and c.get("for") == pick else "dropped"
-                take.append(dict(c, q=c.get("q") or qid))
+        if q.get("state") != "open":
+            res["already"] = q.get("answer", "") if q.get("state") == "answered" else q.get("state", "")
+            res["prev"] = q.get("ran") or []
+            return
+        q.update(state="answered", answer=str(text)[:1000], tc=time.time())
+        if server:
+            for c in q.get("cards") or []:
+                if not c.get("ran"):
+                    c["ran"] = "picked" if pick and c.get("for") == pick else "dropped"
+                    take.append(dict(c, q=c.get("q") or qid))
     cop_questions(m)
+    if "already" in res:
+        return {"already": res["already"], "prev": res["prev"]}
+    if not server:
+        return {}
     out = []
     for c in take:
         if c["ran"] == "dropped":
@@ -3197,13 +3210,20 @@ def cop_question_pick(qid, pick):
             continue
         c.pop("ran")
         try:
-            res = cop_pick_run(c, qid, pick)
-            cop_log(ev="approve", card={**c, "done": res}, pick=pick)
-            out.append({"do": c.get("do"), "to": c.get("to", ""), "done": res})
+            r = cop_pick_run(c, qid, pick)
+            cop_log(ev="approve", card={**c, "done": r}, pick=pick)
+            out.append({"do": c.get("do"), "to": c.get("to", ""), "done": r})
         except Exception as ex:                        # noqa: BLE001 — reported to the page and the copilot
             cop_log(ev="pick-failed", card=c, pick=pick, error=str(ex)[:200])
             out.append({"do": c.get("do"), "to": c.get("to", ""), "error": str(ex)[:200]})
-    return out
+
+    def keep(qs):                                      # a retry after a lost reply learns what the first answer did
+        q = next((x for x in reversed(qs) if x["id"] == qid), None)
+        if q is not None:
+            q["ran"] = out
+    if out:
+        cop_questions(keep)
+    return {"ran": out, **({"norec": True} if res.get("norec") else {})}
 
 
 def cop_pick_run(c, qid, pick):
@@ -3230,6 +3250,45 @@ def cop_pick_run(c, qid, pick):
     if do in ("key", "label", "archive", "unarchive", "new", "watch", "unwatch") or (goal_tag(c) and do in GOAL_ACTS):
         return aa_run_card(c)
     raise ValueError(f"a {do} card can only run from the reply it came with")
+
+
+def cop_question_rec(qid):
+    """the newest record with this id (ids are reused once a question is closed)"""
+    return next((x for x in reversed(cop_questions()) if x["id"] == qid), None)
+
+
+ANSWER_ANY = re.compile(r"ANSWER \[([A-Za-z0-9_-]{1,20})\]")
+
+
+def cop_answers_once(msg):
+    """each answer reaches the copilot once: a line carrying ANSWER [qid] is dropped when the same message already
+    has one for that question, or an earlier turn delivered it (a repeated click, a retry, or a stopped answer
+    restarted with its original message). Returns (message, ids kept): cop_answers_mark records them delivered."""
+    seen, out = set(), []
+    recs = {}
+    for q in cop_questions():
+        recs[q["id"]] = q                              # newest wins
+    for line in msg.split("\n"):
+        m = ANSWER_ANY.search(line)
+        if m:
+            qid = m.group(1)
+            if qid in seen or (recs.get(qid) or {}).get("delivered"):
+                continue
+            seen.add(qid)
+        out.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip(), seen
+
+
+def cop_answers_mark(seen):
+    """the copilot has these answers now (its process started with them): later copies are dropped"""
+    now = time.time()
+    if seen:
+        def mark(qs):
+            for qid in seen:
+                q = next((x for x in reversed(qs) if x["id"] == qid), None)
+                if q and not q.get("delivered"):
+                    q["delivered"] = now
+        cop_questions(mark)
 
 
 def cop_question_close(qid, state, answer=""):
@@ -3857,6 +3916,8 @@ def monitor_loop():
 
 def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since=""):
     """one user turn, maybe with a few read rounds; emit(dict) streams events to the page"""
+    msg, answers = cop_answers_once(msg)
+    msg = msg or "(that answer was already delivered: nothing new)"
     st = cop_state()
     acct = "0" if COP_FAKE else st.get("acct", "")
     if not str(acct).isdigit():
@@ -3931,6 +3992,8 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         killer.daemon = True
         killer.start()
         try:
+            cop_answers_mark(answers)            # the copilot has them now (a stopped answer keeps them too)
+            answers = ()
             cs = cop_read_stream(p, prompt, sid, sk_emit, imgs, rec["tools"])
             text, new_sid, err = cs.text, cs.sid, cs.err
             p.wait(timeout=30)
@@ -7280,7 +7343,9 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/copilot/history":
             return self.json({"items": cop_history()})
         if u.path == "/api/copilot/questions":
-            return self.json({"questions": [q for q in cop_questions() if q.get("state") == "open"]})
+            qs = cop_questions()                       # closed ones too, so a reloaded page shows them locked
+            return self.json({"questions": [q for q in qs if q.get("state") == "open"],
+                              "closed": [{k: q.get(k) for k in ("id", "t", "state", "answer", "tc")} for q in qs if q.get("state") != "open"][-40:]})
         if u.path == "/api/copilot/activity":
             aid = (parse_qs(u.query).get("id") or [""])[0]
             rec = next((a for a in reversed(cop_acts_load(2000)) if a.get("id") == aid), None)
@@ -7545,13 +7610,12 @@ class H(BaseHTTPRequestHandler):
                 qid = str(req.get("id", ""))[:20]
                 if req.get("op") == "dismiss":
                     cop_question_close(qid, "dismissed")
-                ran = None
+                extra = {}
                 if req.get("op") == "answer":                  # also closed when the ANSWER turn reaches the copilot
-                    if req.get("server"):                      # the page has no cards for it: the record's run here
-                        ran = cop_question_pick(qid, str(req.get("pick") or ""))
-                    cop_question_close(qid, "answered", str(req.get("text", "")))
-                return self.json({"ok": True, "questions": [q for q in cop_questions() if q.get("state") == "open"],
-                                  **({"ran": ran} if ran is not None else {})})
+                    if TEST_MODE and os.environ.get("TOKENBATON_TEST_QDELAY"):     # tests: a slow server
+                        time.sleep(float(os.environ["TOKENBATON_TEST_QDELAY"]))
+                    extra = cop_question_answer(qid, str(req.get("text", "")), bool(req.get("server")), str(req.get("pick") or ""))
+                return self.json({"ok": True, "questions": [q for q in cop_questions() if q.get("state") == "open"], **extra})
             if path == "/api/copilot/tasks/read":
                 ids = {str(x) for x in req.get("ids", [])} if isinstance(req.get("ids"), list) else set()
 

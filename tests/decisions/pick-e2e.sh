@@ -3,10 +3,13 @@
 # -L baton-test-pick, state in ~/.cache/tokenbaton-board-test-pick): three open questions to a stand-in session that
 # records every line it is sent; the page (tests/decisions/pick-page.mjs, headless Chromium, on Legion unless LOCAL=1)
 # clicks the way the owner does. Checks here read the session's pane and the server's own files:
-#   q1 picked from its record (after a reload): exactly the picked option's card reaches the pane, once; the log has
-#      it approved (sent) and the other option dismissed; a second pick of the same question runs nothing
+# The server answers /api/copilot/question 2 s late (TOKENBATON_TEST_QDELAY), like a loaded live baton.
+#   q1 picked from its record (after a reload), triple-clicked: the picked option's card reaches the pane once; the
+#      log has it approved (sent) and the other option dismissed; a later pick of it runs nothing ("already")
+#   q4 three concurrent answers through the API: one runs its card once, two are repeats
 #   q2 answered in the owner's own words: nothing reaches the pane, both cards are logged dismissed
 #   q3 picked in a 30-minute-old reply on the page: its card reaches the pane, once
+#   the server passes each ANSWER to the copilot once (stand-in copilot: tests/stream/fake-claude.py)
 # The instance and its tmux server are removed at the end.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -14,7 +17,7 @@ export TOKENBATON_TEST_UNIT=tokenbaton-board-test-pick TOKENBATON_TEST_HOME="$HO
 export TOKENBATON_TEST_TMUX=baton-test-pick TOKENBATON_TEST_OWNER="${TOKENBATON_TEST_OWNER:-decisions pick e2e}" TOKENBATON_TEST_HOURS=1
 PORT="${PICK_PORT:-7477}" H="$TOKENBATON_TEST_HOME" S=baton-test-pick
 O="$(mktemp -d /tmp/pick-e2e-XXXXXX)"
-URL="$(bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
+URL="$(TOKENBATON_COP_FAKE="$PWD/tests/stream/fake-claude.py" FAKE_DELAY=0.001 TOKENBATON_TEST_QDELAY=2 bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 trap 'bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$O"' EXIT
 fails=0
 ok() { if eval "$1"; then echo "PASS $2"; else echo "FAIL $2"; fails=$((fails+1)); fi; }
@@ -40,7 +43,8 @@ json.dump([rec("q1", "Say '~18' or 'around twenty' sessions?", ["Around twenty",
                [card("q1", "Around twenty", "PICK-E2E q1 keep around twenty"), card("q1", "About 18", "PICK-E2E q1 say about 18")]),
            rec("q2", "Show the PR counts?", ["Show them", "Round them"],
                [card("q2", "Show them", "PICK-E2E q2 show"), card("q2", "Round them", "PICK-E2E q2 round")]),
-           rec("q3", "Keep the failing-check admission?", ["Go", "Cut it"], [])], open(f, "w"))
+           rec("q3", "Keep the failing-check admission?", ["Go", "Cut it"], []),
+           rec("q4", "Both?", ["Both", "One"], [card("q4", "Both", "PICK-E2E q4 both"), card("q4", "One", "PICK-E2E q4 one")])], open(f, "w"))
 PY
 echo "   stand-in session $T; page against $BASE"
 TOK="$(cat "$H/board-web.token")"
@@ -49,7 +53,7 @@ if [[ "${LOCAL:-0}" == 1 ]]; then
 else
   timeout 300 legion-run env BATON_TEST_TOKEN="$TOK" node tests/decisions/pick-page.mjs "$BASE" "$T" > "$O/page.log" 2>&1 && rc=0 || rc=$?
 fi
-grep -v '^MSGS ' "$O/page.log" | sed 's/^/   /'
+grep -v '^FB ' "$O/page.log" | sed 's/^/   /'
 ok '[[ $rc == 0 ]]' "page checks"
 sleep 2
 got="$(cat "$O/t" 2>/dev/null || true)"; echo "   the pane received:"; sed 's/^/     /' <<<"${got:-(nothing)}"
@@ -69,9 +73,23 @@ ok '[[ "$(log approve q1 "About 18")" == "1 sent" ]]' "q1: logged approved → s
 ok '[[ "$(log dismiss q1 "Around twenty")" == "1 "* ]]' "q1: the other option logged dismissed"
 ok '[[ "$(log dismiss q2 "Show them")" == "1 "* && "$(log dismiss q2 "Round them")" == "1 "* && "$(log approve q2 "Round them")" == "0 " ]]' "q2: both cards logged dismissed, none approved"
 st="$(python3 -c 'import json,sys; print(" ".join(q["id"] + "=" + q["state"] for q in json.load(open(sys.argv[1]))))' "$H/copilot/questions.json")"
-ok '[[ "$st" == "q1=answered q2=answered q3=answered" ]]' "every question answered on the server ($st)"
+ok '[[ "$st" == "q1=answered q2=answered q3=answered q4=open" ]]' "every question the page answered is answered on the server ($st)"
 r="$(api /api/copilot/question '{"id": "q1", "op": "answer", "text": "About 18", "server": true, "pick": "About 18"}')"
 sleep 1
-ok '[[ "$r" == *'"'"'"ran": []'"'"'* && "$(grep -c "q1 say about 18" "$O/t")" == 1 ]]' "a second pick of q1 runs nothing"
+ok '[[ "$r" == *'"'"'"already": "About 18"'"'"'* && "$r" != *'"'"'"ran"'"'"'* && "$(grep -c "q1 say about 18" "$O/t")" == 1 ]]' "a second pick of q1 runs nothing and says it was already answered"
+# three answers to q4 at once through the API (two tabs, retries), all inside the 2 s delay: one runs, two are repeats
+for i in 1 2 3; do api /api/copilot/question '{"id": "q4", "op": "answer", "text": "Both", "server": true, "pick": "Both"}' > "$O/q4.$i" & done; wait
+sleep 1; for f in "$O"/q4.*; do echo "   q4 reply: $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("questions",0); print(json.dumps(d))' "$f")"; done
+ok '[[ "$(grep -l '"'"'"ran"'"'"' "$O"/q4.* | wc -l)" == 1 && "$(grep -l '"'"'"already": "Both"'"'"' "$O"/q4.* | wc -l)" == 2 && "$(grep -c "PICK-E2E q4 both" "$O/t")" == 1 ]]' "q4: three concurrent answers: one runs its card once, two are repeats"
+# the server delivers each answer once (a stand-in copilot answers): twice in one message, then again in a later
+# turn (a retry, or a stopped answer restarted with its original message), reach the copilot once in all
+api /api/copilot '{"msg": "ANSWER [q2] Show the PR counts?: Round them\nANSWER [q2] Show the PR counts?: Round them\nalso: hi"}' >/dev/null
+api /api/copilot '{"msg": "ANSWER [q2] Show the PR counts?: Round them\n\nCORRECTION (I stopped your previous answer to add this; it wins where it conflicts):\n- [answer q2] ANSWER [q2] Show the PR counts?: Round them"}' >/dev/null
+n2="$(python3 - "$H/copilot/log.jsonl" <<'PY'
+import json, sys
+print(" ".join(str(d["msg"].count("ANSWER [q2]")) for d in map(json.loads, open(sys.argv[1])) if d.get("ev") == "turn"))
+PY
+)"
+ok '[[ "$n2" == "1 0" ]]' "the server delivers an answer once: in one message, and again later (ANSWER [q2] per turn: $n2)"
 echo; [[ $fails -eq 0 ]] && echo "all passed" || echo "$fails failed"
 exit $((fails > 0))
