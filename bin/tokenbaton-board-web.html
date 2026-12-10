@@ -4017,7 +4017,7 @@ addEventListener("popstate", () => { if (mobId) { saveDraft($(".panel.mob")); mo
 
 // ── Waiting as a list: one row per session waiting on you, the urgent group first; a row opens only on click ──
 const wlOn = () => ws.mode === "inbox" && !(phone() && mobId);
-const WL = {open: new Set(), q: "", work: false, sel: null};
+const WL = {open: new Set(), q: "", work: false, sel: null, gone: new Map()};     // gone: id → when you archived it
 const wlClean = t => String(t || "").replace(/^[\s╭╮╰╯│─┌┐└┘├┤═║]+|[\s╭╮╰╯│─┌┐└┘├┤═║]+$/g, "");
 const WL_OPT = /^(❯\s*)?\d+\.\s/, WL_GENERIC = /^(Do you want to|Would you like to)\b.{0,48}\?$/;
 function wlSaid(s) {                     // what Claude said last, and the screen after it (a prompt's tool, command, question)
@@ -4061,7 +4061,9 @@ function renderWaitList() {
     el.innerHTML = `<div class="wlv"><div class="wlh"><b>Waiting on you</b><span class="wlc"></span><input id="wlq" type="search" placeholder="/ filter" autocomplete="off" spellcheck="false"></div><div class="wll"></div></div>`;
     $("#wlq", el).value = WL.q;
   }
-  const q = WL.q.trim().toLowerCase(), hit = s => !q || [nm(s), s.group, wlSummary(s)].join(" ").toLowerCase().includes(q);
+  // an archived row leaves at once; the sessions list catches up a moment later (if it still lists it after 10 s, it comes back)
+  for (const [id, t] of WL.gone) if (Date.now() - t > 10000) WL.gone.delete(id);
+  const q = WL.q.trim().toLowerCase(), hit = s => !WL.gone.has(s.id) && (!q || [nm(s), s.group, wlSummary(s)].join(" ").toLowerCase().includes(q));
   const want = [];
   for (const [st, title] of WL_G) {
     const L = D.sessions.filter(s => s.state === st && hit(s));
@@ -4129,7 +4131,7 @@ function wlOpen(id) { if (phone()) { openMobile(id); return; } setMode("term"); 
     const a = e.target.closest("[data-wx]")?.dataset.wx;
     if (a === "reply") { wlToggle(id, true, true); return; }
     if (a === "open") { wlOpen(id); return; }
-    if (a === "arch") { WL.open.delete(id); archive(id); return; }
+    if (a === "arch") { WL.open.delete(id); WL.gone.set(id, Date.now()); renderWaitList(); archive(id); return; }
     if (e.target.closest(".wsend")) { wlSend(id, $("textarea", row)); return; }
     if (e.target.closest(".wh") && !String(getSelection())) wlToggle(id);
   });

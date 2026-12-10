@@ -82,6 +82,7 @@ try {
   ok(await ev(`document.activeElement === ${row("Usage ledger")}.querySelector("textarea")`), "reply opens the row with the box focused");
   await ev(`document.activeElement.value = "wl-e2e-reply-7"`);
   await key("Enter", "Enter");
+  ok(await until(`!document.querySelector(".wr.open")`, 15000), "once sent, the row closes");
   const usage = await ev(`${row("Usage ledger")}?.dataset.k || CALLS.find(c => c[0] === "send")?.[1].id`);
   ok(await until(`CALLS.some(c => c[0] === "send" && c[1].text === "wl-e2e-reply-7")`), "Enter sends the reply");
   ok(await until(`fetch("/api/sessions", {headers: {"X-Board": "1"}}).then(r => r.json()).then(j => JSON.stringify(j.sessions.find(s => s.id === ${JSON.stringify(usage)})?.paras || []).includes("GOT wl-e2e-reply-7"))`, 10000), "the reply reached the session");
@@ -105,7 +106,9 @@ try {
   // archive, then bring it back
   const hh = await ev(`${row("householdiq hotfix 2.4.1")}.dataset.k`);
   await ev(`${row("householdiq hotfix 2.4.1")}.querySelector('[data-wx="arch"]').click(), 1`);
-  ok(await until(`!${row("householdiq hotfix 2.4.1")}`), "archive takes the row out of the list");
+  ok(await until(`!${row("householdiq hotfix 2.4.1")}`, 400), "archive takes the row out of the list at once");
+  await sleep(11000);
+  ok(await ev(`!${row("householdiq hotfix 2.4.1")}`), "…and it stays out once the sessions list has caught up");
   await ev(`api("/api/archive", {id: ${JSON.stringify(hh)}, on: false}).then(() => poll())`);
   ok(await until(`!!${row("householdiq hotfix 2.4.1")}`), "unarchived, it is back");
   // the copilot opens beside the list, not under it
