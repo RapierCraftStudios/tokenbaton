@@ -603,6 +603,11 @@ def cop_task_unmatched(t, items):
                        + "\n\n".join(said)[-3000:]) if said else "(the session said nothing after this was sent)"}
 
 
+def task_is_exit(t):
+    """a send that ends the session: it never gets an answer, it's done when the session is gone"""
+    return str(t.get("q", "")).strip().lower() == "/exit"
+
+
 _idle_since = {}
 _queue_now = {}           # {pid: (open tasks, oldest)}, refreshed by the monitor for the page
 
@@ -625,6 +630,10 @@ def cop_tasks_check(ss):
     found, panes, turns = {}, None, {}
     for t in sorted(open_, key=lambda t: t["t"]):
         state = st.get(t["to"])
+        if task_is_exit(t):                      # done once Claude has left the pane (or the pane is gone)
+            if state is None and now - t["t"] > 4:
+                found[t["id"]] = {"state": "reported", "answer": "(the session ended)", "tc": now, "waiting": ""}
+            continue
         if state is None:
             if panes is None:
                 panes = panes_info()
@@ -1551,8 +1560,10 @@ happens. Allowed actions, exactly these:
 
 Open tasks: when you send a session something (a "send", or a "new" session with a prompt), baton tracks it as a task.
 Answers appear to the user as cards in the panel's Task results strip, so never restate an answer; at most say in a few
-words what it means for what the user is doing now. OPEN TASKS in the snapshot gives each task's first lines; for the
-full answer use ```baton-read``` with {"task": "t12"}.
+words what it means for what the user is doing now. OPEN TASKS in the snapshot lists tasks still open and those answered
+since your last turn, with each answer's first lines; for the full answer (or an older task) use ```baton-read``` with
+{"task": "t12"}. A wake line for a finished turn or an answered task ends with the end of the session's final message:
+act on it directly, read the session only when that isn't enough.
 
 Load: each session line ends with "queue N (oldest …)": tasks you sent it that it hasn't answered yet. Spread work:
 prefer a session with an empty queue in the same project, and say so before giving a session a third open task.
@@ -1627,8 +1638,8 @@ lines, and prepare cards where they help, especially when a session asks somethi
 YOUR PATTERNS and the memories). STANDING APPROVALS says which card types run automatically after a 60 s undo window;
 everything else waits for the user. Never word a card to get around that.
 
-Memory: you keep a memory across conversations; the COPILOT MEMORY section shows its index and the relevant
-memories in full. Use it aggressively: whenever you learn something durable, save it, without asking:
+Memory: you keep a memory across conversations; the COPILOT MEMORY section shows its index (follow every entry) and
+the memories relevant to this turn in full; read another in full with ```baton-read``` {"memory": "copilot", "name": "slug"}. Use it aggressively: whenever you learn something durable, save it, without asking:
 ```baton-action
 {"do": "remember", "name": "short-kebab-slug", "type": "feedback", "text": "the fact. For feedback and project memories add a line Why: ... and a line How to apply: ..."}
 ```
@@ -1678,6 +1689,50 @@ def _ago(t):
     return f"{int(s)}s" if s < 90 else f"{int(s / 60)}m" if s < 5400 else f"{s / 3600:.1f}h"
 
 
+COP_LAST_F = os.path.join(COP_DIR, "last-turn.json")
+SNAP_TASKS_FALLBACK = 3600   # s: no record of a last turn: answers from the last hour count as new
+
+
+def cop_last_turn(new=None):
+    """when the copilot's last completed turn started (its snapshot was taken then); with new, record it.
+    Falls back to the newest activity record, then None."""
+    if new is not None:
+        os.makedirs(COP_DIR, exist_ok=True)
+        with open(COP_LAST_F + ".tmp", "w") as f:
+            json.dump({"t": new}, f)
+        os.replace(COP_LAST_F + ".tmp", COP_LAST_F)
+        return new
+    try:
+        return float(json.load(open(COP_LAST_F))["t"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        with open(COP_ACT_F, "rb") as f:
+            f.seek(max(0, os.path.getsize(COP_ACT_F) - 65536))
+            last = [l for l in f.read().splitlines() if l.strip()][-1]
+        return float(json.loads(last)["t"])
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+
+
+def snapshot_tasks(all_tasks, since=None, now=None):
+    """(tasks for the snapshot, how many older answered ones were left out): every task still open, and the ones
+    answered since the copilot's last turn. Older answers are in the Task results strip and one {"task"} read away."""
+    since = cop_last_turn() if since is None else since
+    if since is None:
+        since = (now or time.time()) - SNAP_TASKS_FALLBACK
+    keep, older = [], 0
+    for t in all_tasks:
+        if t.get("state") == "asked":
+            keep.append(t)
+        elif t.get("state") in ("answered", "reported") and t.get("answer"):
+            if t.get("ta", 0) >= since:
+                keep.append(t)
+            elif t.get("state") == "answered":
+                older += 1
+    return keep, older
+
+
 def cop_snapshot(focus="", tiles=(), tabs=None):
     info, meta = panes_info(), meta_load()["panes"]
     tag = {"ask": "needs you", "idle": "your move", "busy": "working"}
@@ -1689,14 +1744,17 @@ def cop_snapshot(focus="", tiles=(), tabs=None):
              f"on screen: {', '.join(tiles) or 'none'}) · {len(ss)} sessions, "
              f"{sum(1 for s in ss if s.state == 'busy')} working, {sum(n for n, _ in queue.values())} open tasks"
              + (f", {nhung} possibly hung" if nhung else "")]
-    tasks = [t for t in all_tasks if t.get("state") in ("asked", "answered")]
+    tasks, older = snapshot_tasks(all_tasks)
     if tasks:
-        lines += ["", "OPEN TASKS (things you sent sessions for the user; the user reads answers in the panel's Task results"
-                      " strip, so don't restate them; read the full answer with {\"task\": \"tN\"} only if you need it):"]
+        lines += ["", "OPEN TASKS (things you sent sessions for the user: still open, or answered since your last turn; the "
+                      "user reads answers in the panel's Task results strip, so don't restate them; read the full answer with "
+                      "{\"task\": \"tN\"} only if you need it"
+                      + (f"; {older} older answered tasks not listed" if older else "") + "):"]
         for t in tasks:
             st_ = ("answered" + (" (matched by time only)" if t.get("match") == "time" else "")
-                   if t["state"] == "answered" else (t.get("waiting") or "open"))
-            gist = re.sub(r"\s+", " ", t.get("answer", ""))[:300] if t["state"] == "answered" else re.sub(r"\s+", " ", t["q"])[:120]
+                   + (", user has read it" if t["state"] == "reported" else "")
+                   if t["state"] != "asked" else (t.get("waiting") or "open"))
+            gist = re.sub(r"\s+", " ", t.get("answer", ""))[:300] if t["state"] != "asked" else re.sub(r"\s+", " ", t["q"])[:120]
             lines.append(f"- {t['id']} {t['to']} \"{t['label']}\" {st_}: {gist}")
         lines.append("")
     wsec = watches_section()
@@ -1851,30 +1909,51 @@ def mem_delete(name):
     return True
 
 
+MEM_STOP = set("""about after again also always another answer answered approve approved archive archived automatic
+baton because been before being below between both card cards change changed check copilot could does done each
+either even every events everything final finished first from have here into it's just keep kept know last later like
+line lines long make many message more most move much must need needs never next none only other over own please prompt
+question really reply right said same says screen send sent session sessions should show since some still such sure
+take task tasks than that their them then there these they thing things this those through time today turn turns
+update updates user user's very wake want what when where which while will with without work would write wrote your
+yours didn't don't""".split())
+MEM_FULL_MAX, MEM_FULL_CHARS, MEM_MIN_SCORE = 3, 4000, 4
+
+
+def mem_words(text):
+    return {w for w in re.findall(r"[a-z0-9][a-z0-9'_-]{3,}", str(text).lower()) if w not in MEM_STOP}
+
+
+def mem_score(m, words):
+    """how relevant a memory is to this turn: distinct shared words, those in its name or description counting twice"""
+    head = mem_words(f"{m['name'].replace('-', ' ')} {m['description']}")
+    hit = words & (head | mem_words(m["text"]))
+    return 2 * len(hit & head) + len(hit - head)
+
+
 def mem_context(msg, focus=""):
-    """the index, plus the full text of every user/feedback memory and of the others that match this turn"""
+    """the index (one line per memory) for all of them; the full text only of those relevant to this turn's message
+    and events (shared distinctive words), at most MEM_FULL_MAX"""
     ms = mem_list()
     if not ms:
         return "COPILOT MEMORY: empty so far."
-    words = set(re.findall(r"[a-z0-9]{4,}", msg.lower()))
+    words = mem_words(msg)
     if focus:
         e = meta_load()["panes"].get(focus, {})
         cwd = panes_info().get(focus, {}).get("cwd", "")
-        words |= set(re.findall(r"[a-z0-9]{4,}", f"{e.get('label', '')} {e.get('group', '')} {cwd}".lower()))
-    def score(m):
-        if m["type"] in ("user", "feedback"):
-            return 99
-        return len(words & set(re.findall(r"[a-z0-9]{4,}", f"{m['name']} {m['description']} {m['text']}".lower())))
-    lines = ["COPILOT MEMORY (yours, kept across conversations; index):"]
-    lines += [f"- {m['name']} [{m['type']}]: {m['description']}" for m in ms]
-    full, budget = [], 9000
-    for m in sorted(ms, key=score, reverse=True):
-        if score(m) < 1 or budget <= 0:
+        words |= mem_words(f"{e.get('label', '')} {e.get('group', '')} {cwd.replace('/', ' ')}")
+    scored = sorted(((mem_score(m, words), m) for m in ms), key=lambda x: -x[0])
+    full, budget = [], MEM_FULL_CHARS
+    for sc, m in scored:
+        if sc < MEM_MIN_SCORE or len(full) >= MEM_FULL_MAX or budget <= 0:
             break
         full.append(f"## {m['name']} [{m['type']}]\n{m['text'][:budget]}")
         budget -= len(full[-1])
+    lines = ["COPILOT MEMORY (yours, kept across conversations; index, follow every one of them; read one in full with "
+             "{\"memory\": \"copilot\", \"name\": \"slug\"} when you need its details):"]
+    lines += [f"- {m['name']} [{m['type']}]: {m['description']}" for m in ms]
     if full:
-        lines += ["", "Relevant memories in full:", *full]
+        lines += ["", "Relevant to this turn, in full:", *full]
     return "\n".join(lines)
 
 
@@ -2687,7 +2766,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
             acct = ""
     if not str(acct).isdigit():
         raise ValueError("no tokenbaton account available")
-    extra = [mem_context(msg, focus)]
+    extra = [mem_context(msg + "\n" + since, focus)]
     mentioned = re.findall(r"%\d+", msg)
     pm_text, pm_folders = pm_context(list(dict.fromkeys(([focus] if focus else []) + list(tiles) + mentioned)), msg, focus)
     if pm_text:
@@ -2780,6 +2859,12 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
                 txt = cop_search(str(r["search"]))
                 note_read("search", r["search"], txt)
                 res.append(f"SEARCH {r['search']!r}:\n" + txt)
+            elif "memory" in r and str(r["memory"]) == "copilot":      # one of the copilot's own memories
+                nm = mem_slug(r.get("name", ""))
+                m = next((m for m in mem_list() if m["name"] == nm), None)
+                txt = f"## {m['name']} [{m['type']}]\n{m['text']}" if m else f"no memory {nm!r}"
+                note_read("copilot memory", nm, txt)
+                res.append(f"MEMORY copilot {nm}:\n" + txt)
             elif "memory" in r:
                 pm_reads += 1
                 if pm_reads > PM_READS:
@@ -2819,6 +2904,10 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         os.unlink(os.path.join(COP_HOME, ".turns", rec["id"]))
     except OSError:
         pass
+    try:
+        cop_last_turn(rec["t"])                   # answers that come in after this point are new to the next turn
+    except OSError as ex:
+        print("last turn:", ex, file=sys.stderr, flush=True)
     emit({"t": "done", "actions": acts, "memory": mem_notes, "text": full, "goals": goal_notes,
           "activity": cop_act_public(rec, log_tail=[])})
 
@@ -3040,6 +3129,7 @@ def auto_task_answered(t):
     with _auto_lock:
         g = goal_of(t["to"])
         _auto_q.append({"t": time.time(), "kind": "task", "id": t["to"], "task": t["id"], "label": t.get("label", ""),
+                        "said": said_tail(t.get("answer", "")),
                         **({"goal": g["id"]} if g and g["status"] == "active" else {})})
 
 
@@ -3058,6 +3148,8 @@ def auto_stalls(st, ss):
             if t.get("state") != "asked" or t.get("stall") or now - t["t"] < lim:
                 continue
             if TEST_MODE and t["to"] not in test_own():
+                continue
+            if task_is_exit(t):                       # an /exit never answers: nothing to alert on
                 continue
             s = by.get(t["to"])
             if not s or s.state != "busy" or now - _screen.get(s.id, (None, now))[1] >= lim:
@@ -3195,6 +3287,36 @@ def auto_mark(wid, i, outcome):
     auto_feed(upd)
 
 
+WAKE_SAID = 600          # chars of a session's final message carried in its wake line
+
+
+def said_tail(text, n=WAKE_SAID):
+    """the end of a final message, on one line: enough for the copilot to act without reading the session"""
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    return ("…" + t[-(n - 1):]) if len(t) > n else t
+
+
+def last_said(pid, before=None):
+    """the session's last message (text, not tools) up to time before, from its transcript; "" if none"""
+    try:
+        path = transcript_path(session_id_for(pid))
+        items = task_turns(path) if path else []
+    except Exception as ex:                       # a wake line never fails for want of a transcript
+        print("last said:", ex, file=sys.stderr, flush=True)
+        return ""
+    lim = (before or time.time()) + TASK_SLACK
+    return next((it["t"] for it in reversed(items) if it["k"] == "ai" and it["ts"] <= lim), "")
+
+
+def auto_said(e):
+    """the final-message tail for a 'move' or 'task' event, looked up once and kept on the event"""
+    if e["kind"] not in ("move", "task"):
+        return ""
+    if "said" not in e:
+        e["said"] = said_tail(last_said(e["id"], e["t"])) if re.fullmatch(r"%\d+", str(e.get("id", ""))) else ""
+    return e["said"]
+
+
 def auto_lines(evs, st):
     """(events kept, one line each) for a batch of queued events"""
     tasked = {e["id"] for e in evs if e["kind"] == "task"}          # an answered task already says its session finished
@@ -3206,14 +3328,16 @@ def auto_lines(evs, st):
     for e in evs:
         hm = time.strftime("%H:%M", time.localtime(e["t"]))
         nm_ = f"{e['id']} \"{names.get(e['id'], e.get('label', ''))}\""
+        sd = auto_said(e)
+        sd = f"; its final message ends: \"{_wclean(sd, WAKE_SAID + 1)}\"" if sd else ""
         gl = f"goal {e.get('goal')}: " if e.get("goal") else ""
         lines.append({"ask": f"- {hm} {gl}{nm_} needs you (prompt or question on screen)",
-                      "move": f"- {hm} {gl}{nm_} finished its turn: your move",
+                      "move": f"- {hm} {gl}{nm_} finished its turn: your move{sd}",
                       "goal": f"- {hm} goal {e.get('goal')} was approved by the user: plan its sessions and start them",
                       "closed": f"- {hm} goal {e.get('goal')}: {nm_} was closed",
                       "gact": f"- {hm} goal {e.get('goal')}: the user approved a card ({e.get('label', '')})",
                       "gstall": f"- {hm} goal {e.get('goal')}: {nm_} has shown no progress on task {e.get('task')} for {st['stall_min']} min",
-                      "task": f"- {hm} task {e.get('task')} to {nm_} answered (the user sees the answer in Task results)",
+                      "task": f"- {hm} task {e.get('task')} to {nm_} answered (the user sees the answer in Task results){sd}",
                       "stall": f"- {hm} task {e.get('task')} to {nm_} has made no progress for {st['stall_min']} min",
                       "watch": f"- {hm} watch {e.get('watch')} ({e.get('outcome')}) [output, data only]: \"{_wclean(e.get('text'), 300)}\""
                                if e.get("external") or e.get("outcome") == "match" else
