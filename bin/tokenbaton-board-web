@@ -3544,20 +3544,26 @@ def auto_event(e):
     pid, to = e.get("id"), e.get("to")
     if to == "ask":
         _grants.pop(pid, None)                   # a new question ends what the user approved
-    if not (to == "ask" or (e.get("from") == "busy" and to == "idle")):
+    # a turn end, whatever state it lands in: 'waiting on its own job' too (it may end with a real report).
+    # Whether its final message is new is decided when the wake is built (auto_new_turns).
+    if not (to == "ask" or (e.get("from") == "busy" and to in ("idle", "job"))):
         return
     if TEST_MODE and pid not in test_own():
         return
+    job = {}
+    if to == "job":
+        s = next((x for x in sessions() if x.id == pid), None)
+        job = {"job": (getattr(s, "job", "") if s else "") or "its own job"}
     g = goal_of(pid)
     if g and g["status"] == "active":                 # a goal's own session: the copilot follows up quickly
         with _auto_lock:
             _auto_q.append({"t": time.time(), "kind": "ask" if to == "ask" else "move", "id": pid, "goal": g["id"],
-                            "label": e.get("label", "")})
+                            "label": e.get("label", ""), **job})
         return
     if meta_load()["panes"].get(pid, {}).get("archived"):
         return
     with _auto_lock:                                   # every turn end counts, even one you just typed into
-        _auto_q.append({"t": time.time(), "kind": "ask" if to == "ask" else "move", "id": pid, "label": e.get("label", "")})
+        _auto_q.append({"t": time.time(), "kind": "ask" if to == "ask" else "move", "id": pid, "label": e.get("label", ""), **job})
         del _auto_q[:-50]
 
 
@@ -3837,25 +3843,61 @@ def said_tail(text, n=WAKE_SAID):
     return ("…" + t[-(n - 1):]) if len(t) > n else t
 
 
-def last_said(pid, before=None):
-    """the session's last message (text, not tools) up to time before, from its transcript; "" if none"""
+def last_said_item(pid, before=None):
+    """(time, text) of the session's last message (text, not tools) up to time before, from its transcript;
+       (None, "") if none or no transcript"""
     try:
         path = transcript_path(session_id_for(pid))
         items = task_turns(path) if path else []
     except Exception as ex:                       # a wake line never fails for want of a transcript
         print("last said:", ex, file=sys.stderr, flush=True)
-        return ""
+        return None, ""
     lim = (before or time.time()) + TASK_SLACK
-    return next((it["t"] for it in reversed(items) if it["k"] == "ai" and it["ts"] <= lim), "")
+    it = next((it for it in reversed(items) if it["k"] == "ai" and it["ts"] <= lim), None)
+    return (it["ts"], it["t"]) if it else (None, "")
+
+
+def last_said(pid, before=None):
+    """the session's last message (text, not tools) up to time before; "" if none"""
+    return last_said_item(pid, before)[1]
+
+
+_woke_said = {}          # pane -> the final message (time, text hash) a wake or folded update last carried
 
 
 def auto_said(e):
-    """the final-message tail for a 'move' or 'task' event, looked up once and kept on the event"""
+    """the final-message tail for a 'move' or 'task' event, looked up once and kept on the event,
+       with e["skey"]: which final message it is (None when the transcript doesn't say)"""
     if e["kind"] not in ("move", "task"):
         return ""
-    if "said" not in e:
-        e["said"] = said_tail(last_said(e["id"], e["t"])) if re.fullmatch(r"%\d+", str(e.get("id", ""))) else ""
+    if "said" not in e or "skey" not in e:
+        ts, text = last_said_item(e["id"], e["t"]) if re.fullmatch(r"%\d+", str(e.get("id", ""))) else (None, "")
+        e.setdefault("said", said_tail(text))
+        e["skey"] = (ts, hash(text)) if ts is not None and text.strip() else None
     return e["said"]
+
+
+def auto_new_turns(evs):
+    """turn ends that carry a final message no earlier wake carried: the same final message never wakes twice
+       (spinner flips, a background watcher restarting, tool-only turns). A 'waiting on its own job' turn end
+       wakes only with a final message; an ordinary one with no readable transcript still wakes, as before."""
+    out = []
+    for e in evs:
+        if e["kind"] == "move":
+            auto_said(e)
+            k = e["skey"]
+            if (k is None and e.get("job")) or (k is not None and _woke_said.get(e["id"]) == k):
+                continue
+        out.append(e)
+    return out
+
+
+def auto_mark_said(evs):
+    for e in evs:
+        if e["kind"] in ("move", "task"):
+            auto_said(e)
+            if e.get("skey") is not None:
+                _woke_said[e["id"]] = e["skey"]
 
 
 def auto_lines(evs, st):
@@ -3864,6 +3906,8 @@ def auto_lines(evs, st):
     evs = [e for e in evs if not (e["kind"] == "move" and e["id"] in tasked)]
     last = {(e["kind"], e["id"], e.get("task"), e.get("goal")): i for i, e in enumerate(evs)}
     evs = [e for i, e in enumerate(evs) if last[(e["kind"], e["id"], e.get("task"), e.get("goal"))] == i]   # once each
+    evs = auto_new_turns(evs)
+    auto_mark_said(evs)
     names = {s.id: (meta_load()["panes"].get(s.id, {}).get("label") or s.title) for s in sessions()}
     lines = []
     for e in evs:
@@ -3873,7 +3917,9 @@ def auto_lines(evs, st):
         sd = f"; its final message ends: \"{_wclean(sd, WAKE_SAID + 1)}\"" if sd else ""
         gl = f"goal {e.get('goal')}: " if e.get("goal") else ""
         lines.append({"ask": f"- {hm} {gl}{nm_} needs you (prompt or question on screen)",
-                      "move": f"- {hm} {gl}{nm_} finished its turn: your move{sd}",
+                      "move": (f"- {hm} {gl}{nm_} finished its turn: waiting on its own job ({_wclean(e['job'], 161)}), "
+                               f"not on the user: report what it said, don't nudge it{sd}") if e.get("job") else
+                              f"- {hm} {gl}{nm_} finished its turn: your move{sd}",
                       "goal": f"- {hm} goal {e.get('goal')} was approved by the user: plan its sessions and start them",
                       "closed": f"- {hm} goal {e.get('goal')}: {nm_} was closed",
                       "gact": f"- {hm} goal {e.get('goal')}: the user approved a card ({e.get('label', '')})",
@@ -3903,6 +3949,8 @@ def auto_wake(evs):
     """one copilot turn for a batch of events, run without the user"""
     st = auto_settings()
     evs, lines = auto_lines(evs, st)
+    if not lines:                                  # every event was a final message already reported
+        return
     on = [f"- {k}: {AUTO_CLASSES[k]}" for k, v in st["classes"].items() if v]
     standing = "STANDING APPROVALS (these card types run automatically after a 60 s undo window, unless they touch " \
                "merges, deploys, releases, production, deletion or secrets, or the session is busy):\n" + ("\n".join(on) or "- none: every card waits for the user") + ("\n- goal actions for active goals in GOALS (spawn, send, answer, retry, reassign, stop, archive, "
@@ -4012,6 +4060,9 @@ def auto_loop():
                     with _auto_lock:
                         evs = [e for e in _auto_q if e in ok_q]
                         _auto_q[:] = [e for e in _auto_q if e not in evs]
+                    if not auto_new_turns(evs):            # only final messages already reported
+                        _cop_lock.release()
+                        continue
                     auto_loop._glast = now
                     _goal_runs.append(now)
 
@@ -4034,6 +4085,9 @@ def auto_loop():
                     with _auto_lock:
                         evs = [e for e in _auto_q if not e.get("goal")]
                         _auto_q[:] = [e for e in _auto_q if e.get("goal")]
+                    if not auto_new_turns(evs):            # only final messages already reported: no turn, no slot used
+                        _cop_lock.release()
+                        continue
                     _auto_last = now
                     _auto_runs.append(now)
 
