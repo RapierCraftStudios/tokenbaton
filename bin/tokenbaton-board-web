@@ -342,6 +342,28 @@ def events_load():
 
 # ── copilot tasks: what the copilot asked a session for the user, until the answer has been reported back ──
 COP_TASKS_F = os.path.join(ACC, "baton-cop-tasks.json")
+WS_F = os.path.join(ACC, "baton-ws.json")            # the one tabs/tiles layout every device resumes from
+
+
+def ws_stamp():
+    """{t, dev} of the saved layout, cheap enough for every poll"""
+    try:
+        st = os.stat(WS_F)
+    except OSError:
+        return None
+    if ws_stamp.c and ws_stamp.c[0] == st.st_mtime:
+        return ws_stamp.c[1]
+    try:
+        with open(WS_F) as f:
+            d = json.load(f)
+        v = {"t": d.get("t", 0), "dev": d.get("dev", "")}
+    except (OSError, ValueError):
+        v = None
+    ws_stamp.c = (st.st_mtime, v)
+    return v
+
+
+ws_stamp.c = None
 _ct_lock = threading.Lock()
 
 
@@ -2131,9 +2153,15 @@ class H(BaseHTTPRequestHandler):
                               "dirs": recent_dirs(info),
                               "tmux": board.tmux("list-sessions", "-F", "#{session_name}").split(),
                               "events": events_since(float(q.get("since", ["0"])[0] or 0))[-200:],
-                              "coptasks": cop_tasks_public()})
+                              "coptasks": cop_tasks_public(), "ws": ws_stamp()})
         if u.path == "/api/copilot/memory":
             return self.json({"memories": mem_list(), "dir": COP_MEM})
+        if u.path == "/api/ws":
+            try:
+                with open(WS_F) as f:
+                    return self.json(json.load(f))
+            except (OSError, ValueError):
+                return self.json({})
         if u.path == "/api/events":
             return self.json({"events": events_since(float(q.get("since", ["0"])[0] or 0))[-2000:],
                               "now": time.time()})
@@ -2324,6 +2352,8 @@ class H(BaseHTTPRequestHandler):
             req = json.loads(body or b"{}")
         except (ValueError, json.JSONDecodeError):
             return self.json({"error": "bad request"}, 400)
+        if not isinstance(req, dict):
+            return self.json({"error": "bad request"}, 400)
         path = urlparse(self.path).path
         if path == "/api/copilot":
             return self.copilot(req)
@@ -2331,6 +2361,14 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/copilot/reset":
                 cop_state({}); cop_log(ev="reset")
                 return self.json({"ok": True})
+            if path == "/api/ws":
+                if not isinstance(req.get("ws"), dict):
+                    raise ValueError("bad layout")
+                t = time.time()
+                with open(WS_F + ".tmp", "w") as f:
+                    json.dump({"ws": req["ws"], "t": t, "dev": str(req.get("dev", ""))[:40]}, f)
+                os.replace(WS_F + ".tmp", WS_F)
+                return self.json({"ok": True, "t": t})
             if path == "/api/copilot/memory":
                 if req.get("old") and mem_slug(req["old"]) != mem_slug(req.get("name", "")):
                     mem_delete(req["old"])
