@@ -426,6 +426,8 @@ NOISE_RE = re.compile(r"^\s*<(system-reminder|local-command|command-message|task
 
 def session_id_for(pid):
     """the Claude session running in this pane: Claude's own registry, then our hook's note"""
+    if not re.fullmatch(r"%\d+", str(pid or "")):
+        return None
     best = None
     for f in os.listdir(os.path.expanduser("~/.claude/sessions")):
         if not f.endswith(".json"):
