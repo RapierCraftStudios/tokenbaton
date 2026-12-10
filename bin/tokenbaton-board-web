@@ -1554,6 +1554,26 @@ def capture_many(ids):
     return out
 
 
+_cap_lock, _cap_res = threading.Lock(), {}    # pane -> (when its capture started, screen or None)
+
+
+def capture_shared(ids):
+    """capture_many, shared by every stream watching a pane: a capture that started after this call was made (or within
+       4 ms before it) serves all the tabs that asked, so N baton tabs on one session cost one tmux capture, not N"""
+    t_req = time.time()
+    with _cap_lock:
+        need = [i for i in ids if not (_cap_res.get(i) and _cap_res[i][0] >= t_req - 0.004)]
+        if need:
+            t0 = time.time()
+            got = capture_many(need)
+            for i in need:
+                _cap_res[i] = (t0, got.get(i))
+            if len(_cap_res) > 400:
+                for k in [k for k, v in _cap_res.items() if v[0] < t0 - 60]:
+                    _cap_res.pop(k, None)
+        return {i: _cap_res[i][1] for i in ids if _cap_res.get(i) and _cap_res[i][1] is not None}
+
+
 # ── full history: Claude's transcript, and tmux scrollback ──────────────────
 _hist_cache = {}
 NOISE_RE = re.compile(r"^\s*<(system-reminder|local-command|command-message|task-notification|bash-|user-prompt-submit-hook)")
@@ -1698,6 +1718,104 @@ def kick(pid):
     with _kick:
         _kick_at[pid] = time.time()
         _kick.notify_all()
+
+
+def term_input(pid, keys):
+    """keys typed into a session's terminal tile, in order, straight to its pane (from /api/input and the /api/tty socket)"""
+    if not re.fullmatch(r"%\d+", str(pid)):
+        raise ValueError("bad pane")
+    auto_touch(pid)
+    ks = keys if isinstance(keys, list) else []
+    ks = [i for i in ks[:500] if isinstance(i, dict)]
+    touch_note(pid, ks)
+    if _last_state.get(pid) == "ask" and isinstance(ks, list) and len(ks) <= 2:
+        one = [str(i.get("key") or i.get("text") or "") for i in ks if isinstance(i, dict)]
+        if one and all(re.fullmatch(r"[0-9]|Enter|Escape|Up|Down|Tab|BTab", x) for x in one):
+            beh_log(ev="key", to=pid, group=_group(pid), key="+".join(one))
+    args = []
+    for item in ks:
+        if "text" in item:
+            args += ["send-keys", "-t", pid, *board.lit(item["text"]), ";"]
+        elif "paste" in item:
+            if args:
+                board.tmux(*args[:-1]); args = []
+            subprocess.run(["tmux", *board.TMUX_ARGS, "load-buffer", "-b", "baton-paste", "-"],
+                           input=str(item["paste"]), text=True)
+            args += ["paste-buffer", "-p", "-d", "-b", "baton-paste", "-t", pid, ";"]
+        elif KEY_RE.match(str(item.get("key", ""))):
+            k = str(item["key"])
+            if k in ("Escape", "M-Escape") or k.startswith("M-"):
+                # a terminal sends Esc on its own and a beat passes before the next key; sent together,
+                # Esc Esc reads as Alt+Esc and Claude's double-Esc (rewind) never happens
+                if args:
+                    board.tmux(*args[:-1]); args = []
+                board.tmux("send-keys", "-t", pid, k)
+                time.sleep(0.09)
+                continue
+            args += ["send-keys", "-t", pid, k, ";"]
+    if args:
+        r = subprocess.run(["tmux", *board.TMUX_ARGS, *args[:-1]], capture_output=True, text=True)
+        if r.returncode:
+            raise ValueError("that session is gone")
+    kick(pid)
+
+
+# ── one WebSocket per page for its terminal tiles: keys up, screens down ───────
+# A browser keeps at most 6 HTTP/1.1 connections per host, shared by every tab of that host. Each baton tab holds two
+# event streams, so with a few tabs open a key's POST waited for a free connection (0.3-1.3 s, or not at all) and the
+# local echo was taken back before the key arrived. A WebSocket doesn't count against that pool.
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+class WSock:
+    """the bare minimum of RFC 6455 for text messages: masked frames in, unmasked frames out, ping/pong/close"""
+    def __init__(self, rfile, wfile):
+        self.r, self.w, self.lock = rfile, wfile, threading.Lock()
+
+    def _frame(self, op, data):
+        n = len(data)
+        hdr = bytes([0x80 | op]) + (bytes([n]) if n < 126 else bytes([126]) + n.to_bytes(2, "big") if n < 65536
+                                     else bytes([127]) + n.to_bytes(8, "big"))
+        with self.lock:
+            self.w.write(hdr + data)
+            self.w.flush()
+
+    def send(self, obj):
+        self._frame(1, json.dumps(obj, ensure_ascii=False).encode())
+
+    def _read(self, n):
+        b = self.r.read(n)
+        if len(b) != n:
+            raise ConnectionResetError
+        return b
+
+    def recv(self):
+        """the next text message (str), or None once the page closed"""
+        buf = b""
+        while True:
+            b0, b1 = self._read(2)
+            op, n = b0 & 0x0F, b1 & 0x7F
+            if n == 126:
+                n = int.from_bytes(self._read(2), "big")
+            elif n == 127:
+                n = int.from_bytes(self._read(8), "big")
+            if n > 1 << 20 or not b1 & 0x80:          # too big, or an unmasked client frame: not a browser
+                return None
+            mask = self._read(4)
+            data = bytes(x ^ mask[i & 3] for i, x in enumerate(self._read(n)))
+            if op == 8:
+                try:
+                    self._frame(8, b"")
+                except OSError:
+                    pass
+                return None
+            if op == 9:
+                self._frame(10, data)
+                continue
+            if op in (0, 1, 2):
+                buf += data
+                if b0 & 0x80:
+                    return buf.decode("utf-8", "replace")
 
 
 # ── fit each tmux window to the web panel showing it ────────────────────────
@@ -2695,6 +2813,10 @@ def cop_snapshot(focus="", tiles=(), tabs=None):
             for a in reversed(arts):
                 lines.append(f"  - \"{a['title']!s:.60}\" target {a['src']!s:.200}" + (f" from {a['pid']}" if a.get("pid") else "")
                              + f" · v{a.get('v', 1)} · {_ago(a.get('ut'))} ago")
+    typed = touch_lines()
+    if typed:
+        lines += ["", "THE USER TYPED STRAIGHT INTO THESE SESSIONS' TERMINALS since your last turn (they are steering "
+                      "these themselves: don't send them the same thing, don't override it; ⏎ = they pressed Enter):", *typed]
     if focus and focus in {s.id for s in ss}:
         lines += ["", f"FOCUSED SESSION {focus}, recent conversation:", cop_read(focus)]
     return "\n".join(lines)
@@ -4615,6 +4737,57 @@ def auto_touch(pid):
     """the user typed into this pane: they're looking at it, so its next turn end doesn't wake the copilot"""
     if re.fullmatch(r"%\d+", str(pid)):
         _touch[pid] = time.time()
+
+
+_typed, _typed_lock = {}, threading.Lock()      # pane -> what the user typed straight into its terminal, not yet told
+TYPED_NAMES = {"Enter": "⏎", "Escape": "[Esc]", "Tab": "[Tab]", "BTab": "[⇧Tab]", "Up": "[↑]", "Down": "[↓]",
+               "Left": "[←]", "Right": "[→]", "C-c": "[^C]"}
+
+
+def touch_note(pid, keys):
+    """the user typed or pressed keys in this session's terminal: kept (in order, Backspace applied) until the copilot's
+       next snapshot tells it: 'YOU TYPED in %N "name" at HH:MM: <first 80 chars>'"""
+    if not re.fullmatch(r"%\d+", str(pid)) or not keys:
+        return
+    now = time.time()
+    with _typed_lock:
+        e = _typed.get(pid)
+        if not e:
+            e = _typed[pid] = {"t": now, "text": ""}
+        e["last"] = now
+        for it in keys:
+            if not isinstance(it, dict):
+                continue
+            if "text" in it or "paste" in it:
+                e["text"] += str(it.get("text", it.get("paste", "")))
+            else:
+                k = str(it.get("key", ""))
+                if k == "BSpace":
+                    e["text"] = e["text"][:-1] if e["text"] and not e["text"].endswith(("]", "⏎")) else e["text"] + "[⌫]"
+                elif k in ("C-u",):
+                    e["text"] += "[^U]"
+                else:
+                    e["text"] += TYPED_NAMES.get(k, f"[{k}]")
+        e["text"] = e["text"][-2000:]
+
+
+def touch_lines(take=True):
+    """'YOU TYPED …' lines for the copilot's snapshot, one per session the user typed into since the last snapshot"""
+    with _typed_lock:
+        evs = sorted(_typed.items(), key=lambda kv: kv[1]["t"])
+        if take:
+            _typed.clear()
+    if not evs:
+        return []
+    names = {pid: (meta_load()["panes"].get(pid, {}).get("label") or "") for pid, _ in evs}
+    titles = {s.id: s.title for s in sessions()}
+    out = []
+    for pid, e in evs:
+        txt = re.sub(r"\s+", " ", e["text"]).strip()
+        nm_ = names.get(pid) or titles.get(pid, "")
+        out.append(f"- YOU TYPED in {pid}{f' “{nm_}”' if nm_ else ''} at {time.strftime('%H:%M', time.localtime(e['t']))}: "
+                   + (txt[:80] + ("…" if len(txt) > 80 else "") or "(keys only)"))
+    return out
 
 
 def auto_grant(pid):
@@ -7813,6 +7986,10 @@ class H(BaseHTTPRequestHandler):
             return self.json(usage_api())
         if u.path == "/api/term":
             return self.stream_terms(*parse_term_ids(q.get("ids", [""])[0]))
+        if u.path == "/api/tty":
+            return self.tty()
+        if u.path == "/api/test/typed" and TEST_MODE:    # tests only: what the copilot's next snapshot will say was typed
+            return self.json({"lines": touch_lines(take=False)})
         if u.path == "/api/history":
             pid = q.get("id", [""])[0]
             if pid not in panes_info():
@@ -7899,6 +8076,139 @@ class H(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 
+    def tty(self):
+        """the page's terminal socket (WebSocket). Page -> here: {"t": "watch", "ids": "%1:120x40,%2"} (the tiles on
+        screen, as /api/term takes them) and {"t": "keys", "id", "keys", "n"} (as /api/input; answered {"t": "ack", "n"}
+        once tmux has them, or {"t": "err", "n", "error"}). Here -> page: {"t": "scr", "s": {id: screen}} whenever a
+        watched screen changes, the moment a key goes in (the same bursts as /api/term)."""
+        self.close_connection = True
+        origin = (self.headers.get("Origin") or "").split("://", 1)[-1].lower()
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        if "websocket" not in (self.headers.get("Upgrade") or "").lower() or not key \
+                or origin != (self.headers.get("Host") or "").lower():     # no other site's page may open it
+            return self.reply("not here", "text/plain", 403)
+        import base64
+        acc = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", acc)
+        self.end_headers()
+        self.wfile.flush()
+        sock = WSock(self.rfile, self.wfile)
+        st = {"ids": [], "tok": None, "gen": 0, "closed": False}
+
+        def watch(raw):
+            ids, sizes = parse_term_ids(raw)
+            tok = object()
+            if sizes:
+                fit_hold(tok, sizes)               # the new hold first, so a window never falls back in between
+            old, st["tok"] = st["tok"], tok if sizes else None
+            if old:
+                fit_release(old)
+            with _kick:
+                st["ids"], st["gen"] = ids, st["gen"] + 1
+                _kick.notify_all()
+
+        def reader():
+            try:
+                while True:
+                    m = sock.recv()
+                    if m is None:
+                        break
+                    try:
+                        d = json.loads(m)
+                    except ValueError:
+                        continue
+                    if not isinstance(d, dict):
+                        continue
+                    if d.get("t") == "watch":
+                        watch(str(d.get("ids", "")))
+                    elif d.get("t") == "keys":
+                        with kq_cv:
+                            kq.append((str(d.get("id", "")), d.get("keys") if isinstance(d.get("keys"), list) else [], d.get("n")))
+                            kq_cv.notify()
+            except (OSError, ValueError, ConnectionResetError):
+                pass
+            finally:
+                with _kick:
+                    st["closed"] = True
+                    _kick.notify_all()
+                with kq_cv:
+                    kq_cv.notify()
+
+        def typist():
+            """keys in the order they came; whatever piled up while tmux was busy goes in one call per pane, so a slow
+               tmux (a loaded machine) makes keys arrive in bigger batches, never later and later"""
+            while True:
+                with kq_cv:
+                    while not kq and not st["closed"]:
+                        kq_cv.wait(5)
+                    if not kq and st["closed"]:
+                        return
+                    batch, kq[:] = list(kq), []
+                runs = []                                 # consecutive messages for the same pane, merged
+                for pid, keys, n in batch:
+                    if runs and runs[-1][0] == pid:
+                        runs[-1][1].extend(keys); runs[-1][2].append(n)
+                    else:
+                        runs.append((pid, list(keys), [n]))
+                for pid, keys, ns in runs:
+                    try:
+                        if not test_may(pid):
+                            raise ValueError("test instance: only sessions this test created")
+                        term_input(pid, keys)
+                        out = [{"t": "ack", "n": n} for n in ns]
+                    except ValueError as e:
+                        out = [{"t": "err", "n": n, "error": str(e)} for n in ns]
+                    try:
+                        for o in out:
+                            sock.send(o)
+                    except OSError:
+                        return
+        kq, kq_cv = [], threading.Condition()
+        threading.Thread(target=reader, daemon=True).start()
+        threading.Thread(target=typist, daemon=True).start()
+        last, beat, seen, burst, gen = {}, time.time(), time.time(), [], 0
+        try:
+            while not st["closed"]:
+                if gen != st["gen"]:                # other tiles: send each of them whole once, then only changes
+                    gen, last = st["gen"], {}
+                    burst = [time.time() + x for x in ECHO_TIMES]
+                ids = st["ids"]
+                snap = capture_shared(ids) if ids else {}
+                changed = {k: v for k, v in snap.items() if last.get(k) != v}
+                if changed:
+                    sock.send({"t": "scr", "s": changed})
+                    last.update(changed)
+                    beat = time.time()
+                elif time.time() - beat > 5:
+                    sock.send({"t": "ping"}); beat = time.time()
+                now = time.time()
+                burst = [t for t in burst if t > now]
+                wait = (burst[0] - now) if burst else (0.25 if changed else 0.4)
+                with _kick:
+                    end = now + wait
+                    while not st["closed"] and gen == st["gen"]:
+                        k = max((_kick_at.get(i, 0) for i in ids), default=0)
+                        if k > seen:
+                            seen = k
+                            burst = [k + x for x in ECHO_TIMES]
+                            break
+                        left = end - time.time()
+                        if left <= 0:
+                            break
+                        _kick.wait(left)
+                now = time.time()
+                if burst and burst[0] > now and gen == st["gen"]:
+                    time.sleep(burst[0] - now)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            st["closed"] = True
+            if st["tok"]:
+                fit_release(st["tok"])
+
     def stream_terms(self, ids, sizes=None):
         """server-sent events: each pane's screen whenever it changes; holds windows at the panels' sizes"""
         tok = object()
@@ -7922,7 +8232,7 @@ class H(BaseHTTPRequestHandler):
             burst = [beat + x for x in ECHO_TIMES]
         try:
             while True:
-                snap = capture_many(ids)
+                snap = capture_shared(ids)
                 changed = {k: v for k, v in snap.items() if last.get(k) != v}
                 if changed:
                     self.wfile.write(b"data: " + json.dumps(changed, ensure_ascii=False).encode() + b"\n\n")
@@ -8226,40 +8536,7 @@ class H(BaseHTTPRequestHandler):
                     e.pop("label", None); e["noauto"] = False; meta_save(m)
                 queue_label(pid)
             elif path == "/api/input":
-                auto_touch(pid)
-                if not re.fullmatch(r"%\d+", pid):
-                    raise ValueError("bad pane")
-                ks = req.get("keys", [])
-                if _last_state.get(pid) == "ask" and isinstance(ks, list) and len(ks) <= 2:
-                    one = [str(i.get("key") or i.get("text") or "") for i in ks if isinstance(i, dict)]
-                    if one and all(re.fullmatch(r"[0-9]|Enter|Escape|Up|Down|Tab|BTab", x) for x in one):
-                        beh_log(ev="key", to=pid, group=_group(pid), key="+".join(one))
-                args = []
-                for item in req.get("keys", [])[:500]:
-                    if "text" in item:
-                        args += ["send-keys", "-t", pid, *board.lit(item["text"]), ";"]
-                    elif "paste" in item:
-                        if args:
-                            board.tmux(*args[:-1]); args = []
-                        subprocess.run(["tmux", *board.TMUX_ARGS, "load-buffer", "-b", "baton-paste", "-"],
-                                       input=str(item["paste"]), text=True)
-                        args += ["paste-buffer", "-p", "-d", "-b", "baton-paste", "-t", pid, ";"]
-                    elif KEY_RE.match(str(item.get("key", ""))):
-                        k = str(item["key"])
-                        if k in ("Escape", "M-Escape") or k.startswith("M-"):
-                            # a terminal sends Esc on its own and a beat passes before the next key; sent together,
-                            # Esc Esc reads as Alt+Esc and Claude's double-Esc (rewind) never happens
-                            if args:
-                                board.tmux(*args[:-1]); args = []
-                            board.tmux("send-keys", "-t", pid, k)
-                            time.sleep(0.09)
-                            continue
-                        args += ["send-keys", "-t", pid, k, ";"]
-                if args:
-                    r = subprocess.run(["tmux", *board.TMUX_ARGS, *args[:-1]], capture_output=True, text=True)
-                    if r.returncode:
-                        raise ValueError("that session is gone")
-                kick(pid)
+                term_input(pid, req.get("keys", []))
                 return self.json({"ok": True})
             else:
                 s = find(pid)
@@ -8304,6 +8581,7 @@ class H(BaseHTTPRequestHandler):
                     k = str(req.get("key", ""))
                     if k not in KEYS_OK:
                         raise ValueError("key not allowed")
+                    touch_note(pid, [{"key": k}])
                     board.tmux("send-keys", "-t", s.id, k)
                     if s.state == "ask":
                         beh_log(ev="key", to=s.id, group=_group(s.id), key=k)

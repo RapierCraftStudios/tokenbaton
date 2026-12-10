@@ -3680,15 +3680,44 @@ function syncStream() {
     for (const p of ps) { const id = p?.dataset.key; if (id && id !== "empty" && !ids.some(x => x.startsWith(id + ":") || x === id)) { const sz = tileSize(p); ids.push(sz ? id + ":" + sz : id); } }
   }
   const key = ids.sort().join(",");
-  if (key === esIds) return;
+  if (!TTY.ws && !TTY.t) ttyOpen();
+  if (TTY.up) { esIds = key; if (es) { es.close(); es = null; } ttyWatch(); return; }
+  if (key === esIds && (es || !key)) return;
   esIds = key; if (es) { es.close(); es = null; }
   if (!key) return;
   es = new EventSource("/api/term?ids=" + encodeURIComponent(key));
-  es.onmessage = ev => {
-    const d = JSON.parse(ev.data);
-    for (const [id, scr] of Object.entries(d)) { screens[id] = scr; dirtyScr.add(id); }
-    if (!drawRaf) drawRaf = requestAnimationFrame(flushScreens);
+  es.onmessage = ev => gotScreens(JSON.parse(ev.data));
+}
+function gotScreens(d) {
+  for (const [id, scr] of Object.entries(d)) { predSeen(id, scr); screens[id] = scr; dirtyScr.add(id); }
+  if (!drawRaf) drawRaf = requestAnimationFrame(flushScreens);
+}
+// the terminal socket: keys go up and screens come down on one WebSocket, which doesn't wait on the browser's 6
+// connections per host (every baton tab's event streams share those; a key's POST could wait seconds behind them).
+// Until it is up, or if it drops, the event stream and /api/input carry on as before.
+const TTY = {ws: null, up: false, n: 0, wait: {}, retry: 0, t: null, sent: null};
+function ttyOpen() {
+  if (TTY.ws || typeof WebSocket !== "function" || localStorage.getItem("baton.tty") === "off") return;
+  let w; try { w = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/tty"); } catch (e) { return; }
+  TTY.ws = w;
+  w.onopen = () => { TTY.up = true; TTY.retry = 0; TTY.sent = null; syncStream(); if (!inflight) flushKeys(); };
+  w.onmessage = m => {
+    let d; try { d = JSON.parse(m.data); } catch (e) { return; }
+    if (d.t === "scr") gotScreens(d.s);
+    else if (d.t === "ack" || d.t === "err") { const k = TTY.wait[d.n]; delete TTY.wait[d.n]; if (k) predAck(k.id); if (d.t === "err") toast(d.error, true); }
   };
+  w.onclose = () => {
+    const was = TTY.up; TTY.ws = null; TTY.up = false; TTY.sent = null;
+    for (const k of Object.values(TTY.wait)) predAck(k.id); TTY.wait = {};
+    TTY.t = setTimeout(() => { TTY.t = null; ttyOpen(); }, Math.min(15000, 1000 * 2 ** TTY.retry++));
+    if (was) { esIds = null; syncStream(); }
+  };
+}
+function ttyWatch() { if (!TTY.up || TTY.sent === esIds) return; TTY.sent = esIds; TTY.ws.send(JSON.stringify({t: "watch", ids: esIds || ""})); }
+function ttySend(id, keys) {
+  if (!TTY.up || TTY.ws?.readyState !== 1) return false;
+  const n = ++TTY.n; TTY.wait[n] = {id}; (PRED[id] ??= predNew()).out++;
+  TTY.ws.send(JSON.stringify({t: "keys", id, keys, n})); return true;
 }
 function patchTile(p, sl, i) {
   p.classList.add("tile"); p.classList.remove("ptile");
@@ -3799,6 +3828,7 @@ function drawScreen(p, id, width, later) {     // width: the .scrwrap's clientWi
     d.innerHTML = h; d._h = h; changed = true;
   }
   while (kids.length > L.length) { pre.lastChild.remove(); changed = true; }
+  if (PRED[id]?.all || $(".pred", pre)) predPaint(p, id);
   wheelMode(p, !!scr.mouse);
   if (changed && wrap.dataset.follow !== "0") { if (later) later.push(wrap); else wrap.scrollTop = wrap.scrollHeight; }
 }
@@ -3927,12 +3957,13 @@ function ansiLines(text, cy, cx) {
   if (text.includes("http")) linkTerm(lines, outs);
   return outs;
 }
-// keyboard → tmux keys, batched
+// keyboard → tmux keys: each key goes at once on the terminal socket; over HTTP (no socket) they're batched
 const inq = {};
 let inflight = false;
 function queueKey(id, item) {
   follow(id);                                     // typing jumps back to the live screen
-  if (item.text) predict(id, item.text);
+  if (item.text) predict(id, item.text); else predKey(id, item);
+  if (!inflight && !inq[id]?.length && ttySend(id, [item])) return;
   (inq[id] ??= []).push(item);
   if (!inflight) flushKeys();                     // first key goes at once; keys typed meanwhile ride the next request
 }
@@ -3943,29 +3974,96 @@ async function flushKeys() {
     const merged = [];
     for (const k of inq[id]) { const last = merged[merged.length - 1]; if (k.text && last?.text) last.text += k.text; else merged.push({...k}); }
     inq[id] = [];
+    if (ttySend(id, merged)) continue;
+    (PRED[id] ??= predNew()).out++;
     try { await api("/api/input", {id, keys: merged}); } catch (e) { toast(e.message, true); }
+    predAck(id);
   }
   inflight = false;
 }
-// local echo: draw typed characters at the cursor right away; the real screen replaces them a moment later
-function predict(id, text) {
-  if (/[\n\r\t]/.test(text)) return;
-  $$(`.panel.tile.typing[data-key="${CSS.escape(id)}"] pre.scr .cur`).forEach(cur => {
-    const sp = document.createElement("span"); sp.className = "pred"; sp.textContent = text;
-    cur.before(sp);
-    // the predicted text pushes the line right by its length; trim that many cells after the cursor so the layout holds
-    let n = [...text].length, node = cur.nextSibling;
-    while (n > 0 && node) {
-      const t = node.textContent, cut = Math.min(n, [...t].length);
-      if (/^ +$/.test(t.slice(0, cut))) { node.textContent = [...t].slice(cut).join(""); n -= cut; }
-      else break;
-      node = node.nextSibling;
-    }
-  });
-  clearTimeout(predict.t[id]);                    // if the program never drew it, drop the guess
-  predict.t[id] = setTimeout(() => $$(`.panel.tile[data-key="${CSS.escape(id)}"]`).forEach(p => { if ($(".pred", p)) { $("pre.scr", p).dataset.h = ""; drawScreen(p, id); } }), 1000);
+// local echo: typed characters are drawn at the cursor at once and stay drawn, through any redraw, until the program's
+// cursor has moved past them (its own echo); never taken back while the keys are still on their way
+const PRED = {};                                  // id -> {all, pre, x, y, out: key messages not yet acknowledged, ack, key}
+// one guess per burst of typing, anchored where the burst began (row y, column x, and the row's text before x). Each new
+// screen is read for what it shows after that text: the part of what was typed that is already there is the program's
+// own echo; the rest is drawn right after it. A screen that doesn't show the anchor's text (the program caught
+// mid-redraw) is drawn as it is, the guess on top. A new anchor only once every key is acked and echoed.
+const predNew = () => ({all: "", pre: "", x: -1, y: -1, out: 0, ack: 0, key: 0});
+const plainRow = (scr, y) => (scr.text.split("\n")[y] || "").replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;:?]*[A-Za-z]/g, "");
+function predEcho(P, scr) {                       // how many typed characters the screen shows, or -1: it can't tell
+  if (!P?.all || !scr || P.y < 0) return -1;
+  const rows = scr.text.split("\n").length;
+  for (const d of [0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5]) {   // the program may move its input box a row or two meanwhile
+    const y = P.y + d; if (y < 0 || y >= rows) continue;
+    const row = [...plainRow(scr, y)];
+    if (row.slice(0, P.x).join("").padEnd(P.x) !== P.pre) continue;
+    const rest = row.slice(P.x), all = [...P.all];
+    let k = 0; while (k < all.length && rest[k] === all[k]) k++;
+    P.y = y; return k;
+  }
+  return -1;
 }
-predict.t = {};
+function predict(id, text) {
+  const P = PRED[id] ??= predNew(), scr = screens[id];
+  P.key = performance.now();
+  if (/[\n\r\t]/.test(text) || !scr || scr.alt) { predDrop(id); return; }
+  if (!P.all) { P.x = scr.cx; P.y = scr.cy; P.pre = [...plainRow(scr, scr.cy)].slice(0, scr.cx).join("").padEnd(scr.cx); }
+  P.all += text;
+  predDraw(id); predCheck(id);
+}
+function predKey(id, item) {                      // Backspace takes back the last character typed; other keys end the guess
+  const P = PRED[id]; if (!P?.all) return;
+  P.key = performance.now();
+  if (item.key === "BSpace") { P.all = [...P.all].slice(0, -1).join(""); if (!P.all) predDrop(id); else predDraw(id); }
+  else predDrop(id);
+}
+function predAck(id) { const P = PRED[id]; if (!P) return; P.out = Math.max(0, P.out - 1); P.ack = performance.now(); predSeen(id, screens[id]); predCheck(id); }
+function predSeen(id, scr) {                      // all of it echoed and every key acknowledged: the burst is over
+  const P = PRED[id]; if (!P?.all || P.out) return;
+  if (predEcho(P, scr) === [...P.all].length) predDrop(id, true);
+}
+function predDrop(id, quiet) { const P = PRED[id]; if (!P) return; const had = P.all; P.all = ""; P.x = P.y = -1; if (had && !quiet) predDraw(id); }
+function predCheck(id) {                          // the program never drew it (a menu, a full-screen app): stop guessing
+  clearTimeout(predCheck.t[id]);
+  predCheck.t[id] = setTimeout(() => {
+    const P = PRED[id]; if (!P?.all) return;
+    const now = performance.now();
+    if ((P.out === 0 && now - Math.max(P.ack, P.key) > 1500) || now - P.key > 8000) predDrop(id); else predCheck(id);
+  }, 250);
+}
+predCheck.t = {};
+function predDraw(id) { $$(`.panel.tile[data-key="${CSS.escape(id)}"]`).forEach(p => predPaint(p, id)); }
+function predPaint(p, id) {                       // the guess on its row, after the row is drawn from the real screen
+  const pre = $("pre.scr", p); if (!pre) return;
+  for (const sp of $$(".pred", pre)) { const d = sp.closest("pre.scr > div"); if (d && d._h !== undefined) d.innerHTML = d._h; else sp.textContent = ""; }
+  const P = PRED[id], scr = screens[id]; if (!P?.all || !scr || !p.classList.contains("typing")) return;
+  const k = predEcho(P, scr); if (k < 0) return;    // the screen doesn't show the anchor (mid-redraw): drawn as it is
+  const left = [...P.all].slice(k).join(""), row = pre.children[P.y];
+  if (!left || !row) return;
+  const sp = document.createElement("span"); sp.className = "pred"; sp.textContent = left;
+  // at column x + k: split the text there (never inside the cursor cell or a boxed glyph: before it)
+  const col = P.x + k, w = document.createTreeWalker(row, NodeFilter.SHOW_TEXT); let c = 0, n, at = null;
+  while ((n = w.nextNode())) {
+    const ch = [...n.data];
+    if (c + ch.length > col) {
+      const box = n.parentElement.closest(".cur, .g");
+      if (box && box !== row) { box.before(sp); at = box; }
+      else { const after = n.splitText(ch.slice(0, col - c).join("").length); after.before(sp); at = after; }
+      break;
+    }
+    c += ch.length;
+  }
+  if (!at) { row.append(" ".repeat(Math.max(0, col - c)), sp); return; }
+  // the guess pushes the row right by its length: take that many blank cells after it (not the cursor) so the layout holds
+  let m = [...left].length;
+  const w2 = document.createTreeWalker(row, NodeFilter.SHOW_TEXT); w2.currentNode = sp.firstChild;
+  while (m > 0 && (n = w2.nextNode())) {
+    if (n.parentElement.closest(".cur")) continue;
+    const ch = [...n.data]; let i = 0; while (i < ch.length && i < m && ch[i] === " ") i++;
+    n.data = ch.slice(i).join(""); m -= i;
+    if (i < ch.length && ch[i] !== " ") break;
+  }
+}
 const SPECIAL = {Enter: "Enter", Backspace: "BSpace", Tab: "Tab", Escape: "Escape", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left",
   ArrowRight: "Right", Home: "Home", End: "End", PageUp: "PPage", PageDown: "NPage", Delete: "DC", Insert: "IC"};
 function termKeydown(e, p) {
