@@ -753,6 +753,17 @@ svg.bars{height:auto}
 .card.hl{outline:2px solid var(--hl);outline-offset:2px;box-shadow:0 0 14px oklch(from var(--hl) l c h / .35)}
 .chint{font-size:10.5px;color:var(--hl);letter-spacing:.04em;margin:-2px 0 4px}
 #coplog:focus{outline:none}
+.tr{padding:6px 12px 7px;border-top:1px solid var(--line);font-size:12px}.tr.s-reported{opacity:.5}
+.trh{display:flex;gap:8px;align-items:baseline;cursor:pointer}.trh b{color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.trh small{color:var(--faint);white-space:nowrap}.trh .sp{flex:1}.trh .ib{padding:0 4px}
+.tr.s-answered .trh b::before{content:"● ";color:var(--idle)}
+.trg{color:var(--text2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}.trg.ask{color:var(--dim);cursor:default}.trq{color:var(--dim);margin-top:2px;font-size:11px}
+.trbar{align-items:center}.trbar b{cursor:pointer}.trbar em{font-style:normal;color:var(--idle)}.trbar .sp{flex:1}.ib.tx{font-size:10.5px;color:var(--hl);letter-spacing:0;text-transform:none}
+.cm.wake{font-size:11.5px;color:var(--dim);border-left:2px solid var(--hl);padding:4px 10px;margin:10px 0 4px}.cm.wake b{color:var(--hl);font-weight:600}
+.cst.auto{color:var(--hl)}.cauto{font-size:10.5px;color:var(--faint);padding:0 10px 4px}.cpm{font-size:10.5px;color:var(--faint);margin-top:4px}
+.arow{display:flex;gap:8px;align-items:center;padding:4px 12px;font-size:12px;color:var(--text2)}.arow input[type=time],.arow input[type=number]{background:var(--panel2);color:var(--text);border:1px solid var(--line2);font:inherit;padding:1px 4px}
+.anote{padding:6px 12px 8px;font-size:10.5px;color:var(--faint);line-height:1.5}
+.coph{flex-wrap:nowrap}.coph .small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.trbar .ib.tx{white-space:nowrap}
+#copautob.on{color:var(--hl)}#copautob.off{color:var(--faint)}.note.cop{border-left-color:var(--hl)}
 </style></head>
 <body>
 <div id="app">
@@ -834,7 +845,7 @@ if (!ws.tabs) {                       // tabs: each one is its own set of tiles;
 }
 // one layout for every device, kept on the server: open baton anywhere and it resumes where you left off.
 // The view mode and the sidebar stay per device.
-const WS_LOCAL = ["mode", "rail"];
+const WS_LOCAL = ["mode", "rail", "tab"];   // per device: which view, rail and tab you are looking at
 const DEV = LS("baton.dev", null) || (() => { const d = Math.random().toString(36).slice(2, 10); localStorage.setItem("baton.dev", JSON.stringify(d)); return d; })();
 let wsT = LS("baton.wst", 0), wsPush = 0, wsSynced = false, wsBusy = false, wsLast = "";
 // how much real work a layout holds: only pins of sessions that are alive count, so a stale browser full of
@@ -991,16 +1002,76 @@ function copToggle(on = !COP.open) {
 }
 async function copLoad() {
   COP.items = [];
-  try { COP.items = (await api("/api/copilot/history")).items.map(it => ({k: it.k, t: it.t, acts: []})); } catch (e) {}
+  try { COP.items = (await api("/api/copilot/history")).items.map(it => ({k: it.k, t: it.t, id: it.id, lines: it.k === "wake" ? wakeLines(it.t) : undefined, acts: []})); } catch (e) {}
+  await copAutoSync(true, true);
   copDraw();
 }
+// ── automatic mode: wake turns arrive from the server; their cards keep their automatic state ──
+const AUTO = {seq: LS("baton.autoseen", 0), v: -1, feed: null, open: false};
+function wakeLines(t) { return String(t || "").split("\n").filter(l => /^- /.test(l)); }
+function copAutoAttach(w) {
+  // the wake message and the reply after it carry this wake's cards
+  let i = COP.items.findIndex(it => it.k === "wake" && it.id === w.id);
+  if (i < 0) { COP.items.push({k: "wake", id: w.id, t: "", lines: w.lines, at: w.t}); COP.items.push({k: "ai", t: w.text || (w.error ? "" : "…"), err: w.error, acts: []}); i = COP.items.length - 2; }
+  const wk = COP.items[i]; wk.lines = w.lines || wakeLines(wk.t); wk.at = w.t;
+  const ai = COP.items[i + 1]; if (!ai || ai.k !== "ai") return;
+  const acts = (w.actions || []).map((c, ci) => Object.assign({}, c, {wake: w.id, wi: ci}));
+  if (!ai.acts.length) ai.acts = acts;
+  else acts.forEach((c, ci) => { const o = ai.acts[ci]; if (o) Object.assign(o, {auto: c.auto, due: c.due, why_not: c.why_not}, c.done ? {done: c.done} : {}, c.dismissed ? {dismissed: true} : {}); });
+}
+async function copAutoSync(force, quiet) {
+  let j; try { j = await api("/api/copilot/auto"); } catch (e) { return; }
+  AUTO.feed = j; AUTO.v = j.v;
+  const fresh = j.wakes.filter(w => w.id > AUTO.seq);
+  if (COP.items) j.wakes.forEach(w => { if (COP.items.some(it => it.k === "wake" && it.id === w.id) || (AUTO.seq && w.id > AUTO.seq)) copAutoAttach(w); });
+  if (fresh.length && !quiet && AUTO.seq) {
+    const w = fresh[fresh.length - 1], first = named((w.text || "").replace(/```[\s\S]*?```/g, "").trim().split("\n").find(l => l.trim()) || "");
+    const el = document.createElement("div"); el.className = "note cop";
+    el.innerHTML = `<div class="h">⚡ copilot update</div><button>Open</button><div class="b">${esc(first.slice(0, 140))}</div>`;
+    el.onclick = () => { copToggle(true); el.remove(); }; $("#notes").prepend(el); setTimeout(() => el.remove(), 15000);
+    if (nset.sound) chime(false);
+    if (window.isSecureContext && "Notification" in window && Notification.permission === "granted" && document.hidden)
+      new Notification("Copilot update", {body: first.slice(0, 160), tag: "copauto"});
+  }
+  if (j.seq > AUTO.seq) { AUTO.seq = j.seq; localStorage.setItem("baton.autoseen", JSON.stringify(j.seq)); }
+  if (AUTO.open) autoDraw();
+  autoBtn();
+  if (COP.open && !COP.busy) copDraw();
+}
+function copAutoCheck(stamp) {
+  if (!stamp) return; AUTO.stamp = stamp; autoBtn();
+  if (stamp.v !== AUTO.v && !COP.busy) copAutoSync();
+}
+function autoBtn() {
+  const b = $("#copautob"), st = AUTO.stamp; if (!b || !st) return;
+  b.classList.toggle("on", st.on && !st.quiet); b.classList.toggle("off", !st.on);
+  b.title = !st.on ? "Automatic mode: paused or off" : st.quiet ? "Automatic mode: quiet hours, updates wait" : `Automatic mode: on${st.waiting ? ` · ${st.waiting} event(s) waiting for the next update` : ""}${st.queued ? ` · ${st.queued} card(s) about to run` : ""}`;
+}
+function autoDraw() {
+  const el = $("#copauto"); if (!el) return; el.classList.toggle("hidden", !AUTO.open);
+  if (!AUTO.open || !AUTO.feed) return;
+  const st = AUTO.feed.settings, L = AUTO.feed.limits;
+  el.innerHTML = `<div class="cth"><b>automatic mode</b><span class="sp"></span><button class="ib" data-ax="close">✕</button></div>
+    <label class="arow"><input type="checkbox" data-as="wake" ${st.wake ? "checked" : ""}><span>Wake the copilot when a task is answered or a session needs you or finishes</span></label>
+    <label class="arow"><input type="checkbox" data-as="paused" ${st.paused ? "checked" : ""}><span><b>Pause everything</b>: no updates, nothing runs by itself</span></label>
+    <div class="arow"><span>Quiet hours</span><input type="time" data-aq="quiet_from" value="${esc(st.quiet_from)}"><span>to</span><input type="time" data-aq="quiet_to" value="${esc(st.quiet_to)}"></div>
+    <div class="arow"><span>Flag tasks with no progress for</span><input type="number" min="5" max="240" data-aq="stall_min" value="${st.stall_min}" style="width:52px"><span>min</span></div>
+    <div class="cth"><b>standing approvals</b><span>run after a ${L.undo} s undo window</span></div>
+    ${Object.entries(AUTO.feed.classes).map(([k, d]) => `<label class="arow"><input type="checkbox" data-ac="${k}" ${st.classes[k] ? "checked" : ""}><span>${esc(d)}</span></label>`).join("")}
+    <div class="anote">Never automatic: anything mentioning merges, main, deploys, releases, force-push, production, deleting, secrets or migrations; permission prompts; new or closed sessions; sessions that are busy or working on something risky.
+      Limits: one update per ${L.gap / 60} min (${L.gap_ask / 60} min when a session needs you), ${L.per_hour}/hour, ${L.per_day}/day; ${L.acts_per_turn} automatic actions per update, ${L.acts_per_hour}/hour.</div>`;
+}
+async function autoSave(patch) { try { AUTO.feed.settings = (await api("/api/copilot/auto/settings", patch)).settings; } catch (e) { toast(e.message); } autoDraw(); poll(); }
+setInterval(() => $$("[data-due]").forEach(b => { b.textContent = Math.max(0, Math.round(+b.dataset.due - Date.now() / 1000)); }), 1000);
+const pidName = id => { const s = byId(id); return s ? nm(s) : id; };
+const named = t => String(t || "").replace(/%\d+\b/g, m => byId(m) ? nm(byId(m)) : m);   // sessions by name in everything the panel shows
 function copText(t, live) {      // the answer without its blocks: read requests become a note, actions become cards
-  return t.replace(/```baton-read\s*\n([\s\S]*?)```/g, (_, b) => { try { const j = JSON.parse(b); return `\n\n_↳ ${j.search ? "searched “" + j.search + "”" : "read " + j.read}_\n\n`; } catch (e) { return ""; } })
+  return named(t).replace(/```baton-read\s*\n([\s\S]*?)```/g, (_, b) => { try { const j = JSON.parse(b); return `\n\n_↳ ${j.search ? "searched “" + j.search + "”" : j.memory ? "read project memory " + (j.name || "index") : j.task ? "read a task answer" : "read " + pidName(j.read)}_\n\n`; } catch (e) { return ""; } })
     .replace(/```baton-action\s*\n[\s\S]*?```/g, "")
     .replace(/```baton-(read|action)[\s\S]*$/, live ? "\n\n_preparing…_" : "");
 }
 function cardHTML(c, mi, ci) {
-  const s = c.to ? byId(c.to) : null, who = c.do === "tab" || c.do === "layout" ? "" : c.do === "new" ? esc(c.dir) : s ? `${esc(nm(s))} <span class="small">${esc(c.to)} · ${TAG[s.state] || s.state}</span>` : esc(c.to || "");
+  const s = c.to ? byId(c.to) : null, who = c.do === "tab" || c.do === "layout" ? "" : c.do === "new" ? esc(c.dir) : s ? `${esc(nm(s))} <span class="small">${TAG[s.state] || s.state}</span>` : esc(c.to || "");
   const left = (c.do === "send" || c.do === "draft") && s && s.draft && !c.done ? `<div class="cwarn">its input box has “${esc(s.draft.slice(0, 80))}”: this replaces it</div>` : "";
   const body = left + (c.do === "send" || c.do === "draft" ? `<textarea class="cbody" rows="${Math.min(8, 1 + (c.text.match(/\n/g) || []).length + Math.ceil(c.text.length / 60))}">${esc(c.text)}</textarea>`
     : c.do === "new" ? `<textarea class="cbody" rows="3">${esc(c.prompt)}</textarea>`
@@ -1009,11 +1080,15 @@ function cardHTML(c, mi, ci) {
     : c.do === "key" ? `<div class="cline">press <kbd>${esc(c.key)}</kbd>${s ? " → " + esc((s.options.find(o => o[0] === c.key) || [])[1] || "") : ""}</div>`
     : c.do === "archive" ? `<div class="cline">hide it from tiles, tabs, inbox and notifications; it keeps running</div>`
     : c.do === "unarchive" ? `<div class="cline">bring it back into lists, tabs and notifications</div>` : "");
-  const st = c.done ? `<span class="cst ok">✓ ${esc(c.done)}</span>` : c.dismissed ? `<span class="cst">dismissed</span>` : c.invalid ? `<span class="cst bad">✕ ${esc(c.invalid)}</span>`
+  const st = c.auto === "queued" && !c.dismissed ? `<span class="cst auto">⚡ runs by itself in <b data-due="${c.due}">${Math.max(0, Math.round(c.due - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="undo" data-m="${mi}" data-c="${ci}">Undo</button>`
+    : c.auto === "done" ? `<span class="cst ok">⚡ ✓ ${esc(c.done || "done")} automatically</span>`
+    : c.auto === "undone" ? `<span class="cst">undone</span>`
+    : c.done ? `<span class="cst ok">✓ ${esc(c.done)}</span>` : c.dismissed ? `<span class="cst">dismissed</span>` : c.invalid ? `<span class="cst bad">✕ ${esc(c.invalid)}</span>`
     : `${c.stale ? `<span class="cst bad">${esc(c.stale)}</span>` : ""}<button class="btn" data-cx="dismiss" data-m="${mi}" data-c="${ci}">Dismiss</button><button class="btn pri" data-cx="ok" data-m="${mi}" data-c="${ci}">${c.stale ? "Approve anyway" : "Approve"}</button>`;
-  const hl = !c.done && !c.dismissed && !c.invalid && copSel === `${mi}:${ci}`;
+  const hl = !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && copSel === `${mi}:${ci}`;
+  const whyNot = c.wake && c.why_not && !c.done && !c.dismissed && c.auto !== "queued" ? `<div class="cauto">not automatic: ${esc(named(c.why_not))}</div>` : "";
   return `<div class="card ${c.done || c.dismissed || c.invalid ? "spent" : ""} ${hl ? "hl" : ""} k-${c.do}" data-card="${mi}:${ci}">${hl ? `<div class="chint">Enter approve · Esc dismiss · ↑↓</div>` : ""}<div class="ch"><b>${DO_LABEL[c.do]}</b><span>${who}</span></div>${body}
-    ${c.why ? `<div class="cwhy">${esc(c.why)}</div>` : ""}<div class="cacts">${st}</div></div>`;
+    ${c.why ? `<div class="cwhy">${esc(named(c.why))}</div>` : ""}${whyNot}<div class="cacts">${st}</div></div>`;
 }
 function copCtx() {
   const el = $("#copctx"); if (!el || !COP.open) return;
@@ -1021,9 +1096,11 @@ function copCtx() {
   const h = fs ? `focused: <b>${esc(nm(fs))}</b> <span class="small">${esc(fs.id)} · it sees this one's conversation</span>` : `<span class="small">no session focused</span>`;
   if (el.innerHTML !== h) el.innerHTML = h;
 }
+const copLogCard = (ev, c) => api("/api/copilot/log", Object.assign({ev, card: c}, c.wake ? {wake: c.wake, i: c.wi} : {})).catch(() => {});
+
 // ── approve with the keyboard: Enter approves the highlighted card, Esc dismisses it, ↑↓ move the highlight ──
 let copSel = null, copArmed = true;               // copArmed: Enter must be released before it can approve again
-const pendingCards = () => COP.items.flatMap((it, mi) => (it.acts || []).map((c, ci) => ({c, mi, ci}))).filter(x => !x.c.done && !x.c.dismissed && !x.c.invalid);
+const pendingCards = () => COP.items.flatMap((it, mi) => (it.acts || []).map((c, ci) => ({c, mi, ci}))).filter(x => !x.c.done && !x.c.dismissed && !x.c.invalid && x.c.auto !== "queued");
 function copHl() {
   const P = pendingCards(); if (!P.length) { copSel = null; return null; }
   let x = P.find(p => `${p.mi}:${p.ci}` === copSel); if (!x) { x = P[0]; copSel = `${x.mi}:${x.ci}`; }
@@ -1044,7 +1121,7 @@ function copCardKey(e) {                          // true when the key was for t
     const b = $(`[data-cx="ok"][data-m="${x.mi}"][data-c="${x.ci}"]`); if (b) copApprove(x.mi, x.ci, b);
   } else if (e.key === "Escape") {
     if (e.repeat) return true;
-    x.c.dismissed = true; api("/api/copilot/log", {ev: "dismiss", card: x.c}).catch(() => {}); copSel = null; copDraw();
+    x.c.dismissed = true; copLogCard("dismiss", x.c); copSel = null; copDraw();
   } else {
     const P = pendingCards(), i = P.findIndex(p => `${p.mi}:${p.ci}` === copSel);
     const n = P[Math.max(0, Math.min(P.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))]; copSel = `${n.mi}:${n.ci}`; copDraw();
@@ -1064,9 +1141,10 @@ function copDraw(live) {
       <span class="small">It sees every session and the focused one's conversation, and can read or search the others.<br>It can't do anything itself: what it suggests comes as a card for you to approve.</span>
       <div class="csug">${["What needs me right now, in order?", "Summarise what each working session is doing", "Split my sessions into tabs per project", "Draft a follow-up for the focused session"].map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`
     : COP.items.map((it, mi) => it.k === "you" ? `<div class="cm you">${esc(it.t)}</div>`
+      : it.k === "wake" ? `<div class="cm wake"><b>⚡ automatic update</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, "")).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
       : `<div class="cm ai"><div class="ctext">${md(copText(it.t, live && mi === COP.items.length - 1).trim()) || (it.status ? "" : "…")}</div>${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
-          ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">◉ ${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => cardHTML(c, mi, ci)).join("")}
-          ${(it.acts || []).filter(c => !c.done && !c.dismissed && !c.invalid).length > 1 ? `<div class="cacts all"><button class="btn" data-all="dismiss" data-m="${mi}">Dismiss all</button><button class="btn pri" data-all="ok" data-m="${mi}">Approve all ${(it.acts || []).filter(c => !c.done && !c.dismissed && !c.invalid).length}</button></div>` : ""}</div>`).join("");
+          ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${(it.pm || []).length ? `<div class="cpm">▤ read project memory: ${it.pm.map(esc).join(", ")}</div>` : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">◉ ${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => cardHTML(c, mi, ci)).join("")}
+          ${(it.acts || []).filter(c => !c.done && !c.dismissed && !c.invalid && c.auto !== "queued").length > 1 ? `<div class="cacts all"><button class="btn" data-all="dismiss" data-m="${mi}">Dismiss all</button><button class="btn pri" data-all="ok" data-m="${mi}">Approve all ${(it.acts || []).filter(c => !c.done && !c.dismissed && !c.invalid && c.auto !== "queued").length}</button></div>` : ""}</div>`).join("");
   if (atEnd || live) el.scrollTop = el.scrollHeight;
 }
 async function copSend(msg) {
@@ -1088,7 +1166,8 @@ async function copSend(msg) {
         const ln = buf.slice(0, nl); buf = buf.slice(nl + 1); if (!ln.trim()) continue;
         const ev = JSON.parse(ln);
         if (ev.t === "delta") { a.t += ev.text; a.status = ""; }
-        else if (ev.t === "status") a.status = ev.text;
+        else if (ev.t === "status") a.status = named(ev.text);
+        else if (ev.t === "projmem") a.pm = ev.folders || [];
         else if (ev.t === "round") a.t += "\n\n";
         else if (ev.t === "done") { a.acts = ev.actions || []; a.mem = ev.memory || []; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
         else if (ev.t === "error") { a.err = ev.text; a.status = ""; }
@@ -1144,7 +1223,7 @@ async function copApprove(mi, ci, btn) {
       }
       if (c.op !== "create" && ws.tabs.some(t => t.id === cur)) switchTab(cur);
     }
-    api("/api/copilot/log", {ev: "approve", card: c}).catch(() => {});
+    copLogCard("approve", c);
   } catch (e) { c.stale = e.message; btn.disabled = false; }
   copDraw(); setTimeout(poll, 400);
 }
@@ -1182,28 +1261,28 @@ async function memAct(b) {
 
 // ── copilot tasks: asked → answered → reported (or dismissed) ──
 const CT_OPEN = new Set();
+let CT_FOLD = LS("baton.ctfold", false);
+const gist = t => { const l = String(t || "").replace(/```[\s\S]*?```/g, " ").split("\n").map(x => x.replace(/^[#>*\-\s]+/, "").replace(/[*_`]/g, "").trim()).find(x => x.length > 2) || ""; return l.length > 150 ? l.slice(0, 147) + "…" : l; };
 function copTasks() {
-  const ts_ = (D.coptasks || []).filter(t => t.state === "asked" || t.state === "answered" || now - (t.tc || t.t) < 1800);
-  const ans = ts_.filter(t => t.state === "answered").length;
-  const b = $("#copbtn"); if (b) { b.classList.toggle("ctnew", ans > 0); b.dataset.n = ans || ""; }
+  const ts_ = (D.coptasks || []).filter(t => t.state === "asked" || t.state === "answered" || (t.state === "reported" && now - (t.tc || t.t) < 1800));
+  const ans = ts_.filter(t => t.state === "answered"), asked = ts_.filter(t => t.state === "asked"), done = ts_.filter(t => t.state === "reported");
+  const b = $("#copbtn"); if (b) { b.classList.toggle("ctnew", ans.length > 0); b.dataset.n = ans.length || ""; }
   const el = $("#coptasks"); if (!el || !COP.open) return;
-  const steps = ["asked", "answered", "reported"];
-  const h = !ts_.length ? "" : `<div class="cth"><b>tasks</b><span>${ts_.filter(t => t.state === "asked").length} asked · ${ans} answered, not reported yet</span></div>` +
-    ts_.slice().reverse().map(t => {
-      const i = t.state === "dismissed" ? -1 : steps.indexOf(t.state);
-      const flow = t.state === "dismissed" ? `<i class="on">dismissed</i>` : steps.map((x, k) => `<i class="${k < i ? "done" : k === i ? "on" : ""}">${x}</i>`).join("<em>→</em>");
-      const open = CT_OPEN.has(t.id);
-      return `<div class="ct s-${t.state}"><div class="ctl" data-ct="${t.id}"><span class="ctf">${flow}</span><span class="ctw">${esc(t.to)} ${esc(t.label || "")}</span><small>${age(t.t)}</small>
-          ${t.state === "asked" || t.state === "answered" ? `<button class="x" data-ctx="${t.id}" title="Dismiss: the copilot stops tracking it">✕</button>` : ""}</div>
-        <div class="ctq">${t.waiting ? `<b class="ctwait">${esc(t.waiting)}</b> · ` : ""}${esc(t.why || t.user || t.q)}</div>
-        ${t.answer ? (open ? `<div class="cta">${md(t.answer)}</div>` : `<div class="ctmore" data-ct="${t.id}">show the answer</div>`) : ""}</div>`;
-    }).join("");
+  const card = t => { const open = CT_OPEN.has(t.id), nmT = esc(byId(t.to) ? nm(byId(t.to)) : t.label || "a session");
+    return `<div class="tr s-${t.state}"><div class="trh" data-ct="${t.id}"><b>${nmT}</b><small>${age(t.ta || t.t)}</small><span class="sp"></span>
+        ${byId(t.to) ? `<button class="ib" data-cto="${esc(t.to)}" title="Open the session">↗</button>` : ""}<button class="ib" data-ctx="${t.id}" title="${t.state === "answered" ? "Mark read" : "Stop tracking"}">✕</button></div>
+      ${t.state === "asked" ? `<div class="trg ask">${t.waiting ? `<b class="ctwait">${esc(t.waiting)}</b> · ` : "working on it · "}${esc(named(t.why || t.q).slice(0, 120))}</div>`
+        : open ? `<div class="trq">asked: ${esc(named(t.why || t.q).slice(0, 200))}</div><div class="cta">${md(named(t.answer || ""))}</div>`
+        : `<div class="trg" data-ct="${t.id}">${esc(named(gist(t.answer)))}</div>`}</div>`; };
+  const h = !ts_.length ? "" : `<div class="cth trbar"><b data-ctfold>${CT_FOLD ? "▸" : "▾"} task results</b><span>${ans.length ? `<em>${ans.length} new</em>` : ""}${asked.length ? ` · ${asked.length} in progress` : ""}</span><span class="sp"></span>${ans.length ? `<button class="ib tx" data-ctall>mark all read</button>` : ""}</div>` +
+    (CT_FOLD ? "" : [...ans.slice().reverse(), ...asked.slice().reverse(), ...done.slice().reverse()].map(card).join(""));
   if (el.innerHTML !== h) el.innerHTML = h;
 }
 function copInit() {
   $("#cop").innerHTML = `<div class="coph"><b>✦ copilot</b><span class="small">reads · suggests · you approve</span><span class="sp"></span>
-      <button class="ib" id="copmemb" title="Memory: what the copilot remembers about you and your projects">◉</button><button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
+      <button class="ib" id="copautob" title="Automatic mode">⚡</button><button class="ib" id="copmemb" title="Memory: what the copilot remembers about you and your projects">◉</button><button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
     <div class="copmem hidden" id="copmem"></div>
+    <div class="copmem hidden" id="copauto"></div>
     <div class="coptasks" id="coptasks"></div>
     <div class="coplog" id="coplog"></div>
     <div class="copf"><div class="copctx" id="copctx"></div><div class="att" data-att="copilot"></div>
@@ -1216,15 +1295,32 @@ function copInit() {
   $("#cop").addEventListener("keydown", e => { copCardKey(e); }, true);   // first, so the input's own Enter/Esc don't also fire
   $("#coplog").tabIndex = -1;                     // clicking a card puts focus on the cards
   $("#copin").addEventListener("keydown", e => { if (e.defaultPrevented) return; if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); copSend($("#copin").value); } if (e.key === "Escape") { e.preventDefault(); copToggle(false); } });
+  $("#copautob").onclick = async () => { AUTO.open = !AUTO.open; if (AUTO.open) await copAutoSync(true, true); autoDraw(); };
+  $("#copauto").addEventListener("click", e => { if (e.target.closest("[data-ax]")) { AUTO.open = false; autoDraw(); } });
+  $("#copauto").addEventListener("change", e => {
+    const t = e.target, st = AUTO.feed?.settings; if (!st) return;
+    if (t.dataset.as) autoSave({[t.dataset.as]: t.checked});
+    else if (t.dataset.ac) autoSave({classes: {[t.dataset.ac]: t.checked}});
+    else if (t.dataset.aq) autoSave({[t.dataset.aq]: t.type === "number" ? +t.value : t.value});
+  });
   $("#copmemb").onclick = () => { MEM.open = !MEM.open; MEM.edit = null; MEM.open ? memLoad() : memDraw(); };
   $("#copmem").addEventListener("click", e => {
     const b = e.target.closest("[data-mem]"); if (b) { memAct(b); return; }
     const g = e.target.closest(".mem[data-memgo]"); if (g) { MEM.edit = g.dataset.memgo; memDraw(); }
   });
+  const ctRead = ids => { (D.coptasks || []).forEach(t => { if (ids.includes(t.id) && t.state === "answered") { t.state = "reported"; t.tc = now; } }); api("/api/copilot/tasks/read", {ids}).catch(() => {}); };
   $("#coptasks").addEventListener("click", async e => {
+    if (e.target.closest("[data-ctfold]")) { CT_FOLD = !CT_FOLD; localStorage.setItem("baton.ctfold", JSON.stringify(CT_FOLD)); copTasks(); return; }
+    if (e.target.closest("[data-ctall]")) { ctRead((D.coptasks || []).filter(t => t.state === "answered").map(t => t.id)); copTasks(); return; }
+    const o = e.target.closest("[data-cto]"); if (o) { e.stopPropagation(); place(o.dataset.cto); return; }
     const x = e.target.closest("[data-ctx]");
-    if (x) { e.stopPropagation(); await api("/api/copilot/tasks/dismiss", {id: x.dataset.ctx}); const t = (D.coptasks || []).find(t => t.id === x.dataset.ctx); if (t) { t.state = "dismissed"; t.tc = now; } copTasks(); return; }
-    const r = e.target.closest("[data-ct]"); if (r) { const id = r.dataset.ct; CT_OPEN.has(id) ? CT_OPEN.delete(id) : CT_OPEN.add(id); copTasks(); }
+    if (x) { e.stopPropagation(); const t = (D.coptasks || []).find(t => t.id === x.dataset.ctx);
+      if (t?.state === "answered") ctRead([t.id]);           // read = reported: the copilot stops carrying it
+      else { await api("/api/copilot/tasks/dismiss", {id: x.dataset.ctx}); if (t) { t.state = "dismissed"; t.tc = now; } }
+      copTasks(); return; }
+    const r = e.target.closest("[data-ct]"); if (r) { const id = r.dataset.ct, t = (D.coptasks || []).find(t => t.id === id);
+      if (CT_OPEN.has(id)) CT_OPEN.delete(id); else { CT_OPEN.add(id); if (t?.state === "answered") ctRead([id]); }   // opening it is reading it
+      copTasks(); }
   });
   $("#coplog").addEventListener("click", e => {
     const q = e.target.closest("[data-q]"); if (q) { copSend(q.dataset.q); return; }
@@ -1233,13 +1329,14 @@ function copInit() {
     if (al) {
       const mi = +al.dataset.m, acts = COP.items[mi].acts;
       if (al.dataset.all === "dismiss") { acts.forEach(c => { if (!c.done && !c.invalid) c.dismissed = true; }); copDraw(); return; }
-      (async () => { for (let ci = 0; ci < acts.length; ci++) { const c = acts[ci]; if (c.done || c.dismissed || c.invalid) continue;
+      (async () => { for (let ci = 0; ci < acts.length; ci++) { const c = acts[ci]; if (c.done || c.dismissed || c.invalid || c.auto === "queued") continue;
         const b = $(`[data-cx="ok"][data-m="${mi}"][data-c="${ci}"]`); if (b) await copApprove(mi, ci, b); } })();
       return;
     }
     const b = e.target.closest("[data-cx]"); if (!b) return;
     const c = COP.items[+b.dataset.m].acts[+b.dataset.c];
-    if (b.dataset.cx === "dismiss") { c.dismissed = true; api("/api/copilot/log", {ev: "dismiss", card: c}).catch(() => {}); copDraw(); }
+    if (b.dataset.cx === "undo") { b.disabled = true; api("/api/copilot/auto/undo", {wake: c.wake, i: c.wi}).then(j => { if (j.ok) { c.auto = "undone"; c.dismissed = true; } else toast("too late: it already ran"); copAutoSync(true); }); return; }
+    if (b.dataset.cx === "dismiss") { c.dismissed = true; copLogCard("dismiss", c); copDraw(); }
     else copApprove(+b.dataset.m, +b.dataset.c, b);
   });
   $("#copgrip").addEventListener("pointerdown", e => {
@@ -1568,7 +1665,7 @@ async function poll() {
     if (!lastEv) lastEv = now;
     booted = true;
     if (pendingNew && byId(pendingNew)) { place(pendingNew, W().focus); pendingNew = null; }
-    render(); copTasks(); wsCheck(j.ws);
+    render(); copTasks(); wsCheck(j.ws); copAutoCheck(j.copauto);
   } catch (e) { $("#live").classList.add("off"); }
 }
 const byId = id => (D.all || D.sessions).find(s => s.id === id);

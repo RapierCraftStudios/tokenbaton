@@ -7,12 +7,16 @@
 #   - act on any session it didn't create itself (send, keys, archive, label, close, resize, uploads)
 #   - see or change the real shared layout, copilot conversation, copilot tasks, memory or uploads:
 #     those live in the test state dir, which starts empty
-# It shares only what it needs to read: the account files and the panes' working/waiting state.
+#   - put sessions where the real baton can see them: its sessions run on a separate tmux server
+#     (tmux -L baton-test), which only it watches, with their own working/waiting state files
+# It shares only what it needs: the account files.
 set -euo pipefail
 BIN="$(dirname "$(readlink -f "$0")")"
 REAL="${TOKENBATON_HOME:-$HOME/.tokenbaton}"
 TEST="${TOKENBATON_TEST_HOME:-$HOME/.cache/tokenbaton-board-test}"
 UNIT=tokenbaton-board-test
+SOCK="${TOKENBATON_TEST_TMUX:-baton-test}"
+[[ -z "$SOCK" || "$SOCK" == default ]] && { echo "the test tmux server must not be the default one" >&2; exit 1; }
 [[ "$(readlink -f "$TEST")" == "$(readlink -f "$REAL")" ]] && { echo "test state dir must not be the real one" >&2; exit 1; }
 
 case "${1:-}" in
@@ -22,15 +26,19 @@ case "${1:-}" in
     [[ "$port" == 7461 ]] && { echo "7461 is the real baton's port" >&2; exit 1; }
     systemctl --user stop "$UNIT" 2>/dev/null || true
     rm -rf "$TEST"; mkdir -p "$TEST"
-    # read-only shares: accounts, usage, hook state. Never baton-*, board-*, copilot: those stay empty here.
+    # shares: the account files. Never baton-*, board-*, copilot, panes: those are the test's own.
     for f in "$REAL"/*; do
       n="$(basename "$f")"
-      case "$n" in baton-*|board-*|copilot|test-own-panes.json) continue ;; esac
+      case "$n" in baton-*|board-*|copilot|test-own-panes.json|panes|go.*) continue ;; esac
       ln -s "$f" "$TEST/$n"
     done
-    [[ -f "$REAL/board-web.json" ]] && cp "$REAL/board-web.json" "$TEST/"   # session names, as a copy
+    mkdir -p "$TEST/panes"
+    # the test's own tmux server: sessions started here are invisible to the real baton and its notifications
+    tmux -L "$SOCK" kill-server 2>/dev/null || true
+    TOKENBATON_HOME="$TEST" tmux -L "$SOCK" -f /dev/null new-session -d -s test -x 200 -y 50 -c "$HOME"
+    tmux -L "$SOCK" set-environment -g TOKENBATON_HOME "$TEST"
     systemd-run --user --unit="$UNIT" --collect --quiet \
-      -E TOKENBATON_HOME="$TEST" -E TOKENBATON_BOARD_TEST=1 -E PATH="$PATH" \
+      -E TOKENBATON_HOME="$TEST" -E TOKENBATON_BOARD_TEST=1 -E TOKENBATON_TMUX_SOCKET="$SOCK" -E PATH="$PATH" \
       -E TOKENBATON_BOARD_UNTRUSTED="${TOKENBATON_BOARD_UNTRUSTED:-}" \
       "$BIN/tokenbaton-board-web" --port "$port"
     sleep 2
@@ -39,12 +47,7 @@ case "${1:-}" in
     shift; TOKENBATON_HOME="$TEST" "$BIN/tokenbaton-board-web" --url --port "${2:-7462}" ;;
   stop)
     systemctl --user stop "$UNIT" 2>/dev/null || true
-    # sessions a test created are scratch: kill them
-    if [[ -f "$TEST/test-own-panes.json" ]]; then
-      for p in $(python3 -c "import json,sys;print(' '.join(json.load(open(sys.argv[1]))))" "$TEST/test-own-panes.json"); do
-        tmux kill-pane -t "$p" 2>/dev/null || true
-      done
-    fi
+    tmux -L "$SOCK" kill-server 2>/dev/null || true    # every test session goes with its tmux server
     rm -rf "$TEST"; echo "stopped" ;;
   *) sed -n '2,10p' "$0"; exit 1 ;;
 esac

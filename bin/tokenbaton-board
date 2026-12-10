@@ -64,8 +64,26 @@ def unlink(lines):
 
 
 # ── tmux ─────────────────────────────────────────────────────────────────────
+# TOKENBATON_TMUX_SOCKET: talk to a separate tmux server (tmux -L NAME). The test instance runs its throwaway sessions
+# there, so the real baton never sees them, and the real tmux server never sees the test's.
+TMUX_SOCKET = os.environ.get("TOKENBATON_TMUX_SOCKET", "").strip()
+TMUX_ARGS = ["-L", TMUX_SOCKET] if TMUX_SOCKET else []
+
+
 def tmux(*args):
-    return subprocess.run(["tmux", *args], capture_output=True, text=True).stdout
+    return subprocess.run(["tmux", *TMUX_ARGS, *args], capture_output=True, text=True).stdout
+
+
+_sock_path = None
+
+
+def socket_path():
+    """the socket of the tmux server this process works with"""
+    global _sock_path
+    if _sock_path is None:
+        _sock_path = tmux("display-message", "-p", "#{socket_path}").strip() or \
+            (os.environ.get("TMUX", "").split(",")[0] if not TMUX_SOCKET else "")
+    return _sock_path
 
 
 def lit(text):
@@ -82,7 +100,7 @@ class Sess:
 
 def hook_states():
     """{pane_id: (state, since)} from tokenbaton-hook, for this tmux server"""
-    sock = os.environ.get("TMUX", "").split(",")[0]
+    sock = socket_path() or os.environ.get("TMUX", "").split(",")[0]
     out = {}
     try:
         names = os.listdir(PANES)
@@ -190,7 +208,7 @@ def send(s, text):
         tmux("send-keys", "-t", s.id, "End")
         tmux("send-keys", "-t", s.id, "-N", str(len(s.draft)), "BSpace")
     if "\n" in text:                   # paste, so newlines don't submit early
-        subprocess.run(["tmux", "load-buffer", "-b", "tokenbaton-board", "-"], input=text, text=True)
+        subprocess.run(["tmux", *TMUX_ARGS, "load-buffer", "-b", "tokenbaton-board", "-"], input=text, text=True)
         tmux("paste-buffer", "-p", "-d", "-b", "tokenbaton-board", "-t", s.id)
         time.sleep(0.15)
     else:
