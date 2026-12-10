@@ -68,12 +68,12 @@ case "${1:-}" in
     mkdir -p "$TEST/panes"
     # the test's own tmux server: sessions started here are invisible to the real baton and its notifications
     tmux -L "$SOCK" kill-server 2>/dev/null || true
-    TOKENBATON_HOME="$TEST" tmux -L "$SOCK" -f /dev/null new-session -d -s test -x 200 -y 50 -c "$HOME"
+    TOKENBATON_HOME="$TEST" tmux -L "$SOCK" -f /dev/null new-session -d -s test -x 200 -y 50 -c "$HOME" 9>&-
     tmux -L "$SOCK" set-environment -g TOKENBATON_HOME "$TEST"
     systemd-run --user --unit="$UNIT" --collect --quiet \
       -E TOKENBATON_HOME="$TEST" -E TOKENBATON_BOARD_TEST=1 -E TOKENBATON_TMUX_SOCKET="$SOCK" -E PATH="$PATH" \
       -E TOKENBATON_BOARD_UNTRUSTED="${TOKENBATON_BOARD_UNTRUSTED:-}" -E TOKENBATON_HUNG_MIN="${TOKENBATON_HUNG_MIN:-}" \
-      "$BIN/tokenbaton-board-web" --port "$port"
+      "$BIN/tokenbaton-board-web" --port "$port" 9>&-
     sleep 2
     TOKENBATON_HOME="$TEST" "$BIN/tokenbaton-board-web" --url --port "$port" ;;
   url)
