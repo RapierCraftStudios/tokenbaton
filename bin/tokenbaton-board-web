@@ -2690,6 +2690,14 @@ def cop_question_close(qid, state, answer=""):
     cop_questions(m)
 
 
+ANSWER_RE = re.compile(r"^ANSWER \[([A-Za-z0-9_-]{1,20})\][^:\n]{0,200}:([^\n]{0,1000})", re.M)
+
+
+def cop_answers(msg):
+    """the (question id, answer) pairs a user message gives, one per 'ANSWER [q1] title: answer' line"""
+    return [(q, a.strip()) for q, a in ANSWER_RE.findall(msg)]
+
+
 def cop_questions_section():
     qs = [q for q in cop_questions() if q.get("state") == "open"]
     if not qs:
@@ -3050,7 +3058,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     if pat:
         extra.append(pat)
     prompt = cop_snapshot(focus, tiles, tabs) + "\n\n" + "\n\n".join(extra) + "\n\n---\nUSER: " + msg
-    for qid, ans in re.findall(r"^ANSWER \[([A-Za-z0-9_-]{1,20})\][^:\n]*:\s*(.*)$", msg, re.M):
+    for qid, ans in cop_answers(msg):
         cop_question_close(qid, "answered", ans)
     wk = re.match(r"BATON WAKE w(\d+)", msg)
     rec = {"id": uuid.uuid4().hex[:12], "t": time.time(), "msg": msg[:300], "wake": int(wk.group(1)) if wk else 0,

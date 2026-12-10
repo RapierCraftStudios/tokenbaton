@@ -53,8 +53,9 @@ acts2 = bw.cop_actions('```baton-action\n{"do": "ask", "id": "q1", "title": "Ano
 bw.cop_questions_add(acts2, "turn2")
 check("a reused open id gets a suffix, also on the card", acts2[0]["q"] == "q1-2" and any(q["id"] == "q1-2" for q in bw.cop_questions()), acts2)
 
-for qid, ans in __import__("re").findall(r"^ANSWER \[([A-Za-z0-9_-]{1,20})\][^:\n]*:\s*(.*)$",
-                                         "ANSWER [q2] Keep the 85% gate?: Keep\nANSWER [q1-2] Another q1: b", __import__("re").M):
+got = bw.cop_answers("ANSWER [q2] Keep the 85% gate?: Keep\nANSWER [q1-2] Another q1: b\nnot an ANSWER [q9] line: x")
+check("answers parsed from the message", got == [("q2", "Keep"), ("q1-2", "b")], got)
+for qid, ans in got:
     bw.cop_question_close(qid, "answered", ans)
 st = {q["id"]: q["state"] for q in bw.cop_questions()}
 check("answers close their questions only", st == {"q1": "open", "q2": "answered", "q1-2": "answered"}, st)
