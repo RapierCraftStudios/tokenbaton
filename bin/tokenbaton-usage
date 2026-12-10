@@ -13,6 +13,12 @@ DIR defaults to $TOKENBATON_HOME/usage. Read-only towards everything but DIR:
 Each scan reads only the bytes appended since the last one (offset, size and inode per file, in cache.json).
 A message that appears in several files (resumed or forked sessions, subagents, backups) counts once:
 its key is message id + request id.
+
+History is kept forever in DIR/ledger.jsonl, an append-only daily ledger: once a local day is over, one line records its
+totals (tokens by type, estimated spend, by model and by account, priced when recorded). Deleting transcripts never
+removes a recorded day. Each cached message remembers the ledger line that counted it, so a rescan never counts it
+twice; a message that turns up later for a day already recorded gets its own "late" line. Lifetime figures are the
+ledger plus whatever it doesn't hold yet (today, and days not yet recorded).
 """
 import datetime, glob, json, os, re, sys, time
 
@@ -34,6 +40,7 @@ FREE_MODELS = {"<synthetic>"}          # Claude Code's own placeholder messages:
 # ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 CACHE_V = 1
+LEDGER = "ledger.jsonl"
 HOME = os.path.expanduser("~")
 ACC = os.environ.get("TOKENBATON_HOME") or os.path.join(HOME, ".tokenbaton")
 
@@ -125,8 +132,9 @@ def ts(s):
 
 # ── cache ──
 class Cache:
-    """files: {path: [size, ino, offset, owner, cwd]}; recs: {key: [t, model, acct, project, session, in, out, cw5, cw1, cr]}
-       strings in recs are indexes into strs"""
+    """files: {path: [size, ino, offset, owner, cwd]}; recs: {key: [t, model, acct, project, session, in, out, cw5, cw1, cr, led]}
+       strings in recs are indexes into strs; led: 0 = not in the ledger yet, n = counted by ledger line seq n,
+       -1 = its day was already in the ledger when this cache was (re)built"""
     def __init__(self, path):
         self.path = path
         self.files, self.recs, self.strs, self.meta = {}, {}, [], {}
@@ -138,6 +146,9 @@ class Cache:
         except (OSError, ValueError, KeyError):
             pass
         self.idx = {s: i for i, s in enumerate(self.strs)}
+        for r in self.recs.values():                  # caches written before the ledger
+            if len(r) < 11:
+                r.append(0)
 
     def s(self, x):
         x = "" if x is None else str(x)
@@ -231,7 +242,7 @@ def scan_file(c, path, stats):
                         old[5:10] = [x["in"], x["out"], x["cw5"], x["cw1"], x["cr"]]
                     continue
                 c.recs[key] = [int(x["t"] or st.st_mtime), c.s(x["model"]), c.s(owner), c.s(cwd or project_dir),
-                               c.s(x["session"] or sid_file), x["in"], x["out"], x["cw5"], x["cw1"], x["cr"]]
+                               c.s(x["session"] or sid_file), x["in"], x["out"], x["cw5"], x["cw1"], x["cr"], 0]
                 stats["new"] += 1
     except OSError:
         return
@@ -254,8 +265,88 @@ def scan_all(c):
     return run
 
 
-def write_summary(c, state, now=None):
-    summ = summarize(c, profiles(), now or time.time())
+def local_day(t):
+    return datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d")
+
+
+def ledger_read(state):
+    out = []
+    try:
+        with open(os.path.join(state, LEDGER)) as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue                             # a torn last line (crash mid-append): its batch is redone
+                if isinstance(d, dict) and isinstance(d.get("seq"), int) and d.get("day"):
+                    out.append(d)
+    except OSError:
+        pass
+    return out
+
+
+def rec_cost(S, r):
+    """(estimated USD, unpriced tokens) of one cached message"""
+    c = price(S[r[1]], r[5], r[6], r[7], r[8], r[9])
+    return (0.0, r[5] + r[6] + r[7] + r[8] + r[9]) if c is None else (c, 0)
+
+
+def ledger_update(c, state, prof, now=None):
+    """append a line for every finished day the ledger doesn't hold yet, and a 'late' line for messages that turned
+       up after their day was recorded; returns the lines appended"""
+    now = now or time.time()
+    lines = ledger_read(state)
+    seqs, days_in = {l["seq"] for l in lines}, {l["day"] for l in lines}
+    for r in c.recs.values():
+        if r[10] > 0 and r[10] not in seqs:          # flagged for a line that never reached the ledger: count again
+            r[10] = 0
+    if not c.meta.get("ledger") and days_in:
+        # this cache was built without the ledger (deleted, corrupt or new): what it finds for days the ledger
+        # already holds is assumed counted there. It may miss a late message; it never counts one twice.
+        for r in c.recs.values():
+            if r[10] == 0 and local_day(r[0]) in days_in:
+                r[10] = -1
+    c.meta["ledger"] = True
+    today = datetime.datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    pend = {}
+    for r in c.recs.values():
+        if r[10] == 0 and r[0] < today:
+            pend.setdefault(local_day(r[0]), []).append(r)
+    if not pend:
+        return []
+    S, seq, out = c.strs, max(seqs, default=0), []
+    tz = time.strftime("%z", time.localtime(now))
+    for d in sorted(pend):
+        seq += 1
+        tot, models, accts = zero(), {}, {}
+        for r in pend[d]:
+            cost, unp = rec_cost(S, r)
+            g = [r[5], r[6], r[7], r[8], r[9], 1, cost, unp]
+            add(tot, g)
+            add(models.setdefault(S[r[1]], zero()), g)
+            add(accts.setdefault(acct_label(S[r[2]], prof), zero()), g)
+            r[10] = seq
+        rnd = lambda a: {**a, "cost": round(a["cost"], 6)}
+        out.append({"seq": seq, "day": d, "kind": "late" if d in days_in else "day", "recorded": round(now), "tz": tz,
+                    "prices_date": PRICES_DATE, **rnd(tot), "models": {k: rnd(v) for k, v in models.items()},
+                    "accounts": {k: rnd(v) for k, v in accts.items()}})
+    c.save()             # the flags first: a crash before the append below only clears them again (see above)
+    path = os.path.join(state, LEDGER)
+    try:                                       # a torn last line (crash mid-append) must not swallow the next one
+        with open(path, "rb") as f:
+            f.seek(-1, os.SEEK_END)
+            torn = f.read(1) != b"\n"
+    except OSError:
+        torn = False
+    with open(path, "a") as f:
+        f.write(("\n" if torn else "") + "".join(json.dumps(l, separators=(",", ":")) + "\n" for l in out))
+        f.flush()
+        os.fsync(f.fileno())
+    return out
+
+
+def write_summary(c, state, now=None, prof=None):
+    summ = summarize(c, prof if prof is not None else profiles(), now or time.time(), ledger_read(state))
     summ["scan"] = {"first": c.meta.get("first"), "last": c.meta.get("last"), "roots": c.meta.get("roots", []),
                     "files": (c.meta.get("last") or {}).get("files", 0)}
     tmp = os.path.join(state, f"summary.json.{os.getpid()}.tmp")
@@ -269,9 +360,10 @@ def scan(state, now=None):
     """one scan: load the cache, read what's new, save, write the summary"""
     c = Cache(os.path.join(state, "cache.json"))
     run = scan_all(c)
-    if run["bytes"] or run["new"] or not os.path.exists(c.path):
+    prof = profiles()
+    if not ledger_update(c, state, prof, now) and (run["bytes"] or run["new"] or not os.path.exists(c.path)):
         c.save()
-    return write_summary(c, state, now)
+    return write_summary(c, state, now, prof)
 
 
 def watch(state, every=60, save_every=600):
@@ -283,10 +375,13 @@ def watch(state, every=60, save_every=600):
     while True:
         run = scan_all(c)
         dirty = dirty or bool(run["bytes"])
+        prof = profiles()
+        if ledger_update(c, state, prof):              # saves the cache itself
+            saved, dirty = time.time(), False
         if dirty and (time.time() - saved >= save_every or c.meta.get("first") is run):
             c.save()
             saved, dirty = time.time(), False
-        write_summary(c, state)
+        write_summary(c, state, prof=prof)
         print(f"{time.strftime('%H:%M:%S')} scanned {run['files']} files, {run['bytes'] / 1e6:.1f} MB in {run['secs']} s: "
               f"{run['new']} new, {run['dups']} duplicate copies", flush=True)
         end = time.time() + every
@@ -320,7 +415,8 @@ def group(c):
     """records summed per (quarter hour, model, account, project, session): a few tens of thousands of rows to summarize"""
     S, priced, G = c.strs, {}, {}
     for r in c.recs.values():
-        k = (r[0] // 900, r[1], r[2], r[3], r[4])   # quarter hours: local midnight falls on one in every time zone
+        k = (r[0] // 900, r[1], r[2], r[3], r[4], r[10] != 0)   # quarter hours (local midnight falls on one in every
+                                                                  # time zone); whether the ledger already holds it
         g = G.get(k)
         if g is None:
             g = G[k] = [0, 0, 0, 0, 0, 0, 0.0, 0]
@@ -339,7 +435,15 @@ def group(c):
     return G
 
 
-def summarize(c, prof, now):
+def addl(a, l):
+    """add a ledger line's (or one of its parts') totals"""
+    for k in ("in", "out", "cw", "cr", "tok", "cost", "msgs", "unpriced"):
+        a[k] += l.get(k, 0)
+
+
+def summarize(c, prof, now, ledger=()):
+    """lifetime, per-day, per-model and per-account figures: the ledger plus what it doesn't hold yet;
+       folders, sessions and the limit windows: the messages still in the cache"""
     S = c.strs
     midnight = datetime.datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
     t_today = midnight.timestamp()
@@ -351,17 +455,20 @@ def summarize(c, prof, now):
     by = {k: {} for k in ("model", "acct", "project", "session")}
     day = {d: zero() for d in days}
     hourly, sess_meta, labels, first_t = {}, {}, {}, None
-    for (h, mi, ai, pi, si), g in group(c).items():
+    for (h, mi, ai, pi, si, led), g in group(c).items():
         t = h * 900
         acct = labels.get(ai) or labels.setdefault(ai, acct_label(S[ai], prof))
         model, proj, sess = S[mi], S[pi], S[si]
-        add(head["all"], g)
-        if t >= t_7:
-            add(head["d7"], g)
-            if t >= t_today:
-                add(head["today"], g)
+        if not led:
+            add(head["all"], g)
+            if t >= t_7:
+                add(head["d7"], g)
+                if t >= t_today:
+                    add(head["today"], g)
         first_t = t if first_t is None or t < first_t else first_t
         for k, v in (("model", model), ("acct", acct), ("project", proj), ("session", sess)):
+            if led and k in ("model", "acct"):
+                continue
             a = by[k].get(v) or by[k].setdefault(v, zero())
             add(a, g)
         m = sess_meta.get(si)
@@ -370,7 +477,7 @@ def summarize(c, prof, now):
         m["first"], m["last"] = min(m["first"], t), max(m["last"], t + 899)
         m["acct"][acct] = m["acct"].get(acct, 0) + g[5]
         m["model"][model] = m["model"].get(model, 0) + g[5]
-        if t >= t_30:
+        if t >= t_30 and not led:
             dk = datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d")
             if dk in day:
                 add(day[dk], g)
@@ -378,6 +485,21 @@ def summarize(c, prof, now):
             b = hourly.setdefault(acct, {}).setdefault(t, [0, 0.0])
             b[0] += g[0] + g[1] + g[2] + g[3] + g[4]
             b[1] += g[6]
+
+    d7 = (midnight - datetime.timedelta(days=6)).strftime("%Y-%m-%d")
+    ldays = sorted({l["day"] for l in ledger})
+    for l in ledger:
+        addl(head["all"], l)
+        if l["day"] >= d7:
+            addl(head["d7"], l)
+        if l["day"] in day:
+            addl(day[l["day"]], l)
+        for k, part in (("model", "models"), ("acct", "accounts")):
+            for v, x in (l.get(part) or {}).items():
+                addl(by[k].get(v) or by[k].setdefault(v, zero()), x)
+    if ldays:
+        t1 = datetime.datetime.strptime(ldays[0], "%Y-%m-%d").timestamp()
+        first_t = t1 if first_t is None or t1 < first_t else first_t
 
     def rows(d, name, n=None):
         out = [{name: k, **v} for k, v in d.items()]
@@ -412,6 +534,8 @@ def summarize(c, prof, now):
         "sessions": sessions, "sessions_total": len(by["session"]),
         "hourly": {a: sorted([k, v[0], round(v[1], 4)] for k, v in hh.items()) for a, hh in hourly.items()},
         "messages": len(c.recs),
+        "ledger": {"days": len(ldays), "lines": len(ledger), "first": ldays[0] if ldays else None,
+                   "last": ldays[-1] if ldays else None},
     }
 
 

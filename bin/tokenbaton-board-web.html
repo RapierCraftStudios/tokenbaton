@@ -3605,7 +3605,8 @@ function usageHtml(S) {
   h += det("session", `By session <small>top 20 of ${sm.sessions_total}</small>`, tbl("<th>Session</th><th class=\"uo\">Folder</th><th class=\"uo\">Account</th><th>Last active</th>",
     sm.sessions.map(x => `<tr><td title="${esc(x.session)}"><code>${esc(x.session.slice(0, 8))}</code><div class="ufm">${esc(x.label)}</div></td><td class="lbl uo" title="${esc(x.project)}">${esc(x.label)}</td><td class="uo">${esc(x.acct)}</td><td>${ago(x.last)}</td>${td(x)}</tr>`).join(""), "usess"));
   const sc = sm.scan || {}, f = sc.first;
-  h += `<div class="small unote">${sm.messages.toLocaleString()} distinct messages in ${(sc.files || 0).toLocaleString()} transcript files${
+  const lg = sm.ledger;
+  h += `<div class="small unote">${lg && lg.days ? `Lifetime, per-day, per-model and per-account figures: the daily ledger (${lg.days} days recorded, ${esc(lg.first)} to ${esc(lg.last)}; kept when transcripts are deleted) plus what it doesn't hold yet. Folders and sessions: transcripts scanned so far. ` : ""}${sm.messages.toLocaleString()} distinct messages in ${(sc.files || 0).toLocaleString()} transcript files${
     f ? ` · first full scan: ${(f.bytes / 1e9).toFixed(1)} GB in ${Math.round(f.secs)} s` : ""} · updated ${ago(sm.generated)} · duplicate copies across files counted once (message id + request id).</div>`;
   return `<section id="usage">${h}</section>`;
 }

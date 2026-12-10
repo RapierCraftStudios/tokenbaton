@@ -127,6 +127,93 @@ s = u.scan(st2, now=NOW)
 check("nothing new: nothing read", s["scan"]["last"]["bytes"], 0)
 check("first-scan stats kept", s["scan"]["first"]["new"], 8)
 
+# ── the daily ledger: history kept after transcripts (and even the cache) are gone, never counted twice ──
+def ledger(st):
+    return [json.loads(l) for l in open(os.path.join(st, "ledger.jsonl"))]
+
+
+def life(s):
+    return round(s["headline"]["all"]["cost"], 9), s["headline"]["all"]["tok"], s["headline"]["all"]["msgs"]
+
+
+os.environ["TOKENBATON_USAGE_ROOTS"] = f"{FIX}/a/projects:{FIX}/b/projects"
+st3 = os.path.join(TMP, "usage3")
+os.makedirs(st3)
+s = u.scan(st3, now=NOW)
+L3 = ledger(st3)
+check("backfill: one line per finished day, today not yet", [(l["day"], l["kind"]) for l in L3],
+      [("2026-11-01", "day"), ("2026-12-08", "day"), ("2026-12-09", "day")])
+check("backfill: day totals", [(l["day"], round(l["cost"], 9), l["msgs"], l["tok"]) for l in L3],
+      [("2026-11-01", 0.000904, 3, 1111 + 2000), ("2026-12-08", 0.000044, 1, 10), ("2026-12-09", 0.00081, 1, 2065)])
+check("backfill: by model and by account kept per day", (sorted(L3[0]["models"]), sorted(L3[0]["accounts"])),
+      (["<synthetic>", "claude-mystery-9", "claude-opus-5-5"], ["account 2"]))
+check("backfill: dated prices and time zone recorded", (L3[0]["prices_date"], L3[0]["tz"]), (u.PRICES_DATE, "+0000"))
+check("lifetime = ledger + today's scan (same as before the ledger)", life(s)[0], 0.080623)
+check("summary names the ledger", s["ledger"], {"days": 3, "lines": 3, "first": "2026-11-01", "last": "2026-12-09"})
+s = u.scan(st3, now=NOW)
+check("rescan: nothing appended, nothing counted twice", (len(ledger(st3)), life(s)[0]), (3, 0.080623))
+
+work3 = os.path.join(TMP, "work3")
+shutil.copytree(f"{FIX}/a/projects", work3)
+os.environ["TOKENBATON_USAGE_ROOTS"] = work3
+st4 = os.path.join(TMP, "usage4")
+os.makedirs(st4)
+before = life(u.scan(st4, now=NOW))
+raw = open(os.path.join(st4, "ledger.jsonl"), "rb").read()
+
+# a late message for a day already recorded: its own line, counted once
+late = json.dumps({"type": "assistant", "sessionId": "s2", "cwd": "/home/u/proj2", "timestamp": "2026-12-09T20:00:00Z", "requestId": "rL",
+                   "message": {"id": "mL", "model": "claude-opus-5-5", "usage": {"input_tokens": 0, "output_tokens": 500}}})
+with open(os.path.join(work3, "-home-u-proj2", "s2.jsonl"), "a") as f:
+    f.write(late + "\n")
+s = u.scan(st4, now=NOW)
+L4 = ledger(st4)
+check("late message for a recorded day: a 'late' line", (L4[-1]["day"], L4[-1]["kind"], L4[-1]["msgs"], round(L4[-1]["cost"], 9)),
+      ("2026-12-09", "late", 1, 0.01))
+check("…counted once", life(s)[0], round(before[0] + 0.01, 9))
+u.scan(st4, now=NOW)
+check("…and not again", len(ledger(st4)), len(L4))
+check("append-only: earlier lines untouched", open(os.path.join(st4, "ledger.jsonl"), "rb").read().startswith(raw), True)
+
+# day rollover: yesterday's (12-10) messages get recorded at the next scan
+NEXT = NOW + 86400
+s = u.scan(st4, now=NEXT)
+check("the day that just ended is recorded", (ledger(st4)[-1]["day"], ledger(st4)[-1]["kind"]), ("2026-12-10", "day"))
+lifetime = life(s)
+check("rollover changes nothing in the lifetime", lifetime[0], round(before[0] + 0.01, 9))
+
+# transcripts deleted (Claude Code's cleanup): every recorded day stays
+shutil.rmtree(work3)
+os.makedirs(work3)
+s = u.scan(st4, now=NEXT)
+check("transcripts deleted: lifetime unchanged", life(s), lifetime)
+# and the cache too: the ledger alone still holds every recorded day
+os.remove(os.path.join(st4, "cache.json"))
+s = u.scan(st4, now=NEXT)
+check("transcripts and cache deleted: lifetime from the ledger alone", life(s), lifetime)
+check("…by model and by account too", round(sum(m["cost"] for m in s["models"]), 9), lifetime[0])
+check("…and the per-day rows", round(sum(d["cost"] for d in s["days"]), 9), round(lifetime[0] - 0.000904, 9))   # 11-01 is past 30 days
+
+# the cache lost while the transcripts are still there: rebuilt, nothing counted twice
+os.environ["TOKENBATON_USAGE_ROOTS"] = f"{FIX}/a/projects:{FIX}/b/projects"
+os.remove(os.path.join(st3, "cache.json"))
+s = u.scan(st3, now=NOW)
+check("cache rebuilt: no new ledger lines, same lifetime", (len(ledger(st3)), life(s)[0]), (3, 0.080623))
+
+# a crash after the cache was saved but before the ledger append: the batch is redone, once
+st5 = os.path.join(TMP, "usage5")
+os.makedirs(st5)
+u.scan(st5, now=NOW)
+lf = os.path.join(st5, "ledger.jsonl")
+lines5 = open(lf).read().splitlines(keepends=True)
+with open(lf, "w") as f:
+    f.writelines(lines5[:-1])                          # the last line never reached the disk
+    f.write(lines5[-1][:25])                           # …or only half of it did
+s = u.scan(st5, now=NOW)
+good = u.ledger_read(st5)
+check("lost line redone once", ([l["day"] for l in good], life(s)[0]), (["2026-11-01", "2026-12-08", "2026-12-09"], 0.080623))
+check("a torn line is skipped and never swallows the next", (len(good), len(open(lf).read().splitlines())), (3, 4))
+
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"\n{'all passed' if not fails else str(fails) + ' FAILED'}")
 sys.exit(1 if fails else 0)
