@@ -1071,6 +1071,78 @@ def accounts():
     return out
 
 
+
+# ── usage and spend: bin/tokenbaton-usage scans every transcript on this machine in its own niced process ──
+# (never in baton's: a first full scan reads gigabytes). It keeps running beside baton, rescans every 60 s and
+# writes $ACC/usage/summary.json, which /api/usage serves together with each account's limit meters.
+USAGE_DIR = os.path.join(ACC, "usage")
+USAGE_EVERY = int(os.environ.get("TOKENBATON_USAGE_EVERY") or 60)
+_usage = {"proc": None, "started": 0.0, "fails": 0, "mtime": 0.0, "summary": None}
+_usage_lock = threading.Lock()
+
+
+def usage_proc():
+    """start the scanner if it isn't running (restarts with a back-off if it keeps dying)"""
+    with _usage_lock:
+        p = _usage["proc"]
+        if p and p.poll() is None:
+            return p
+        if p:
+            _usage["fails"] = _usage["fails"] + 1 if time.time() - _usage["started"] < 120 else 0
+        if p and time.time() - _usage["started"] < min(3600, 60 * 2 ** _usage["fails"]):
+            return None
+        os.makedirs(USAGE_DIR, exist_ok=True)
+        log = open(os.path.join(USAGE_DIR, "scan.log"), "w")
+        _usage["proc"] = subprocess.Popen(
+            ["nice", "-n19", "ionice", "-c3", sys.executable, os.path.join(HERE, "tokenbaton-usage"), "watch",
+             "--state", USAGE_DIR, "--every", str(USAGE_EVERY)],
+            stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True)
+        _usage["started"] = time.time()
+        log.close()
+        return _usage["proc"]
+
+
+def usage_loop():
+    while True:
+        try:
+            usage_proc()
+        except OSError:
+            pass
+        time.sleep(30)
+
+
+def usage_summary():
+    f = os.path.join(USAGE_DIR, "summary.json")
+    try:
+        m = os.path.getmtime(f)
+        if m != _usage["mtime"]:
+            with open(f) as fh:
+                _usage["summary"], _usage["mtime"] = json.load(fh), m
+    except (OSError, ValueError):
+        pass
+    return _usage["summary"]
+
+
+def usage_limits():
+    """per account: the 5-hour and weekly meters (Claude Code's status line, live.N) and tokenbaton's own poll of the
+       usage endpoint (used.N: the highest of the account's meters, when it was read)"""
+    out = []
+    for a in accounts():
+        try:
+            v, at = (int(x) for x in open(os.path.join(ACC, f"used.{a['n']}")).read().split()[:2])
+            a.update(polled=v, polled_at=at)
+        except (OSError, ValueError):
+            a.update(polled=None, polled_at=None)
+        out.append(a)
+    return out
+
+
+def usage_api():
+    s = usage_summary()
+    p = _usage["proc"]
+    return {"summary": s, "limits": usage_limits(), "now": time.time(),
+            "scanning": bool(p and p.poll() is None and not s), "scanner": "running" if p and p.poll() is None else "stopped"}
+
 # ── live terminals ──────────────────────────────────────────────────────────
 KEY_RE = re.compile(r"^((C|M|S)-)*([A-Za-z0-9]|Enter|BSpace|Tab|BTab|Escape|Up|Down|Left|Right|Home|End|"
                     r"PPage|NPage|DC|IC|Space|F[0-9]{1,2})$")
@@ -6079,6 +6151,8 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"error": str(e)}, 400)
         if u.path == "/api/accounts":
             return self.json({"accounts": accounts(), "now": int(time.time())})
+        if u.path == "/api/usage":
+            return self.json(usage_api())
         if u.path == "/api/term":
             return self.stream_terms(*parse_term_ids(q.get("ids", [""])[0]))
         if u.path == "/api/history":
@@ -6719,6 +6793,7 @@ def main():
     threading.Thread(target=lambda: [time.sleep(600) or meta_prune(set(panes_info())) for _ in iter(int, 1)],
                      daemon=True).start()
     threading.Thread(target=work_cached, daemon=True).start()     # warm the Work view so its first open is instant
+    threading.Thread(target=usage_loop, daemon=True).start()     # token use and spend, scanned in its own niced process
     if "--https-front" in args:
         front, public = int(args[args.index("--https-front") + 1]), int(args[args.index("--https-port") + 1])
         if front == port or public in (port, 7461):

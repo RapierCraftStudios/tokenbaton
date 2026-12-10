@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""tokenbaton-usage: token use and estimated spend from every Claude Code transcript on this machine.
+
+  tokenbaton-usage scan [--state DIR]    incremental scan; writes DIR/cache.json and DIR/summary.json
+  tokenbaton-usage show [--state DIR]    print the headline numbers of the last summary
+
+DIR defaults to $TOKENBATON_HOME/usage. Read-only towards everything but DIR:
+- transcripts: every *.jsonl under the projects/ folder of each Claude Code config dir
+  (~/.claude, ~/.claude-*, ~/.claude-accounts/*, one level below those), symlinked folders counted once;
+  only usage records (assistant messages with a usage block) and session-owner records are used.
+- account names: from each profile's .claude.json only oauthAccount.accountUuid, to tell which profile a
+  session-owner record means. Credentials, tokens and .env files are never opened.
+Each scan reads only the bytes appended since the last one (offset, size and inode per file, in cache.json).
+A message that appears in several files (resumed or forked sessions, subagents, backups) counts once:
+its key is message id + request id.
+"""
+import datetime, glob, json, os, re, sys, time
+
+# ── PRICES ─────────────────────────────────────────────────────────────────────────────────────────────
+# USD per million tokens, Anthropic first-party API list prices AS OF 2026-11-03 (model table of the
+# claude-api reference; cache writes: 5-minute = 1.25x input, 1-hour = 2x input). Spend shown by baton is an
+# API-equivalent ESTIMATE: subscription accounts are not billed per token. A model not listed here is counted
+# in tokens but has no spend, and is named as "no known price".
+PRICES_DATE = "2026-11-03"
+PRICES = {
+    "claude-fable-5-2":  {"in": 8.00, "out": 40.00, "cw5m": 10.00, "cw1h": 16.00, "cr": 0.20},
+    "claude-opus-5-5":   {"in": 4.00, "out": 20.00, "cw5m": 5.00,  "cw1h": 8.00,  "cr": 0.20},
+    "claude-sonnet-5-5": {"in": 2.00, "out": 10.00, "cw5m": 2.50,  "cw1h": 4.00,  "cr": 0.10},
+    # Haiku 5.5 has two rate cards: prompts up to 100K tokens, and longer prompts
+    "claude-haiku-5-5":  {"in": 0.10, "out": 0.50,  "cw5m": 0.125, "cw1h": 0.20,  "cr": 0.01,
+                          "long": {"over": 100_000, "in": 0.50, "out": 2.50, "cw5m": 0.625, "cw1h": 1.00, "cr": 0.05}},
+}
+FREE_MODELS = {"<synthetic>"}          # Claude Code's own placeholder messages: no API call, no spend
+# ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+CACHE_V = 1
+HOME = os.path.expanduser("~")
+ACC = os.environ.get("TOKENBATON_HOME") or os.path.join(HOME, ".tokenbaton")
+
+
+def norm_model(m):
+    """claude-opus-5-5-20260101 / claude-opus-5-5[1m] -> claude-opus-5-5"""
+    m = str(m or "").strip().lower()
+    m = re.sub(r"\[.*?\]$", "", m)
+    return re.sub(r"-\d{8}$", "", m) or "unknown"
+
+
+def price(model, i, o, cw5, cw1, cr):
+    """estimated USD for one message, or None when the model has no known price"""
+    if model in FREE_MODELS:
+        return 0.0
+    p = PRICES.get(model)
+    if not p:
+        return None
+    if "long" in p and i + cw5 + cw1 + cr > p["long"]["over"]:
+        p = p["long"]
+    return (i * p["in"] + o * p["out"] + cw5 * p["cw5m"] + cw1 * p["cw1h"] + cr * p["cr"]) / 1e6
+
+
+# ── sources ──
+def roots():
+    """the distinct projects/ folders of every Claude Code config dir on this machine"""
+    env = os.environ.get("TOKENBATON_USAGE_ROOTS")
+    if env:
+        cands = [p for p in env.split(":") if p]
+    else:
+        dirs = [os.path.join(HOME, ".claude")] + glob.glob(os.path.join(HOME, ".claude-*"))
+        dirs += glob.glob(os.path.join(HOME, ".claude-accounts", "*"))
+        dirs += glob.glob(os.path.join(HOME, ".claude-accounts", "*", "*"))
+        cands = [os.path.join(d, "projects") for d in dirs]
+    out = []
+    for c in cands:
+        if os.path.isdir(c):
+            r = os.path.realpath(c)
+            if r not in out:
+                out.append(r)
+    return sorted(out)
+
+
+def transcripts(rs):
+    """every *.jsonl under these roots, top-level session files before subagent files"""
+    seen, out = set(), []
+    for r in rs:
+        for dp, dn, fn in os.walk(r):
+            dn[:] = [d for d in dn if not os.path.islink(os.path.join(dp, d))]
+            for f in fn:
+                if f.endswith(".jsonl"):
+                    p = os.path.join(dp, f)
+                    rp = os.path.realpath(p)
+                    if rp not in seen and os.path.isfile(rp):
+                        seen.add(rp)
+                        out.append(rp)
+    return sorted(out, key=lambda p: ("/subagents/" in p, p))
+
+
+def profiles():
+    """{accountUuid: profile label} from each profile's .claude.json (only oauthAccount.accountUuid is read)"""
+    env = os.environ.get("TOKENBATON_USAGE_PROFILES")       # tests: "uuid=label,uuid=label"
+    if env is not None:
+        return dict(kv.split("=", 1) for kv in env.split(",") if "=" in kv)
+    out = {}
+    cfgs = [(os.path.join(HOME, ".claude.json"), "default")]
+    for d in sorted(glob.glob(os.path.join(HOME, ".claude-[0-9]*"))):
+        m = re.search(r"-(\d+)$", d)
+        if m:
+            cfgs.append((os.path.join(d, ".claude.json"), m.group(1)))
+    for f, label in cfgs:
+        try:
+            with open(f) as fh:
+                u = ((json.load(fh).get("oauthAccount") or {}).get("accountUuid"))
+        except (OSError, ValueError, AttributeError):
+            continue
+        if u:
+            out.setdefault(u, []).append(label)
+    # two profiles on one account share its usage pool: "1+3"; the default dir only when no profile has it
+    return {u: "+".join(l for l in ls if l != "default") or "default" for u, ls in out.items()}
+
+
+def ts(s):
+    try:
+        return datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+# ── cache ──
+class Cache:
+    """files: {path: [size, ino, offset, owner, cwd]}; recs: {key: [t, model, acct, project, session, in, out, cw5, cw1, cr]}
+       strings in recs are indexes into strs"""
+    def __init__(self, path):
+        self.path = path
+        self.files, self.recs, self.strs, self.meta = {}, {}, [], {}
+        try:
+            with open(path) as f:
+                d = json.load(f)
+            if d.get("v") == CACHE_V:
+                self.files, self.recs, self.strs, self.meta = d["files"], d["recs"], d["strs"], d.get("meta", {})
+        except (OSError, ValueError, KeyError):
+            pass
+        self.idx = {s: i for i, s in enumerate(self.strs)}
+
+    def s(self, x):
+        x = "" if x is None else str(x)
+        i = self.idx.get(x)
+        if i is None:
+            i = self.idx[x] = len(self.strs)
+            self.strs.append(x)
+        return i
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        tmp = f"{self.path}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            json.dump({"v": CACHE_V, "files": self.files, "recs": self.recs, "strs": self.strs, "meta": self.meta},
+                      f, separators=(",", ":"))
+        os.replace(tmp, self.path)
+
+
+def parse_line(line):
+    """('owner', uuid) | ('use', fields) | None for one transcript line (bytes)"""
+    if b'"session-owner"' in line:
+        try:
+            d = json.loads(line)
+        except ValueError:
+            return None
+        if isinstance(d, dict) and d.get("type") == "session-owner" and d.get("accountUuid"):
+            return ("owner", d["accountUuid"])
+        if not (b'"usage"' in line and b'"assistant"' in line):
+            return None
+    elif not (b'"usage"' in line and b'"assistant"' in line):
+        return None
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(d, dict) or d.get("type") != "assistant":
+        return None
+    m = d.get("message")
+    u = m.get("usage") if isinstance(m, dict) else None
+    if not isinstance(u, dict):
+        return None
+    n = lambda k, src=u: int(src.get(k) or 0) if isinstance(src.get(k) or 0, (int, float)) else 0
+    cw = n("cache_creation_input_tokens")
+    split = u.get("cache_creation") if isinstance(u.get("cache_creation"), dict) else {}
+    cw1 = min(cw, n("ephemeral_1h_input_tokens", split))
+    return ("use", {"id": m.get("id"), "req": d.get("requestId"), "t": ts(d.get("timestamp")), "model": norm_model(m.get("model")),
+                    "session": d.get("sessionId"), "cwd": d.get("cwd"),
+                    "in": n("input_tokens"), "out": n("output_tokens"), "cw5": cw - cw1, "cw1": cw1, "cr": n("cache_read_input_tokens")})
+
+
+def scan_file(c, path, stats):
+    """read what was appended to one transcript since the last scan"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return
+    ent = c.files.get(path)
+    if ent and ent[1] == st.st_ino and ent[0] == st.st_size:
+        return
+    if not ent or ent[1] != st.st_ino or st.st_size < ent[2]:
+        ent = [0, st.st_ino, 0, None, None]          # new, replaced or truncated: read from the start (dedupe keeps it idempotent)
+    off, owner, cwd = ent[2], ent[3], ent[4]
+    if owner is None and "/subagents/" in path:      # a subagent's file has no owner record: its parent session's account
+        parent = c.files.get(path.split("/subagents/")[0] + ".jsonl")
+        owner = parent[3] if parent else None
+    project_dir = os.path.basename(os.path.dirname(path.split("/subagents/")[0]))
+    sid_file = os.path.basename(path.split("/subagents/")[0]).removesuffix(".jsonl")
+    try:
+        with open(path, "rb") as f:
+            f.seek(off)
+            for line in f:
+                if not line.endswith(b"\n"):
+                    break                             # a line still being written: next scan
+                pos = off
+                off += len(line)
+                stats["bytes"] += len(line)
+                r = parse_line(line)
+                if not r:
+                    continue
+                if r[0] == "owner":
+                    owner = r[1]
+                    continue
+                x = r[1]
+                stats["lines"] += 1
+                cwd = x["cwd"] or cwd
+                key = f"{x['id']}:{x['req']}" if x["id"] else f"{path}:{pos}"
+                old = c.recs.get(key)
+                if old is not None:
+                    stats["dups"] += 1
+                    if x["out"] > old[6]:             # a later copy of the same message with the final output count
+                        old[5:10] = [x["in"], x["out"], x["cw5"], x["cw1"], x["cr"]]
+                    continue
+                c.recs[key] = [int(x["t"] or st.st_mtime), c.s(x["model"]), c.s(owner), c.s(cwd or project_dir),
+                               c.s(x["session"] or sid_file), x["in"], x["out"], x["cw5"], x["cw1"], x["cr"]]
+                stats["new"] += 1
+    except OSError:
+        return
+    c.files[path] = [st.st_size if off >= st.st_size else off, st.st_ino, off, owner, cwd]
+
+
+def scan_all(c):
+    """one incremental pass over every transcript; returns the run's stats"""
+    t0, c0 = time.time(), time.process_time()
+    first = not c.files
+    stats = {"bytes": 0, "lines": 0, "dups": 0, "new": 0}
+    rs = roots()
+    files = transcripts(rs)
+    for p in files:
+        scan_file(c, p, stats)
+    run = {"at": time.time(), "secs": round(time.time() - t0, 2), "cpu": round(time.process_time() - c0, 2), "files": len(files), **stats}
+    if first:
+        c.meta["first"] = run
+    c.meta["last"], c.meta["roots"] = run, rs
+    return run
+
+
+def write_summary(c, state, now=None):
+    summ = summarize(c, profiles(), now or time.time())
+    summ["scan"] = {"first": c.meta.get("first"), "last": c.meta.get("last"), "roots": c.meta.get("roots", []),
+                    "files": (c.meta.get("last") or {}).get("files", 0)}
+    tmp = os.path.join(state, f"summary.json.{os.getpid()}.tmp")
+    with open(tmp, "w") as f:
+        json.dump(summ, f, separators=(",", ":"))
+    os.replace(tmp, os.path.join(state, "summary.json"))
+    return summ
+
+
+def scan(state, now=None):
+    """one scan: load the cache, read what's new, save, write the summary"""
+    c = Cache(os.path.join(state, "cache.json"))
+    run = scan_all(c)
+    if run["bytes"] or run["new"] or not os.path.exists(c.path):
+        c.save()
+    return write_summary(c, state, now)
+
+
+def watch(state, every=60, save_every=600):
+    """baton's background scanner: keep the cache in memory, scan every `every` s, save the cache at most every
+       `save_every` s (offsets lost to a crash are only re-read: dedupe keeps that harmless); exit with the parent"""
+    parent = os.getppid()
+    c = Cache(os.path.join(state, "cache.json"))
+    saved, dirty = time.time(), not c.files
+    while True:
+        run = scan_all(c)
+        dirty = dirty or bool(run["bytes"])
+        if dirty and (time.time() - saved >= save_every or c.meta.get("first") is run):
+            c.save()
+            saved, dirty = time.time(), False
+        write_summary(c, state)
+        print(f"{time.strftime('%H:%M:%S')} scanned {run['files']} files, {run['bytes'] / 1e6:.1f} MB in {run['secs']} s: "
+              f"{run['new']} new, {run['dups']} duplicate copies", flush=True)
+        end = time.time() + every
+        while time.time() < end:
+            if os.getppid() != parent:
+                if dirty:
+                    c.save()
+                return 0
+            time.sleep(2)
+
+
+# ── summary ──
+def zero():
+    return {"in": 0, "out": 0, "cw": 0, "cr": 0, "tok": 0, "cost": 0.0, "msgs": 0, "unpriced": 0}
+
+
+def add(a, g):
+    """g: [in, out, cw5, cw1, cr, msgs, cost, unpriced tokens]"""
+    a["in"] += g[0]; a["out"] += g[1]; a["cw"] += g[2] + g[3]; a["cr"] += g[4]
+    a["tok"] += g[0] + g[1] + g[2] + g[3] + g[4]; a["msgs"] += g[5]; a["cost"] += g[6]; a["unpriced"] += g[7]
+
+
+def acct_label(uuid, prof):
+    if not uuid:
+        return "unattributed"
+    p = prof.get(uuid)
+    return f"account {p}" if p and p != "default" else ("default (~/.claude)" if p else f"other account {uuid[:8]}")
+
+
+def group(c):
+    """records summed per (quarter hour, model, account, project, session): a few tens of thousands of rows to summarize"""
+    S, priced, G = c.strs, {}, {}
+    for r in c.recs.values():
+        k = (r[0] // 900, r[1], r[2], r[3], r[4])   # quarter hours: local midnight falls on one in every time zone
+        g = G.get(k)
+        if g is None:
+            g = G[k] = [0, 0, 0, 0, 0, 0, 0.0, 0]
+        i, o, w5, w1, cr = r[5], r[6], r[7], r[8], r[9]
+        g[0] += i; g[1] += o; g[2] += w5; g[3] += w1; g[4] += cr; g[5] += 1
+        mi = r[1]
+        p = priced.get(mi, 0)
+        if p == 0:
+            p = priced[mi] = PRICES.get(S[mi]) or (False if S[mi] in FREE_MODELS else None)
+        if p is None:
+            g[7] += i + o + w5 + w1 + cr
+        elif p:
+            if "long" in p and i + w5 + w1 + cr > p["long"]["over"]:
+                p = p["long"]
+            g[6] += (i * p["in"] + o * p["out"] + w5 * p["cw5m"] + w1 * p["cw1h"] + cr * p["cr"]) / 1e6
+    return G
+
+
+def summarize(c, prof, now):
+    S = c.strs
+    midnight = datetime.datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    t_today = midnight.timestamp()
+    t_7 = (midnight - datetime.timedelta(days=6)).timestamp()
+    t_30 = (midnight - datetime.timedelta(days=29)).timestamp()
+    days = [(midnight - datetime.timedelta(days=k)).strftime("%Y-%m-%d") for k in range(29, -1, -1)]
+    q0 = int(now // 900) - 8 * 24 * 4                   # quarter-hour buckets for the last 8 days: the limit windows
+    head = {"today": zero(), "d7": zero(), "all": zero()}
+    by = {k: {} for k in ("model", "acct", "project", "session")}
+    day = {d: zero() for d in days}
+    hourly, sess_meta, labels, first_t = {}, {}, {}, None
+    for (h, mi, ai, pi, si), g in group(c).items():
+        t = h * 900
+        acct = labels.get(ai) or labels.setdefault(ai, acct_label(S[ai], prof))
+        model, proj, sess = S[mi], S[pi], S[si]
+        add(head["all"], g)
+        if t >= t_7:
+            add(head["d7"], g)
+            if t >= t_today:
+                add(head["today"], g)
+        first_t = t if first_t is None or t < first_t else first_t
+        for k, v in (("model", model), ("acct", acct), ("project", proj), ("session", sess)):
+            a = by[k].get(v) or by[k].setdefault(v, zero())
+            add(a, g)
+        m = sess_meta.get(si)
+        if m is None:
+            m = sess_meta[si] = {"first": t, "last": t, "project": proj, "acct": {}, "model": {}}
+        m["first"], m["last"] = min(m["first"], t), max(m["last"], t + 899)
+        m["acct"][acct] = m["acct"].get(acct, 0) + g[5]
+        m["model"][model] = m["model"].get(model, 0) + g[5]
+        if t >= t_30:
+            dk = datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d")
+            if dk in day:
+                add(day[dk], g)
+        if h >= q0:
+            b = hourly.setdefault(acct, {}).setdefault(t, [0, 0.0])
+            b[0] += g[0] + g[1] + g[2] + g[3] + g[4]
+            b[1] += g[6]
+
+    def rows(d, name, n=None):
+        out = [{name: k, **v} for k, v in d.items()]
+        out.sort(key=lambda x: (x["cost"], x["tok"]), reverse=True)
+        return out[:n] if n else out
+
+    home = HOME.rstrip("/")
+    tilde = lambda p: "~" + p[len(home):] if p == home or p.startswith(home + "/") else p
+    projs = rows(by["project"], "project")
+    for p in projs:
+        p["label"] = tilde(p["project"])
+    sessions = rows(by["session"], "session", 20)
+    sid = {S[si]: m for si, m in sess_meta.items()}
+    for s in sessions:
+        m = sid[s["session"]]
+        s.update(first=m["first"], last=min(m["last"], now), project=m["project"], label=tilde(m["project"]),
+                 acct=max(m["acct"], key=m["acct"].get), model=max(m["model"], key=m["model"].get))
+    models = rows(by["model"], "model")
+    for m in models:
+        m["priced"] = m["model"] in PRICES or m["model"] in FREE_MODELS
+    accts = rows(by["acct"], "acct")
+    for a in accts:
+        num = re.match(r"account ([\d+]+)$", a["acct"])
+        a["n"] = [int(x) for x in num.group(1).split("+")] if num else []
+    return {
+        "v": 1, "generated": now, "prices_date": PRICES_DATE,
+        "prices": {k: {kk: vv for kk, vv in v.items() if kk != "long"} for k, v in PRICES.items()},
+        "headline": head, "first_t": first_t,
+        "models": models, "unpriced": [m["model"] for m in models if not m["priced"]],
+        "accounts": accts, "projects": projs[:25], "projects_total": len(projs),
+        "days": [{"day": d, **day[d]} for d in days],
+        "sessions": sessions, "sessions_total": len(by["session"]),
+        "hourly": {a: sorted([k, v[0], round(v[1], 4)] for k, v in hh.items()) for a, hh in hourly.items()},
+        "messages": len(c.recs),
+    }
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "scan"
+    state = os.path.join(ACC, "usage")
+    if "--state" in argv:
+        state = argv[argv.index("--state") + 1]
+    os.makedirs(state, exist_ok=True)
+    if cmd == "watch":
+        return watch(state, int(argv[argv.index("--every") + 1]) if "--every" in argv else 60)
+    if cmd == "scan":
+        s = scan(state)
+        L = s["scan"]["last"]
+        print(f"scanned {L['files']} files, read {L['bytes'] / 1e6:.1f} MB in {L['secs']} s ({L['cpu']} s CPU): "
+              f"{L['new']} new messages, {L['dups']} duplicate copies; {s['messages']} messages in all")
+    elif cmd == "show":
+        with open(os.path.join(state, "summary.json")) as f:
+            s = json.load(f)
+    else:
+        print(__doc__)
+        return 2
+    for k in ("today", "d7", "all"):
+        h = s["headline"][k]
+        print(f"{k:>5}: {h['tok']:>15,} tokens  ${h['cost']:>12,.2f}  (in {h['in']:,} out {h['out']:,} cache-write {h['cw']:,} cache-read {h['cr']:,})")
+    if s["unpriced"]:
+        print("no known price:", ", ".join(s["unpriced"]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
