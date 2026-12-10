@@ -44,6 +44,13 @@ SGR = re.compile(r"\x1b\[[0-9;:]*m")
 # OSC 8 links (Claude Code wraps URLs in them): ESC ]8;params;URL ST text ESC ]8;; ST, one per screen line
 OSC8 = re.compile(r"\x1b\]8;([^;\x07\x1b]*);([^\x07\x1b]*)(?:\x07|\x1b\\)(.*?)\x1b\]8;;(?:\x07|\x1b\\)")
 OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+# Claude Code's working line just above the input box: "✢ Thinking… (4m 56s · ↓ 5.6k tokens)", "· Precipitating…".
+# Never its turn-done line ("✻ Worked for 10s"): that one has no ellipsis.
+SPIN_RE = re.compile(r"^[^\w\s●⎿❯│|─•>#\-]\s+[A-Z][\w' -]{1,40}…(?:\s*\(.*\))?\s*$")   # column 0, never a list bullet
+BUSY_FOOT_RE = re.compile(r"esc to interrupt|esc to i…|esc to in…|esc to int…")
+# below the box: running sub-agents ("◯ general-purpose  waiting on 12 shells · …") or background tasks ("· 3 background tasks")
+AGENT_ROW_RE = re.compile(r"^\s*[◯◐◑◒◓○◌]\s+\S")
+BG_FOOT_RE = re.compile(r"\b(\d+) background tasks?\b|\b(\d+) (?:shells?|monitors?)\b|← \d+ agents?")
 
 
 def unlink(lines):
@@ -139,6 +146,29 @@ def runs_claude(pid, depth=4):
     return False
 
 
+def screen(plain):
+    """what the screen itself says, wherever the input box sits:
+       (busy, working line, background work, footer). The footer is everything below the input box (status line,
+       mode line and any sub-agent / background-task list), so nothing listed under the box can hide a working line
+       above it, and a list of running sub-agents is never read as 'your move'."""
+    pi = max((i for i, l in enumerate(plain) if l.startswith("❯")), default=None)
+    if pi is None or pi < len(plain) - 40:
+        foot_lines, above = plain[-6:], plain[-12:-6]
+    else:
+        foot_lines, above = plain[pi + 1:], plain[max(0, pi - 8):pi]
+    foot = "\n".join(foot_lines)
+    act = next((l.strip() for l in reversed(above) if SPIN_RE.match(l)), "")
+    busy = bool(act) or bool(BUSY_FOOT_RE.search(foot))
+    agents = [re.sub(r"\s+", " ", l.strip()) for l in foot_lines if AGENT_ROW_RE.match(l)]
+    m = BG_FOOT_RE.search(foot)
+    bg = ""
+    if agents:
+        bg = f"{len(agents)} sub-agent{'s' if len(agents) > 1 else ''} running: " + "; ".join(a.lstrip("◯◐◑◒◓○◌ ") for a in agents)[:200]
+    elif m:
+        bg = m.group(0) + " running"
+    return busy, act or "working", bg, foot
+
+
 def scan(only=None):
     """every session; only: just that pane (one capture instead of one per pane)"""
     out = []
@@ -155,7 +185,7 @@ def scan(only=None):
         plain = [l.rstrip() for l in unlink(cap)]
         while plain and not plain[-1]:
             plain.pop()
-        foot = "\n".join(plain[-6:])
+        busy, act, bg, foot = screen(plain)
         hook = hooks.get(pid)
         # a session is a pane running claude; the hook and the footer are only fallbacks, since a menu or a
         # long draft can cover the footer for minutes and the session must not drop out meanwhile
@@ -164,11 +194,10 @@ def scan(only=None):
         acct = (re.search(r"account \d+", foot) or [""])[0]
         titles = [m.group(1) for l in plain[-40:] if (m := BORDER_TITLE_RE.match(l))]
         title = re.sub(r" \(Branch\)$", "", titles[-1]) if titles else cwd
-        if "esc to interrupt" in foot or (hook and hook[0] == "busy"):
-            act = next((l.strip() for l in reversed(plain) if re.match(r"^\S \w+…", l)), "working")
+        if busy or (hook and hook[0] == "busy"):        # the screen's working line wins over a stale hook
             out.append(Sess(id=pid, loc=loc, title=title, acct=acct, state="busy",
                             since=None, body=[l for l in plain[:-6] if not CHROME_RE.search(l)] + [act],
-                            draft="", suggest=""))
+                            draft="", suggest="", bg=bg, foot=foot))
             continue
         state = "ask" if ASK_RE.search("\n".join(plain[-25:])) else "idle"
         since = None
@@ -191,7 +220,7 @@ def scan(only=None):
         draft = "" if dim else text
         suggest = text if dim and not text.startswith('Try "') else ""
         out.append(Sess(id=pid, loc=loc, title=title, acct=acct, state=state,
-                        since=since, body=body, draft=draft, suggest=suggest, foot=foot))
+                        since=since, body=body, draft=draft, suggest=suggest, foot=foot, bg=bg))
     rank = {"ask": 0, "idle": 1, "busy": 2}
     out.sort(key=lambda s: (rank[s.state], -(s.since.timestamp() if s.since else 0)))
     return out

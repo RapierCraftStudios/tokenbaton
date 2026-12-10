@@ -1,0 +1,34 @@
+     [2m xxx[0m      [38;5;81mxxxxx[39m xxxx = x ? xxx.xxxxx[x - [38;5;141mx[39m].xxx :
+     [2m [0m     xxx.xxxxxxxx;
+     [2m xxx[0m      [38;5;197mxxx[39m {
+     [2m xxx[0m        [38;5;148mxxxxxxxx[39m(xxx, xxxxxxx);
+
+[38;5;231m●[39m xxx xxx xxxxx xxxxxxx xxxxx (xxx-x/xxx-x), xx xxx xxxxxxxx
+  xxxxxx xxxxx xxxxx xxxx xxxx:
+
+[38;5;114m●[39m [1mxxxx[0m(xxx -x xxx,xxxx xxx/xxxx/xxxxxxx-xxxxx.xxx | xxx
+      -xx-xxx; xxx -x xx,xxx xxx/xxxx/xxxxxxx-xxxxx.xxx | xxx
+      -xx-xxx)
+[38;5;246m  ⎿  [39m  xxx { xxxxxxxxxxxxxxxxx({ xxxxxxxx: xxxx.xxxxxxxx,
+      xxxx: xxx.xxxx, xxx: xxx.xxx, xxxxxx: { ...(xxxx.xx
+     xxxx ?? {}), xxxxx_xxx: "x".xxxxxx(xx), xxxxx: xxxxx
+     [2m… +xx xxxxx (xxxx+x xx xxxxxx)[0m
+
+[38;5;246m [39m [1mxxxx[0m(xxxxxxx - <<'xxx'
+      x='xxx/xxxx/xxxxxxx-xxxxx.xxx'…)
+[38;5;246m  ⎿  "./xxxxxxx-xxxxxx.xxx";[39m
+     [38;5;246mxx:xxxxxx { xxxxxxxxxxx, xxxxxxxxx } xxxx [39m
+     [38;5;246m"./xxxxxxx-xxxxxxxx.xxx";[39m
+     [38;5;246mxx:xxxxxx { xxxxxxxxxxx, xxxxxxxxxxxxx, xxxxxxxxxxx } [39m
+     [38;5;246mxxxx "./xxxxxxx-xxxxxx.xxx";[39m
+     [38;5;246m… +x xxxx[39m [38;5;246m(xx · xxxxxxx xxx)[39m
+     [38;5;246m(xxxx+x xxxxx xx xxx xx xxxxxxxxxx)[39m
+
+[38;5;174m✶[39m [38;5;174mBloviating… [38;5;246m(1m 34s · ↓[39m [38;5;246m6.5k tokens)[39m
+
+[38;5;244m──────────────────────────────────────────────────────────────
+[38;5;246m❯ [39m
+[38;5;244m──────────────────────────────────────────────────────────────
+[39m  [38;5;246maccount[39m [38;5;246m4[39m [38;5;246m·[39m [38;5;246m5h[39m [38;5;246m32%[39m [38;5;246m·[39m [38;5;246m7d[39m [38;5;246m39%[39m
+  [38;5;211m⏵⏵[39m [38;5;211mbypass[39m [38;5;211mpermissions[39m [38;5;211mon[38;5;246m ·[39m [38;5;246mPR[39m [4m[38;5;220m]8;id=i7jeyt;https://github.com/RapierCraftStudios/ForgeDock/pull/6900\#6900[0m[38;5;246m]8;;\ ·[39m [38;5;246mesc[39m [38;5;246mto[39m [38;5;246minterrupt[39m
+

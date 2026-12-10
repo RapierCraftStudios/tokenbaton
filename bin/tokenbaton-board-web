@@ -220,6 +220,8 @@ def sessions(fresh=False):
 
 def _with_job(s_):
     s_.job = job_reason(s_)
+    if not s_.job and s_.state == "idle" and getattr(s_, "bg", ""):
+        s_.job = s_.bg            # its main turn is over but its sub-agents or background tasks still run: not your move
     if s_.job:
         s_.state = "job"
     return s_
@@ -3450,6 +3452,7 @@ AUTO_RISKY = re.compile(r"\bmerg(e|ed|es|ing)\b|\bmain\b|\bmaster\b|deploy|\brel
 AUTO_RISKY_SCREEN = re.compile(r"deploy|\brelease\b|force[- ]?push|production|\bprod\b|drop table|rm -rf|secret|"
                                r"merg\w* (in)?to (main|master)|migrat", re.I)
 _auto_lock = threading.Lock()
+_auto_kick = threading.Event()                       # look at the queue now (a 'needs you', or the copilot came free)
 _auto_q, _auto_runs, _auto_acts = [], [], []        # queued events; times of wake turns; (time, pid) of auto-actions
 _auto_last = 0.0
 _touch, _grants, _screen = {}, {}, {}               # user typed into a pane; plan grants; busy screen fingerprints
@@ -3528,9 +3531,11 @@ def auto_next(q, st, now=None):
     ask = any(e["kind"] == "ask" for e in q)
     only_stall = all(e["kind"] == "stall" for e in q)
     hour = sorted(t for t in _auto_runs if now - t < 3600)
-    waits = [(min(e["t"] for e in q) + auto_t("debounce_ask" if ask else "debounce", st),
-              "gathering events for one update"),
-             (_auto_last + auto_t("gap_ask" if ask else "gap", st), "spacing between updates")]
+    if ask:                                           # a session needs you: its own wake, straight away
+        waits = [(now, "a session needs you")]
+    else:
+        waits = [(min(e["t"] for e in q) + auto_t("debounce", st), "gathering events for one update"),
+                 (_auto_last + auto_t("gap", st), "spacing between updates")]
     if only_stall:
         waits.append((_auto_last + auto_t("stall_alone", st), "spacing for stalled-task-only updates"))
     if len(hour) >= AUTO_T["per_hour"]:
@@ -3538,7 +3543,7 @@ def auto_next(q, st, now=None):
     if len(_auto_runs) >= AUTO_T["per_day"]:
         return None, f"daily cap ({AUTO_T['per_day']} updates)"
     due, why = max(waits)
-    if auto_quiet(st, max(due, now)):                 # quiet hours: the update waits until they end
+    if not ask and auto_quiet(st, max(due, now)):     # quiet hours: the update waits until they end (never 'needs you')
         t = max(due, now)
         while auto_quiet(st, t) and t < now + 86400:
             t += 60
@@ -3590,12 +3595,16 @@ def auto_event(e):
         with _auto_lock:
             _auto_q.append({"t": time.time(), "kind": "ask" if to == "ask" else "move", "id": pid, "goal": g["id"],
                             "label": e.get("label", ""), **job})
+        if to == "ask":
+            _auto_kick.set()
         return
     if meta_load()["panes"].get(pid, {}).get("archived"):
         return
     with _auto_lock:                                   # every turn end counts, even one you just typed into
         _auto_q.append({"t": time.time(), "kind": "ask" if to == "ask" else "move", "id": pid, "label": e.get("label", ""), **job})
         del _auto_q[:-50]
+    if to == "ask":
+        _auto_kick.set()
 
 
 def auto_task_answered(t):
@@ -3965,10 +3974,11 @@ def auto_lines(evs, st):
 
 
 def auto_since():
-    """a message from the user takes the queued (non-goal) events with it: the turn answers them, so no wake repeats them"""
+    """a message from the user takes the queued (non-goal) events with it: the turn answers them, so no wake repeats them.
+       A session that needs you is never folded in: it gets its own wake turn, right after this one."""
     with _auto_lock:
-        evs = [e for e in _auto_q if not e.get("goal")]
-        _auto_q[:] = [e for e in _auto_q if e.get("goal")]
+        evs = [e for e in _auto_q if not e.get("goal") and e["kind"] != "ask"]
+        _auto_q[:] = [e for e in _auto_q if e.get("goal") or e["kind"] == "ask"]
     if not evs:
         return ""
     evs, lines = auto_lines(evs, auto_settings())
@@ -4080,12 +4090,14 @@ def auto_loop():
             _goal_runs[:] = [t for t in _goal_runs if now - t < 3600]
             gq = [e for e in q if e.get("goal")]
             if gq and not st["paused"] and _cop_lock.acquire(blocking=False):
-                ok_q = [e for e in gq if not auto_quiet(st) or (goal_get(e["goal"]) or {}).get("limits", {}).get("overnight")]
+                ok_q = [e for e in gq if e["kind"] == "ask" or not auto_quiet(st)
+                        or (goal_get(e["goal"]) or {}).get("limits", {}).get("overnight")]
                 first = min(e["t"] for e in ok_q) if ok_q else now
-                if any(e["kind"] == "goal" for e in ok_q):       # a goal the user just approved starts at once
+                gask = any(e["kind"] == "ask" for e in ok_q)       # a goal session that needs you: at once too
+                if gask or any(e["kind"] == "goal" for e in ok_q):  # a goal the user just approved starts at once
                     first = now - auto_t("goal_debounce", st)
                 ready = ok_q and (now >= first + auto_t("goal_debounce", st)
-                                  and now >= getattr(auto_loop, "_glast", 0) + auto_t("goal_gap", st)
+                                  and (gask or now >= getattr(auto_loop, "_glast", 0) + auto_t("goal_gap", st))
                                   and len(_goal_runs) < GOAL_T["per_hour"])
                 if ready:
                     with _auto_lock:
@@ -4132,7 +4144,8 @@ def auto_loop():
                     threading.Thread(target=run, daemon=True).start()
         except Exception as ex:
             print("auto:", ex, file=sys.stderr, flush=True)
-        time.sleep(2 if TEST_MODE else 5)
+        _auto_kick.wait(2 if TEST_MODE else 5)          # a session that needs you, or a copilot turn ending, wakes it early
+        _auto_kick.clear()
 
 
 # ── auto mode: low-risk copilot cards approve themselves, important ones still ask ──
@@ -6306,6 +6319,7 @@ class H(BaseHTTPRequestHandler):
             pass
         finally:
             _cop_lock.release()
+            _auto_kick.set()                         # a 'needs you' that waited on this turn gets its own wake now
 
     def stream_terms(self, ids, sizes=None):
         """server-sent events: each pane's screen whenever it changes; holds windows at the panels' sizes"""
