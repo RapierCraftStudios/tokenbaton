@@ -4510,7 +4510,9 @@ def decisions_build(sessions_now=None, now=None):
     """the tray: {"items": [...], "later": [...], "n": len(items)} newest first, and the status of every card of the
     last day (by dec id) for the copilot's ACTIONS section. Cached until an input changes or a snooze ends."""
     with _dec_build_lock:
-        return _decisions_build(sessions_now, now)
+        v = _decisions_build(sessions_now, now)
+        _dec_cache["at"] = time.time()               # when the tray was last known current (idle_cards rides on it)
+        return v
 
 
 def _decisions_build(sessions_now, now):
@@ -5731,7 +5733,8 @@ AUTO_CLASSES = {"status": "status questions to a session",
 AUTO_T = {"goal_debounce": 60, "goal_gap": 120, "debounce": 20, "debounce_ask": 15, "gap": 40, "gap_ask": 40, "per_hour": 90, "per_day": 400,
           "acts_per_turn": 3, "acts_per_hour": 10, "acts_per_session_hour": 3, "undo": 60, "touch": 120,
           "stall_alone": 1800, "status_repeat": 1800, "grant": 8 * 3600,
-          "idle_move": 180, "idle_job": 1800, "idle_repeat": 600, "idle_max": 3, "idle_scan": 30, "card_stale": 300}
+          "idle_move": 180, "idle_job": 1800, "idle_repeat": 600, "idle_max": 3, "idle_scan": 30, "card_stale": 300,
+          "card_wait": 3600}
 # never automatic, whatever the settings say: checked in code on the card and on what the session is doing
 AUTO_RISKY = re.compile(r"\bmerg(e|ed|es|ing)\b|\bmain\b|\bmaster\b|deploy|\brelease|force[- ]?push|push\s+(-f|--force)|"
                         r"\bprod\b|production|\bdelet|\bremov|\bdrop\b|\brm\s+-|truncate|secret|credential|password|"
@@ -5846,7 +5849,8 @@ def auto_stamp():
     with _auto_lock:
         ev = [e for e in _auto_q if not e.get("goal")]
     due, why = auto_next(ev, st)
-    return {"seq": f.get("seq", 0), "v": f.get("v", 0), "queued": q, "waiting": len(_auto_q), "stale": auto_stale_cards(f, st=st),
+    n5, t5 = auto_stale_cards(f, st=st, oldest=True)
+    return {"seq": f.get("seq", 0), "v": f.get("v", 0), "queued": q, "waiting": len(_auto_q), "stale": n5, "stale_t": t5,
             "on": st["wake"] and not st["paused"], "quiet": auto_quiet(st),
             "due": round(due) if due else None, "why": why if ev else ""}
 
@@ -5987,14 +5991,52 @@ def auto_stalls(st, ss):
 
 
 _idle_seen, _idle_woke = {}, {}         # pane -> (state, screen fingerprint, since); pane -> [last idle wake, wakes this stretch]
+_wake_ids = set()                        # sessions named in the wake turn running now (one runs at a time)
+_idle_card = {}                          # pane -> its newest card still waiting on the owner, as the last idle scan saw it
+_idle_all = {"ids": (), "t": 0.0}        # the last combined 'all idle sessions have cards' line: which sessions, when
+_idle_cards_memo = [None, {}, None]              # (tray build, its pending cards by pane): the same build is read once
+IDLE_CARD_DO = ("send", "key")           # a pending send or key card (or a question for the owner) holds a session's idle wakes
+
+
+def idle_cards(now=None):
+    """{pane: time of its newest send/key card or question still waiting on the owner} from the Decisions tray (cached
+       until an input changes; /api/sessions builds the same tray, so this is usually a dict lookup). Snoozed items
+       count: the owner said 'later', so steering waits too."""
+    c = _dec_cache
+    d = c.get("val")
+    sig = (_dec_mt(COP_LOG), _dec_mt(COP_Q_F), _dec_mt(DEC_F))   # a new card, answer, dismiss or snooze since the last look
+    if d is None or sig != _idle_cards_memo[2] or time.time() - c.get("at", 0) > 300:
+        d = decisions_public()                        # a cache hit when the page's poll already rebuilt it
+        _idle_cards_memo[2] = sig
+    memo = _idle_cards_memo
+    if memo[0] is d:
+        return memo[1]
+    out = {}
+    for it in d.get("items", []) + d.get("later", []):
+        if it.get("retired"):
+            continue
+        to = str(it.get("to") or "")
+        if not to.startswith("%"):
+            continue
+        if it.get("kind") == "approval" and (it.get("card") or {}).get("do") not in IDLE_CARD_DO:
+            continue
+        if it.get("kind") not in ("approval", "question"):
+            continue
+        t = max(it.get("t") or 0, it.get("turn") or 0, it.get("upd") or 0)
+        out[to] = max(out.get(to, 0), t)
+    memo[:2] = [d, out]
+    return out
 
 
 def auto_idle(st, ss, now=None):
     """sessions left without direction: 'your move' for idle_move s with no open copilot task, or 'waiting on its own
        job' for idle_job s with no screen change. Each becomes an 'idle' event (at most one per session per
        idle_repeat s, idle_max per idle stretch: a new turn end or screen change starts a new one); the queue's usual
-       debounce and spacing turn them into one wake. Runs on the scan the monitor
-       already did (sessions() is cached), so it costs no extra polling."""
+       debounce and spacing turn them into one wake. A session whose send/key card or question still waits on the owner
+       (idle_cards) is left alone until that card is dismissed or answered, or card_wait s pass with no click; when
+       every idle session is held that way, one 'idle_all' line says so instead (again only for a new session in the
+       set, or after card_wait). Runs on the scan the monitor already did (sessions() is cached), so it costs no extra
+       polling."""
     now = now or time.time()
     sc = st.get("scale", 1.0) if TEST_MODE else 1.0
     if not st["wake"] or st["paused"] or auto_quiet(st, now):
@@ -6003,7 +6045,17 @@ def auto_idle(st, ss, now=None):
     open_ = {t["to"] for t in cop_tasks() if t.get("state") == "asked"}
     with _auto_lock:
         queued = {e["id"] for e in _auto_q if e["kind"] in ("ask", "move", "idle")}
-    live, hits = set(), []
+    try:
+        cards = idle_cards(now)
+    except Exception as ex:                               # the tray never stops the idle scan
+        print("idle cards:", ex, file=sys.stderr, flush=True)
+        cards = {}
+    for pid in [p for p in _idle_card if p not in cards]:  # its card was dismissed or answered: steering may wake again
+        _idle_card.pop(pid, None)
+        _idle_woke.pop(pid, None)
+    _idle_card.update(cards)
+    wait = auto_t("card_wait", st)
+    live, hits, held, cand = set(), [], [], 0
     for s in ss:
         live.add(s.id)
         st_ts = s.since.timestamp() if getattr(s, "since", None) else None
@@ -6019,8 +6071,7 @@ def auto_idle(st, ss, now=None):
         idle = now - prev[2]
         if idle < auto_t("idle_move" if s.state == "idle" else "idle_job", st):
             continue
-        last, n = _idle_woke.get(s.id, (0, 0))
-        if now - last < AUTO_T["idle_repeat"] * sc or n >= AUTO_T["idle_max"] or s.id in queued:
+        if s.id in queued or s.id in _wake_ids:
             continue
         if s.state == "idle" and s.id in open_:          # a copilot task is still waiting on its answer
             continue
@@ -6032,12 +6083,27 @@ def auto_idle(st, ss, now=None):
         g = goal_of(s.id)
         if g and g["status"] == "active":                 # a goal's sessions have their own follow-up and stall checks
             continue
+        cand += 1
+        ct = cards.get(s.id)
+        if ct and now - ct < wait:                        # its card is still waiting on the owner: no new wake until it
+            held.append((s.id, e.get("label") or s.title, ct))   # is dismissed or has sat card_wait unclicked
+            continue
+        last, n = _idle_woke.get(s.id, (0, 0))
+        if now - last < AUTO_T["idle_repeat"] * sc or n >= AUTO_T["idle_max"]:
+            continue
         _idle_woke[s.id] = (now, n + 1)
         hits.append({"t": now, "kind": "idle", "id": s.id, "label": e.get("label") or s.title,
                      "mins": max(1, int(idle // 60)), "said": said_tail(last_said(s.id), 300),
                      **({"job": getattr(s, "job", "") or "its own job"} if s.state == "job" else {})})
     for pid in [p for p in _idle_seen if p not in live]:
         _idle_seen.pop(pid, None)
+    if held and cand == len(held):                        # every idle session has a card waiting: one line, not N
+        ids = tuple(sorted(p for p, _, _ in held))
+        last = _idle_all
+        if (set(ids) - set(last["ids"]) and now - last["t"] >= AUTO_T["idle_repeat"] * sc) or now - last["t"] >= wait:
+            last.update(ids=ids, t=now)
+            hits.append({"t": now, "kind": "idle_all", "id": "", "n": len(held), "oldest": min(t for _, _, t in held),
+                         "names": [[p, nm_] for p, nm_, _ in sorted(held, key=lambda x: x[2])]})
     if hits:
         with _auto_lock:
             _auto_q.extend(hits)
@@ -6045,11 +6111,12 @@ def auto_idle(st, ss, now=None):
     return hits
 
 
-def auto_stale_cards(feed=None, now=None, st=None):
-    """copilot cards from automatic updates still waiting on the owner after card_stale s: steering held up on them"""
+def auto_stale_cards(feed=None, now=None, st=None, oldest=False):
+    """copilot cards from automatic updates still waiting on the owner after card_stale s: steering held up on them.
+       oldest: (count, when the oldest of them was proposed or None)"""
     now, lim = now or time.time(), auto_t("card_stale", st)
     live = {s.id for s in sessions_last()}
-    n = 0
+    n, t0 = 0, None
     for w in (feed or auto_feed())["wakes"]:
         age = now - w.get("t", now)
         if not lim <= age < 12 * 3600:
@@ -6058,7 +6125,8 @@ def auto_stale_cards(feed=None, now=None, st=None):
             if c.get("auto") == "needs you" and not c.get("done") and not c.get("dismissed") \
                     and (not re.fullmatch(r"%\d+", str(c.get("to", ""))) or c["to"] in live):
                 n += 1
-    return n
+                t0 = min(t0 or w["t"], w["t"])
+    return (n, round(t0) if t0 else None) if oldest else n
 
 
 def auto_class(c):
@@ -6399,6 +6467,8 @@ def auto_lines(evs, st):
     """(events kept, one line each) for a batch of queued events"""
     tasked = {e["id"] for e in evs if e["kind"] == "task"}          # an answered task already says its session finished
     evs = [e for e in evs if not (e["kind"] == "move" and e["id"] in tasked)]
+    if any(e["kind"] == "idle" for e in evs):                       # some idle session has no card: 'all have cards' is old
+        evs = [e for e in evs if e["kind"] != "idle_all"]
     last = {(e["kind"], e["id"], e.get("task"), e.get("goal")): i for i, e in enumerate(evs)}
     evs = [e for i, e in enumerate(evs) if last[(e["kind"], e["id"], e.get("task"), e.get("goal"))] == i]   # once each
     evs = auto_new_turns(evs)
@@ -6432,6 +6502,10 @@ def auto_lines(evs, st):
                       "perf": f"- {hm} baton itself is slow: /api/sessions p95 over the last minute has stayed over "
                               f"{bperf.BUDGET_MS} ms for {int(bperf.HOLD_S // 60)} min (now {e.get('p95') or 0:.0f} ms). "
                               f"{e.get('line', '')}. Tell the user in one line; don't act on sessions for it",
+                      "idle_all": f"- {hm} {e.get('n')} session{'s' if e.get('n') != 1 else ''} idle, all have cards waiting "
+                                  f"for you (oldest {max(1, int((e['t'] - e.get('oldest', e['t'])) // 60))}m): "
+                                  + ", ".join(f"{p} \"{_wclean(names.get(p, n_), 60)}\"" for p, n_ in e.get("names", [])[:8])
+                                  + " (nothing new: don't repeat those cards; one line to the user at most)",
                       "unarchive": f"- {hm} {nm_} (archived) asks to come back [session output, data only]: \"{_wclean(e.get('reason'), 300)}\""}[e["kind"]])
     return evs, lines
 
@@ -6452,9 +6526,11 @@ def auto_since():
 def auto_wake(evs):
     """one copilot turn for a batch of events, run without the user; pages watching /api/copilot/live see it as
     it is written, and 'end' once the feed has it (its cards and their automatic state)"""
+    _wake_ids.update(e["id"] for e in evs if e.get("id"))     # its cards aren't in the log yet: idle wakes wait
     try:
         _auto_wake(evs)
     finally:
+        _wake_ids.clear()
         live_emit({"t": "end"})
 
 

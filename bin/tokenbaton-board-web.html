@@ -861,7 +861,7 @@ svg.bars{height:auto}
 .trlist{overflow-y:auto;min-height:0}#coptasks .tr{padding:4px 12px}#coptasks .trh{align-items:baseline}#coptasks .trh b{flex:0 1 auto;max-width:40%}#coptasks .trh .trg{flex:1;min-width:0;margin:0}#coptasks .tr.open .trh .trg{color:var(--dim)}#coptasks .tr.open{opacity:1}
 #copwatches .trh b{flex:none}#copwatches .trh .trg{flex:1;min-width:0;margin:0}
 .coph{flex-wrap:nowrap}.coph .small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.trbar .ib.tx{white-space:nowrap}
-#copautob.on{color:var(--hl)}#copautob,#copbtn{position:relative}.cstale{position:absolute;top:-3px;right:-3px;min-width:14px;height:14px;padding:0 3px;border-radius:7px;background:var(--ask,#e5484d);color:#fff;font:700 9.5px/14px system-ui,sans-serif;text-align:center;pointer-events:none}#copautob.off{color:var(--faint)}#copaab{width:auto;padding:0 6px;font-size:10.5px;font-weight:700;letter-spacing:.04em}#copaab.on{color:var(--busy)}#copaab.off{color:var(--faint);text-decoration:line-through}.aat{display:grid;grid-template-columns:auto 1fr auto;gap:2px 8px;align-items:center;font-size:11.5px;padding:2px 10px}.aat small{color:var(--faint)}.note.cop{border-left-color:var(--hl)}
+#copautob.on{color:var(--hl)}#copautob,#copbtn{position:relative}.cstale{position:absolute;top:-3px;right:-3px;min-width:14px;height:14px;padding:0 3px;border-radius:7px;background:var(--ask,#e5484d);color:#fff;font:700 9.5px/14px system-ui,sans-serif;text-align:center;pointer-events:none}.cstale.in{position:static;display:inline-block;height:auto;min-height:14px;padding:1px 7px;font-weight:600;font-size:10.5px;line-height:15px;text-align:left;white-space:normal}#copautob.off{color:var(--faint)}#copaab{width:auto;padding:0 6px;font-size:10.5px;font-weight:700;letter-spacing:.04em}#copaab.on{color:var(--busy)}#copaab.off{color:var(--faint);text-decoration:line-through}.aat{display:grid;grid-template-columns:auto 1fr auto;gap:2px 8px;align-items:center;font-size:11.5px;padding:2px 10px}.aat small{color:var(--faint)}.note.cop{border-left-color:var(--hl)}
 .decbtn{height:28px;padding:0 9px;white-space:nowrap;flex:none;border:1px solid var(--line2);border-radius:8px;color:var(--text2);font-weight:600;font-size:12.5px;display:inline-flex;align-items:center;gap:6px}
 .decbtn:hover{border-color:var(--focus);color:var(--text)}.decn{min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--panel2);border:1px solid var(--line2);color:var(--text);font:700 10px/14px system-ui,sans-serif;text-align:center}.decn:empty{display:none}
 .decbox{overflow-y:auto;font-size:12.5px}.decbox .btn{height:24px;padding:0 9px;font-size:11.5px}.decfull{flex:1;min-height:0}.decbox .dech{padding-bottom:4px}.decbox .dech .btn{height:22px}
@@ -1495,16 +1495,23 @@ function autoBtn() {
   b.title = !st.on ? "Automatic mode: paused or off" : st.quiet ? "Automatic mode: quiet hours, updates wait" : `Automatic mode: on${st.waiting ? ` · ${st.waiting} event(s) waiting for the next update${autoDue(st)}` : ""}${st.queued ? ` · ${st.queued} card(s) about to run` : ""}`;
   b.textContent = st.on && st.waiting ? `⚡${st.waiting}` : "⚡";
   // copilot cards from automatic updates nobody has clicked for 5+ min: steering is waiting on the owner
-  const n5 = st.stale || 0, tip = `${n5} copilot card${n5 === 1 ? "" : "s"} waiting on you for 5+ min`;
+  // ⚡ (the copilot panel's button) also says how long the oldest has waited; idle steering holds their sessions
+  const n5 = st.stale || 0, old = n5 && st.stale_t ? staleAge(now - st.stale_t) : "";
+  const tip = `${n5} copilot card${n5 === 1 ? "" : "s"} waiting on you for 5+ min${old ? `, the oldest for ${old}` : ""}`;
   for (const el of [b, $("#copbtn")]) {
     if (!el) continue; let k = el.querySelector(".cstale");
     if (!n5) { if (k) k.remove(); continue; }
     if (!k) { k = document.createElement("span"); k.className = "cstale"; el.appendChild(k); }
-    k.textContent = n5; k.title = tip;
+    const tx = el === b && old ? `${n5}·${old}` : String(n5);
+    if (k.textContent !== tx) k.textContent = tx;
+    k.title = tip;
   }
   if (n5) b.title += ` · ${tip}`;
   const n = $("#copautonext"); if (n) n.textContent = st.waiting ? `${st.waiting} event(s) waiting${autoDue(st)}` : "nothing waiting";
+  const w = $("#copautostale"); if (w) { w.textContent = n5 ? `${tip}: idle steering leaves their sessions alone until you click, dismiss, or ${old && st.stale_t && now - st.stale_t >= 3600 ? "now (60 min passed)" : "60 min pass"}` : ""; w.parentElement.classList.toggle("hidden", !n5); }
 }
+// a card's wait in a badge: 42m, 3h, 2d (short enough for a 14 px pill)
+const staleAge = sec => sec < 3600 ? Math.max(1, Math.floor(sec / 60)) + "m" : sec < 86400 ? Math.floor(sec / 3600) + "h" : Math.floor(sec / 86400) + "d";
 // "· next update 19:55 (spacing between updates)": when the loop will wake the copilot, and what it waits for
 function autoDue(st) {
   if (!st.due) return st.why ? ` · held: ${st.why}` : "";
@@ -1517,6 +1524,7 @@ function autoDraw() {
   const st = AUTO.feed.settings, L = AUTO.feed.limits;
   el.innerHTML = `<div class="cth"><b>automatic mode</b><span class="sp"></span><button class="ib" data-ax="close">✕</button></div>
     <div class="arow"><span id="copautonext" style="color:var(--faint)"></span></div>
+    <div class="arow hidden"><span class="cstale in" id="copautostale"></span></div>
     <label class="arow"><input type="checkbox" data-as="wake" ${st.wake ? "checked" : ""}><span title="when a task is answered or a session needs you or finishes">Wake the copilot on events</span></label>
     <label class="arow"><input type="checkbox" data-as="paused" ${st.paused ? "checked" : ""}><span title="no updates, nothing runs by itself">Pause everything</span></label>
     <div class="arow"><span>Quiet hours</span><input type="time" data-aq="quiet_from" value="${esc(st.quiet_from)}"><span>to</span><input type="time" data-aq="quiet_to" value="${esc(st.quiet_to)}"></div>
@@ -1524,6 +1532,7 @@ function autoDraw() {
     <div class="cth" title="Run after a ${L.undo} s undo window. Never automatic: merges, main, deploys, releases, force-push, production, deleting, secrets, migrations, permission prompts, new or closed sessions, busy or risky sessions."><b>standing approvals</b></div>
     ${Object.entries(AUTO.feed.classes).map(([k, d]) => `<label class="arow"><input type="checkbox" data-ac="${k}" ${st.classes[k] ? "checked" : ""}><span>${esc(d)}</span></label>`).join("")}
     ${aaDraw()}`;
+  autoBtn();
 }
 async function autoSave(patch) { try { AUTO.feed.settings = (await api("/api/copilot/auto/settings", patch)).settings; } catch (e) { toast(e.message); } autoDraw(); poll(); }
 setInterval(() => $$("[data-due]").forEach(b => { b.textContent = Math.max(0, Math.round(+b.dataset.due - Date.now() / 1000)); }), 1000);

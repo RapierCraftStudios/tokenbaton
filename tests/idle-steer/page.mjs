@@ -40,7 +40,7 @@ try {
   await until(`document.querySelector("#copautob")`, 5000);
   await ev(`document.querySelector("#copautob").click(), 1`);
   const m = await until(`document.querySelector("#copautob .cstale")?.textContent`, 8000);
-  check("⚡ carries the same badge", m === n, [m, n]);
+  check("⚡ carries the same count, with the oldest card's wait", new RegExp(`^${n}·\\d+[mhd]$`).test(m || ""), [m, n]);
   const steer = await until(`[...document.querySelectorAll("#copauto [data-ac]")].find(x => x.dataset.ac === "steer")?.closest("label").textContent`, 8000);
   check("the ⚡ panel lists the 'steer' standing approval", /steering/.test(steer || ""), steer);
 } catch (e) { check("page run", false, String(e)); }
