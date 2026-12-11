@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""prompts on screen, wherever they come from (tests/fixtures/panes/prompt-*.ansi):
+   a permission prompt raised by a background sub-agent ('Bash command · from the general-purpose agent') is
+   'needs you' with its options, even when the hook says idle (its turn is long over) or busy; key cards reach it;
+   a selection prompt's highlighted option is never read as text in the reply box; and the check costs no time.
+   python3 tests/subagent-prompt.py"""
+import datetime, importlib.machinery, importlib.util, os, sys, tempfile, time
+
+os.environ["TOKENBATON_HOME"] = tempfile.mkdtemp(prefix="baton-subprompt-test-")    # never the real state dir
+os.environ.pop("TOKENBATON_BOARD_TEST", None)
+HERE = os.path.dirname(os.path.realpath(__file__))
+FIX = os.path.join(HERE, "fixtures", "panes")
+L = importlib.machinery.SourceFileLoader("bw", os.path.join(HERE, "..", "bin", "tokenbaton-board-web"))
+bw = importlib.util.module_from_spec(importlib.util.spec_from_loader("bw", L))
+L.exec_module(bw)
+board = bw.board
+fails = 0
+
+
+def check(name, cond, detail=""):
+    global fails
+    print(("ok   " if cond else "FAIL ") + name + (f"  ({detail})" if detail and not cond else ""))
+    fails += not cond
+
+
+SCREENS, HOOKS, SENT = {}, {}, []
+
+
+def fake_tmux(*a):
+    if a[0] == "list-sessions":
+        return "x"
+    if a[0] == "list-panes":
+        return "\n".join(f"{p}\t0.{i}\t/home/u/p\t{1000 + i}" for i, p in enumerate(SCREENS))
+    if a[0] == "capture-pane":
+        return SCREENS[a[a.index("-t") + 1]]
+    if a[0] == "send-keys":
+        SENT.append(a)
+    return ""
+
+
+board.tmux = fake_tmux
+board.runs_claude = lambda pid, depth=4: True
+board.hook_states = lambda: dict(HOOKS)
+bw._bg_where = lambda *a, **k: ([], "")          # no transcripts here
+bw.claude_proc = lambda *a, **k: ("", "")
+fx = {n: open(os.path.join(FIX, f"prompt-{n}.ansi")).read() for n in ("main", "subagent", "question", "none")}
+p148 = open(os.path.join(FIX, "pane148.ansi")).read()
+
+
+def look(text, hook=None):
+    SCREENS.clear(); HOOKS.clear()
+    SCREENS["%1"] = text
+    if hook:
+        HOOKS["%1"] = (hook, datetime.datetime.now() - datetime.timedelta(minutes=3))
+    s = board.scan()[0]
+    bw._with_job(s)
+    return s
+
+
+# (1) the sub-agent's prompt: needs you, whatever the hook says
+for hook in (None, "idle", "busy", "ask"):
+    s = look(fx["subagent"], hook)
+    check(f"sub-agent prompt, hook {hook}: needs you", s.state == "ask", (s.state, getattr(s, "job", "")))
+s = look(fx["subagent"], "idle")
+check("…not 'waiting on its own job'", not s.job, s.job)
+check("…the agent that raised it is known", s.ask_from == "general-purpose", s.ask_from)
+check("…its options are parsed", bw.options(s) == [("1", "Yes"), ("2", "Yes, and don't ask again for npm test commands in /home/u/p"), ("3", "No")],
+      bw.options(s))
+check("…the reply box is empty, not '1. Yes'", s.draft == "" and s.suggest == "", (s.draft, s.suggest))
+check("…the header is in what baton shows", any("from the general-purpose agent" in l for l in s.body), s.body[-12:])
+check("…the footer isn't", not any("esc to cancel" in l for l in s.body))
+t0 = s.since
+time.sleep(0.01)
+check("…'needs you since' holds from the first look", look(fx["subagent"], "idle").since == t0)
+d = bw.ser(s, {}, {})
+check("…the page gets ask_from", d["ask_from"] == "general-purpose" and d["state"] == "ask", d)
+
+# (2) the main conversation's prompt and a question with several options
+s = look(fx["main"], "ask")
+check("main-agent prompt: needs you", s.state == "ask" and s.ask_from == "", (s.state, s.ask_from))
+check("…options parsed", [k for k, _ in bw.options(s)] == ["1", "2", "3"], bw.options(s))
+check("…reply box empty", s.draft == "", s.draft)
+s = look(fx["main"], "idle")
+check("main-agent prompt with a stale 'idle' hook: needs you", s.state == "ask", s.state)
+s = look(fx["question"], "ask")
+check("multiple-option question: needs you", s.state == "ask")
+check("…all four options, descriptions not taken for options", [k for k, _ in bw.options(s)] == ["1", "2", "3", "4"]
+      and bw.options(s)[0][1] == "Staging", bw.options(s))
+check("…reply box empty", s.draft == "", s.draft)
+s = look(fx["question"])
+check("multiple-option question without a hook: needs you", s.state == "ask", s.state)
+
+# (3) no prompt: an old answered option and a quoted question above the input box don't count
+s = look(fx["none"], "idle")
+check("no prompt: your move", s.state == "idle", s.state)
+check("…the typed draft is still the reply box", s.draft == "ship it to staging", s.draft)
+check("…prompt_at sees none", board.prompt_at([l.rstrip() for l in board.unlink(fx["none"].split("\n"))]) is None)
+s = look(p148, "busy")
+check("a working session stays working", s.state == "busy", s.state)
+s = look(fx["subagent"].replace("esc to cancel", "").replace("Do you want to proceed?", ""), "idle")
+check("a numbered list with no question or prompt footer isn't a prompt", s.state != "ask", s.state)
+
+# (4) key cards: accepted for a sub-agent's prompt, and the key goes to that pane
+s = look(fx["subagent"], "idle")
+live = {"%1": s}
+for k in ("Enter", "1", "2", "Escape"):
+    c = bw.cop_card({"do": "key", "to": "%1", "key": k}, live)
+    check(f"key card {k} for a sub-agent's prompt is valid", not c.get("invalid"), c.get("invalid"))
+bw.find = lambda pid: look(fx["subagent"], "idle") if pid == "%1" else None
+bw.kick = lambda *a, **k: None
+SENT.clear()
+try:
+    r = bw.aa_run_card({"do": "key", "to": "%1", "key": "1"})
+except Exception as e:
+    r = f"raised {e}"
+check("an approved key card presses it in that pane", ("send-keys", "-t", "%1", "1") in SENT, (r, SENT))
+s = look(fx["none"], "idle")
+c = bw.cop_card({"do": "key", "to": "%1", "key": "1"}, {"%1": s})
+check("…and is still refused when no prompt is on screen", c.get("invalid") == "that session isn't waiting on a prompt", c)
+
+# (5) cost, relative to what a poll already does for that pane (board.scan of it), so a busy machine can't flake it
+for name, text in (("prompt", p148 + "\n" + fx["subagent"]), ("no prompt", p148)):
+    SCREENS.clear(); HOOKS.clear(); SCREENS["%1"] = text; HOOKS["%1"] = ("idle", datetime.datetime.now())
+    scr = [l.rstrip() for l in board.unlink(text.split("\n"))]
+    n, best = 200, {}
+    for _ in range(5):
+        for k, f in (("prompt_at", lambda: board.prompt_at(scr)), ("scan", lambda: board.scan())):
+            t = time.perf_counter()
+            for _ in range(n):
+                f()
+            best[k] = min(best.get(k, 1e9), (time.perf_counter() - t) / n * 1e6)
+    print(f"     {name}: prompt_at {best['prompt_at']:.1f} µs of a {best['scan']:.0f} µs scan per pane")
+    check(f"prompt_at ({name}) is under 5% of a pane's scan", best["prompt_at"] < 0.05 * best["scan"], best)
+
+print("all ok" if not fails else f"{fails} FAILED")
+sys.exit(1 if fails else 0)

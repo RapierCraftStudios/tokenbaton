@@ -1,0 +1,18 @@
+✻ Worked for 12s · done 5:44 PM
+
+● I need one decision before deploying.
+
+[38;5;246m──────────────────────────────────────────────────────────────────────────────[39m
+ ☐ Target
+
+Which environment should I deploy the fix to?
+
+ [38;5;153m❯ 1. Staging[39m
+     Deploy to staging first and smoke-test
+  2. Production
+     Ship straight to production
+  3. Both, staging first
+     Staging, then production after checks
+  4. Type something.
+
+[2mEnter to select · ↑/↓ to navigate · Esc to cancel[22m

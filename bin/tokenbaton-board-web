@@ -649,7 +649,7 @@ def ser(s, info, meta):
     return {
         "id": s.id, "loc": s.loc, "title": s.title, "acct": s.acct, "state": s.state,
         "since": int(s.since.timestamp()) if s.since else None,
-        "draft": s.draft, "suggest": s.suggest, "options": options(s),
+        "draft": s.draft, "suggest": s.suggest, "options": options(s), "ask_from": getattr(s, "ask_from", ""),
         "paras": board.reflow(s.body)[-300:],
         "cwd": cwd.replace(HOME, "~", 1), "dir": os.path.basename(cwd), "tmux": i.get("session", ""),
         "label": e.get("label", ""), "group": e.get("group", ""), "tags": e.get("tags", []),
@@ -3290,6 +3290,8 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
         A = lambda t: "\x01" + _ago(t) + "\x02"    # times: shown, but not part of what counts as a change
         last = next((t for kind, t in reversed(d["paras"]) if kind == "text"), "")
         extra = ("  options on screen: " + " | ".join(f"{k}. {v}" for k, v in d["options"])) if d["options"] else ""
+        if d.get("ask_from") and d["state"] == "ask":
+            extra = f"  (prompt raised by its background {d['ask_from']} agent; a key card answers it)" + extra
         sl = [f"- {d['id']} \"{name}\"{' ARCHIVED' if d['archived'] else ''} [{d['group'] or 'no group'}] {tag.get(d['state'], d['state'])} for "
               f"{A(d['since'])} · {d['cwd']} ⎇{_branch(d['cwd']) or '-'} · acct {d['acct'] or '?'}"
               + (f" · queue {queue[d['id']][0]} (oldest {A(queue[d['id']][1])})" if d["id"] in queue else " · queue 0")

@@ -51,6 +51,51 @@ BUSY_FOOT_RE = re.compile(r"esc to interrupt|esc to i…|esc to in…|esc to int
 # below the box: running sub-agents ("◯ general-purpose  waiting on 12 shells · …") or background tasks ("· 3 background tasks")
 AGENT_ROW_RE = re.compile(r"^\s*[◯◐◑◒◓○◌]\s+\S")
 BG_FOOT_RE = re.compile(r"\b(\d+) background tasks?\b|\b(\d+) (?:shells?|monitors?)\b|← \d+ agents?")
+# a selection prompt on screen (permission prompt, question, menu): the highlighted option "❯ 1. Yes" with no input
+# box below it, and either its footer ("esc to cancel", "enter to select") under it or its question above. A prompt
+# raised by a background sub-agent looks the same with a header "Bash command · from the general-purpose agent";
+# the main conversation's hook never hears of it (its turn may be long over), so the screen alone says 'needs you'.
+SEL_RE = re.compile(r"^\s*❯\s*\d+\.\s+\S")
+SEL_FOOT_RE = re.compile(r"esc to cancel|enter to select|↑/?↓ to navigate", re.I)
+SEL_Q_RE = re.compile(r"Do you want to|Would you like to|Yes, I trust this folder|\?\s*$")
+FROM_AGENT_RE = re.compile(r"·\s*from the (.+?) agent\b")
+
+
+def prompt_at(plain):
+    """the selection prompt at the bottom of the screen: {"sel", "end", "agent"} (line indexes into plain: the
+       highlighted option, the last option; agent: the sub-agent that raised it, or ""), or None"""
+    n = len(plain)
+    lo = max(0, n - 40)
+    sel = None
+    for i in range(n - 1, lo - 1, -1):
+        l = plain[i]
+        if not l.lstrip().startswith("❯"):
+            continue
+        if SEL_RE.match(l):
+            sel = i
+        break                                        # the last ❯ line is the input box: no prompt on screen
+    if sel is None:
+        return None
+    end, foot = sel, False
+    for j in range(sel + 1, min(n, sel + 16)):     # plain string checks: this runs on every poll of a prompt
+        l = plain[j].lstrip()
+        if l[:1].isdigit() and ". " in l[:4]:
+            end = j
+        elif "to cancel" in l or "to select" in l or "to navigate" in l:
+            foot = SEL_FOOT_RE.search(l) is not None
+            break
+    if not foot and not any(("want to" in plain[k] or "like to" in plain[k] or plain[k].endswith("?") or "trust this" in plain[k])
+                            and SEL_Q_RE.search(plain[k]) for k in range(max(0, sel - 25), sel)):
+        return None
+    agent = ""
+    for k in range(sel - 1, max(-1, sel - 60), -1):
+        l = plain[k]
+        if l.startswith("❯"):                          # an earlier input box: above this prompt
+            break
+        if "from the" in l and (m := FROM_AGENT_RE.search(l)):
+            agent = m.group(1)
+            break
+    return {"sel": sel, "end": end, "agent": agent}
 
 
 def unlink(lines):
@@ -174,6 +219,7 @@ def screen(plain):
 # good. When the screen shows the input box and no working line for CALM_S on end, the hook is stale: idle.
 CALM_S = float(os.environ.get("TOKENBATON_CALM_S") or 8)
 _calm = {}                                # pane -> when its screen first looked finished while the hook said busy
+_asked = {}                               # pane -> when the screen first showed a prompt the hook didn't report
 
 
 def calm_hook(pid, hook, plain):
@@ -214,10 +260,15 @@ def scan(only=None):
         acct = (re.search(r"account \d+", foot) or [""])[0]
         titles = [m.group(1) for l in plain[-40:] if (m := BORDER_TITLE_RE.match(l))]
         title = re.sub(r" \(Branch\)$", "", titles[-1]) if titles else cwd
+        pr = prompt_at(plain)
         if hook and hook[0] == "busy" and not busy:
             hook = calm_hook(pid, hook, plain)
         else:
             _calm.pop(pid, None)
+        if not pr:
+            _asked.pop(pid, None)
+        elif busy or (hook and hook[0] == "busy"):
+            busy, hook = False, None                     # a prompt on screen (a sub-agent's, mid-turn) needs you now
         if busy or (hook and hook[0] == "busy"):        # the screen's working line wins over a stale hook
             out.append(Sess(id=pid, loc=loc, title=title, acct=acct, state="busy",
                             since=None, body=[l for l in plain[:-6] if not CHROME_RE.search(l)] + [act],
@@ -227,13 +278,15 @@ def scan(only=None):
         since = None
         if hook:
             state, since = hook
-        elif (m := [m for l in plain if (m := DONE_RE.search(l))]):
+        if pr and not (hook and hook[0] == "ask"):     # the hook says idle: a sub-agent's prompt it never heard of
+            state, since = "ask", datetime.fromtimestamp(_asked.setdefault(pid, time.time()))
+        elif since is None and (m := [m for l in plain if (m := DONE_RE.search(l))]):
             t = datetime.strptime(m[-1].group(1), "%I:%M %p").time()
             since = datetime.combine(datetime.now().date(), t)
             if since > datetime.now() + timedelta(minutes=1):
                 since -= timedelta(days=1)
         last = max((i for i, l in enumerate(plain) if l.startswith("❯")), default=len(plain))
-        body = plain[: max(0, last - 1)] if state == "idle" else plain[:-4]
+        body = plain[: max(0, last - 1)] if state == "idle" else plain[:pr["end"] + 1] if pr else plain[:-4]
         body = [l for l in body if not l.strip() or not CHROME_RE.search(l)]
         while body and not body[0].strip():
             body.pop(0)
@@ -243,7 +296,9 @@ def scan(only=None):
         dim = "\x1b[2m" in after
         draft = "" if dim else text
         suggest = text if dim and not text.startswith('Try "') else ""
-        out.append(Sess(id=pid, loc=loc, title=title, acct=acct, state=state,
+        if pr or (state == "ask" and SEL_RE.match(unlink([styled_prompt])[0])):
+            draft = suggest = ""                       # the ❯ line is a highlighted option, not the input box
+        out.append(Sess(id=pid, loc=loc, title=title, acct=acct, state=state, ask_from=pr["agent"] if pr else "",
                         since=since, body=body, draft=draft, suggest=suggest, foot=foot, bg=bg, ppid=ppid))
     rank = {"ask": 0, "idle": 1, "busy": 2}
     out.sort(key=lambda s: (rank[s.state], -(s.since.timestamp() if s.since else 0)))
