@@ -219,6 +219,238 @@ def job_reason(s):
     return text[a:a + 160].strip()
 
 
+# ── background work from the transcript: a turn can end while its run_in_background shells, Monitors, async agents
+# or a ScheduleWakeup are still pending, and Claude Code resumes by itself when they report. The screen's last words
+# ("Waiting for completion.") often say nothing a regex can tell from "your move", so baton reads the transcript:
+# started tasks without a final <task-notification> (status completed/failed/killed) or TaskStop, checked against
+# the pane's processes (tool shells are the claude process's `bash -c source …/shell-snapshots/…` children; a
+# background Bash shell holds its tasks/<id>.output open, a Monitor's shell doesn't). Read incrementally, per file. ──
+BG_START_RE = re.compile(r"running in background with ID: (\w+)|moved to the background \(ID: (\w+)\)|"
+                         r"Monitor started \(task (\w+)|agentId: (\w+)")
+BG_END_RE = re.compile(r"<task-id>(\w+)</task-id>(?:(?!</task-notification>).)*?<status>(\w+)</status>", re.S)
+BG_STOP_RE = re.compile(r"Successfully (?:stopped|killed) (?:task|shell):? (\w+)")
+BG_STUCK_S = float(os.environ.get("TOKENBATON_BG_STUCK_S") or 7200)   # alive but silent this long: possibly stuck
+BG_GRACE_S = 120                          # a task that just ended may not have its notice in the transcript yet
+BG_HEAD = 4 << 20                         # first read of a transcript: its last 4 MB
+_bgt = {}                                 # transcript path -> {off, uses, tasks}
+
+
+def _ts(r):
+    try:
+        return datetime.datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, ValueError, AttributeError):
+        return time.time()
+
+
+def bg_feed(st, line):
+    """fold one transcript line into st: tasks started, events, ends"""
+    try:
+        r = json.loads(line)
+    except ValueError:
+        return
+    t, uses, tasks = _ts(r), st["uses"], st["tasks"]
+    c = (r.get("message") or {}).get("content")
+    text = r.get("content") if r.get("type") == "queue-operation" and isinstance(r.get("content"), str) else ""
+    if isinstance(c, str):
+        text += c
+    for b in c if isinstance(c, list) else ():
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") == "tool_use":
+            i = b.get("input") or {}
+            nm = b.get("name", "")
+            if nm == "ScheduleWakeup" and not i.get("stop"):
+                d = float(i.get("delaySeconds") or 0)
+                tasks["wake:" + b.get("id", "")] = {"kind": "wakeup", "t": t, "until": t + max(60, min(d, 3600)),
+                                                     "desc": "wakes itself", "last": t}
+            elif nm == "ScheduleWakeup":
+                for k in [k for k in tasks if k.startswith("wake:")]:
+                    tasks.pop(k)
+            elif nm in ("Bash", "Monitor", "Agent", "Task"):
+                desc = i.get("description") or (i.get("command") or i.get("prompt") or "")[:80]
+                uses[b.get("id", "")] = (nm, re.sub(r"\s+", " ", desc).strip()[:120], i.get("timeout_ms"))
+                if len(uses) > 400:
+                    for k in list(uses)[:200]:
+                        uses.pop(k)
+        elif b.get("type") == "tool_result":
+            cc = b.get("content")
+            cc = cc if isinstance(cc, str) else json.dumps(cc)[:2000]
+            m = BG_START_RE.search(cc[:600])
+            if m:
+                nm, desc, tmo = uses.get(b.get("tool_use_id", ""), ("Bash", "", None))
+                kind = "monitor" if m.group(3) else "agent" if m.group(4) else "shell"
+                if kind == "agent" and nm not in ("Agent", "Task"):
+                    continue
+                tid = next(g for g in m.groups() if g)
+                tasks[tid] = {"kind": kind, "t": t, "desc": desc or kind, "last": t,
+                              "until": t + min(float(tmo or 300000), 3600000) / 1000 + 60 if kind == "monitor" else None}
+            for m in BG_STOP_RE.finditer(cc[:400]):
+                tasks.pop(m.group(1), None)
+        elif b.get("type") == "text" and r.get("type") == "user":
+            text += b.get("text", "")
+    if "<task-notification>" in text:
+        for m in BG_END_RE.finditer(text):
+            tasks.pop(m.group(1), None)
+        for m in re.finditer(r"<task-id>(\w+)</task-id>", text):
+            if m.group(1) in tasks:
+                tasks[m.group(1)]["last"] = t           # a Monitor event: it is alive and saying things
+
+
+_bgw = {}                                 # (pane, claude pid) -> (checked at, session id, transcript path)
+
+
+def _bg_where(pane, cpid, now):
+    """the pane's session id and transcript: looked up (a tmux call, a walk of the project folders) at most every
+       30 s per Claude process, so the scan stays cheap; /clear or /resume inside one process shows up within 30 s"""
+    k = (pane, cpid)
+    hit = _bgw.get(k)
+    if hit and now - hit[0] < 30 and (not hit[2] or os.path.exists(hit[2])):
+        return hit[1], hit[2]
+    sid = session_id_for(pane) or ""
+    path = (hit[2] if hit and hit[1] == sid else None) or transcript_path(sid)
+    if len(_bgw) > 300:
+        _bgw.clear()
+    _bgw[k] = (now, sid, path)
+    return sid, path
+
+
+BG_MARKS = re.compile(rb'"(?:Bash|Monitor|Agent|Task|ScheduleWakeup)"|task-notification|in background with ID|'
+                      rb"to the background \(ID|Monitor started \(task|agentId:|Successfully (?:stopped|killed)")
+
+
+def bg_tasks(path):
+    """{task id: {kind, t, desc, last, until}} still pending in this transcript (incremental read)"""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return {}
+    st = _bgt.get(path)
+    if st is None or size < st["off"]:
+        st = _bgt[path] = {"off": max(0, size - BG_HEAD), "uses": {}, "tasks": {}}
+        if len(_bgt) > 300:
+            _bgt.pop(next(iter(_bgt)))
+    if size > st["off"]:
+        with open(path, "rb") as f:
+            f.seek(st["off"])
+            data = f.read(size - st["off"])
+        end = data.rfind(b"\n") + 1                    # only whole lines; the rest waits for the next read
+        lo = data.find(b"\n") + 1 if st["off"] and not st.get("read") else 0     # a 4 MB cut starts mid-line
+        st["read"] = True
+        nxt = lo
+        for m in BG_MARKS.finditer(data, lo, end):  # most lines (text, reads, edits) can't start or end a task
+            if m.start() < nxt:
+                continue                                # this line was already fed
+            a = data.rfind(b"\n", 0, m.start()) + 1
+            nxt = data.find(b"\n", m.start()) + 1
+            bg_feed(st, data[a:nxt])
+        st["off"] += end
+    return st["tasks"]
+
+
+def claude_proc(ppid, depth=4):
+    """the claude process in this pane's tree: (pid, start epoch) or (None, 0)"""
+    todo = [str(ppid)]
+    for _ in range(depth):
+        nxt = []
+        for p in todo:
+            try:
+                if open(f"/proc/{p}/comm").read().strip() == "claude":
+                    st = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()
+                    return p, _BOOT + int(st[19]) / _HZ
+                for t in os.listdir(f"/proc/{p}/task"):
+                    nxt += open(f"/proc/{p}/task/{t}/children").read().split()
+            except (OSError, IndexError, ValueError):
+                continue
+        todo = nxt
+    return None, 0
+
+
+try:
+    _BOOT = next(float(l.split()[1]) for l in open("/proc/stat") if l.startswith("btime"))
+except (OSError, StopIteration):
+    _BOOT = 0.0
+_HZ = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+
+
+def tool_shells(cpid):
+    """(task ids whose output file a live tool shell holds, number of live tool shells holding none)"""
+    held, bare = set(), 0
+    try:
+        kids = [k for t in os.listdir(f"/proc/{cpid}/task") for k in open(f"/proc/{cpid}/task/{t}/children").read().split()]
+    except OSError:
+        return held, bare
+    for k in kids:
+        try:
+            if b"shell-snapshots/snapshot-" not in open(f"/proc/{k}/cmdline", "rb").read(400):
+                continue
+            ids = set()
+            for fd in os.listdir(f"/proc/{k}/fd"):
+                ln = os.readlink(f"/proc/{k}/fd/{fd}")
+                if ln.endswith(".output") and "/tasks/" in ln:
+                    ids.add(ln.rsplit("/", 1)[1][:-7])
+        except OSError:
+            continue
+        held |= ids
+        bare += not ids
+    return held, bare
+
+
+def _dur(sec):
+    m = int(sec // 60)
+    return f"{m // 60}h {m % 60:02d}m" if m >= 60 else f"{m}m"
+
+
+def bg_state(s, now=None):
+    """(job reason, stuck reason) from the session's pending background work; ('', '') when it has none"""
+    now = now or time.time()
+    cpid, cstart = claude_proc(getattr(s, "ppid", "") or "")
+    if not cpid:
+        return "", ""
+    sid, path = _bg_where(s.id, cpid, now)
+    if not path:
+        return "", ""
+    tasks = {k: v for k, v in bg_tasks(path).items() if v["t"] >= cstart - 5}   # older ones died with an earlier process
+    if not tasks:
+        return "", ""
+    held, bare = tool_shells(cpid)
+    live, dead, wake = [], [], []
+    for tid, v in sorted(tasks.items(), key=lambda kv: kv[1]["t"]):
+        k = v["kind"]
+        if k == "wakeup":
+            if now < v["until"] + BG_GRACE_S:
+                wake.append(v)
+            continue
+        if k == "monitor" and v["until"] and now > v["until"]:
+            continue                                     # expired; its notice isn't always written
+        if k == "shell":
+            alive = tid in held
+        elif k == "monitor":
+            alive = bare > 0
+        else:
+            alive = True                                 # an agent runs inside claude; it ends with a notice
+        if alive:
+            if "out" not in v:
+                v["out"] = next(iter(glob.glob(f"/tmp/claude-{os.getuid()}/*/{sid}/tasks/{tid}.output")), "")
+            try:
+                v["last"] = max(v["last"], os.path.getmtime(v["out"])) if v["out"] else v["last"]
+            except OSError:
+                pass
+            live.append(v)
+        elif now - v["t"] > BG_GRACE_S:
+            dead.append(v)
+    if live:
+        quiet = min(now - v["last"] for v in live)
+        what = "; ".join(f'{v["desc"]} ({v["kind"]}, {_dur(now - v["t"])})' for v in live[:3])
+        if quiet > BG_STUCK_S:
+            return "", f"no output for {_dur(quiet)} from {what}"[:200]
+        return f"background {what}"[:200], ""
+    if wake:
+        return f'wakes itself at {time.strftime("%H:%M", time.localtime(wake[-1]["until"]))}', ""
+    if dead:
+        return "", f'{dead[-1]["desc"]} ({dead[-1]["kind"]}) ended without reporting back'[:200]
+    return "", ""
+
+
 def _rescan():
     global _cache, _cache_t
     with _scan_lock:                      # one scan at a time
@@ -344,9 +576,26 @@ def sessions(fresh=False):
     return ss
 
 
-def _with_job(s_):
-    s_.job = job_reason(s_)
-    if not s_.job and s_.state == "idle" and getattr(s_, "bg", ""):
+def _has_transcript(s_, now=None):
+    cpid, _ = claude_proc(getattr(s_, "ppid", "") or "")
+    return bool(cpid and _bg_where(s_.id, cpid, now or time.time())[1])
+
+
+def _with_job(s_, now=None):
+    """'job' when a finished turn only waits on its own background work; an idle session whose job died or went
+       silent keeps 'idle' (your move) with s_.stuck saying why"""
+    s_.job, s_.stuck = "", ""
+    if s_.state != "idle":
+        return s_
+    try:
+        s_.job, s_.stuck = bg_state(s_, now)
+    except Exception as e:    # never let a transcript read break the scan
+        print("bg_state failed for", s_.id, e, file=sys.stderr)
+    if not s_.job and not s_.stuck:
+        s_.job = job_reason(s_)
+        if s_.job and s_.since and (now or time.time()) - s_.since.timestamp() > BG_STUCK_S and _has_transcript(s_, now):
+            s_.job, s_.stuck = "", f"said it was waiting ({s_.job[:120]}) but nothing has run for {_dur((now or time.time()) - s_.since.timestamp())}"
+    if not s_.job and not s_.stuck and getattr(s_, "bg", ""):
         s_.job = s_.bg            # its main turn is over but its sub-agents or background tasks still run: not your move
     if s_.job:
         s_.state = "job"
@@ -407,7 +656,7 @@ def ser(s, info, meta):
         "auto": e.get("auto", False), "labeling": s.id in _labeling,
         "fullscreen": i.get("alt", False), "restart": RESTARTS.get(s.id, ""), "archived": bool(e.get("archived")),
         "queue": _queue_now.get(s.id, (0, 0))[0], "hung": hung_info(s.id) if s.state == "busy" else None,
-        "job": getattr(s, "job", ""), "unarchive_req": e.get("unarchive_req") if e.get("archived") else None,
+        "job": getattr(s, "job", ""), "stuck": getattr(s, "stuck", ""), "unarchive_req": e.get("unarchive_req") if e.get("archived") else None,
     }
 
 
@@ -3049,6 +3298,8 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
                       " (propose an unarchive card if it should come back; the user decides)")
         if d.get("job"):
             sl.append(f"    waiting on its own job, not on the user: {d['job'][:160]}")
+        if d.get("stuck"):
+            sl.append(f"    POSSIBLY STUCK (its background work stopped without waking it): {d['stuck'][:180]}")
         if d["draft"]:
             sl.append(f"    reply box has: {d['draft'][:160]}")
         if last:

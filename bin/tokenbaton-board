@@ -169,6 +169,26 @@ def screen(plain):
     return busy, act or "working", bg, foot
 
 
+# The hook says busy from a prompt or tool call until Stop says idle, but an interrupted turn (Esc) never runs Stop:
+# the pane sits at its input box, no working line, while the hook still says busy and baton showed it working for
+# good. When the screen shows the input box and no working line for CALM_S on end, the hook is stale: idle.
+CALM_S = float(os.environ.get("TOKENBATON_CALM_S") or 8)
+_calm = {}                                # pane -> when its screen first looked finished while the hook said busy
+
+
+def calm_hook(pid, hook, plain):
+    """the hook's (state, since), or ('idle', when it went quiet) once a busy hook has had an idle screen for CALM_S"""
+    box = any(l.startswith("❯") for l in plain[-40:])
+    if not box or ASK_RE.search("\n".join(plain[-25:])):
+        _calm.pop(pid, None)
+        return hook
+    now = time.time()
+    t0 = _calm.setdefault(pid, now)
+    if now - t0 < CALM_S or now - hook[1].timestamp() < CALM_S:
+        return hook
+    return ("idle", datetime.fromtimestamp(t0))
+
+
 def scan(only=None):
     """every session; only: just that pane (one capture instead of one per pane)"""
     out = []
@@ -194,10 +214,14 @@ def scan(only=None):
         acct = (re.search(r"account \d+", foot) or [""])[0]
         titles = [m.group(1) for l in plain[-40:] if (m := BORDER_TITLE_RE.match(l))]
         title = re.sub(r" \(Branch\)$", "", titles[-1]) if titles else cwd
+        if hook and hook[0] == "busy" and not busy:
+            hook = calm_hook(pid, hook, plain)
+        else:
+            _calm.pop(pid, None)
         if busy or (hook and hook[0] == "busy"):        # the screen's working line wins over a stale hook
             out.append(Sess(id=pid, loc=loc, title=title, acct=acct, state="busy",
                             since=None, body=[l for l in plain[:-6] if not CHROME_RE.search(l)] + [act],
-                            draft="", suggest="", bg=bg, foot=foot))
+                            draft="", suggest="", bg=bg, foot=foot, ppid=ppid))
             continue
         state = "ask" if ASK_RE.search("\n".join(plain[-25:])) else "idle"
         since = None
@@ -220,7 +244,7 @@ def scan(only=None):
         draft = "" if dim else text
         suggest = text if dim and not text.startswith('Try "') else ""
         out.append(Sess(id=pid, loc=loc, title=title, acct=acct, state=state,
-                        since=since, body=body, draft=draft, suggest=suggest, foot=foot, bg=bg))
+                        since=since, body=body, draft=draft, suggest=suggest, foot=foot, bg=bg, ppid=ppid))
     rank = {"ask": 0, "idle": 1, "busy": 2}
     out.sort(key=lambda s: (rank[s.state], -(s.since.timestamp() if s.since else 0)))
     return out
