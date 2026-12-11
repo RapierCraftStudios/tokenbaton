@@ -5,6 +5,7 @@
 "use strict";
 const SR = 16000;
 let CONF = null, rec = null, loading = null, key = "";
+const DEC = [];                  // ms per rec.decode call (one model chunk), for measurement
 let clip = null;                 // {id, stream, kept: [], last, queue: [], t0}
 
 // Every file, fetched in parallel into Cache Storage (once per device); a dropped transfer resumes (Range).
@@ -96,7 +97,7 @@ const textOf = c => tidy(c.kept.concat(c.cur ? [c.cur] : []).join(" "));
 function feed(c, pcm) {
   c.stream.acceptWaveform(SR, pcm);
   const t = performance.now();
-  while (rec.isReady(c.stream)) rec.decode(c.stream);
+  while (rec.isReady(c.stream)) { const d0 = performance.now(); rec.decode(c.stream); DEC.push(performance.now() - d0); }
   c.cur = rec.getResult(c.stream).text || "";
   if (rec.isEndpoint(c.stream)) { if (c.cur.trim()) c.kept.push(c.cur); c.cur = ""; rec.reset(c.stream); }
   const text = textOf(c);
@@ -111,7 +112,9 @@ function finish(c) {
   c.cur = rec.getResult(c.stream).text || "";
   const text = textOf(c);
   c.stream.free(); clip = null;
-  postMessage({t: "final", id: c.id, text, key, ms: Math.round(performance.now() - t), sec: +(c.len / SR).toFixed(2)});
+  const ds = DEC.slice().sort((a, b) => a - b); DEC.length = 0;
+  const dec = {n: ds.length, med: ds[ds.length >> 1], p95: ds[Math.floor(ds.length * .95)], max: ds[ds.length - 1], sum: ds.reduce((a, b) => a + b, 0)};
+  postMessage({t: "final", id: c.id, dec, text, key, ms: Math.round(performance.now() - t), sec: +(c.len / SR).toFixed(2)});
 }
 
 onmessage = async ({data: m}) => {

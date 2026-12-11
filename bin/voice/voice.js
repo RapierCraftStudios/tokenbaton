@@ -45,7 +45,7 @@ let req = 0;
 const waiters = {}, progress = {}, loadErr = {}, sizeMb = {};
 let ready = {};                                  // model key → {device, ms}
 let onMsg = () => {};
-export const LIVE = "live-zip";                   // the streaming model (models.json "stream")
+export const LIVE = localStorage.getItem("baton.live") || "live-zip";   // measurement only: pick a candidate (models.json "stream")
 const isLive = k => /^live/.test(k || "");
 const WK = k => W(isLive(k) ? "live" : "whisper");
 function W(kind = "whisper") {
@@ -235,7 +235,7 @@ onMsg = m => {
   if (m.t === "final") {
     const r = rec; clearTimeout(r.guard); rec = null; ui();
     const text = correct(m.text, {vocab: vocabulary(), replace: S.replace});
-    r.st.final = performance.now(); r.st.text = text; r.st.engineMs = m.ms;
+    r.st.final = performance.now(); r.st.text = text; r.st.engineMs = m.ms; r.st.dec = m.dec;
     if (!text) { if (r.live) livePut(r, null); H.toast("Didn't catch anything"); return; }
     deliver(r, text);
   }
