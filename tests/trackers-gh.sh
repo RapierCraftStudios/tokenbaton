@@ -159,6 +159,54 @@ st = json.load(open(m.TRACK_GH_F)); ok(st["pr:gone/repo#2"]["err"] == 1 and st["
 ok("Gone/repo#2" not in json.dumps([h for h in K("k3")["hist"] if h["by"] == "baton"]), "no note for a PR gh can't see")
 m.track_apply(blk({"do": "untrack", "id": "k3"})); m.track_gh_tick(t + 60_000)
 ok("pr:org/app#1" in json.load(open(m.TRACK_GH_F)), "untracked link kept a day (no repeat notes if tracked again)")
+# ── which red checks block: required ones on the base branch; else all but the ignore list ──
+CR = lambda n, c, req=None, st="COMPLETED": {"__typename": "CheckRun", "name": n, "conclusion": c, "status": st, **({} if req is None else {"isRequired": req})}
+SC = lambda n, s_, req=None: {"__typename": "StatusContext", "context": n, "state": s_, **({} if req is None else {"isRequired": req})}
+g = m.track_gh_checks
+ok(g([CR("CI", "SUCCESS", True), SC("forge/release-gate", "FAILURE", False), CR("lint", "FAILURE", False)]) ==
+   ("green", [], ["forge/release-gate", "lint"], "required"), "required green, non-required red: green, the red ones named as soft")
+ok(g([CR("CI", "FAILURE", True), SC("forge/release-gate", "FAILURE", False)]) == ("red", ["CI"], ["forge/release-gate"], "required"), "required red: red")
+ok(g([CR("CI", None, True, "IN_PROGRESS"), CR("lint", "FAILURE", False)])[0] == "pending", "required still running: pending, not red")
+ok(g([CR("build", "SUCCESS", False), SC("forge/release-gate", "FAILURE", False)]) == ("green", [], ["forge/release-gate"], "all"),
+   "no required checks on the branch: all but the ignore list")
+ok(g([CR("build", "FAILURE"), SC("Forge/Release-Gate", "FAILURE")]) == ("red", ["build"], ["Forge/Release-Gate"], "all"), "isRequired absent: fallback, ignore list case-insensitive")
+ok(g([SC("deploy", "PENDING")])[0] == "pending" and g([])[0] == "none", "a pending status: pending; no checks: none")
+ok(m.TRACK_GH_IGNORE == {"forge/release-gate"}, "default ignore list")
+
+m.track_apply(blk({"do": "track", "id": "k6", "title": "Req", "status": "on track", "links": {"prs": ["Org/req#9"]}}))
+PR["Org/req#9"] = {"state": "OPEN", "title": "Req", "isDraft": False, "roll": "FAILURE",
+                   "ctx": [CR("CI", "SUCCESS", True), SC("forge/release-gate", "FAILURE", False)]}
+m._tgh_call = fake; tq = t + 70_000
+m.track_gh_tick(tq)
+ok(K("k6")["status"] == "on track" and notes("k6")[-1] == "PR Org/req#9 non-required red: forge/release-gate", "only non-required red: noted, status unchanged")
+PR["Org/req#9"]["ctx"] = [CR("CI", "FAILURE", True), CR("e2e", "TIMED_OUT", True), SC("forge/release-gate", "FAILURE", False)]
+m.track_gh_tick(tq + 200)
+ok(K("k6")["status"] == "blocked" and "required checks red: CI, e2e" in notes("k6")[-1], "required red → blocked, failing required checks named")
+PR["Org/req#9"]["ctx"] = [CR("CI", "SUCCESS", True), CR("e2e", "SUCCESS", True), SC("forge/release-gate", "FAILURE", False)]
+m.track_gh_tick(tq + 400)
+ok(K("k6")["status"] == "on track" and "required checks green" in notes("k6")[-1], "required green again → status back, release-gate still red")
+n6 = len(notes("k6")); m.track_gh_tick(tq + 700)
+ok(len(notes("k6")) == n6, "the same non-required red is not noted again")
+PR["Org/req#9"]["ctx"] += [CR("lint", "FAILURE", False)]
+m.track_gh_tick(tq + 900)
+ok(K("k6")["status"] == "on track" and notes("k6")[-1] == "PR Org/req#9 non-required red: forge/release-gate, lint", "a new non-required red: noted, still on track")
+
+# a GitHub that refuses isRequired: asked again without it, the ignore list decides
+seen = []
+def fake3(args, timeout=30):
+    if args[1] == "graphql":
+        seen.append("isRequired" in args[3])
+        if "isRequired" in args[3]:
+            raise RuntimeError("gh: Field 'isRequired' doesn't exist on type 'CheckRun'")
+    return fake(args, timeout)
+m._tgh_call = fake3
+m.track_apply(blk({"do": "track", "id": "k7", "title": "Old GH", "status": "on track", "links": {"prs": ["Org/old#3"]}}))
+PR["Org/old#3"] = {"state": "OPEN", "title": "Old", "isDraft": False, "roll": "FAILURE", "ctx": [CR("build", "SUCCESS"), SC("forge/release-gate", "FAILURE")]}
+m.track_gh_tick(tq + 2000)
+ok(seen[:2] == [True, False] and m._tgh_noreq[0], "isRequired refused: the same call again without it, remembered")
+ok(K("k7")["status"] == "on track" and "non-required red: forge/release-gate" in notes("k7")[-1], "fallback: the ignored check does not block")
+m.track_gh_tick(tq + 2500); ok(seen[-1] is False, "later calls don't ask for isRequired")
+m._tgh_noreq[0] = False; m._tgh_call = fake
 ok("polls on GitHub itself" in m.COP_SYSTEM and "#N" in m.COP_SYSTEM, "documented in the system prompt")
 print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
 raise SystemExit(1 if fails else 0)

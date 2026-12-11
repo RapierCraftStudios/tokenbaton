@@ -58,7 +58,7 @@ def run_state(status, conclusion=None):
 def init_state():
     state(lambda s: (s.update(prs={}, runs={}), pr_state()(s), run_state("in_progress")(s)))
 
-def seed():
+def seed(acts=None):
     """two trackers on the same PR, one on a run; through the server's own track_apply (needs the test home, never the real one)"""
     os.environ["TOKENBATON_HOME"] = home
     import importlib.machinery, importlib.util
@@ -68,7 +68,8 @@ def seed():
     blk = lambda a: "```baton-action\n" + json.dumps(a) + "\n```"
     for a in [{"do": "track", "id": "k1", "title": "PR 7 merge", "stage": "CI", "stages": ["CI", "merge"], "status": "on track", "links": {"prs": [f"https://github.com/Acme/app/pull/7"]}},
               {"do": "track", "id": "k2", "title": "PR 7 release", "stage": "merge", "stages": ["CI", "merge"], "status": "waiting", "links": {"prs": [PR]}},
-              {"do": "track", "id": "k3", "title": "Run 99 deploy", "stage": "CI", "stages": ["CI"], "status": "on track", "links": {"runs": ["https://github.com/Acme/app/actions/runs/99"]}}]:
+              {"do": "track", "id": "k3", "title": "Run 99 deploy", "stage": "CI", "stages": ["CI"], "status": "on track", "links": {"runs": ["https://github.com/Acme/app/actions/runs/99"]}}] \
+            if acts is None else acts:
         m.track_apply(blk(a))
 
 def note(i, *words):
@@ -134,6 +135,25 @@ if mode == "scenario":
     mine = lambda: calls("graphql") + calls("run")      # baton's PR board also calls gh (pr list, run list): not the poller
     n0 = len(mine()); time.sleep(7)
     ok(len(mine()) == n0, f"after merge and the finished run: no further gh calls (7 s, {n0} calls in all)")
+
+    # required checks decide: a red check the base branch doesn't require is a note only; a red required one blocks
+    PR8 = "Acme/app#8"
+    ctx = lambda ci, gate="FAILURE": [{"__typename": "CheckRun", "name": "CI", "conclusion": ci, "status": "COMPLETED", "isRequired": True},
+                                      {"__typename": "StatusContext", "context": "forge/release-gate", "state": gate, "isRequired": False}]
+    state(lambda s: s["prs"].__setitem__(PR8, {"state": "OPEN", "title": "Release", "rollup": "FAILURE", "contexts": ctx("SUCCESS")}))
+    seed([{"do": "track", "id": "k4", "title": "Release 8", "status": "on track", "links": {"prs": [PR8]}}])
+    until(lambda: note("k4", "non-required red: forge/release-gate"), "non-required red noted")
+    time.sleep(1.5); T = trackers()
+    ok(T["k4"]["status"] == "on track" and not T["k4"]["blocked_by"], f"only a non-required check red: status unchanged ({T['k4']['status']})")
+    ok(any("isRequired(pullRequestNumber: 8)" in c[2] for c in calls("graphql")), "isRequired asked in the same batched call")
+    state(lambda s: s["prs"][PR8].update(contexts=ctx("FAILURE")))
+    until(lambda: note("k4", "required checks red: CI"), "required red noted")
+    T = trackers()
+    ok(T["k4"]["status"] == "blocked" and T["k4"]["blocked_by"] == "github Acme/app#8", f"required check red -> blocked ({T['k4']['note']!r})")
+    ok("forge/release-gate" not in T["k4"]["note"], "the red note names only the failing required checks")
+    state(lambda s: s["prs"][PR8].update(contexts=ctx("SUCCESS")))
+    until(lambda: note("k4", "required checks green"), "required green noted")
+    ok(trackers()["k4"]["status"] == "on track", "required green again -> status back, release-gate still red")
 
 elif mode == "perf":
     rounds = int(sys.argv[5]) if len(sys.argv) > 5 else 5

@@ -2821,7 +2821,8 @@ tracker: a live row at the top of the panel that answers "where is X right now".
    baton then updates the tracker by itself between your turns (a linked watch's result, a linked task's answer, a
    linked session's state; it flags it blocked while a linked session needs the user). Linked PRs and Actions runs
    baton polls on GitHub itself every few minutes: a PR opening, checks going green or red, a merge, a run finishing
-   arrive as baton notes, and red checks or a failed run flag it blocked (a PR closed unmerged: failed), so you need no
+   arrive as baton notes, and red required checks (those the base branch requires; a red check that isn't required is
+   only noted as "non-required red") or a failed run flag it blocked (a PR closed unmerged: failed), so you need no
    watch for those. A PR may be "owner/repo#N", or "#N" when a linked session's folder is in that repo. Set "done" or "failed" when
    it ends (done ones fade from the strip after an hour); {"do": "untrack", "id": "k1"} drops one the user no longer
    wants. ACTIVE TRACKERS in the snapshot lists them: keep them current whenever you learn something, also in wake turns.
@@ -7237,7 +7238,7 @@ def _track_hook(fn, *a):
 # (one GraphQL call for every linked PR, one REST call per run; a link shared by trackers is fetched once), every
 # TRACK_GH_MIN s, backing off to TRACK_GH_MAX while nothing changes; finished runs and merged or closed PRs only every
 # TRACK_GH_DONE s (a rerun, a reopen). A change of state writes a tracker note (PR open, checks green or red, merged or
-# closed; run finished with its conclusion); red checks or a failed run → blocked (the previous status back when green
+# closed; run finished with its conclusion); red blocking checks (track_gh_checks) or a failed run → blocked (the previous status back when green
 # again), a PR closed without merging → failed when it is all the tracker links. A tracker that links a PR or run
 # already known gets its current state once. Snapshots live in their own file; trackers.json is written only with a
 # note, so /api/sessions (which carries the trackers) costs the same and keeps its ETag between changes.
@@ -7247,6 +7248,10 @@ TRACK_GH_MAX = float(os.environ.get("TOKENBATON_TRACK_GH_MAX") or 300)
 TRACK_GH_DONE = float(os.environ.get("TOKENBATON_TRACK_GH_DONE") or 1800)
 TRACK_GH_TICK = float(os.environ.get("TOKENBATON_TRACK_GH_TICK") or 20)
 TRACK_GH_BATCH = 40            # PRs per GraphQL call
+# which red checks block: those required on the PR's base branch (isRequired, asked in the same GraphQL call); where
+# GitHub can't say (no required checks on that branch, or the field refused), every check but these (comma-separated)
+TRACK_GH_IGNORE = {x.strip().lower() for x in (os.environ.get("TOKENBATON_TRACK_GH_IGNORE", "forge/release-gate")).split(",") if x.strip()}
+_tgh_noreq = [False]           # set once GitHub refuses isRequired: ask without it from then on
 TRACK_GH_FORGET = 86400        # a link no open tracker holds is forgotten after a day (a reopened tracker hears nothing twice)
 _tgh_lock = threading.Lock()
 _slug_cache = {}               # cwd -> (when, "owner/repo")
@@ -7328,8 +7333,30 @@ def _tgh_call(args, timeout=30):
 
 
 _TGH_PR_Q = ("p{i}: repository(owner: {o}, name: {n}) {{ pullRequest(number: {num}) {{ state title isDraft "
-             "commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state contexts(first: 60) {{ nodes {{ "
-             "__typename ... on CheckRun {{ name conclusion status }} ... on StatusContext {{ context state }} }} }} }} }} }} }} }} }}")
+             "commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state contexts(first: 100) {{ nodes {{ "
+             "__typename ... on CheckRun {{ name conclusion status{req} }} ... on StatusContext {{ context state{req} }} }} }} }} }} }} }} }} }}")
+TGH_CBAD = ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED")
+TGH_CDONE = TGH_CBAD + ("SUCCESS", "NEUTRAL", "SKIPPED", "STALE")
+
+
+def track_gh_checks(ctx):
+    """a PR's check contexts → (checks, bad, soft, how): checks is green | red | pending | none over the blocking checks
+    (required ones on the base branch; or, where GitHub gives no required checks, all but TRACK_GH_IGNORE); bad names the
+    blocking checks that failed, soft the red ones that don't block; how is 'required' or 'all'"""
+    name = lambda c: c.get("name") or c.get("context") or "?"
+    res = lambda c: c.get("conclusion") or (c.get("state") if c.get("__typename") != "CheckRun" else None) \
+        or ("PENDING" if c.get("status") not in (None, "COMPLETED") else (c.get("state") or ""))
+    req = any(c.get("isRequired") for c in ctx)
+    block = [c for c in ctx if c.get("isRequired")] if req else [c for c in ctx if name(c).lower() not in TRACK_GH_IGNORE]
+    bad = [name(c) for c in block if res(c) in TGH_CBAD]
+    soft = [name(c) for c in ctx if c not in block and res(c) in TGH_CBAD]
+    if bad:
+        checks = "red"
+    elif any(res(c) not in TGH_CDONE for c in block):
+        checks = "pending"
+    else:
+        checks = "green" if block else "none"
+    return checks, bad[:5], soft[:5], "required" if req else "all"
 
 
 def track_gh_fetch_prs(keys, _one=False):
@@ -7338,11 +7365,17 @@ def track_gh_fetch_prs(keys, _one=False):
     keys = sorted(keys)
     for b in range(0, len(keys), TRACK_GH_BATCH):
         part = keys[b:b + TRACK_GH_BATCH]
-        q = "query { " + " ".join(_TGH_PR_Q.format(i=i, o=json.dumps(k.split("#")[0].split("/")[0]),
-                                                    n=json.dumps(k.split("#")[0].split("/")[1]), num=int(k.split("#")[1]))
-                                  for i, k in enumerate(part)) + " }"
+        q = lambda: "query { " + " ".join(_TGH_PR_Q.format(
+            i=i, o=json.dumps(k.split("#")[0].split("/")[0]), n=json.dumps(k.split("#")[0].split("/")[1]), num=int(k.split("#")[1]),
+            req="" if _tgh_noreq[0] else f" isRequired(pullRequestNumber: {int(k.split('#')[1])})") for i, k in enumerate(part)) + " }"
         try:
-            j = _tgh_call(["api", "graphql", "-f", f"query={q}"])
+            try:
+                j = _tgh_call(["api", "graphql", "-f", f"query={q()}"])
+            except RuntimeError as ex:
+                if _tgh_noreq[0] or "isRequired" not in str(ex):
+                    raise
+                _tgh_noreq[0] = True           # this GitHub can't say what is required: all checks but the ignore list
+                j = _tgh_call(["api", "graphql", "-f", f"query={q()}"])
         except Exception as ex:
             if _one or len(part) == 1 or re.search(r"rate limit|timed? ?out|auth", str(ex), re.I):
                 print("tracker gh:", ex, file=sys.stderr, flush=True)
@@ -7357,13 +7390,10 @@ def track_gh_fetch_prs(keys, _one=False):
                 continue
             nodes = (pr.get("commits") or {}).get("nodes") or []
             roll = ((nodes[0].get("commit") or {}).get("statusCheckRollup") if nodes else None) or {}
-            rs = roll.get("state") or ""
-            ctx = (roll.get("contexts") or {}).get("nodes") or []
-            checks = {"SUCCESS": "green", "FAILURE": "red", "ERROR": "red", "PENDING": "pending", "EXPECTED": "pending"}.get(rs, "none")
-            bad = [c.get("name") or c.get("context") or "?" for c in ctx
-                   if (c.get("conclusion") or c.get("state") or "") in ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED")]
+            ctx = [c for c in (roll.get("contexts") or {}).get("nodes") or [] if c]
+            checks, bad, soft, how = track_gh_checks(ctx)
             out[k] = {"state": pr.get("state") or "", "title": (pr.get("title") or "")[:120], "draft": bool(pr.get("isDraft")),
-                      "checks": checks, "bad": bad[:5], "n": len(ctx)}
+                      "checks": checks, "bad": bad, "soft": soft, "how": how, "n": len(ctx)}
     return out
 
 
@@ -7375,6 +7405,11 @@ def track_gh_fetch_run(key):
 
 
 TGH_RED = ("failure", "timed_out", "cancelled", "startup_failure", "action_required")
+
+
+def _tgh_red(new):
+    return (f"required checks red: {', '.join(new['bad']) or 'failing'}" if new.get("how") == "required"
+            else f"checks red: {', '.join(new['bad']) or 'failing'}")
 
 
 def track_gh_events(kind, key, old, new):
@@ -7391,7 +7426,9 @@ def track_gh_events(kind, key, old, new):
             ev.append((f"{pr} is open{' (draft)' if new['draft'] else ''}: {new['title']}"
                        + {"green": " · checks green", "pending": " · checks running"}.get(new["checks"], ""), None))
             if new["checks"] == "red":
-                ev.append((f"{pr} checks red: {', '.join(new['bad']) or 'failing'}", "red"))
+                ev.append((f"{pr} {_tgh_red(new)}", "red"))
+            if new.get("soft"):
+                ev.append((f"{pr} non-required red: {', '.join(new['soft'])}", None))
             return ev
         if new["state"] != old.get("state"):
             if new["state"] == "MERGED":
@@ -7402,11 +7439,14 @@ def track_gh_events(kind, key, old, new):
         if new["state"] == "OPEN" and new["checks"] != old.get("checks"):
             c = new["checks"]
             if c == "green":
-                ev.append((f"{pr} checks green ({new['n']} passed)", "green"))
+                ev.append((f"{pr} {'required checks' if new.get('how') == 'required' else 'checks'} green"
+                           + (f" ({new['n']} checks)" if new.get("how") == "required" else f" ({new['n']} passed)"), "green"))
             elif c == "red":
-                ev.append((f"{pr} checks red: {', '.join(new['bad']) or 'failing'}", "red"))
+                ev.append((f"{pr} {_tgh_red(new)}", "red"))
             elif c == "pending" and old.get("checks") in ("green", "red"):
                 ev.append((f"{pr} checks running again", None))
+        if new["state"] == "OPEN" and new.get("soft") and set(new["soft"]) - set(old.get("soft") or []):
+            ev.append((f"{pr} non-required red: {', '.join(new['soft'])}", None))     # a note only: never changes status
         return ev
     run = f"Actions run {key}" + (f" ({new['name']})" if new.get("name") else "")
     done = new["status"] == "completed"
