@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""A fake `gh` for tests/trackersgh/e2e.sh: serves what state.json (beside this file) says, logs every call to calls.log
+(time, kind, args). Only `gh api graphql -f query=...` (pull requests) and `gh api repos/O/R/actions/runs/N` are known."""
+import json, os, re, sys, time
+here = os.path.dirname(os.path.realpath(__file__))
+a = sys.argv[1:]
+st = json.load(open(os.path.join(here, "state.json")))
+def log(kind, what):
+    with open(os.path.join(here, "calls.log"), "a") as f:
+        f.write(f"{time.time():.3f} {kind} {what}\n")
+if a[:2] == ["api", "graphql"]:
+    q = next((x[6:] for x in a if x.startswith("query=")), "")
+    log("graphql", q.replace("\n", " "))
+    out = {}
+    for m in re.finditer(r'(p\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ pullRequest\(number: (\d+)\)', q):
+        pr = st["prs"].get(f"{m.group(2)}/{m.group(3)}#{m.group(4)}")
+        if not pr:
+            out[m.group(1)] = {"pullRequest": None}
+            continue
+        roll = None
+        if pr.get("rollup"):
+            roll = {"state": pr["rollup"], "contexts": {"nodes": pr.get("contexts", [])}}
+        out[m.group(1)] = {"pullRequest": {"state": pr["state"], "title": pr["title"], "isDraft": False,
+                                           "commits": {"nodes": [{"commit": {"statusCheckRollup": roll}}]}}}
+    print(json.dumps({"data": out}))
+elif len(a) == 2 and a[0] == "api" and (m := re.fullmatch(r"repos/([^/]+/[^/]+)/actions/runs/(\d+)", a[1])):
+    log("run", a[1])
+    r = st["runs"].get(f"{m.group(1)}#{m.group(2)}")
+    if not r:
+        sys.exit("gh: Not Found (HTTP 404)")
+    print(json.dumps(r))
+else:
+    log("other", " ".join(a))
+    sys.exit("gh: unknown command in fake gh")

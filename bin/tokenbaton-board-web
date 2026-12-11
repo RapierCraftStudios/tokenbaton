@@ -2819,7 +2819,10 @@ tracker: a live row at the top of the panel that answers "where is X right now".
    one of on track | waiting | blocked | done | failed; stage must be one of its stages; eta is free text, best as
    "HH:MM" or "+40m"; links add to the existing ones. Link the sessions, tasks, watches and PR/run doing the work:
    baton then updates the tracker by itself between your turns (a linked watch's result, a linked task's answer, a
-   linked session's state; it flags it blocked while a linked session needs the user). Set "done" or "failed" when
+   linked session's state; it flags it blocked while a linked session needs the user). Linked PRs and Actions runs
+   baton polls on GitHub itself every few minutes: a PR opening, checks going green or red, a merge, a run finishing
+   arrive as baton notes, and red checks or a failed run flag it blocked (a PR closed unmerged: failed), so you need no
+   watch for those. A PR may be "owner/repo#N", or "#N" when a linked session's folder is in that repo. Set "done" or "failed" when
    it ends (done ones fade from the strip after an hour); {"do": "untrack", "id": "k1"} drops one the user no longer
    wants. ACTIVE TRACKERS in the snapshot lists them: keep them current whenever you learn something, also in wake turns.
 
@@ -6980,9 +6983,23 @@ def _gh_key(s):
     return None, None
 
 
-def track_links(raw):
+def _gh_fix_url(u, slugs):
+    """a github.com PR or run URL whose repo name matches a linked session's git remote under another owner (or an old
+    name of the same repo) takes the remote's owner/repo: github.com/AlterLab/AlterLab/pull/9 → RapierCraftStudios/AlterLab"""
+    m = re.match(r"https://github\.com/([\w.-]+)/([\w.-]+)/(pull|actions/runs)/(\d+)", u)
+    if not m or not slugs:
+        return u
+    slug = f"{m.group(1)}/{m.group(2)}"
+    if any(slug.lower() == x.lower() for x in slugs):
+        return f"https://github.com/{next(x for x in slugs if x.lower() == slug.lower())}/{m.group(3)}/{m.group(4)}"
+    hit = [x for x in slugs if x.split("/")[1].lower() == m.group(2).lower()]
+    return f"https://github.com/{hit[0]}/{m.group(3)}/{m.group(4)}" if len(set(hit)) == 1 else u
+
+
+def track_links(raw, slugs=()):
     """links as the copilot wrote them → {kind: [values]}: session ids, task ids, watch ids, http(s) URLs.
-    'owner/repo#N' becomes a PR (or run) URL; anything else is dropped"""
+    'owner/repo#N' becomes a PR (or run) URL, also under urls (as a PR); 'repo#N' and '#N' take the owner/repo of a
+    linked session's git remote (slugs); GitHub URLs are put right by those remotes (_gh_fix_url); anything else is dropped"""
     out = {k: [] for k in TRACK_LINKS}
     if not isinstance(raw, dict):
         return out
@@ -7000,10 +7017,23 @@ def track_links(raw):
             elif k == "watches":
                 ok = re.fullmatch(r"w\d{1,6}", x)
             else:
-                m = re.fullmatch(r"([\w.-]+/[\w.-]+)\s*#\s*(\d+)", x)
-                if m and k in ("prs", "runs"):
-                    x = f"https://github.com/{m.group(1)}/{'pull' if k == 'prs' else 'actions/runs'}/{m.group(2)}"
+                kk = k
+                m = re.fullmatch(r"(?:([\w.-]+/[\w.-]+)|([\w.-]+))?\s*#\s*(\d+)", x)
+                if m:
+                    slug = m.group(1)
+                    if not slug:                     # 'repo#N' or '#N': the linked session's remote says whose
+                        rn = m.group(2) if m.group(2) and m.group(2).lower() not in ("pr", "pull", "issue", "run") else None
+                        cand = sorted({y for y in slugs if not rn or y.split("/")[1].lower() == rn.lower()})
+                        slug = cand[0] if len(cand) == 1 else None
+                    if slug:
+                        kk = "runs" if k == "runs" else "prs"
+                        x = f"https://github.com/{slug}/{'pull' if kk == 'prs' else 'actions/runs'}/{m.group(3)}"
                 ok = re.match(r"https?://[^\s\"'<>]+$", x)
+                if ok:
+                    x = _gh_fix_url(x, slugs)
+                if ok and x not in out[kk]:
+                    out[kk].append(x)
+                continue
             if ok and x not in out[k]:
                 out[k].append(x)
     return out
@@ -7064,7 +7094,13 @@ def track_one(a, now=None):
         if not isinstance(stages, list):
             raise ValueError("stages must be a list")
         stages = [s for s in (_wclean(x, 30) for x in stages[:10]) if s]
-    links = track_links(a.get("links")) if "links" in a else None
+    links = None
+    if "links" in a:
+        raw = a.get("links") if isinstance(a.get("links"), dict) else {}
+        sess = track_links({"sessions": raw.get("sessions", raw.get("session", []))})["sessions"]
+        old_k = next((k for k in trackers()["trackers"] if k["id"] == tid), None)
+        sess += (old_k or {}).get("links", {}).get("sessions", [])
+        links = track_links(raw, track_slugs(sess))
     res = {}
 
     def up(d):
@@ -7197,6 +7233,315 @@ def _track_hook(fn, *a):
         print("tracker:", ex, file=sys.stderr, flush=True)
 
 
+# ── trackers keep themselves current from GitHub: the PRs and Actions runs a tracker links are polled in the background
+# (one GraphQL call for every linked PR, one REST call per run; a link shared by trackers is fetched once), every
+# TRACK_GH_MIN s, backing off to TRACK_GH_MAX while nothing changes; finished runs and merged or closed PRs only every
+# TRACK_GH_DONE s (a rerun, a reopen). A change of state writes a tracker note (PR open, checks green or red, merged or
+# closed; run finished with its conclusion); red checks or a failed run → blocked (the previous status back when green
+# again), a PR closed without merging → failed when it is all the tracker links. A tracker that links a PR or run
+# already known gets its current state once. Snapshots live in their own file; trackers.json is written only with a
+# note, so /api/sessions (which carries the trackers) costs the same and keeps its ETag between changes.
+TRACK_GH_F = os.path.join(COP_DIR, "tracker-gh.json")
+TRACK_GH_MIN = float(os.environ.get("TOKENBATON_TRACK_GH_MIN") or 120)
+TRACK_GH_MAX = float(os.environ.get("TOKENBATON_TRACK_GH_MAX") or 300)
+TRACK_GH_DONE = float(os.environ.get("TOKENBATON_TRACK_GH_DONE") or 1800)
+TRACK_GH_TICK = float(os.environ.get("TOKENBATON_TRACK_GH_TICK") or 20)
+TRACK_GH_BATCH = 40            # PRs per GraphQL call
+TRACK_GH_FORGET = 86400        # a link no open tracker holds is forgotten after a day (a reopened tracker hears nothing twice)
+_tgh_lock = threading.Lock()
+_slug_cache = {}               # cwd -> (when, "owner/repo")
+
+
+def track_slugs(sessions, info=None):
+    """owner/repo of the git remote of each linked session's folder (cached 10 min per folder)"""
+    if not sessions:
+        return []
+    try:
+        info = info if info is not None else panes_info()
+    except Exception:
+        info = {}
+    out, now = [], time.time()
+    for pid in sessions:
+        d = (info.get(pid) or {}).get("cwd")
+        if not d:
+            continue
+        t, slug = _slug_cache.get(d, (0, ""))
+        if now - t > 600:
+            slug = gh_slug(d)
+            _slug_cache[d] = (now, slug)
+        if slug and slug not in out:
+            out.append(slug)
+    return out
+
+
+def track_gh_norm(info=None):
+    """put right the GitHub links of open trackers by their linked sessions' remotes (a session linked later, links
+    written before this existed); writes only when a link changes"""
+    ks = [k for k in trackers()["trackers"] if k["status"] not in TRACK_CLOSED and k.get("links", {}).get("sessions")]
+    slugs = {k["id"]: track_slugs(k["links"]["sessions"], info) for k in ks}       # git and tmux outside the lock
+    need = {i for i, sl in slugs.items() if sl and any(_gh_fix_url(u, sl) != u for x in ("prs", "runs", "urls")
+                                                       for u in next(k for k in ks if k["id"] == i)["links"].get(x, []))}
+    if not need:
+        return []
+
+    def up(d):
+        for k in d["trackers"]:
+            if k["id"] in need:                        # recomputed from the links as they are now
+                for x in ("prs", "runs", "urls"):
+                    new = []
+                    for u in k["links"].get(x, []):
+                        v = _gh_fix_url(u, slugs[k["id"]])
+                        if v not in new:
+                            new.append(v)
+                    k["links"][x] = new
+    trackers(up)
+    return sorted(need)
+
+
+def _tgh_links(k):
+    L = k.get("links", {})
+    out = []
+    for u in L.get("prs", []) + L.get("runs", []) + L.get("urls", []):
+        kind, key = _gh_key(u)
+        if kind and (kind, key.lower()) not in {(a, b.lower()) for a, b in out}:
+            out.append((kind, key))
+    return out
+
+
+def track_gh_keys(d=None):
+    """{('pr'|'run', 'owner/repo#n' lowercased): ('pr'|'run', 'Owner/Repo#N' as linked)} for open trackers"""
+    out = {}
+    for k in (d or trackers())["trackers"]:
+        if k["status"] not in TRACK_CLOSED:
+            for kind, key in _tgh_links(k):
+                out.setdefault((kind, key.lower()), (kind, key))
+    return out
+
+
+def _tgh_call(args, timeout=30):
+    """gh, niced and non-interactive; the parsed JSON (tests replace this)"""
+    r = subprocess.run(["nice", "-n10", "gh", *args], capture_output=True, text=True, timeout=timeout,
+                       env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
+    if r.returncode:
+        raise RuntimeError("gh: " + (r.stderr.strip().splitlines() or ["failed"])[-1][:200])
+    return json.loads(r.stdout)
+
+
+_TGH_PR_Q = ("p{i}: repository(owner: {o}, name: {n}) {{ pullRequest(number: {num}) {{ state title isDraft "
+             "commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state contexts(first: 60) {{ nodes {{ "
+             "__typename ... on CheckRun {{ name conclusion status }} ... on StatusContext {{ context state }} }} }} }} }} }} }} }} }}")
+
+
+def track_gh_fetch_prs(keys, _one=False):
+    """{key: snapshot} for PR keys 'owner/repo#N', in one GraphQL call per TRACK_GH_BATCH; a PR gh can't see is left out"""
+    out = {}
+    keys = sorted(keys)
+    for b in range(0, len(keys), TRACK_GH_BATCH):
+        part = keys[b:b + TRACK_GH_BATCH]
+        q = "query { " + " ".join(_TGH_PR_Q.format(i=i, o=json.dumps(k.split("#")[0].split("/")[0]),
+                                                    n=json.dumps(k.split("#")[0].split("/")[1]), num=int(k.split("#")[1]))
+                                  for i, k in enumerate(part)) + " }"
+        try:
+            j = _tgh_call(["api", "graphql", "-f", f"query={q}"])
+        except Exception as ex:
+            if _one or len(part) == 1 or re.search(r"rate limit|timed? ?out|auth", str(ex), re.I):
+                print("tracker gh:", ex, file=sys.stderr, flush=True)
+                continue
+            for k in part:                 # one PR gh can't see fails the whole call: ask for each alone
+                out.update(track_gh_fetch_prs([k], True))
+            continue
+        data = (j or {}).get("data") or {}
+        for i, k in enumerate(part):
+            pr = ((data.get(f"p{i}") or {}).get("pullRequest")) or None
+            if not pr:
+                continue
+            nodes = (pr.get("commits") or {}).get("nodes") or []
+            roll = ((nodes[0].get("commit") or {}).get("statusCheckRollup") if nodes else None) or {}
+            rs = roll.get("state") or ""
+            ctx = (roll.get("contexts") or {}).get("nodes") or []
+            checks = {"SUCCESS": "green", "FAILURE": "red", "ERROR": "red", "PENDING": "pending", "EXPECTED": "pending"}.get(rs, "none")
+            bad = [c.get("name") or c.get("context") or "?" for c in ctx
+                   if (c.get("conclusion") or c.get("state") or "") in ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED")]
+            out[k] = {"state": pr.get("state") or "", "title": (pr.get("title") or "")[:120], "draft": bool(pr.get("isDraft")),
+                      "checks": checks, "bad": bad[:5], "n": len(ctx)}
+    return out
+
+
+def track_gh_fetch_run(key):
+    repo, n = key.split("#")
+    j = _tgh_call(["api", f"repos/{repo}/actions/runs/{n}"])
+    return {"status": j.get("status") or "", "conclusion": j.get("conclusion") or "", "name": (j.get("name") or "")[:80],
+            "attempt": j.get("run_attempt") or 1}
+
+
+TGH_RED = ("failure", "timed_out", "cancelled", "startup_failure", "action_required")
+
+
+def track_gh_events(kind, key, old, new):
+    """what changed between two snapshots → [(note, effect)]; effect is red | green | closed | None.
+    old None is a first look: the state as it is, and only red (a tracker should know it is blocked) changes status"""
+    ev = []
+    if kind == "pr":
+        pr = f"PR {key}"
+        if not old:
+            if new["state"] == "MERGED":
+                return [(f"{pr} is merged: {new['title']}", None)]
+            if new["state"] == "CLOSED":
+                return [(f"{pr} is closed without merging: {new['title']}", None)]
+            ev.append((f"{pr} is open{' (draft)' if new['draft'] else ''}: {new['title']}"
+                       + {"green": " · checks green", "pending": " · checks running"}.get(new["checks"], ""), None))
+            if new["checks"] == "red":
+                ev.append((f"{pr} checks red: {', '.join(new['bad']) or 'failing'}", "red"))
+            return ev
+        if new["state"] != old.get("state"):
+            if new["state"] == "MERGED":
+                return [(f"{pr} was merged", "green")]
+            if new["state"] == "CLOSED":
+                return [(f"{pr} was closed without merging", "closed")]
+            ev.append((f"{pr} was reopened", None))
+        if new["state"] == "OPEN" and new["checks"] != old.get("checks"):
+            c = new["checks"]
+            if c == "green":
+                ev.append((f"{pr} checks green ({new['n']} passed)", "green"))
+            elif c == "red":
+                ev.append((f"{pr} checks red: {', '.join(new['bad']) or 'failing'}", "red"))
+            elif c == "pending" and old.get("checks") in ("green", "red"):
+                ev.append((f"{pr} checks running again", None))
+        return ev
+    run = f"Actions run {key}" + (f" ({new['name']})" if new.get("name") else "")
+    done = new["status"] == "completed"
+    c = new["conclusion"] or "?"
+    if not old:
+        return [(f"{run} finished: {c}", "red" if c in TGH_RED else None)] if done else [(f"{run} is {new['status'] or 'queued'}", None)]
+    if done and (old.get("status") != "completed" or old.get("attempt") != new.get("attempt") or old.get("conclusion") != new.get("conclusion")):
+        ev.append((f"{run} finished: {c}" + (f" (attempt {new['attempt']})" if new.get("attempt", 1) > 1 else ""),
+                   "red" if c in TGH_RED else "green"))
+    elif not done and (old.get("status") == "completed" or old.get("attempt") != new.get("attempt")):
+        ev.append((f"{run} is running again (attempt {new.get('attempt')})", None))
+    return ev
+
+
+_tgh_seq = [0]
+
+
+def track_on_gh(key, text, effect, now=None, only=None):
+    """a linked PR or run changed: a note on every open tracker that links it (or only those ids), maybe a new status"""
+    now = now or time.time()
+    lk = (key[0], key[1].lower())
+    why = f"github {key[1]}"
+    _tgh_seq[0] += 1
+
+    def match(k):
+        return (only is None or k["id"] in only) and lk in {(a, b.lower()) for a, b in _tgh_links(k)}
+
+    def st(k):
+        ab = k.get("auto_block")
+        if effect == "red":
+            if k["status"] != "blocked":
+                k["auto_block"] = {"prev": k["status"], "why": why}
+                k["status"] = "blocked"
+        elif effect == "closed":
+            if len(_tgh_links(k)) == 1:                 # other PRs or runs linked: a replacement may carry on
+                k.pop("auto_block", None)
+                k["status"], k["ended"] = "failed", now
+        elif effect == "green":
+            if ab and ab.get("why", "").lower() == why.lower():
+                k["status"] = ab.get("prev") or "on track"
+                k.pop("auto_block", None)
+            elif k["status"] == "waiting":
+                k["status"] = "on track"
+    # each note its own source: a PR's "open" and "checks red" in one pass must both stay
+    return _track_auto(match, text, st if effect else None, f"gh:{key[1]}:{_tgh_seq[0]}", now)
+
+
+def track_gh_tick(now=None):
+    """one pass: due links fetched (shared), changes noted. Returns the number of gh calls made"""
+    now = now or time.time()
+    with _tgh_lock:
+        try:
+            st = json.load(open(TRACK_GH_F))
+        except (OSError, ValueError):
+            st = {}
+        d = trackers()
+        keys = track_gh_keys(d)                                 # (kind, lower) -> (kind, as linked)
+        live = {f"{k}:{v}" for k, v in keys}
+        dirty = False
+        for x in list(st):
+            if x in live:
+                st[x].pop("gone", None)
+            elif now - st[x].setdefault("gone", now) > TRACK_GH_FORGET:
+                del st[x]
+                dirty = True
+        due = sorted(keys[x] for x in keys if now >= st.get(f"{x[0]}:{x[1]}", {}).get("next", 0))
+        calls, snaps = 0, {}
+        prs = [v for k, v in due if k == "pr"]
+        if prs:
+            calls += -(-len(prs) // TRACK_GH_BATCH)
+            snaps.update({("pr", v): s for v, s in track_gh_fetch_prs(prs).items()})
+        for k, v in due:
+            if k == "run":
+                calls += 1
+                try:
+                    snaps[("run", v)] = track_gh_fetch_run(v)
+                except Exception as ex:
+                    print("tracker gh:", ex, file=sys.stderr, flush=True)
+        for k, v in due:
+            e = st.setdefault(f"{k}:{v.lower()}", {})
+            new = snaps.get((k, v))
+            gap = e.get("gap", TRACK_GH_MIN)
+            dirty = True                                        # the poller's own file; trackers.json only with a note
+            if new is None:                                     # gh failed or can't see it: try again later, less often
+                gap = min(gap * 2, TRACK_GH_MAX * 2)
+                e.update(next=now + gap, gap=gap, err=e.get("err", 0) + 1)
+                continue
+            old = e.get("snap")
+            linked = sorted(x["id"] for x in d["trackers"] if x["status"] not in TRACK_CLOSED
+                            and (k, v.lower()) in {(a, b.lower()) for a, b in _tgh_links(x)})
+            told = set(e.get("told", []))
+            if new != old:
+                for text, eff in track_gh_events(k, v, old, new):
+                    _track_hook(track_on_gh, (k, v), text, eff, now, set(linked) if old is None else None)
+                gap = TRACK_GH_MIN
+                e["snap"] = new
+                told = set(linked)
+            else:
+                gap = min(gap * 1.5, TRACK_GH_MAX)
+            if (k == "pr" and new["state"] in ("MERGED", "CLOSED")) or (k == "run" and new["status"] == "completed"):
+                gap = max(gap, TRACK_GH_DONE)                   # finished: only a rerun or a reopen is left to hear
+            e.update(next=now + gap, gap=gap, err=0, told=sorted(told))
+        for x, (k, v) in keys.items():                         # a tracker newly linking a known PR or run: its state, once
+            e = st.get(f"{x[0]}:{x[1]}")
+            if not e or not e.get("snap"):
+                continue
+            linked = {t["id"] for t in d["trackers"] if t["status"] not in TRACK_CLOSED
+                      and x in {(a, b.lower()) for a, b in _tgh_links(t)}}
+            fresh = linked - set(e.get("told", []))
+            if fresh:
+                for text, eff in track_gh_events(k, v, None, e["snap"]):
+                    _track_hook(track_on_gh, (k, v), text, eff, now, fresh)
+                e["told"] = sorted(set(e.get("told", [])) | fresh)
+                dirty = True
+        if dirty:
+            os.makedirs(COP_DIR, exist_ok=True)
+            with open(TRACK_GH_F + ".tmp", "w") as f:
+                json.dump(st, f)
+            os.replace(TRACK_GH_F + ".tmp", TRACK_GH_F)
+        return calls
+
+
+def track_gh_loop():
+    n = 0
+    while True:
+        try:
+            if n % 15 == 0:
+                track_gh_norm()
+            n += 1
+            track_gh_tick()
+        except Exception as ex:
+            print("tracker gh:", ex, file=sys.stderr, flush=True)
+        time.sleep(TRACK_GH_TICK)
+
+
 def trackers_section(now=None):
     now = now or time.time()
     seen_t = cop_last_turn() or now                # done or failed ones only for TRACK_SHOW_ENDED after they ended,
@@ -7207,7 +7552,7 @@ def trackers_section(now=None):
         return ""
     lines = ["ACTIVE TRACKERS (things the user asked you to keep track of; the panel shows them live at the top; update one "
              "with {\"do\": \"track\", \"id\": ..., ...}, drop it with {\"do\": \"untrack\", \"id\": ...}; lines by baton come "
-             "from linked watches, tasks and sessions):"]
+             "from linked watches, tasks and sessions, and from linked PRs and Actions runs, which baton polls on GitHub itself):"]
     for k in ks:
         sg = ""
         if k["stages"]:
@@ -9338,6 +9683,8 @@ def main():
     threading.Thread(target=auto_loop, daemon=True).start()
     threading.Thread(target=perf_loop, name="perf", daemon=True).start()
     threading.Thread(target=watch_loop, daemon=True).start()
+    if os.environ.get("TOKENBATON_TRACK_GH", "1") != "0":
+        threading.Thread(target=track_gh_loop, name="tracker-gh", daemon=True).start()
     if COP_TOOLS:
         threading.Thread(target=monitor_loop, daemon=True).start()
     threading.Thread(target=up_clean, daemon=True).start()
