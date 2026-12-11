@@ -74,8 +74,8 @@ def prompt_at(plain):
         if SEL_RE.match(l):
             sel = i
         break                                        # the last ❯ line is the input box: no prompt on screen
-    if sel is None or (sel + 1 < n and plain[sel + 1].lstrip().startswith("─" * 8)):
-        return None                                  # the input box itself (its rule under it) holding a typed "1. …"
+    if sel is None or _boxed(plain, sel):
+        return None                                  # the input box itself holding a typed "1. …" (one line or several)
     end, foot = sel, False
     for j in range(sel + 1, min(n, sel + 16)):     # plain string checks: this runs on every poll of a prompt
         l = plain[j].lstrip()
@@ -98,11 +98,17 @@ def prompt_at(plain):
     return {"sel": sel, "end": end, "agent": agent}
 
 
+def _boxed(plain, i):
+    """the ❯ line at i is the input box's: the box's rule right above it (a draft of any length), or right under it.
+       A selection prompt's highlighted option has neither: a question, a blank line or another option is above it"""
+    return (i > 0 and plain[i - 1].lstrip().startswith("─" * 8)) or (i + 1 < len(plain) and plain[i + 1].lstrip().startswith("─" * 8))
+
+
 def input_box(plain):
-    """the input box is on screen: the last ❯ line (of the last 40) has the box's bottom rule right under it"""
+    """the input box is on screen: the last ❯ line (of the last 40) has the box's rule right above or right under it"""
     for i in range(len(plain) - 1, max(-1, len(plain) - 41), -1):
         if plain[i].startswith("❯"):
-            return i + 1 < len(plain) and plain[i + 1].lstrip().startswith("─" * 8)
+            return _boxed(plain, i)
     return False
 
 

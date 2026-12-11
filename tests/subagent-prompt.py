@@ -106,6 +106,17 @@ for hook in (None, "idle"):
     check(f"a typed '1. …' reply in the input box (hook {hook}) isn't a prompt", s.state == "idle" and bw.options(s) == [], (s.state, bw.options(s)))
     check(f"…and it is the reply box text (hook {hook})", s.draft == "1. ship it after the rebase", repr(s.draft))
 
+# a reply of several numbered lines typed into the box ("❯ 1. merge it" / "  2. then deploy": the box's rule is above
+# its ❯ line, not under it), with an old answered "❯ 1. Yes" and a question in the transcript above
+multi = open(os.path.join(FIX, "prompt-typed-multiline.ansi")).read()
+for hook in (None, "idle"):
+    s = look(multi, hook)
+    check(f"a typed multi-line '1. … 2. …' reply (hook {hook}) isn't a prompt", s.state in ("idle", "job") and bw.options(s) == [],
+          (s.state, bw.options(s)))
+    check(f"…and its first line is the reply box text (hook {hook})", s.draft == "1. merge it", repr(s.draft))
+c = bw.cop_card({"do": "key", "to": "%1", "key": "1"}, {"%1": look(multi, "idle")})
+check("…so a key card on it is refused", c.get("invalid") == "that session isn't waiting on a prompt", c)
+
 # (4) key cards: accepted for a sub-agent's prompt, and the key goes to that pane
 s = look(fx["subagent"], "idle")
 live = {"%1": s}
