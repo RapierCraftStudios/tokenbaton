@@ -891,6 +891,7 @@ def cop_task_add(pid, text, cop, t0=None, late=False, s=None):
     s = s or find(pid)
     label = e.get("label") or (s.title if s else "") or pid
     t0 = float(t0) if t0 else time.time()
+    _cop_sent[pid] = t0                     # its next turn end always wakes the copilot (quiet_finish)
 
     tid = []
 
@@ -5946,6 +5947,9 @@ def auto_grant(pid):
 def auto_event(e):
     """called by the monitor for each state change"""
     pid, to = e.get("id"), e.get("to")
+    prev = _end_state.get(pid)                   # the state it rested in before this turn (quiet_finish)
+    if to and to != "busy":
+        _end_state[pid] = to
     if to == "ask":
         _grants.pop(pid, None)                   # a new question ends what the user approved
         if pid in _tc_hold:                      # a safe temp cleanup baton has queued: nothing for the copilot to do
@@ -5959,7 +5963,7 @@ def auto_event(e):
     job = {}
     if to == "job":
         s = next((x for x in sessions() if x.id == pid), None)
-        job = {"job": (getattr(s, "job", "") if s else "") or "its own job"}
+        job = {"job": (getattr(s, "job", "") if s else "") or "its own job", "prev": prev}
     g = goal_of(pid)
     if g and g["status"] == "active":                 # a goal's own session: the copilot follows up quickly
         with _auto_lock:
@@ -6463,16 +6467,66 @@ def auto_said(e):
     return e["said"]
 
 
+# A session waiting on its own job (background agents or shells) ends a turn every minute or so with a no-news line
+# ('Still waiting on the agents.'): one copilot wake each, ~15 in 20 min for one session. Such a turn end is coalesced
+# instead: the snapshot's session line still shows its latest text, but no wake. Only when it rested in 'job' before
+# the turn and lands there again, its final message is short and says nothing (or repeats the last one), it names no
+# PR, commit or outcome, and it isn't the first turn end since the copilot sent it something. A regex and a string
+# compare; the transcript was read for the wake line anyway.
+_NO_NEWS = re.compile(r"\b(?:still (?:waiting|running|working|going|in progress|pending)|nothing (?:new|further|to report|changed|yet)"
+                      r"|no (?:news|change|changes|updates?|progress|new (?:\w+ ){0,2}(?:output|results?|news|updates?|messages?))"
+                      r"|not (?:done|finished|back) yet|waiting (?:on|for) (?:the |my |its |both |all |\d+ )?(?:\w+ ){0,2}"
+                      r"(?:agents?|subagents?|jobs?|shells?|tasks?|runs?|builds?|workers?|lanes?))\b", re.I)
+_NEWS = re.compile(r"#\d+|\bPR\b|/pull/\d+|\bcommit|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b"
+                   r"|\b(?:fail|pass(?:ed|es|ing)?\b|block|error|merged\b)", re.I)
+QUIET_LEN = 200
+_end_state = {}          # pane -> the state its last state change landed in, busy aside
+_cop_sent = {}           # pane -> when the copilot last sent it something (cop_task_add); its next turn end wakes
+_said_norm = {}          # pane -> its last turn-end final message, normalised (lowercase, letters only)
+_quiet = {"n": 0, "t": 0.0, "last": []}        # turn ends coalesced, for /api/perf
+
+
+def _norm_said(t):
+    return re.sub(r"[^a-z]+", "", t.lower())
+
+
+def quiet_finish(e):
+    """True: a 'waiting on its own job' turn end with no news, coalesced instead of waking. Decided once per event
+       (the wake loop and the wake both ask), counted once."""
+    if "quiet" in e:
+        return e["quiet"]
+    pid, text = e["id"], e.get("said") or ""
+    norm, last = _norm_said(text), _said_norm.get(pid)
+    _said_norm[pid] = norm
+    sent = _cop_sent.get(pid)
+    if sent is not None and e["t"] >= sent:
+        _cop_sent.pop(pid, None)                 # the first finish after a copilot send always wakes
+        e["quiet"] = False
+        return False
+    q = bool(e.get("job") and e.get("prev") == "job" and text and not _NEWS.search(text)
+             and ((len(text) < QUIET_LEN and _NO_NEWS.search(text)) or (norm and norm == last)))
+    e["quiet"] = q
+    if q:
+        _quiet["n"] += 1
+        _quiet["t"] = time.time()
+        _quiet["last"] = (_quiet["last"] + [{"t": round(e["t"], 1), "id": pid, "said": text[:120]}])[-10:]
+    return q
+
+
 def auto_new_turns(evs):
     """turn ends that carry a final message no earlier wake carried: the same final message never wakes twice
        (spinner flips, a background watcher restarting, tool-only turns). A 'waiting on its own job' turn end
-       wakes only with a final message; an ordinary one with no readable transcript still wakes, as before."""
+       wakes only with a final message, and not for a no-news one (quiet_finish); an ordinary one with no readable
+       transcript still wakes, as before."""
     out = []
     for e in evs:
         if e["kind"] == "move":
             auto_said(e)
             k = e["skey"]
             if (k is None and e.get("job")) or (k is not None and _woke_said.get(e["id"]) == k):
+                continue
+            if e.get("job") and k is not None and quiet_finish(e):
+                _woke_said[e["id"]] = k          # coalesced: never reported later as if new
                 continue
         out.append(e)
     return out
@@ -10681,6 +10735,7 @@ def perf_report():
     s1 = PERF.stats("/api/sessions", now, 60)
     r.update(now=now, budget=bperf.BUDGET_MS, load=perf_load(), cpus=os.cpu_count(), pid=os.getpid(),
              starts=bperf.starts_summary(_perf_starts, now), sessions=len(_cache), tests=perf_tests(),
+             quiet_wakes={"n": _quiet["n"], "t": _quiet["t"], "last": _quiet["last"][-5:]},
              recent={"sessions": s1, "aborts": len(PERF.aborts(now, 60))}, test=TEST_MODE)
     _perf_cache.update(t=now, r=r)
     return r
