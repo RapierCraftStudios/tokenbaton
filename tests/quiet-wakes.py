@@ -168,7 +168,17 @@ say("%1", "Still waiting on the agents.")
 ev("%1", "busy", "job")
 check("a user turn folds in no quiet finish", "Still waiting on the agents" not in bw.auto_since())
 
-# 10. latency: the decision is a regex and a compare
+# 10. after a restart nothing is known: the 'job → busy' event that starts the turn says where it rested
+bw._end_state.pop("%1", None)
+ev("%1", "job", "busy")
+ls = turn("%1", "busy", "job", "Still waiting on the agents (after a restart).")
+check("first finish since a restart, rested in job: no wake", ls == [], ls)
+bw._end_state.pop("%1", None)
+ev("%1", "idle", "busy")
+ls = turn("%1", "busy", "job", "Still waiting on the agents, after a restart.")
+check("…rested idle: wakes", len(ls) == 1, ls)
+
+# 11. latency: the decision is a regex and a compare
 e = {"kind": "move", "id": "%9", "t": time.time(), "job": "x", "prev": "job", "said": "Still waiting on the agents.", "skey": (1, 2)}
 t0 = time.perf_counter()
 for i in range(2000):

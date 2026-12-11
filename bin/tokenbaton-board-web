@@ -5947,6 +5947,9 @@ def auto_grant(pid):
 def auto_event(e):
     """called by the monitor for each state change"""
     pid, to = e.get("id"), e.get("to")
+    frm = e.get("from")
+    if frm and frm != "busy" and pid not in _end_state:
+        _end_state[pid] = frm                    # first seen since a restart: the state it left says where it rested
     prev = _end_state.get(pid)                   # the state it rested in before this turn (quiet_finish)
     if to and to != "busy":
         _end_state[pid] = to
