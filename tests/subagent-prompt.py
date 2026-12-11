@@ -100,6 +100,12 @@ check("a working session stays working", s.state == "busy", s.state)
 s = look(fx["subagent"].replace("esc to cancel", "").replace("Do you want to proceed?", ""), "idle")
 check("a numbered list with no question or prompt footer isn't a prompt", s.state != "ask", s.state)
 
+# a reply typed into the input box that starts "1. …", under a transcript that quotes a prompt: the box, not a prompt
+for hook in (None, "idle"):
+    s = look(open(os.path.join(FIX, "prompt-typed.ansi")).read(), hook)
+    check(f"a typed '1. …' reply in the input box (hook {hook}) isn't a prompt", s.state == "idle" and bw.options(s) == [], (s.state, bw.options(s)))
+    check(f"…and it is the reply box text (hook {hook})", s.draft == "1. ship it after the rebase", repr(s.draft))
+
 # (4) key cards: accepted for a sub-agent's prompt, and the key goes to that pane
 s = look(fx["subagent"], "idle")
 live = {"%1": s}
