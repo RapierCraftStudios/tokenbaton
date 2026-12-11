@@ -3396,9 +3396,15 @@ def cop_state(new=None):
 
 
 def cop_log(**kw):
+    dec = kw.get("ev") in ("approve", "dismiss") and isinstance(kw.get("card"), dict)
+    if dec and "grp" not in kw:                   # the target's group as it was then: the learner's class key
+        kw["grp"] = _group(str(kw["card"].get("to") or kw["card"].get("id") or ""))
     os.makedirs(COP_DIR, exist_ok=True)
+    d = {"t": time.time(), **kw}
     with open(COP_LOG, "a") as f:
-        f.write(json.dumps({"t": time.time(), **kw}) + "\n")
+        f.write(json.dumps(d) + "\n")
+    if dec:
+        learn_demote_now(d)
 
 
 BLOCK_RE = re.compile(r"```baton-(read|action)\s*\n(.*?)```", re.S)
@@ -4570,7 +4576,7 @@ def _decisions_build(sessions_now, now):
         iid = ch["id"] = "c:" + hashlib.sha1(repr((round(ch["first"], 3),) + ch["k"]).encode()).hexdigest()[:10]
         r = st["retired"].get(iid)
         if r and r.get("v") == vid:
-            status[vid] = "retired by you: " + r.get("reason", "")
+            status[vid] = r.get("reason", "") if r.get("learned") else "retired by you: " + r.get("reason", "")
             if iid not in rtd:
                 continue
         gid = str(a.get("goal") or "")
@@ -4579,7 +4585,9 @@ def _decisions_build(sessions_now, now):
             continue
         card = {k: v for k, v in a.items() if k not in ("auto", "due", "aa", "why_not", "done", "dismissed", "stale")}
         wk = [x for x in feed.get(cid, []) if x[0] >= t - 5]
-        if wk:
+        if wk and r and r.get("v") == vid and r.get("learned"):
+            pass                                     # auto-approved by a learned class: its note shows for a minute
+        elif wk:
             wt, wid, wi, wa = min(wk, key=lambda x: x[0])
             if wa.get("done") or wa.get("dismissed") or wa.get("auto") in ("queued", "page", "done", "undone"):
                 status[vid] = "handled" if wa.get("done") or wa.get("dismissed") else "about to run automatically"
@@ -5485,6 +5493,7 @@ def cop_prompt(msg, focus, tiles, tabs, standing="", since="", seen=None, typed=
     pm_text, pm_folders = pm_context(list(dict.fromkeys(([focus] if focus else []) + list(tiles) + re.findall(r"%\d+", msg))), msg, focus)
     if pm_text:
         extra.append(pm_text)
+    standing = learn_standing(standing)
     if standing:
         extra.append(standing)
     if since:
@@ -5878,7 +5887,7 @@ def auto_stamp():
     n5, t5 = auto_stale_cards(f, st=st, oldest=True)
     return {"seq": f.get("seq", 0), "v": f.get("v", 0), "queued": q, "waiting": len(_auto_q), "stale": n5, "stale_t": t5,
             "on": st["wake"] and not st["paused"], "quiet": auto_quiet(st),
-            "due": round(due) if due else None, "why": why if ev else ""}
+            "due": round(due) if due else None, "why": why if ev else "", "learn": _learn["stamp"]}
 
 
 def auto_touch(pid):
@@ -6307,6 +6316,8 @@ def auto_execute():
             res, state = str(ex)[:200], "failed"
         if why and isaa:
             aa_audit(ev="held", card=aa_fields(c), to=c.get("to", ""), wake=wid, result=why, by="server")
+        if state != "done" and c.get("dec"):
+            learn_unretire(c)
 
         def upd(feed, wid=wid, i=i, res=res, state=state):
             for w in feed["wakes"]:
@@ -6375,12 +6386,18 @@ def aa_claim(wid, i):
 
 
 def aa_page_done(wid, i, ev, result):
+    back = []
+
     def upd(feed):
         for w in feed["wakes"]:
             if w["id"] == wid and 0 <= i < len(w.get("actions", [])) and w["actions"][i].get("auto") == "claimed":
                 w["actions"][i].update(auto="done", done=result) if ev == "run" else \
                     w["actions"][i].update(auto="needs you", why_not=result or "auto mode held it back")
+                if ev != "run":
+                    back.append(w["actions"][i])
     auto_feed(upd)
+    for c in back:
+        learn_unretire(c)
 
 
 def aa_limits(c):
@@ -6409,6 +6426,8 @@ def auto_undo(wid, i):
         aa_audit(ev="undone", wake=wid, by="owner", reason=ok[0]["tc"].get("reason", ""), **tc_audit(ok[0]))
     if ok:
         cop_log(ev="dismiss", card=ok[0], auto_undo=True)
+        if ok[0].get("dec"):          # an undone learned tray card: its tray item is answered (undo = no)
+            _dec_cache["key"] = None
         if (ok[0].get("aa") or {}).get("decision") == "approve":
             aa_audit(ev="undone", card=aa_fields(ok[0]), to=ok[0].get("to", ""), wake=wid, by="server")
     return bool(ok)
@@ -7046,9 +7065,15 @@ def aa_parse(raw):
 
 
 def aa_audit(**kw):
+    und = kw.get("ev") == "undone" and isinstance(kw.get("card"), dict)
+    if und and "grp" not in kw and kw.get("to"):
+        kw["grp"] = _group(str(kw["to"]))
     os.makedirs(COP_DIR, exist_ok=True)
+    d = {"t": time.time(), **kw}
     with open(AA_LOG, "a") as f:
-        f.write(json.dumps({"t": time.time(), **kw}) + "\n")
+        f.write(json.dumps(d) + "\n")
+    if und:
+        learn_demote_now({**d, "aa_ev": True})
 
 
 def aa_decide(c, classify=None, st=None, types=None, wake=0):
@@ -7063,10 +7088,16 @@ def aa_decide(c, classify=None, st=None, types=None, wake=0):
         res.update(rule=hard[0], reason=f"always asks: {hard[0]} ({hard[1]})")
     elif not st["on"]:
         res.update(rule="off", reason="auto mode is off")
-    elif not aa_type_on(k, st, types):
-        res.update(rule="type off", reason=f"auto mode is off for “{k}”")
     elif TEST_MODE and pid and pid not in test_own():
         res.update(rule="test", reason="test instance: not a test session")
+    elif st["types"].get(k) is False:
+        res.update(rule="type off", reason=f"auto mode is off for “{k}”")
+    elif learn_is(c, meta.get("group") if pid else None)[1] and not learn_block(c, s, meta, pid):
+        cls, x = learn_is(c, meta.get("group") if pid else None)
+        res.update(learn_aa(cls, x))
+        res.pop("due", None)
+    elif not aa_type_on(k, st, types):
+        res.update(rule="type off", reason=f"auto mode is off for “{k}”")
     else:
         sess = {"id": pid, "name": (meta.get("label") or (s.title if s else ""))[:60], "group": meta.get("group", "") or "no group",
                 "state": s.state if s else ("none" if not pid else "gone"), "archived": bool(meta.get("archived"))} if pid else {"id": "", "note": "no target session"}
@@ -7104,7 +7135,10 @@ def aa_annotate(acts, emit=None, classify=None, wake=0):
     for i, r in enumerate(out):
         r = r or {"decision": "ask", "reason": "classifier timed out: asks", "rule": "timeout", "type": card_key(acts[i])}
         if r["decision"] == "approve":
-            r["due"] = time.time() + AA_UNDO
+            r["due"] = time.time() + (r.get("wait") or AA_UNDO)
+            if r.get("rule") == "learned" and not wake:     # a page runs it: baton's tray sweep leaves it alone
+                with _learn_lock:
+                    _learn["page"].setdefault(_card_id(acts[i]), r["due"])
         acts[i]["aa"] = r
         if emit:
             emit({"t": "aa", "i": i, "aa": r})
@@ -7117,7 +7151,16 @@ def aa_recheck(c):
     hard = aa_hard(c, s, meta, pid)
     if hard:
         return f"always asks: {hard[0]} ({hard[1]})"
-    if not aa_type_on(card_key(c)):
+    if (c.get("aa") or {}).get("rule") == "learned":    # a learned class: still learned, still not on the never list
+        if not aa_settings()["on"]:
+            return "auto mode was switched off"
+        cls, x = learn_is(c, meta.get("group") if pid else None)
+        if not x:
+            return f"{cls} is no longer a learned approval"
+        why = learn_block(c, s, meta, pid)
+        if why:
+            return why
+    elif not aa_type_on(card_key(c)):
         return "auto mode was switched off"
     if c.get("do") == "send" and s and s.state == "ask":
         return "the session is on a prompt now"
@@ -7139,8 +7182,434 @@ def aa_public():
     except OSError:
         pass
     return {"settings": st, "types": rows, "model": AA_MODEL, "undo": AA_UNDO, "min_conf": AA_MIN_CONF,
-            "default_pct": AA_DEFAULT_PCT, "min_n": AA_MIN_N, "rules": [r[0] for r in AA_RULES] +
+            "default_pct": AA_DEFAULT_PCT, "min_n": AA_MIN_N, "learned": learn_public(), "rules": [r[0] for r in AA_RULES] +
             ["question", "permission prompt", "unpushed work", "flagged risky", "always yours"], "recent": recent[::-1]}
+
+
+# ── learned approvals: card classes the owner always approves stop asking ──
+# The learner replays the owner's own answers (copilot log approve/dismiss, edits; undos from the auto-mode audit log)
+# per card class: type, plus the session group where the target matters ('send instruction · Copilot', 'draft · Infra',
+# 'key · Copilot'), or the type alone ('watch', 'tab create', 'exit'). A class is promoted to a learned standing
+# approval at >= 8 decisions, >= 95 % approved as-is and no dismissal or undo among its last 8; any dismissal, edit or
+# undo while it is learned demotes it at once, and it needs 8 fresh decisions (counted from then) to come back. The
+# owner can revoke a class (sticky until re-allowed). Learned cards run after a 60 s undo window, never for the
+# never-learnable list (hard rules + LEARN_NEVER below), and the whole thing is replayed in a background thread
+# (learn_loop): aa_decide only reads the promoted set from memory.
+LEARN_F = os.path.join(COP_DIR, "learned.json")            # revokes, notes, the last replay (for the panel and restarts)
+LEARN_MIN_N, LEARN_MIN_PCT, LEARN_LAST, LEARN_UNDO = 8, 0.95, 8, 60
+LEARN_FRESH = 900                                          # s: older tray cards are never run by a class learned later
+LEARN_GROUPED = {"send", "draft", "key", "label", "archive", "unarchive"}
+LEARN_NEVER_DO = {"ask": "decision asks", "goal": "new goals", "goal_done": "goal_done", "stop": "stopping a session",
+                  "spawn_many": "spawning many sessions", "close": "closing a session"}
+LEARN_RISK = re.compile(r"\bremov\w*|\berase\w*|\bunlink\w*|\brmi\b|\bimages?\b.{0,30}\b(rm|clean|clear|drop|del)\w*|"
+                        r"\bdiscard\w*|\boverwrit\w*", re.I)
+_learn = {"promoted": {}, "classes": {}, "notes": [], "revoked": {}, "events": [], "off": {}, "v": 0, "stamp": {},
+          "page": {}, "taken": set(), "ready": False, "backfill": None}
+LEARN_VERB = {"dismissed": "dismissed", "edited": "edited", "undone": "undid"}
+_learn_lock = threading.Lock()
+_learn_kick = threading.Event()
+
+
+def learn_class(c, grp=None):
+    """the card's learned-approval class: its type, with the target's group where that matters"""
+    do = str(c.get("do") or "?")
+    if do in LEARN_GROUPED:
+        g = grp or _group(str(c.get("to") or c.get("id") or ""))
+        return (f"send {send_kind(c.get('text', ''))}" if do == "send" else do) + f" · {g}"
+    if do == "tab":
+        return f"tab {c.get('op', '')}".strip()
+    return do
+
+
+def learn_never_class(cls):
+    """why a whole class can never be learned ('' when it can)"""
+    do = cls.split(" ")[0]
+    if do in LEARN_NEVER_DO:
+        return LEARN_NEVER_DO[do]
+    if do == "key" and not cls.endswith(" · Copilot"):
+        return "permission-prompt keys outside Copilot sessions"
+    return ""
+
+
+def learn_block(c, s=None, meta=None, pid=""):
+    """why this card can't run as a learned approval, whatever its class's history ('' when it may)"""
+    meta = meta or {}
+    if c.get("q") or c.get("do") == "ask":
+        return "decision asks are always yours"
+    why = learn_never_class(learn_class(c, meta.get("group") or None))
+    if why:
+        return "never learned: " + why
+    hard = aa_hard(c, s, meta, pid)
+    if hard:
+        return f"always asks: {hard[0]} ({hard[1]})"
+    txt = "\n".join(aa_strings(c))
+    m = AUTO_RISKY.search(txt) or LEARN_RISK.search(txt)
+    if m:
+        return f"flagged risky: mentions “{m.group(0)}”"
+    if pid and meta.get("archived"):
+        return "its session is archived"
+    return ""
+
+
+def learn_outcome(d):
+    """(class, outcome) of one log line when it is an owner's decision on a card, else None.
+       outcome: as-is / edited / dismissed (copilot log) or undone (auto-mode audit log)"""
+    c = d.get("card")
+    if not isinstance(c, dict):
+        return None
+    ev = d.get("ev")
+    if "aa_ev" in d:                                   # an audit-log line (learn_read tags them)
+        if ev != "undone" or not c.get("do"):
+            return None
+        return learn_class(c, d.get("grp")), "undone"
+    if ev not in ("approve", "dismiss") or d.get("auto") or d.get("auto_undo") or d.get("aa") or "pick" in d:
+        return None                                    # baton's own runs, undos (counted from the audit log), picks
+    if c.get("q") or c.get("do") == "ask":
+        return None
+    return learn_class(c, d.get("grp")), ("dismissed" if ev == "dismiss" else "edited" if d.get("edited") else "as-is")
+
+
+def learn_replay(events, revoked=None):
+    """the learner, a pure function of the history: events [(t, class, outcome)] oldest first, revoked {class: t}.
+       Returns ({class: stats}, [transitions (t, class, 'promoted'|'demoted', why)])"""
+    revoked = revoked or {}
+    cl, trans = {}, []
+
+    def stat(rows):
+        n = len(rows)
+        k = {o: sum(1 for r in rows if r[1] == o) for o in ("as-is", "edited", "dismissed", "undone")}
+        return n, k
+
+    def eligible(x):
+        rows = x["rows"][x["base"]:]
+        n, k = stat(rows)
+        last = rows[-LEARN_LAST:]
+        if x["never"] or x["cls"] in revoked:
+            return False
+        return n >= LEARN_MIN_N and k["as-is"] / n >= LEARN_MIN_PCT and not any(o in ("dismissed", "undone") for _, o in last)
+
+    for t, cls, o in events:
+        x = cl.get(cls)
+        if x is None:
+            x = cl[cls] = {"cls": cls, "rows": [], "base": 0, "on": False, "since": 0, "demoted": None,
+                           "never": learn_never_class(cls)}
+        x["rows"].append((t, o))
+        if x["on"] and o in ("dismissed", "edited", "undone"):
+            x.update(on=False, base=len(x["rows"]), demoted={"t": t, "why": o})
+            trans.append((t, cls, "demoted", o))
+        elif not x["on"] and eligible(x):
+            x.update(on=True, since=t)
+            trans.append((t, cls, "promoted", ""))
+    out = {}
+    for cls, x in cl.items():
+        if x["on"] and cls in revoked:                 # a revoke after the promotion: off until re-allowed
+            x["on"] = False
+        n_all, k_all = stat(x["rows"])
+        rows = x["rows"][x["base"]:]
+        n, k = stat(rows)
+        out[cls] = {"n": n, **k, "pct": round(k["as-is"] / n, 3) if n else 0, "all": {"n": n_all, **k_all},
+                    "last": x["rows"][-1][0], "last8": [o for _, o in rows[-LEARN_LAST:]], "on": x["on"],
+                    "since": x["since"] if x["on"] else 0, "demoted": x["demoted"], "never": x["never"],
+                    "revoked": revoked.get(cls, 0)}
+    return out, trans
+
+
+def _tail(path, key):
+    """complete lines added to a log since the last call (from the start when it was replaced or cut)"""
+    o = _learn["off"].setdefault(key, {"ino": None, "off": 0})
+    try:
+        st = os.stat(path)
+    except OSError:
+        return []
+    if st.st_ino != o["ino"] or st.st_size < o["off"]:
+        o.update(ino=st.st_ino, off=0)
+    if st.st_size <= o["off"]:
+        return []
+    with open(path, "rb") as f:
+        f.seek(o["off"])
+        data = f.read(st.st_size - o["off"])
+    end = data.rfind(b"\n") + 1
+    o["off"] += end
+    return data[:end].splitlines()
+
+
+def learn_read():
+    """new owner decisions from both logs into _learn['events']; True when something was added"""
+    new, mc = [], []
+
+    def grp(pid):                                     # the board meta, read once per call (not once per line)
+        if not mc:
+            mc.append(meta_load()["panes"])
+        return mc[0].get(pid, {}).get("group", "") or "no group"
+    for line in _tail(COP_LOG, "log"):
+        if b'"approve"' not in line and b'"dismiss"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if "grp" not in d and isinstance(d.get("card"), dict):
+            d["grp"] = grp(str(d["card"].get("to") or d["card"].get("id") or ""))
+        r = learn_outcome(d)
+        if r:
+            new.append((d.get("t", 0), *r))
+    for line in _tail(AA_LOG, "aa"):
+        if b'"undone"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        d["aa_ev"] = True
+        if "grp" not in d and d.get("to"):
+            d["grp"] = grp(str(d["to"]))
+        r = learn_outcome(d)
+        if r:
+            new.append((d.get("t", 0), *r))
+    if new:
+        _learn["events"] = sorted(_learn["events"] + new, key=lambda e: e[0])
+    return bool(new)
+
+
+def learn_save():
+    with _learn_lock:
+        st = {"revoked": _learn["revoked"], "notes": _learn["notes"][-40:], "seen": _learn.get("seen", 0),
+              "backfill": _learn["backfill"],
+              "classes": {k: {kk: vv for kk, vv in v.items()} for k, v in _learn["classes"].items()}}
+    os.makedirs(COP_DIR, exist_ok=True)
+    with open(LEARN_F + ".tmp", "w") as f:
+        json.dump(st, f, indent=1)
+    os.replace(LEARN_F + ".tmp", LEARN_F)
+
+
+def learn_note(kind, cls, text, t=None):
+    with _learn_lock:
+        _learn["notes"].append({"t": round(t or time.time(), 1), "kind": kind, "cls": cls, "text": text})
+        _learn["notes"] = _learn["notes"][-40:]
+        _learn["v"] += 1
+        _learn["stamp"] = {"v": _learn["v"], "note": text, "kind": kind}
+
+
+def learn_nums(x):
+    return f"{x['as-is']}/{x['n']} as-is"
+
+
+def learn_update(first=False):
+    """replay the history; promotions and demotions since the last replay become notes"""
+    classes, trans = learn_replay(_learn["events"], _learn["revoked"])
+    seen = _learn.get("seen", 0)
+    promoted = {k: v for k, v in classes.items() if v["on"]}
+    if first and _learn["backfill"] is None:           # the first run ever: one note for the whole backfill
+        _learn["backfill"] = {"t": round(time.time()), "events": len(_learn["events"]),
+                              "promoted": {k: learn_nums(v) for k, v in promoted.items()}}
+        learn_note("backfill", "", f"learned from {len(_learn['events'])} past answers: " +
+                   (", ".join(f"{k} ({learn_nums(v)})" for k, v in promoted.items()) or "no class qualifies yet"))
+    elif not first:
+        for t, cls, kind, why in trans:
+            if t <= seen:
+                continue
+            x = classes[cls]
+            if kind == "promoted" and x["on"]:
+                learn_note("promoted", cls, f"learned: {cls} ({learn_nums(x)}) now runs by itself after a {LEARN_UNDO} s undo window", t)
+            elif kind == "demoted":
+                learn_note("demoted", cls, f"{cls} asks again: you {LEARN_VERB.get(why, why)} one", t)
+    with _learn_lock:
+        _learn["classes"], _learn["promoted"] = classes, promoted
+        if _learn["events"]:
+            _learn["seen"] = max(seen, _learn["events"][-1][0])
+        _learn["ready"] = True
+
+
+def learn_load():
+    try:
+        st = json.load(open(LEARN_F))
+    except (OSError, ValueError):
+        st = {}
+    _learn["revoked"] = {str(k): float(v) for k, v in (st.get("revoked") or {}).items()}
+    _learn["notes"] = list(st.get("notes") or [])[-40:]
+    _learn["seen"] = float(st.get("seen") or 0)
+    _learn["backfill"] = st.get("backfill")
+    return bool(st)
+
+
+def learn_demote_now(d):
+    """called as a decision is logged: a negative answer on a learned class takes it off at once (in memory; the
+       replay in learn_loop then makes it durable and writes the note)"""
+    try:
+        r = learn_outcome(d)
+    except Exception:
+        return
+    if not r:
+        return
+    if r[1] in ("dismissed", "edited", "undone") and r[0] in _learn["promoted"]:
+        with _learn_lock:
+            _learn["promoted"] = {k: v for k, v in _learn["promoted"].items() if k != r[0]}
+    _learn_kick.set()
+
+
+def learn_revoke(cls, allow=False):
+    cls = str(cls)[:80]
+    with _learn_lock:
+        if allow:
+            _learn["revoked"].pop(cls, None)
+        else:
+            _learn["revoked"][cls] = time.time()
+            _learn["promoted"] = {k: v for k, v in _learn["promoted"].items() if k != cls}
+    learn_note("allowed" if allow else "revoked", cls, f"{cls}: " + ("you allowed it to be learned again" if allow else "revoked by you: it asks again"))
+    learn_update()
+    learn_save()
+
+
+def learn_is(c, grp=None):
+    """(class, stats) when this card's class is a learned standing approval now, else (class, None)"""
+    cls = learn_class(c, grp)
+    return cls, _learn["promoted"].get(cls)
+
+
+def learn_public():
+    pro = _learn["promoted"]                           # what runs now (a demotion lands here before the replay)
+    rows = sorted(_learn["classes"].items(), key=lambda kv: (kv[0] not in pro, -kv[1]["n"]))
+    return {"min_n": LEARN_MIN_N, "min_pct": LEARN_MIN_PCT, "last": LEARN_LAST, "undo": LEARN_UNDO,
+            "classes": [{"cls": k, **{x: v[x] for x in ("n", "as-is", "edited", "dismissed", "undone", "pct", "since",
+                                                         "last", "never", "revoked", "demoted")}, "on": k in pro} for k, v in rows],
+            "notes": _learn["notes"][-12:][::-1], "backfill": _learn["backfill"], "ready": _learn["ready"]}
+
+
+def learn_standing(standing=""):
+    """the STANDING APPROVALS section with the learned classes added (marked 'learned')"""
+    pro = sorted(_learn["promoted"].items(), key=lambda kv: -kv[1]["n"])
+    if not pro:
+        return standing
+    lines = "\n".join(f"- {k} (learned: {learn_nums(v)})" for k, v in pro)
+    if standing:
+        return standing + "\n" + lines
+    return ("STANDING APPROVALS (learned from the user's answers: cards of these classes run by themselves after a "
+            f"{LEARN_UNDO} s undo window, unless they touch merges, deploys, releases, production, deletion or secrets, "
+            "or the session is archived or risky):\n" + lines)
+
+
+def learn_page_claim(c):
+    """the page is about to run a learned card from a user turn: '' when it may (and baton's sweep won't take it)"""
+    cid = _card_id(c)
+    with _learn_lock:
+        if cid in _learn["taken"]:
+            return "baton already queued it as a learned approval"
+        if _learn["page"].get(cid) == "claimed":
+            return "another open page is running it"
+        _learn["page"][cid] = "claimed"
+    return ""
+
+
+def learn_sweep(now=None):
+    """tray cards of a learned class (proposed in the last LEARN_FRESH s, not already on a page's countdown) leave the
+       tray with a note and run after the undo window, as automatic-update cards (Undo in the copilot panel)"""
+    now = now or time.time()
+    if not _learn["promoted"]:
+        return 0
+    st, ast = aa_settings(), auto_settings()
+    if not st["on"] or ast["paused"] or auto_quiet(ast):
+        return 0
+    dec = decisions_public()
+    n = 0
+    for it in dec.get("items", []):
+        if n >= AUTO_T["acts_per_turn"]:
+            break
+        if it.get("kind") != "approval" or it.get("retired") or it.get("edited") or now - it.get("turn", 0) > LEARN_FRESH:
+            continue
+        if now - it.get("turn", 0) < learn_wait() * 1.5:   # a page may be counting it down (its claim lands just after)
+            continue
+        c = dict(it["card"])
+        cid = _card_id(c)
+        with _learn_lock:
+            pg = _learn["page"].get(cid)
+            if cid in _learn["taken"] or pg == "claimed" or (pg and now < pg + learn_wait() / 2):
+                continue
+        pid, s, meta = aa_session(c)
+        cls, x = learn_is(c, meta.get("group") if pid else None)
+        if not x or learn_block(c, s, meta, pid) or (TEST_MODE and pid and pid not in test_own()):
+            continue
+        if goal_tag(c) and goal_block(c, ast):
+            continue
+        with _learn_lock:
+            if cid in _learn["taken"] or _learn["page"].get(cid) == "claimed":
+                continue
+            _learn["taken"].add(cid)
+        learn_queue(it, c, cls, x, now)
+        n += 1
+    return n
+
+
+def learn_wait():
+    """the undo window of a learned card (tests may shrink it with the automatic-mode scale; the real instance never)"""
+    return LEARN_UNDO * (auto_settings().get("scale", 1.0) if TEST_MODE else 1.0)
+
+
+def learn_aa(cls, x, now=None):
+    w = learn_wait()
+    return {"decision": "approve", "rule": "learned", "cls": cls, "conf": 1.0, "model": "", "type": cls,
+            "reason": f"learned: {cls} ({learn_nums(x)})", "wait": w, "due": (now or time.time()) + w}
+
+
+def learn_queue(it, c, cls, x, now):
+    aa = learn_aa(cls, x, now)
+    auto = "page" if c.get("do") in AA_PAGE else "queued"
+    wid, wi = c.pop("wake", None), c.pop("wi", None)
+    placed = []
+    if isinstance(wid, int) and isinstance(wi, int):     # a card from an automatic update: it runs from where it is
+
+        def upd(feed):
+            for w in feed["wakes"]:
+                if w["id"] == wid and 0 <= wi < len(w.get("actions", [])):
+                    a = w["actions"][wi]
+                    if not a.get("done") and not a.get("dismissed") and a.get("auto") not in ("queued", "page", "claimed", "done"):
+                        a.update(auto=auto, due=aa["due"], aa=aa, why_not="", dec=it["id"])
+                        placed.append(wid)
+        auto_feed(upd)
+    if not placed:
+        wid = auto_newid()
+        entry = {"id": wid, "t": now, "kind": "learned", "events": [],
+                 "lines": [f"- {time.strftime('%H:%M', time.localtime(now))} learned approval: {cls} ({learn_nums(x)})"],
+                 "actions": [{**c, "auto": auto, "due": aa["due"], "aa": aa, "dec": it["id"]}],
+                 "text": f"**Learned approval** · {cls}: you approved {learn_nums(x)}, so this card from your tray runs by "
+                         f"itself in {LEARN_UNDO} s unless you undo it.", "error": ""}
+
+        def add(feed):
+            feed["seq"] = max(feed.get("seq", 0), wid)
+            feed["wakes"].append(entry)
+        auto_feed(add)
+    vid = _dec_cache.get("vids", {}).get(it["id"])
+    reason = f"auto-approved: learned {cls} ({learn_nums(x)}), runs in {LEARN_UNDO} s"
+    dec_state(lambda st: st["retired"].__setitem__(it["id"], {"t": now, "v": vid, "reason": reason, "learned": cls}))
+    _dec_cache["key"] = None
+    aa_audit(ev="decide", card=aa_fields(c), to=str(c.get("to") or ""), wake=wid, by="learner", **{k: v for k, v in aa.items() if k != "due"})
+
+
+def learn_unretire(c):
+    """a learned card from the tray didn't run (held, failed or undone back to the owner): it goes back to the tray"""
+    iid = c.get("dec")
+    if iid:
+        dec_state(lambda st: st["retired"].pop(iid, None) if (st["retired"].get(iid) or {}).get("learned") else None)
+        _dec_cache["key"] = None
+
+
+def learn_loop():
+    """off the request path: backfill everything on disk, then follow the logs; sweep the tray every few seconds"""
+    first = not learn_load()
+    while True:
+        try:
+            added = learn_read()
+            if added or not _learn["ready"]:
+                learn_update(first=first)
+                learn_save()
+                first = False
+            learn_sweep()
+            with _learn_lock:                            # page countdowns long over are forgotten
+                now = time.time()
+                _learn["page"] = {k: v for k, v in _learn["page"].items() if v == "claimed" or now - v < 3600}
+        except Exception as ex:
+            print("learner:", ex, file=sys.stderr, flush=True)
+        _learn_kick.wait(1 if TEST_MODE else 5)
+        _learn_kick.clear()
 
 
 # ── safe temp cleanup ──
@@ -10202,7 +10671,7 @@ class H(BaseHTTPRequestHandler):
                                       "/api/copilot/tasks/read", "/api/copilot/auto/settings", "/api/copilot/auto/undo",
                                       "/api/copilot/auto/inject", "/api/goal/approve", "/api/goal/act", "/api/goal/ctl",
                                       "/api/watch", "/api/watch/result", "/api/watch/cancel", "/api/watch/approve",
-                                      "/api/copilot/aa/settings", "/api/copilot/aa/check", "/api/copilot/aa/log",
+                                      "/api/copilot/aa/settings", "/api/copilot/aa/check", "/api/copilot/aa/log", "/api/copilot/aa/learned",
                                       "/api/copilot/aa/claim", "/api/copilot/question", "/api/tracker/untrack",
                                       "/api/decisions"):
             if not test_may(str(req.get("id", ""))):
@@ -10319,7 +10788,13 @@ class H(BaseHTTPRequestHandler):
                 return self.json(aa_public())
             if path == "/api/copilot/aa/check":            # right before the page runs an auto-approved card
                 c = req.get("card") if isinstance(req.get("card"), dict) else {}
-                return self.json({"why": "part of a question for you" if c.get("q") or c.get("do") == "ask" else aa_recheck(c) if c else "no card"})
+                why = "part of a question for you" if c.get("q") or c.get("do") == "ask" else aa_recheck(c) if c else "no card"
+                if not why and (c.get("aa") or {}).get("rule") == "learned" and not isinstance(req.get("wake"), int) and not c.get("wake"):
+                    why = learn_page_claim(c)
+                return self.json({"why": why})
+            if path == "/api/copilot/aa/learned":          # the ⚡ panel: revoke a learned class, or allow it again
+                learn_revoke(str(req.get("cls", "")), allow=req.get("op") == "allow")
+                return self.json(aa_public())
             if path == "/api/copilot/aa/claim":
                 return self.json({"ok": bool(aa_claim(int(req.get("wake", -1)), int(req.get("i", -1))))})
             if path == "/api/copilot/aa/log":              # the page ran, undid or held back an auto-approved card
@@ -10795,6 +11270,7 @@ def main():
     print(f"sessions snapshot: {'served from disk until the first scan' if warm else 'none on disk, first scan running'}", flush=True)
     threading.Thread(target=monitor, daemon=True).start()
     threading.Thread(target=auto_loop, daemon=True).start()
+    threading.Thread(target=learn_loop, name="learner", daemon=True).start()
     threading.Thread(target=perf_loop, name="perf", daemon=True).start()
     threading.Thread(target=watch_loop, daemon=True).start()
     if os.environ.get("TOKENBATON_TRACK_GH", "1") != "0":
