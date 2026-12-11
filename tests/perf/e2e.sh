@@ -17,6 +17,7 @@ URL="$(bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%
 trap 'bin/tokenbaton-board-test stop >/dev/null 2>&1' EXIT
 for i in $(seq 1 30); do curl -sf -o /dev/null -H "Cookie: bt=$(cat "$H/board-web.token")" "$BASE/api/ws" && break; sleep 0.5; done
 python3 tests/perf/seed.py "$H" "$S" "$BASE" "$(cat "$H/board-web.token")" 40 >/dev/null
+TOKENBATON_HOME="$H" python3 tests/sketch/seed.py >/dev/null      # two sketches, for the Sketch panel's budget
 # on the wire: the page and baton's own scripts compressed and revalidated (304 when unchanged), JSON compressed
 fails=0 C=(-H "Cookie: bt=$(cat "$H/board-web.token")")
 ok() { if eval "$1"; then echo "ok   $2"; else echo "FAIL $2"; fails=$((fails+1)); fi; }

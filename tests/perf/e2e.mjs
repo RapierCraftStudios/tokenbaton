@@ -27,6 +27,7 @@ const BUDGET = {   // ms. feedback: the 50 ms rule for every interaction. conten
   "open the inbox": {feedback: 50, content: 150}, "back to terminals": {feedback: 50, content: 150},
   "open the copilot": {feedback: 50, content: 100}, "copilot send": {feedback: 50, content: 50, token: 5000},
   "card button": {feedback: 50, content: 100},
+  "open the sketch panel": {feedback: 50, content: 100}, "sketch panel again": {feedback: 50, content: 100},
   "poll (idle)": {main: 15}, "poll (changing)": {main: 40}, "poll (live)": {main: 40},   // main-thread work while the page sits open (ms a second)
 };
 const pw = `${process.env.HOME}/.cache/ms-playwright`;
@@ -101,6 +102,28 @@ function report(name, rows) {
   console.log(`${bad ? (budgetOn ? "FAIL" : "over") : "ok  "} ${name.padEnd(20)} ${parts.join(" · ")}  (n=${rows.length})`);
 }
 const OPENW = "(location.search.includes('?') ? '&' : '?')";
+// the Sketch panel: from a trusted click (on a button that calls skOpen, as a sketch chip does) to the frame saying the
+// sketch is drawn. "open the sketch panel": the first open on a freshly loaded page that sat idle for 5 s after its
+// first paint (what the owner meets); "sketch panel again": closed and opened on another sketch. Read only on live.
+async function sketchPanel() {
+  const ids = await ev(`api("/api/sketches").then(j => (j.sketches || []).map(s => s.id))`).catch(() => []);
+  if (!ids.length) { console.log("     (no sketches: no Sketch panel to time)"); return; }
+  const btn = id => `(() => { let b = document.getElementById("__skb"); if (!b) { b = document.createElement("button"); b.id = "__skb"; b.textContent = "sk";
+    b.style.cssText = "position:fixed;left:2px;bottom:2px;z-index:2147483647;width:30px;height:20px"; document.body.appendChild(b); } b.onclick = () => skOpen(${JSON.stringify(id)}); return b; })()`;
+  const shown = id => `SK.open && SK.shown?.id === ${JSON.stringify(id)} && document.querySelector("#skp")?.offsetWidth > 100`;
+  const first = [], again = [];
+  for (let i = 0; i < RUNS; i++) {
+    await ev(`window.__old = 1`); await cdp("Page.reload");
+    await until(`!window.__old && typeof COP === "object" && typeof D === "object" && D.sessions && D.sessions.length >= ${MIN}`, 20000);
+    await ev(`COP.open && copToggle(false), 1`); await sleep(5000);
+    first.push(await timed(() => click(btn(ids[0])), shown(ids[0]), "", 20000));
+    await ev(`skClose(), SK.shown = null, 1`); await sleep(600);
+    const id2 = ids[1] || ids[0];
+    again.push(await timed(() => click(btn(id2)), shown(id2), "", 20000));
+    await ev(`skClose(), SK.shown = null, document.getElementById("__skb")?.remove(), 1`); await sleep(300);
+  }
+  report("open the sketch panel", first); report("sketch panel again", again);
+}
 try {
   let list; for (let i = 0; i < 40 && !list; i++) { await sleep(250); list = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json()).catch(() => null); }
   ws = new WebSocket(list.find(t => t.type === "page").webSocketDebuggerUrl);
@@ -160,6 +183,7 @@ try {
       await until(`!COP.loading`); await sleep(300); await ev(`copToggle(false), 1`); await sleep(400);
     }
     report("open the copilot", rows);
+    await sketchPanel();
     await ev(`(() => { if (!window.__pw) { window.__pw = 1; window.__pollN = 0; const f = window.fetch; window.fetch = (u, o) => { if (String(u).includes("/api/sessions")) __pollN++; return f(u, o); }; } return 1; })()`);
     await cdp("Performance.enable"); const per = [];
     for (const mode of ["inbox", "term"]) {
@@ -235,6 +259,7 @@ try {
     rows.push(await timed(() => click(sel), `document.querySelector('#coplog .card[data-card="${card}"]')?.classList.contains("spent")`));
   }
   report("card button", rows);
+  await sketchPanel();
 
   // ── polling: main-thread time a second while the page sits open and polls /api/sessions, on the inbox and on the terminals; idle (nothing changes)
   // and changing (a session on screen gets a line every 2 s, so its data and its terminal both move) ──
