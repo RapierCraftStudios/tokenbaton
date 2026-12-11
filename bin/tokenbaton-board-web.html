@@ -48,6 +48,8 @@ button{border:0;background:none;cursor:pointer;padding:0}
 .counts{display:flex;gap:2px}
 .cnt{display:flex;align-items:center;gap:7px;white-space:nowrap;padding:5px 9px;border-radius:8px;color:var(--text2);font-size:12.5px}
 .cnt b{font-variant-numeric:tabular-nums;color:var(--text);font-weight:650}
+.cnt .d.job{background:none;box-shadow:inset 0 0 0 2px var(--busy);border-radius:50%;clip-path:polygon(0 0,100% 0,100% 100%,52% 100%,52% 50%,0 50%);animation:jobspin 2.4s linear infinite}   /* a ring turning: busy in the background */
+@keyframes jobspin{to{transform:rotate(1turn)}}
 .d{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
 .d.ask{background:var(--ask);box-shadow:0 0 0 3px oklch(from var(--ask) l c h / 0.15)} .d.idle{background:var(--idle)} .d.busy{background:var(--busy);animation:breathe 2s infinite} .d.job{background:var(--busy)} .d.gone{background:var(--faint)}
 @keyframes breathe{50%{opacity:.35}}
@@ -3484,15 +3486,22 @@ function renderKeybar() {
   const kb = $("#keybar"); if (kb.dataset.h !== html) { kb.innerHTML = html; kb.dataset.h = html; }
 }
 const QORD = {ask: 0, idle: 1, busy: 2, job: 3, gone: 4};
+// the header's counts, in one pass over the sessions a poll gave (archived ones never count; closed ones neither)
+function headCounts(S) {
+  const c = {ask: 0, idle: 0, busy: 0, job: 0};
+  for (const s of S) if (!s.archived && s.state in c) c[s.state]++;
+  return c;
+}
 function renderTop() {
   renderKeybar();
-  const n = st => D.sessions.filter(s => s.state === st).length, w = n("ask") + n("idle");
+  const hc = headCounts(D.sessions), n = st => hc[st], w = n("ask") + n("idle");
   const title = (unread() ? `(${unread()}) ` : w ? `· ${w} ` : "") + "RapierCraft TokenBaton"; if (document.title !== title) document.title = title;
   $$(".md,.mtabs button").forEach(b => b.classList.toggle("on", b.dataset.mode === ws.mode));
   setText($("#mwait"), w || ""); $("#mwait").classList.toggle("ask", !!n("ask"));
   setHTML($("#counts"), `<span class="cnt"><span class="d ask"></span><b>${n("ask")}</b><i class="cl"> need you</i></span>
     <span class="cnt" title="your move"><span class="d idle"></span><b>${n("idle")}</b><i class="cl"> your move</i></span>
-    <span class="cnt" title="working"><span class="d busy"></span><b>${n("busy")}</b><i class="cl"> working</i></span>`
+    <span class="cnt" title="working"><span class="d busy"></span><b>${n("busy")}</b><i class="cl"> working</i></span>
+    <span class="cnt" title="running jobs: turn over, its sub-agents, CI runs or watchers still going"><span class="d job"></span><b>${n("job")}</b><i class="cl"> running jobs</i></span>`
     + (D.sessions.length ? `<span class="qpips" title="one pip per session: needs you · your move · working · waiting on its job">${D.sessions.slice().sort((a, b) => QORD[a.state] - QORD[b.state]).slice(0, 24).map(s => `<i class="${s.state}"></i>`).join("")}</span>` : ""));
   const ico = (c, r) => `<svg viewBox="0 0 16 12">${[...Array(c * r)].map((_, k) => {
     const w = (16 - (c - 1) * 1.5) / c, h = (12 - (r - 1) * 1.5) / r, x = (k % c) * (w + 1.5), y = Math.floor(k / c) * (h + 1.5);
