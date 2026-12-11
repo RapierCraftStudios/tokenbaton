@@ -2526,8 +2526,12 @@ happens. Allowed actions, exactly these:
        kind "group" (rule = a group name; same, by group), or kind "manual" with "ids": ["%54", "%60"].
        Prefer project/group tabs: they keep themselves up to date. A tab holds at most 12 sessions.
      {"do": "tab", "op": "move", "id": "%54", "tab": "Main"}   (into a manual tab)
+     {"do": "tab", "op": "remove", "id": "%54", "tab": "review"}   (out of a manual tab; the session keeps running.
+       Project/group tabs fill themselves, so nothing is removed from them by hand)
      {"do": "tab", "op": "rename", "tab": "Tab 2", "name": "Infra"}
      {"do": "tab", "op": "close", "tab": "Old"}   (closing a tab never stops sessions)
+     A session you start ("new", a goal spawn) goes only to the project/group tabs whose rule takes it, and the view
+     moves there; with none, to a normal manual tab, never to an artifact tab.
    "layout": {"do": "layout", "op": "equalize" | "retile"} for the tiles of the current tab.
    "archive" / "unarchive": {"do": "archive", "id": "%0", "why": "..."}. Archiving only hides a session from tiles,
      tabs, the inbox, waiting counts and notifications; it keeps running. Archived sessions are marked ARCHIVED
@@ -3471,14 +3475,16 @@ def cop_card(a, live):
         card.update(op=op, name=str(a.get("name", ""))[:40], tab=str(a.get("tab", ""))[:40], kind=a.get("kind", "manual"),
                     rule=str(a.get("rule", ""))[:200], ids=[i for i in map(str, a.get("ids") or []) if i in live][:12],
                     id=str(a.get("id", "")))
-        if op not in ("create", "move", "rename", "close"):
+        if op not in ("create", "move", "remove", "rename", "close"):
             card["invalid"] = "unknown tab op"
         elif op == "create" and card["kind"] not in ("group", "project", "manual"):
             card["invalid"] = "unknown tab kind"
         elif op == "create" and card["kind"] != "manual" and not card["rule"]:
             card["invalid"] = "a smart tab needs a rule"
-        elif op == "move" and card["id"] not in live:
+        elif op in ("move", "remove") and card["id"] not in live:
             card["invalid"] = f"no live session {card['id']}"
+        elif op == "remove" and not card["tab"]:
+            card["invalid"] = "remove needs the tab"
         return card
     if do in ("watch", "unwatch"):
         if do == "unwatch":

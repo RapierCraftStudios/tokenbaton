@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The few things tests/panels/e2e.mjs needs done next to the test instance while its browser runs on Legion:
-   POST /seed (one more version of the concepts sketch), /fake {text} (a stand-in session; prints its pane id),
+   POST /seed (one more version of the concepts sketch), /fake {text, dir?} (a stand-in session; prints its pane id),
    /write {path, text} (rewrite a file in the scratch folder). Every request carries X-Ctl: <secret>.
    PT_HOME, PT_SOCK, PT_W, PT_CTL_SECRET from tests/panels/e2e.sh.   ctl.py <host> <port>"""
 import hmac, json, os, subprocess, sys, time
@@ -23,8 +23,11 @@ class Ctl(BaseHTTPRequestHandler):
                            check=True, capture_output=True)
             return self.out(200, "ok")
         if self.path == "/fake":
+            sub = str(req.get("dir") or "proj")          # a folder of the scratch folder (tests/tabs: "other")
+            if not sub.isidentifier():
+                return self.out(400, "bad dir")
             sid = "11111111-2222-4333-8444-" + str(int(time.time() * 1000))[-12:]
-            pane = subprocess.run(["tmux", "-L", SOCK, "new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "test", "-c", f"{WD}/proj",
+            pane = subprocess.run(["tmux", "-L", SOCK, "new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "test", "-c", f"{WD}/{sub}",
                                    "-e", f"FAKE_SID={sid}", "-e", f"FAKE_TEXT={req['text']}", "-e", "FAKE_DELAY=0.5",
                                    f"python3 {REPO}/tests/panels/fake-session.py"], capture_output=True, text=True, check=True).stdout.strip()
             f = f"{H}/test-own-panes.json"

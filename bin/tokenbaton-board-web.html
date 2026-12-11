@@ -1285,6 +1285,7 @@ function tabCardText(c) {
       + `<div class="small">${ids.length} session${ids.length === 1 ? "" : "s"} now${ids.length ? ": " + ids.slice(0, 12).map(id => esc(nm(byId(id) || {loc: id}))).join(", ") : ""}${ids.length > 12 ? " (first 12 shown as tiles)" : ""}</div>`;
   }
   if (c.op === "move") return `move <b>${esc(nm(byId(c.id) || {loc: c.id}))}</b> into tab <b>${esc(c.tab)}</b>`;
+  if (c.op === "remove") return `take <b>${esc(nm(byId(c.id) || {loc: c.id}))}</b> out of tab <b>${esc(c.tab)}</b> (it keeps running)`;
   if (c.op === "rename") return `rename tab <b>${esc(c.tab)}</b> to <b>${esc(c.name)}</b>`;
   if (c.op === "close") return `close tab <b>${esc(c.tab)}</b>`;
   return "";
@@ -2229,7 +2230,7 @@ async function copApproveAll(mi, allBtn) {
     else {
       c.done = r.done + (c.moved || "");
       if (c.do === "draft") { drafts[c.to] = ""; saveDrafts(); $$(`.panel[data-key="${CSS.escape(c.to)}"] textarea:not(.kin)`).forEach(t => { t.value = ""; grow(t); }); }
-      if (c.do === "new" && r.id) pendingNew = c.newid = r.id;   // logged by the server with the batch
+      if (c.do === "new" && r.id) pendingNew.push(c.newid = r.id);   // logged by the server with the batch
     }
     redraw();
   };
@@ -2263,7 +2264,8 @@ async function copApprove(mi, ci, btn, pick) {
     try {
       const w = c.wake ? {wake: c.wake, i: c.wi} : {};
       if (c.do === "goal") { const j = await api("/api/goal/approve", Object.assign({card: c}, w)); c.done = "goal started"; c.gid = j.goal; GB.open = true; }
-      else { const j = await api("/api/goal/act", Object.assign({card: c}, w)); c.done = j.done; }
+      else { const j = await api("/api/goal/act", Object.assign({card: c}, w)); c.done = j.done;
+        if (/^(spawn|spawn_many|retry|reassign)$/.test(c.do)) pendingNew.push(...(String(j.done).match(/%\d+/g) || [])); }
       if (!c.wake) copLogCard("approve", c);
     } catch (e) { c.stale = e.message; btn.disabled = false; }
     copDraw(); setTimeout(poll, 400); return;
@@ -2288,7 +2290,7 @@ async function copApprove(mi, ci, btn, pick) {
       c.done = "typed into its input box, not sent";
     }
     else if (c.do === "archive" || c.do === "unarchive") { await archive(c.to, c.do === "archive"); c.done = c.do === "archive" ? "archived" : "unarchived"; }
-    else if (c.do === "new") { const j = await api("/api/new", {dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}); pendingNew = c.newid = j.id; setTimeout(poll, 600); c.done = "started"; }
+    else if (c.do === "new") { const j = await api("/api/new", {dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}); pendingNew.push(c.newid = j.id); setTimeout(poll, 600); c.done = "started"; }
     else if (c.do === "open" && c.kind) {
       if (ws.mode !== "term") setMode("term");
       const r = ptOpen(c.kind, c.target, {tab: c.tab || "", init: {title: c.title, src: c.src}}); if (!r) throw new Error("couldn't open it: that tab is full");
@@ -2314,7 +2316,8 @@ async function copApprove(mi, ci, btn, pick) {
           if (!t.slots.some(sl => sl.pin === c.id)) t.slots.push({pin: c.id, cur: c.id});
           for (const o of ws.tabs) if (o !== t && o.kind === "manual") o.slots = o.slots.filter(sl => sl.pin !== c.id);
           saveWs(); render(true); c.done = "moved";
-        } else if (c.op === "rename") { t.name = c.name || t.name; saveWs(); renderTabs(); c.done = "renamed"; }
+        } else if (c.op === "remove") { tabRemove(t, c.id); c.done = "removed from tab (still running)"; }
+        else if (c.op === "rename") { t.name = c.name || t.name; saveWs(); renderTabs(); c.done = "renamed"; }
         else if (c.op === "close") { if (ws.tabs.length < 2) throw new Error("can't close the last tab"); closeTab(t.id); c.done = "closed"; }
       }
       if (c.op !== "create" && ws.tabs.some(t => t.id === cur)) switchTab(cur);
@@ -2876,7 +2879,7 @@ async function api(path, body) {
   if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
   return j;
 }
-let pendingNew = null;
+let pendingNew = [];          // sessions you just started (a new card, the New dialog, a goal spawn): placed once they show up
 // ── self-update: a new baton on the server shows a closable popup; Reload picks it up ──
 let BOOT_VER = null, updShown = false, updLater = false;
 function offerUpdate() {
@@ -2944,7 +2947,7 @@ async function poll1() {
     if (!lastEv) lastEv = now;
     if (!booted) (window.requestIdleCallback || setTimeout)(() => skfWarm(), {timeout: 4000});   // the drawing code, ready before it's needed
     booted = true;
-    if (pendingNew && byId(pendingNew)) { place(pendingNew, W().focus); pendingNew = null; }
+    for (const id of pendingNew.filter(byId)) { pendingNew = pendingNew.filter(x => x !== id); placeNew(id); }
     render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); skCheck(j.sketch); artCheck(j.arts);
   } catch (e) { $("#live").classList.add("off"); }
   finally { clearTimeout(to); }
@@ -3073,6 +3076,39 @@ function untile(i) {
 // ── tabs ──
 const tabMatch = (t, s) => t.kind === "group" ? (s.group || "Ungrouped") === t.rule
   : t.kind === "project" ? (s.cwd === t.rule || s.cwd.startsWith(t.rule + "/")) : false;
+// an artifact tab: a manual tab made for pages (art, the Board) or holding only panel tiles. Sessions never land there by themselves.
+const artTab = t => (!t.kind || t.kind === "manual") && (!!t.art || !!t.board || (t.slots.length > 0 && t.slots.every(sl => isPt(sl.pin))));
+// where a session that just started goes. A project/group tab whose rule takes it: that tab only (the one on screen if
+// it is one of them, else the most specific folder, then a group). Otherwise the tab on screen when it is a normal manual
+// tab, else another normal manual tab with room; {tab: null}: make one. Pure: tests/tabs/placement.mjs runs it.
+function newHome(tabs, s, curId) {
+  const smart = s ? tabs.filter(t => t.kind && t.kind !== "manual" && tabMatch(t, s)) : [];
+  if (smart.length) return {tab: smart.find(t => t.id === curId)
+    || [...smart].sort((a, b) => (b.kind === "project") - (a.kind === "project") || String(b.rule).length - String(a.rule).length)[0], smart: true};
+  const ok = t => (!t.kind || t.kind === "manual") && !artTab(t) && t.slots.filter(sl => sl.pin).length < MAX_TILES;
+  const cur = tabs.find(t => t.id === curId);
+  return {tab: cur && ok(cur) ? cur : tabs.find(ok) || null, smart: false};
+}
+function placeNew(id) {
+  const s = byId(id); if (!s || phone()) return place(id, W().focus);
+  const h = newHome(ws.tabs, s, curTab().id);
+  if (!h.smart && ws.mode === "inbox") return place(id, W().focus);   // the Waiting view takes it, as before
+  const t = h.tab || ws.tabs.find(x => x.id === addTab({name: "Tab " + (ws.tabs.length + 1)}));
+  if (h.smart && t.hidden) t.hidden = t.hidden.filter(x => x !== id);
+  if (ws.mode !== "term") ws.mode = "term";
+  if (ws.tab !== t.id) { ws.tab = t.id; saveWs(); }
+  place(id, t.focus);
+}
+const manTab = () => ws.mode === "term" && !phone() && ws.tabs.includes(curTab()) && (!curTab().kind || curTab().kind === "manual") ? curTab() : null;
+// take a session out of a manual tab (the tile's ×, the copilot's tab remove); it keeps running
+function tabRemove(t, id) {
+  if (!t || (t.kind && t.kind !== "manual")) throw new Error("that tab fills itself: close the tile instead");
+  if (!t.slots.some(sl => sl.pin === id) && !(t.extra || []).includes(id)) throw new Error("that session isn't in tab " + t.name);
+  if (t.layout === "auto") tabDrop(t, id);
+  else t.slots.forEach(sl => { if (sl.pin === id) sl.pin = null; if (sl.cur === id) sl.cur = null; });
+  if (t.extra) t.extra = t.extra.filter(x => x !== id);
+  saveWs(); render(true);
+}
 function tabIds(t) {
   const ids = t.kind && t.kind !== "manual" ? [...D.sessions.filter(s => tabMatch(t, s) && !(t.hidden || []).includes(s.id)).map(s => s.id), ...t.slots.map(sl => sl.pin).filter(isPt)]
     : [...t.slots.map(sl => sl.pin), ...(t.extra || [])].filter(Boolean);
@@ -3613,7 +3649,8 @@ function headHTML(i, other) {
 }
 function patchHead(p, s, sl) {
   const no = $(".no", p); if (no && no.textContent !== String(+p.dataset.slot + 1)) no.textContent = +p.dataset.slot + 1;
-  const ut = $(".untile", p); if (ut) ut.classList.toggle("hidden", !isAuto());
+  const ut = $(".untile", p), mt = manTab();
+  if (ut) { ut.classList.toggle("hidden", !isAuto() && !mt); const tt = mt ? `Remove from tab ${mt.name} (the session keeps running)` : "Close this tile (Alt+X); the session keeps running"; if (ut.title !== tt) ut.title = tt; }
   const m0 = $(".mode", p); if (m0) m0.classList.toggle("hidden", isAuto());
   $(".tl .x", p).textContent = nm(s) + (s.archived ? " · archived" : "");
   const pw = $(".tl .picw", p), ic = projIcon(s.cwd); if (pw && pw.dataset.h !== ic) { pw.innerHTML = ic; pw.dataset.h = ic; }
@@ -4846,7 +4883,7 @@ function newSession(preset) {
     b.disabled = true; b.textContent = "starting…";
     try {
       const j = await api("/api/new", {dir, prompt: $("#lpr").value, name: $("#nn").value, group: $("#ng").value, tags: $("#nt").value, tmux: $("#nx").value});
-      closeOv(); toast("Started in " + dir.replace(/^~\/Projects\//, "")); pendingNew = j.id; if (ws.mode !== "term") setMode("term"); setTimeout(poll, 600); setTimeout(poll, 2200);
+      closeOv(); toast("Started in " + dir.replace(/^~\/Projects\//, "")); pendingNew.push(j.id); if (ws.mode !== "term") setMode("term"); setTimeout(poll, 600); setTimeout(poll, 2200);
     } catch (err) { toast(err.message, true); b.disabled = false; b.textContent = "Start ↵"; }
   }
   $("#lq").addEventListener("input", () => { L.sel = 0; drawL(); });
@@ -4998,7 +5035,7 @@ ws_.addEventListener("click", e => {
     if (act === "pin") { const w = W(); if (w.slots[i].pin) { w.slots[i].pin = null; toast("Unpinned: this panel is automatic again"); } else { w.slots[i].pin = s.id; toast("Pinned here"); } saveWs(); render(); }
     if (act === "max") { const w = W(); w.max = w.max === i ? null : i; saveWs(); render(); setTimeout(() => { placeGutters(); redrawAll(); }, 30); }
     if (act === "menu") menu(s);
-    if (act === "untile") untile(i);
+    if (act === "untile") { const mt = manTab(); if (mt) tabRemove(mt, s.id); else untile(i); }
     if (act === "keys") { p.dataset.keys = p.dataset.keys === "1" ? "" : "1"; a.classList.toggle("on"); render(); }
     if (act === "chat" || act === "term") { const id = s.id; setMode(act === "chat" ? "inbox" : "term"); if (!phone()) place(id, W().focus); else openMobile(id); }
     return;
