@@ -1,0 +1,23 @@
+# baton voice, local GPU speech server (user unit inside the forge-runner WSL distro; installed by `legion.sh ws-install`)
+# Listens on 127.0.0.1:7471 only: Windows reaches it as 127.0.0.1:7471 (WSL2 localhost forwarding), nothing else can.
+[Unit]
+Description=baton local speech-to-text (Parakeet TDT on CUDA, WebSocket 127.0.0.1:7471)
+After=default.target
+
+[Service]
+Type=simple
+Environment=BATCH_PRIORITY=normal
+# one BLAS thread (see stt-ws.py): 3 ms per decoder pass instead of 74-200 ms
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+# the baton origins (live 7461/7465, test instances 7462-7469): pages from anywhere else are refused
+Environment=BATON_STT_ORIGINS=http://100.105.62.23:746[1-9],https://archlinux.tail4dc289.ts.net:746[1-9]
+ExecStart=%h/baton-stt/.venv/bin/python %h/baton-stt/stt-ws.py --port 7471
+# normal priority on purpose: it is a few ms of CPU per 100 ms of speech, and a niced one would wait behind batch jobs
+Nice=0
+Restart=on-failure
+RestartSec=3
+# ~2.5 GB of weights on the GPU (see legion.sh), ~3 GB of RAM while loading
+MemoryMax=6G
+
+[Install]
+WantedBy=default.target

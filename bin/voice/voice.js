@@ -1,5 +1,6 @@
 // baton voice: dictation for replies, the copilot and any text box. Speech-to-text runs on this device: live (streaming,
 // stream-worker.js: words appear in the box as you speak) for English, Whisper (stt-worker.js) for other languages.
+// On Legion, live text comes from a GPU speech server on the same machine (127.0.0.1, bin/voice/gpu) when it runs.
 // Audio never leaves the device and nothing is stored. Settings are this device's only (localStorage "baton.voice").
 import {correct, autoTerms} from "/voice/vocab.js";
 
@@ -11,7 +12,7 @@ const DEFAULTS = {
   ptt: {code: "ControlRight", alt: false, shift: false, ctrl: false, meta: false},
   toggle: {code: "KeyV", alt: true, shift: true, ctrl: false, meta: false},
   mic: "default", model: "auto", twoPass: false, language: "auto", target: "auto",
-  autoSend: false, vocab: ["ForgeDock", "Legion", "marcode2", "tokenbaton", "baton"], vocabAuto: true, replace: [], keepWarm: false,
+  autoSend: false, vocab: ["ForgeDock", "Legion", "marcode2", "tokenbaton", "baton"], vocabAuto: true, replace: [], keepWarm: false, localGpu: true,
 };
 export const S = Object.assign({}, DEFAULTS, (() => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } })());
 const save = () => localStorage.setItem(KEY, JSON.stringify(S));
@@ -54,6 +55,7 @@ function W(kind = "whisper") {
   worker.onmessage = ({data: m}) => {
     if (m.req && waiters[m.req]) { waiters[m.req](m); delete waiters[m.req]; return; }
     if (m.t === "progress") { progress[m.key] = progress[m.key] || {}; progress[m.key][m.file] = [m.loaded, m.total]; sizeMb[m.key] = m.mb; drawerUpdate(); pill(); if (rec && rec.key === m.key) strip(); }
+    if (m.t === "warn") { console.warn("voice: " + m.msg); return; }
     if (m.t === "phase") { (window.batonVoicePhases ??= []).push([m.key, m.phase, m.ms]); return; }
     if (m.t === "fallback") { console.warn(`voice: ${m.key} can't run on the GPU here (${m.msg}); using ${m.to}`); for (const k in progress[m.key] || {}) delete progress[m.key][k]; }    // the CPU build: counts again from 0
     if (m.t === "ready") { ready[m.key] = m; delete loadErr[m.key]; drawerUpdate(); pill(); if (rec) { strip(); armGuard(rec); } }
@@ -65,7 +67,7 @@ function W(kind = "whisper") {
     }
     onMsg(m);
   };
-  worker.onerror = e => { H.toast("Voice: speech engine failed to start (" + (e.message || "error") + ")", true); delete workers[kind]; if (rec) cancel(); };
+  worker.onerror = e => { console.warn(`voice: ${kind} worker error: ${e.message} (${e.filename}:${e.lineno})`); H.toast("Voice: speech engine failed to start (" + (e.message || "error") + ")", true); delete workers[kind]; if (rec) cancel(); };
   return worker;
 }
 const ask = m => new Promise(r => { const id = ++req; waiters[id] = r; W().postMessage({...m, req: id}); });
@@ -88,7 +90,7 @@ function loadPct(key) {
 // "voice model 37%" next to the mic from the moment the page opens until the model is ready; Retry if it failed
 let curKey = "";
 function warmUp() {
-  modelKey().then(k => { curKey = k; delete loadErr[k]; WK(k).postMessage({t: "load", key: k}); pill(); })
+  modelKey().then(k => { curKey = k; delete loadErr[k]; WK(k).postMessage({t: "load", key: k, gpu: S.localGpu}); pill(); })
     .catch(e => { curKey = ""; pill(String(e.message || e)); });
 }
 function pill(err) {
@@ -164,18 +166,21 @@ export async function start(mode) {
     if (!rec || rec.id !== id) return;
     rec.key = key; st.key = key;
     const w = WK(key);
-    w.postMessage({t: "load", key});
-    w.postMessage({t: "start", id, key, lang: S.language});     // the engine gets ready while the mic opens
+    w.postMessage({t: "load", key, gpu: S.localGpu});
+    // live: the capture worklet sends the audio to the worker itself (its own channel), never through this page
+    const ch = isLive(key) ? new MessageChannel() : null;
+    w.postMessage({t: "start", id, key, lang: S.language, gpu: S.localGpu, port: ch?.port2}, ch ? [ch.port2] : []);   // the engine gets ready while the mic opens
     const mic = await openMic();
     if (!rec || rec.id !== id) return closeMic();
+    if (ch) { mic.node.port.postMessage({t: "attach", port: ch.port1}, [ch.port1]); rec.attached = true; }
     st.listening = performance.now();
     mic.node.port.onmessage = ({data}) => {
       if (!rec || rec.id !== id || rec.state === "finishing") return;
-      const now = performance.now(), dur = data.pcm.length / 16000 * 1000;
+      const n = data.pcm ? data.pcm.length : data.n, now = performance.now(), dur = n / 16000 * 1000;
       rec.level = data.rms; rec.sec = (rec.sec || 0) + dur / 1000;
       st.audio0 ??= now - dur;                                  // the wall time of this clip's first sample
       if (data.rms > 0.02) st.voice ??= now - dur / 2;          // speech starts (about): the first loud frame
-      w.postMessage({t: "audio", id, pcm: data.pcm}, [data.pcm.buffer]);
+      if (data.pcm) w.postMessage({t: "audio", id, pcm: data.pcm}, [data.pcm.buffer]);
       meter();
     };
     rec.state = "listening"; ui();
@@ -193,7 +198,10 @@ export function stop() {
   if (rec.state !== "listening") return cancel();
   rec.state = "finishing"; rec.st.stop = performance.now(); ui();
   if (warm) warm.node.port.onmessage = null;
-  closeMic();
+  if (rec.attached && warm) {                                   // the worklet sends the last samples, then "eos": give it a moment
+    warm.node.port.postMessage("detach");                       // before the audio context is suspended
+    const mine = warm, id = rec.id; setTimeout(() => { if (warm === mine && (!rec || rec.id === id)) closeMic(); }, 150);
+  } else closeMic();
   WK(rec.key).postMessage({t: "end", id: rec.id, twoPass: S.twoPass});
   armGuard(rec);
 }
@@ -217,7 +225,7 @@ export function cancel() {
   clearTimeout(rec.guard);
   if (rec.key) WK(rec.key).postMessage({t: "cancel", id: rec.id});
   if (rec.live) livePut(rec, null);                          // Esc: the box is as it was before you spoke
-  if (warm) warm.node.port.onmessage = null;
+  if (warm) { warm.node.port.onmessage = null; if (rec.attached) warm.node.port.postMessage("detach"); }
   closeMic();
   rec = null; ui();
 }
@@ -226,7 +234,7 @@ onMsg = m => {
   if (!rec || m.id !== rec.id) return;
   if (m.t === "partial") {
     rec.partial = m.text;
-    rec.st.partials.push([performance.now(), m.text]);
+    rec.st.partials.push([performance.now(), m.text, m.at, m.ms]);      // (at: seconds of audio it covers; ms: decode)
     if (m.text && !rec.st.first) rec.st.first = performance.now();
     if (rec.live && m.text) livePut(rec, correct(m.text.replace(/^…\s*/, ""), {vocab: vocabulary(), replace: S.replace}));
     strip();
@@ -235,7 +243,7 @@ onMsg = m => {
   if (m.t === "final") {
     const r = rec; clearTimeout(r.guard); rec = null; ui();
     const text = correct(m.text, {vocab: vocabulary(), replace: S.replace});
-    r.st.final = performance.now(); r.st.text = text; r.st.engineMs = m.ms;
+    r.st.final = performance.now(); r.st.text = text; r.st.engineMs = m.ms; r.st.src = m.src || "";
     if (!text) { if (r.live) livePut(r, null); H.toast("Didn't catch anything"); return; }
     deliver(r, text);
   }
@@ -525,6 +533,7 @@ async function drawerDraw() {
     <div class="vrow"><select id="vmodel">${opt("auto", "Automatic: Live, words appear as you speak (English; Whisper tiny for other languages)", S.model)}${opt("tiny", "Whisper tiny: transcribes when you finish (GPU if this device has one)", S.model)}${opt("best", "Best: Whisper large-v3 turbo (needs a GPU)", S.model)}${opt("balanced", "Balanced: Whisper small", S.model)}${opt("fast", "Fast: Whisper base", S.model)}${opt("fast-en", "Fast English: Moonshine base", S.model)}</select></div>
     <div class="vrow small" id="vmstate">${modelState(key)}</div>
     <div class="vrow"><button class="btn" id="vdl" ${why ? "disabled" : ""}>Download now</button><button class="btn" id="vdel">Delete downloaded models</button>${why ? "" : `<a class="btn" href="/voice/bench.html" target="_blank">Benchmark this device</a>`}</div>
+    <label class="tog"><input type="checkbox" id="vgpu" ${S.localGpu ? "checked" : ""}> Live: use this machine's GPU speech server when it runs (Legion; audio stays on this machine)</label>
     <label class="tog"><input type="checkbox" id="v2p" ${S.twoPass ? "checked" : ""}> On CPU: re-check with Whisper small after you finish (if it takes under 3 s)</label>
     <div class="vrow"><span>Language</span><select id="vlang">${LANGS.map(([v, l]) => opt(v, l, S.language)).join("")}</select></div>
     <div class="vsec">Where the text goes</div>
@@ -547,6 +556,7 @@ async function drawerDraw() {
   $("#vtarget").onchange = e => set("target", e.target.value);
   $("#vauto").onchange = e => set("autoSend", e.target.checked);
   $("#v2p").onchange = e => set("twoPass", e.target.checked);
+  $("#vgpu").onchange = e => { set("localGpu", e.target.checked); warmUp(); };
   $("#vva").onchange = e => set("vocabAuto", e.target.checked);
   $("#vwarm").onchange = e => { set("keepWarm", e.target.checked); if (!e.target.checked) closeMic(true); };
   $("#vvocab").onchange = e => set("vocab", e.target.value.split("\n").map(s => s.trim()).filter(Boolean));
@@ -562,7 +572,7 @@ async function drawerDraw() {
 function modelState(key) {
   if (!key) return "";
   if (loadErr[key]) return `<b>${key}</b> didn't load: ${H.esc(loadErr[key])}. Press Download now to try again.`;
-  if (ready[key]) return `Ready: <b>${key}</b> on ${ready[key].device === "webgpu" ? "the GPU" : ready[key].device === "wasm-stream" ? "the CPU, live: words appear as you speak" : `the CPU (${ready[key].threads} thread${ready[key].threads > 1 ? "s" : ""})`}.`;
+  if (ready[key]) return `Ready: <b>${key}</b> on ${ready[key].device === "webgpu" ? "the GPU" : ready[key].device === "gpu-local" ? `this machine's GPU speech server (${H.esc(ready[key].engine || "")}), live: words appear as you speak` : ready[key].device === "wasm-stream" ? "the CPU, live: words appear as you speak" : `the CPU (${ready[key].threads} thread${ready[key].threads > 1 ? "s" : ""})`}.`;
   const p = progress[key];
   if (p) { let l = 0, t = 0; for (const [a, b] of Object.values(p)) { l += a || 0; t += b || 0; } t = Math.max(t, (sizeMb[key] || 0) * 1e6); return `Downloading <b>${key}</b> from baton, once: ${Math.round(l / 1e6)} / ${Math.round(t / 1e6)} MB…`; }
   return `This device will use <b>${key}</b>. It downloads from baton once, in the background.`;
@@ -600,7 +610,7 @@ document.body.classList.toggle("voice", S.enabled);
 // for tests: each clip's timings (performance.now() ms): press, listening, audio0 (first sample), voice (speech starts),
 // first (first words shown), partials [[t, text]], stop (release), final (final text placed), text. Nothing about the audio.
 const STATS = window.batonVoiceStats = {clips: []};
-window.batonVoiceState = () => ({key: curKey, ready: !!ready[curKey], device: ready[curKey]?.device || "", ms: ready[curKey]?.ms ?? null,
+window.batonVoiceState = () => ({key: curKey, ready: !!ready[curKey], device: ready[curKey]?.device || "", engine: ready[curKey]?.engine || "", ms: ready[curKey]?.ms ?? null,
   pct: loadPct(curKey), err: loadErr[curKey] || ""});
 if (S.enabled && !blocker()) { warmUp(); graph().catch(() => {}); }   // the model and the audio graph load as soon as the page opens
 export default {start, stop, cancel, openDrawer, click, S};

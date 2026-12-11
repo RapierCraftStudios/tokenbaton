@@ -1,139 +1,153 @@
-// baton voice, live: streaming speech-to-text in this browser (sherpa-onnx, WebAssembly, one CPU thread).
-// A streaming transducer: every ~0.1 s of audio is decoded as it arrives, so words show while you speak and the final
-// text is ready one short flush after you stop. Runtime and model come from baton itself (/stt/...), never the
-// internet; audio lives only in memory and is dropped when the clip ends or is cancelled.
+// baton voice, live: streaming speech-to-text, words appear while you speak. Two engines, the fastest that answers:
+//  - the GPU speech server on THIS machine (bin/voice/gpu/stt-ws.py: Parakeet on CUDA, ws://127.0.0.1:7471; on Legion only):
+//    first words ~0.3 s after you start, final text ~0.05 s after you stop. Reached over loopback: the audio stays on the device.
+//  - sherpa-onnx in the browser (sherpa-worker.js, a worker of its own: its start-up blocks its thread for seconds, and this
+//    one must never wait behind it): everywhere else, and fed the same audio alongside the server, so it takes over
+//    mid-clip, with the words so far, if the server goes away or doesn't give the final text within 400 ms.
+// This worker only routes: it gets the audio straight from the capture worklet (its own channel, not through the page),
+// sends it to the server first, then to sherpa. Audio lives only in memory and is dropped when the clip ends or is cancelled.
 "use strict";
 const SR = 16000;
-let CONF = null, rec = null, loading = null, key = "";
-let clip = null;                 // {id, stream, kept: [], last, queue: [], t0}
+let key = "", t0 = 0;
+let clip = null;                 // {id, port, gpu, gtext, wtext, last, len, ended, eos, endWanted, wfinal}
+let ready = false;               // sherpa loaded
 
-// Every file, fetched in parallel into Cache Storage (once per device); a dropped transfer resumes (Range).
-async function fetchAll(urls, report) {
-  const cache = await caches.open("baton-stt-live");
-  const sizes = {}, got = {}, out = {};
-  let last = 0;
-  const tick = force => { const now = performance.now(); if (!force && now - last < 150) return; last = now;
-    report(Object.values(got).reduce((a, b) => a + b, 0), Object.values(sizes).reduce((a, b) => a + b, 0)); };
-  await Promise.all(urls.map(async u => {
-    const hit = await cache.match(u);
-    if (hit) { out[u] = await hit.arrayBuffer(); got[u] = sizes[u] = out[u].byteLength; return; }
-    const parts = []; got[u] = 0; let stuck = 0;
-    for (;;) {
-      const before = got[u];
-      try {
-        const r = await fetch(u, got[u] ? {headers: {Range: `bytes=${got[u]}-`}} : {});
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        if (got[u] && r.status !== 206) { parts.length = 0; got[u] = 0; }
-        if (!sizes[u]) sizes[u] = got[u] + +(r.headers.get("content-length") || 0);
-        const rd = r.body.getReader();
-        for (;;) { const {done, value} = await rd.read(); if (done) break; parts.push(value); got[u] += value.length; tick(); }
-        if (sizes[u] && got[u] < sizes[u]) throw new Error("cut short");
-        const blob = new Blob(parts);
-        await cache.put(u, new Response(blob, {headers: {"content-length": String(got[u])}}));
-        out[u] = await blob.arrayBuffer();
-        return;
-      } catch (e) {
-        stuck = got[u] > before ? 0 : stuck + 1;
-        if (stuck >= 4 || /HTTP 4\d\d/.test(e.message)) throw new Error(`${u.split("/").slice(-2).join("/")}: ${e.message}`);
-        await new Promise(r => setTimeout(r, 500 * (stuck + 1)));
-      }
-    }
-  }));
-  tick(true);
-  return out;
-}
-
-function load(k) {
-  if (loading && key === k) return loading;
-  key = k;
-  loading = (async () => {
-    const t0 = performance.now();
-    CONF = await (await fetch("/voice/models.json", {cache: "no-store"})).json();
-    const m = CONF.stream[k];
-    if (!m) throw new Error(`no live model ${k}`);
-    const base = `/stt/stream/${k}/`, wasm = "/stt/vendor/sherpa-onnx-wasm-main-asr.wasm";
-    const names = Object.values(m.roles);
-    const got = await fetchAll([...names.map(f => base + f), wasm],
-      (loaded, total) => postMessage({t: "progress", key: k, file: "#all", loaded, total: Math.max(total, m.mb * 1e6), mb: m.mb}));
-    postMessage({t: "phase", key: k, phase: "runtime", ms: Math.round(performance.now() - t0)});
-    await new Promise((res, rej) => {
-      self.Module = {wasmBinary: got[wasm], locateFile: p => "/stt/vendor/" + p, print: () => {}, printErr: () => {},
-                     onRuntimeInitialized: res, onAbort: e => rej(new Error("speech runtime aborted: " + e))};
-      importScripts("/stt/vendor/sherpa-onnx-asr.js", "/stt/vendor/sherpa-onnx-wasm-main-asr.js");
-    });
-    for (const f of names) Module.FS_createDataFile("/", f, new Uint8Array(got[base + f]), true, false, false);
-    postMessage({t: "phase", key: k, phase: "model", ms: Math.round(performance.now() - t0)});
-    const path = role => "/" + m.roles[role];
-    rec = createOnlineRecognizer(Module, {
-      featConfig: {sampleRate: SR, featureDim: 80},
-      modelConfig: {transducer: {encoder: path("encoder"), decoder: path("decoder"), joiner: path("joiner")},
-                    paraformer: {encoder: "", decoder: ""}, zipformer2Ctc: {model: ""}, nemoCtc: {model: ""}, toneCtc: {model: ""},
-                    tokens: path("tokens"), numThreads: 1, provider: "cpu", debug: 0, modelType: "", modelingUnit: "", bpeVocab: ""},
-      decodingMethod: "greedy_search", maxActivePaths: 4,
-      // a pause closes a stretch of speech: its text is kept and decoding starts afresh, so it never slows down
-      enableEndpoint: 1, rule1MinTrailingSilence: 2.4, rule2MinTrailingSilence: 0.8, rule3MinUtteranceLength: 20,
-      hotwordsFile: "", hotwordsScore: 1.5, ctcFstDecoderConfig: {graph: "", maxActive: 3000}, ruleFsts: "", ruleFars: "",
-    });
-    for (const f of names) Module.FS_unlink("/" + f);        // the model now lives in the recognizer: free the file copy
-    // warm: the first decode allocates; do it now, not on the first word
-    const s = rec.createStream(); s.acceptWaveform(SR, new Float32Array(SR)); while (rec.isReady(s)) rec.decode(s); s.free();
-    postMessage({t: "ready", key: k, device: "wasm-stream", ms: Math.round(performance.now() - t0), threads: 1});
-    return rec;
-  })().catch(e => { loading = null; throw e; });
-  return loading;
-}
-
-// the model writes lower case with no punctuation (or, for some models, upper case): sentence case it
-function tidy(s) {
-  s = s.trim().replace(/\s+/g, " ");
-  if (!s) return "";
-  if (s === s.toUpperCase()) s = s.toLowerCase();
-  s = s.replace(/\bi\b/g, "I").replace(/\bi'(m|ve|ll|d)\b/g, "I'$1");
-  return s[0].toUpperCase() + s.slice(1);
-}
-const textOf = c => tidy(c.kept.concat(c.cur ? [c.cur] : []).join(" "));
-
-function feed(c, pcm) {
-  c.stream.acceptWaveform(SR, pcm);
-  const t = performance.now();
-  while (rec.isReady(c.stream)) rec.decode(c.stream);
-  c.cur = rec.getResult(c.stream).text || "";
-  if (rec.isEndpoint(c.stream)) { if (c.cur.trim()) c.kept.push(c.cur); c.cur = ""; rec.reset(c.stream); }
-  const text = textOf(c);
-  if (text !== c.last) { c.last = text; postMessage({t: "partial", id: c.id, text, ms: Math.round(performance.now() - t)}); }
-}
-
-function finish(c) {
-  const t = performance.now();
-  c.stream.acceptWaveform(SR, new Float32Array(SR));        // a second of silence pushes the last words through the model's chunk
-  c.stream.inputFinished();
-  while (rec.isReady(c.stream)) rec.decode(c.stream);
-  c.cur = rec.getResult(c.stream).text || "";
-  const text = textOf(c);
-  c.stream.free(); clip = null;
-  postMessage({t: "final", id: c.id, text, key, ms: Math.round(performance.now() - t), sec: +(c.len / SR).toFixed(2)});
-}
-
-onmessage = async ({data: m}) => {
-  try {
-    if (m.t === "load") { await load(m.key); return; }
-    if (m.t === "start") {
-      if (clip) { clip.stream?.free(); clip = null; }
-      const c = clip = {id: m.id, kept: [], cur: "", last: "", queue: [], len: 0, stream: null, ended: false};
-      await load(m.key);
-      if (clip !== c) return;
-      c.stream = rec.createStream();
-      for (const pcm of c.queue) feed(c, pcm);              // audio that came in while the model was still loading
-      c.queue = [];
-      if (c.ended) finish(c);
-      return;
+// ── sherpa, in its own worker ──
+let sub = null;
+function S() {
+  if (sub) return sub;
+  sub = new Worker("/voice/sherpa-worker.js");
+  sub.onmessage = ({data: m}) => {
+    if (m.t === "ready") { ready = true; announce(); return; }
+    if (m.t === "progress" || m.t === "phase" || (m.t === "error" && !m.id)) {
+      if (m.t === "error" && gpu) { console.warn("voice: the in-browser model didn't load (" + m.msg + "); the GPU server carries on"); return; }
+      postMessage(m); return;
     }
     const c = clip;
-    if (!c || c.id !== m.id) return;
-    if (m.t === "audio") { c.len += m.pcm.length; if (c.stream) feed(c, m.pcm); else c.queue.push(m.pcm); }
-    else if (m.t === "end") { if (c.stream) finish(c); else c.ended = true; }
-    else if (m.t === "cancel") { c.stream?.free(); clip = null; }
-  } catch (e) {
-    postMessage({t: "error", id: m.id, key: m.t === "load" ? m.key : undefined, msg: String(e.message || e)});
+    if (!c || m.id !== c.id) return;
+    if (m.t === "partial") { c.wtext = m.text; if (!c.gpu) post(c, c.wtext, m.ms); }
+    else if (m.t === "final") { if (!c.gpu) done(c, m.text, "wasm", m.ms); }
+    else if (m.t === "error") { if (!c.gpu) { postMessage({t: "error", id: c.id, msg: m.msg}); drop(c); } }
+  };
+  // (handled here: an unhandled error in a nested worker goes on up to the page, which would cancel the clip)
+  sub.onerror = e => { e.preventDefault(); postMessage({t: "warn", msg: "in-browser speech worker failed: " + (e.message || "error")}); sub = null; ready = false; };
+  return sub;
+}
+
+// ── the local GPU server: one socket, opened when the page loads voice and kept; tried again at most every 20 s ──
+const GPU_URL = "ws://127.0.0.1:7471";
+let gpu = null, gpuTry = 0, gpuWait = null;   // gpu: {ws, info} while connected and ready
+let useGpu = true;                             // the Voice drawer can turn it off
+function gpuConnect() {
+  if (!useGpu) { if (gpu) { const w = gpu.ws; gpu = null; try { w.close(); } catch (e) {} announce(); } return null; }
+  if (gpu || gpuWait || Date.now() - gpuTry < 20000) return gpuWait;
+  gpuTry = Date.now();
+  return gpuWait = new Promise(res => {
+    let ws, settled = false;
+    const fin = ok => { if (settled) return; settled = true; clearTimeout(t); gpuWait = null; if (!ok) { try { ws?.close(); } catch (e) {} } res(ok); };
+    const t = setTimeout(() => fin(false), 1500);    // nothing listening (every machine but Legion) fails in a few ms
+    try { ws = new WebSocket(GPU_URL); } catch (e) { return fin(false); }
+    ws.binaryType = "arraybuffer";
+    ws.onerror = () => fin(false);
+    ws.onclose = () => { fin(false); if (gpu && gpu.ws === ws) { gpu = null; if (clip?.gpu) gpuDrop(clip, "closed"); announce(); } };
+    ws.onmessage = ({data}) => {
+      let m; try { m = JSON.parse(data); } catch (e) { return; }
+      if (m.t === "ready") { gpu = {ws, info: m}; fin(true); announce(); return; }
+      const c = clip;
+      if (!c || c.gpu !== ws) return;
+      if (m.t === "partial") { c.gtext = m.text || ""; post(c, c.gtext, m.ms, m.at); }
+      else if (m.t === "final") { if (c.ended) done(c, m.text || "", "gpu", m.ms); }
+      else if (m.t === "error") gpuDrop(c, m.msg);
+    };
+  });
+}
+// what the page is told: which engine is live now (device "gpu-local" or "wasm-stream")
+function announce() {
+  if (!gpu && !ready) return;
+  postMessage({t: "ready", key, device: gpu ? "gpu-local" : "wasm-stream", engine: gpu ? `${gpu.info.model} (${gpu.info.device}, local server)` : "kroko (wasm)",
+               ms: Math.round(performance.now() - t0), threads: 1});
+}
+// the server went away or failed this clip: sherpa has heard everything too, carry on with it
+function gpuDrop(c, why) {
+  if (!c.gpu) return;
+  console.warn("voice: local GPU server dropped (" + why + "), carrying on in the browser");
+  clearTimeout(c.guard);
+  try { c.gpu.send(JSON.stringify({t: "cancel"})); } catch (e) {}
+  c.gpu = null;
+  if (c.wtext) post(c, c.wtext, 0);
+  if (c.ended) S().postMessage({t: "end", id: c.id});
+}
+function post(c, text, ms, at) { if (text !== c.last) { c.last = text; postMessage({t: "partial", id: c.id, text, ms: Math.round(ms || 0), at, src: c.gpu ? "gpu" : "wasm"}); } }
+function done(c, text, src, ms) {
+  clearTimeout(c.guard); clearTimeout(c.eosWait);
+  if (src === "gpu") S().postMessage({t: "cancel", id: c.id});
+  try { c.port?.close(); } catch (e) {}
+  if (clip === c) clip = null;
+  postMessage({t: "final", id: c.id, text, key: src === "gpu" ? key + "+gpu" : key, src, ms: Math.round(ms || 0), sec: +(c.len / SR).toFixed(2)});
+}
+function drop(c) {
+  clearTimeout(c.guard); clearTimeout(c.eosWait);
+  try { c.port?.close(); } catch (e) {}
+  if (clip === c) clip = null;
+}
+
+function audio(c, pcm) {
+  c.len += pcm.length;
+  if (c.gpu && c.len > 590 * SR) gpuDrop(c, "clip longer than the server keeps (10 min)");
+  if (c.gpu) {                                             // the server first: it is the one the words come from
+    const o = new Int16Array(pcm.length);
+    for (let i = 0; i < pcm.length; i++) { const v = pcm[i] < -1 ? -1 : pcm[i] > 1 ? 1 : pcm[i]; o[i] = v < 0 ? v * 32768 : v * 32767; }
+    try { c.gpu.send(o.buffer); } catch (e) { gpuDrop(c, e.message); }
   }
+  S().postMessage({t: "audio", id: c.id, pcm}, [pcm.buffer]);
+}
+// release: the GPU server's final if it is on (one decode away: 30-60 ms), else sherpa's flush. A server that hasn't
+// answered within 400 ms (Legion starving its WSL VM) is given up on: sherpa has the whole clip
+function end(c) {
+  if (c.ended) return;
+  clearTimeout(c.eosWait);
+  c.ended = true;
+  if (!c.gpu) { S().postMessage({t: "end", id: c.id}); return; }
+  try { c.gpu.send(JSON.stringify({t: "end"})); } catch (e) { return gpuDrop(c, e.message); }
+  c.guard = setTimeout(() => gpuDrop(c, "no final in 400 ms"), 400);
+}
+function cancel(c) {
+  if (c.gpu) try { c.gpu.send(JSON.stringify({t: "cancel"})); } catch (e) {}
+  S().postMessage({t: "cancel", id: c.id});
+  drop(c);
+}
+
+onmessage = ({data: m}) => {
+  if ("gpu" in m) useGpu = m.gpu !== false;
+  if (m.t === "load") {
+    if (!t0) t0 = performance.now();
+    key = m.key; gpuConnect(); S().postMessage({t: "load", key: m.key});
+    return;
+  }
+  if (m.t === "start") {
+    if (clip) cancel(clip);
+    key = m.key;
+    const c = clip = {id: m.id, gpu: null, gtext: "", wtext: "", last: "", len: 0, ended: false};
+    if (m.port) {                                         // the capture worklet's own channel: audio, then "eos"
+      c.port = m.port;
+      c.port.onmessage = ({data}) => {
+        if (clip !== c || c.ended) return;
+        if (data.pcm) audio(c, data.pcm);
+        else if (data.t === "eos") { c.eos = true; if (c.endWanted) end(c); }
+      };
+    }
+    if (gpu && useGpu) { c.gpu = gpu.ws; try { c.gpu.send(JSON.stringify({t: "start", lang: "en"})); } catch (e) { c.gpu = null; } }
+    else gpuConnect();                                    // (for the next clip: this one is under way)
+    S().postMessage({t: "start", id: m.id, key: m.key});  // sherpa queues the audio until it has loaded
+    return;
+  }
+  const c = clip;
+  if (!c || c.id !== m.id) return;
+  if (m.t === "audio") audio(c, m.pcm);
+  else if (m.t === "end") {
+    // the last samples come on the worklet's channel, followed by "eos": wait for it (briefly: a suspended context may never send it)
+    if (c.port && !c.eos) { c.endWanted = true; c.eosWait = setTimeout(() => end(c), 120); }
+    else end(c);
+  }
+  else if (m.t === "cancel") cancel(c);
 };

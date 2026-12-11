@@ -56,6 +56,14 @@ try {
     console.log(`bench: gpu=${b.gpu} isolated=${b.isolated} cores=${b.cores}`);
     for (const r of b.results) console.log(r.error ? `  ${r.key}: ERROR ${r.error}` : `  ${r.key}: load ${r.loadMs} ms · 11 s clip in ${r.ms} ms (${(1 / r.rtf).toFixed(1)}x real time) · WER ${(r.wer * 100).toFixed(0)}% · "${r.text}"`);
     check("bench ran every model", b.results.length && b.results.every(r => !r.error));
+    for (const r of b.live || []) {
+      console.log(`live ${r.engine}: ready ${r.ready} ms · first words ${r.first} ms after speech · final ${r.final} ms after the end · WER ${(r.wer * 100).toFixed(1)}%`);
+      if (r.engine === "gpu") {      // the budget applies where the GPU server runs (Legion); in-browser is reported
+        check("live (GPU server): first words within budget", r.first != null && r.first <= b.budget.first, `${r.first} ms`);
+        check("live (GPU server): final within budget", r.final <= b.budget.final, `${r.final} ms`);
+      }
+      check(`live (${r.engine}): WER ≤ 10%`, r.wer <= 0.10, `${(r.wer * 100).toFixed(1)}%`);
+    }
   }
 
   if (benchOnly) throw {done: true};

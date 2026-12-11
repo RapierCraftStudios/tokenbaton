@@ -6,4 +6,7 @@ table{border-collapse:collapse;width:100%}td,th{border:1px solid #2a2d32;padding
 <p class="d">Runs each speech model this device can use on an 11-second test clip (JFK, public domain), here in this browser. First run per model includes the download from baton (cached afterwards). Nothing is sent anywhere.</p>
 <p><button id="go">Run</button> <span id="st" class="d"></span></p>
 <table><thead><tr><th>Model</th><th>Runs on</th><th>Load</th><th>Transcribe 11 s</th><th>Speed</th><th>Word error</th><th>Text</th></tr></thead><tbody id="rows"></tbody></table>
+<h3>Live dictation</h3>
+<p class="d">The clip streamed in real time, in 50 ms frames, as the microphone would: through this machine's GPU speech server (when it runs, Legion) and through the in-browser streaming model. Budget: first words within 300 ms of speech, final text within 400 ms of the end.</p>
+<table><thead><tr><th>Engine</th><th>Ready</th><th>First words after speech</th><th>Final after the end</th><th>Word error</th><th>Text</th></tr></thead><tbody id="live"></tbody></table>
 <script type="module" src="/voice/bench.js"></script></body></html>

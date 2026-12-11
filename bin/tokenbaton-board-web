@@ -10146,8 +10146,10 @@ class H(BaseHTTPRequestHandler):
         ctype = {".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm",
                  ".html": "text/html; charset=utf-8", ".wav": "audio/wav"}.get(ext, "application/octet-stream")
         hdrs = list(ISOLATED)
-        if path in ("/voice/stt-worker.js", "/voice/stream-worker.js"):   # the workers that hold the audio can only talk to baton
+        if path in ("/voice/stt-worker.js", "/voice/sherpa-worker.js"):   # the workers that hold the audio can only talk to baton
             hdrs.append(("Content-Security-Policy", "connect-src 'self'"))
+        if path == "/voice/stream-worker.js":              # ... and, live, to the speech server on this same device's loopback
+            hdrs.append(("Content-Security-Policy", "connect-src 'self' ws://127.0.0.1:7471"))   # (bin/voice/gpu: Legion)
         if path.startswith("/stt/"):                       # pinned versions: cache them for good on each device
             size = os.path.getsize(f)
             # "Range: bytes=N-": a download cut short (a relayed tailnet link drops long transfers) resumes at N
@@ -11012,7 +11014,7 @@ def voice_files():
     if _vf.get("mt") == mt:
         return _vf["map"]
     conf = json.load(open(mf))
-    m = {f"/voice/{n}": os.path.join(VOICE_DIR, n) for n in ("voice.js", "vocab.js", "stt-worker.js", "stream-worker.js", "capture-worklet.js", "models.json", "bench.html", "bench.js", "clips/jfk.wav")}
+    m = {f"/voice/{n}": os.path.join(VOICE_DIR, n) for n in ("voice.js", "vocab.js", "stt-worker.js", "stream-worker.js", "sherpa-worker.js", "capture-worklet.js", "models.json", "bench.html", "bench.js", "clips/jfk.wav")}
     for v in conf["vendor"].values():
         for dst in v["files"].values():
             m[f"/stt/vendor/{dst}"] = os.path.join(STT_DIR, "vendor", dst)
