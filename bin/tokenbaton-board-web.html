@@ -48,7 +48,10 @@ button{border:0;background:none;cursor:pointer;padding:0}
 .counts{display:flex;gap:2px}
 .cnt{display:flex;align-items:center;gap:7px;white-space:nowrap;padding:5px 9px;border-radius:8px;color:var(--text2);font-size:12.5px}
 .cnt b{font-variant-numeric:tabular-nums;color:var(--text);font-weight:650}
-.cnt .d.job{background:none;box-shadow:inset 0 0 0 2px var(--busy);border-radius:50%;clip-path:polygon(0 0,100% 0,100% 100%,52% 100%,52% 50%,0 50%);animation:jobspin 2.4s linear infinite}   /* a ring turning: busy in the background */
+.cnt .d.job{background:none;box-shadow:inset 0 0 0 2px var(--busy);border-radius:50%;clip-path:polygon(0 0,100% 0,100% 100%,52% 100%,52% 50%,0 50%);animation:jobspin 2s steps(4) infinite}   /* a ring turning: busy in the background */
+/* in 4 quarter turns a cycle, not every frame: a clipped ring turning smoothly is redrawn on the main thread at 60 fps (~37 ms a second
+   of an idle page, tests/perf; ~9 with 8 steps and two pop-outs open, tests/popout). Still when no job is running */
+.cnt .d.job.none{animation:none}
 @keyframes jobspin{to{transform:rotate(1turn)}}
 .d{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
 .d.ask{background:var(--ask);box-shadow:0 0 0 3px oklch(from var(--ask) l c h / 0.15)} .d.idle{background:var(--idle)} .d.busy{background:var(--busy);animation:breathe 2s infinite} .d.job{background:var(--busy)} .d.gone{background:var(--faint)}
@@ -3615,7 +3618,7 @@ function renderTop() {
   setHTML($("#counts"), `<span class="cnt"><span class="d ask"></span><b>${n("ask")}</b><i class="cl"> need you</i></span>
     <span class="cnt" title="your move"><span class="d idle"></span><b>${n("idle")}</b><i class="cl"> your move</i></span>
     <span class="cnt" title="working"><span class="d busy"></span><b>${n("busy")}</b><i class="cl"> working</i></span>
-    <span class="cnt" title="running jobs: turn over, its sub-agents, CI runs or watchers still going"><span class="d job"></span><b>${n("job")}</b><i class="cl"> running jobs</i></span>`
+    <span class="cnt" title="running jobs: turn over, its sub-agents, CI runs or watchers still going"><span class="d job ${n("job") ? "" : "none"}"></span><b>${n("job")}</b><i class="cl"> running jobs</i></span>`
     + (D.sessions.length ? `<span class="qpips" title="one pip per session: needs you · your move · working · waiting on its job">${D.sessions.slice().sort((a, b) => QORD[a.state] - QORD[b.state]).slice(0, 24).map(s => `<i class="${s.state}"></i>`).join("")}</span>` : ""));
   const ico = (c, r) => `<svg viewBox="0 0 16 12">${[...Array(c * r)].map((_, k) => {
     const w = (16 - (c - 1) * 1.5) / c, h = (12 - (r - 1) * 1.5) / r, x = (k % c) * (w + 1.5), y = Math.floor(k / c) * (h + 1.5);

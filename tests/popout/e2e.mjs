@@ -176,6 +176,15 @@ try {
   const lim = Math.max(one * 1.3, one + 1, 9);
   ok(three <= lim, `/api/sessions in 20 s: ${one} with 1 window, ${three} with 3 (<= ${lim.toFixed(1)})`);
   console.log(`     (${(await list()).length} windows were open for the 3-window count)`);
+  // idle cost with pop-outs open: main-thread ms a second in each window, the main window showing a running job (its
+  // header ring turns: a smoothly turning ring cost ~37 ms a second by itself). Same budget as tests/perf: 15 ms/s
+  if (!process.env.NOJOB) await main.ev(`(() => { const s = D.sessions[0]; if (s) s.state = "job"; renderTop(); return !!document.querySelector(".cnt .d.job:not(.none)"); })()`);
+  const idleCost = async t => { await t.cdp("Performance.enable"); const g = (m, k) => (m.metrics || []).find(x => x.name === k)?.value || 0;
+    const m0 = await t.cdp("Performance.getMetrics"); await sleep(10000); const m1 = await t.cdp("Performance.getMetrics");
+    return (g(m1, "TaskDuration") - g(m0, "TaskDuration")) * 100; };
+  // windows opened with window.open share the main window's renderer, so this is the three windows' work together
+  const cost = await idleCost(main);
+  ok(cost <= 15, `idle with 2 pop-outs open: ${cost.toFixed(1)} ms/s for the three windows together <= 15`);
   ok(errs.length === 0, "no uncaught page errors" + (errs.length ? ": " + errs.slice(0, 3).join(" | ") : ""));
 } catch (e) { console.log("FAIL e2e crashed: " + (e.stack || e).toString().split("\n").slice(0, 4).join(" / ")); fails++; }
 finally {

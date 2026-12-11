@@ -19,4 +19,4 @@ for i in $(seq 1 30); do curl -sf -o /dev/null -H "Cookie: bt=$(cat "$H/board-we
 IDS="$(python3 tests/perf/seed.py "$H" "$S" "$BASE" "$(cat "$H/board-web.token")" 10)"
 export POPOUT_IDS="$IDS"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 node "tests/popout/${POPOUT_SCRIPT:-e2e.mjs}" "$URL"
-else timeout 600 legion-run env POPOUT_IDS="$IDS" nice -n19 ionice -c3 node "tests/popout/${POPOUT_SCRIPT:-e2e.mjs}" "$URL"; fi
+else timeout 600 legion-run env POPOUT_IDS="$IDS" NOJOB="${NOJOB:-}" nice -n19 ionice -c3 node "tests/popout/${POPOUT_SCRIPT:-e2e.mjs}" "$URL"; fi
