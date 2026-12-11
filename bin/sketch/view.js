@@ -14,7 +14,7 @@ function sleep(on) {
   const L = [...held.values()]; held.clear(); L.forEach(cb => raf0(cb));
 }
 const err = m => { document.getElementById("err").textContent = m || ""; };
-let X, view, api, elements = [], edit = false, theme = "dark", want = null;
+let X, view, api, elements = [], edit = false, theme = "dark", want = null, drawn = null, mounted = "";
 const post = m => parent.postMessage({src: "baton-sketch", ...m}, location.origin);
 
 function props() {
@@ -28,14 +28,29 @@ const fonts = () => fontsOk ||= Promise.race([Promise.all(["Excalifont", "Nunito
   new Promise(r => setTimeout(r, 2500))]);
 async function show(sk) {
   want = sk; if (!api) return;              // drawn once Excalidraw hands over its API
+  // the same version again, read-only and nothing changed: it is on screen already (an edited scene is put back)
+  if (drawn && drawn.id === sk.id && drawn.v === sk.v && !edit && mounted === "ro " + theme) { post({t: "shown", id: sk.id, v: sk.v, n: elements.length}); return; }
   await fonts(); if (want !== sk) return;
-  try { elements = X.convertToExcalidrawElements(sk.elements || [], {regenerateIds: false}); err(""); }
+  try { elements = conv(sk); err(""); }
   catch (e) { elements = []; err("couldn't draw this sketch: " + e.message); post({t: "error", error: e.message}); }
   document.body.classList.toggle("ro", !edit);
-  view.render(props());
+  const mode = (edit ? "ed " : "ro ") + theme;
+  if (mode !== mounted) { mounted = mode; view.render(props()); }   // re-rendered only when editing or the theme changed
+  drawn = {id: sk.id, v: sk.v};
   api.updateScene({elements, appState: {viewBackgroundColor: "#ffffff", theme}});
   requestAnimationFrame(() => api.scrollToContent(elements, {fitToContent: true, animate: false}));
   post({t: "shown", id: sk.id, v: sk.v, n: elements.length});
+}
+// converting measures every text (the slow part of a first draw): done ahead for the sketches the page has cached
+const done = new Map();                     // "id:v" -> converted elements (the newest few)
+function conv(sk) {
+  const k = sk.id + ":" + sk.v; let els = done.get(k);
+  if (!els) { els = X.convertToExcalidrawElements(sk.elements || [], {regenerateIds: false}); done.set(k, els); while (done.size > 8) done.delete(done.keys().next().value); }
+  return els.map(e => ({...e}));            // the scene may edit its copy
+}
+async function prep(list) {
+  if (!X) return; await fonts();
+  for (const sk of list || []) { try { if (!done.has(sk.id + ":" + sk.v)) conv(sk); } catch (e) {} await new Promise(r => setTimeout(r, 0)); }
 }
 async function png(name) {
   const els = api ? api.getSceneElements() : elements;
@@ -49,14 +64,15 @@ window.addEventListener("message", e => {
   if (e.origin !== location.origin || e.source !== parent || !e.data || e.data.src !== "baton") return;
   const m = e.data;
   if (m.t === "sleep") { sleep(m.on); return; }
+  if (m.t === "prep") { prep(m.sketches); return; }   // no drawing: stays asleep
   sleep(false);                             // anything else is work: awake
   if (m.t === "show") { edit = !!m.edit; theme = m.theme === "light" ? "light" : "dark"; show(m.sketch); }
-  else if (m.t === "edit" && X) { edit = !!m.on; document.body.classList.toggle("ro", !edit); view.render(props()); api?.updateScene({appState: {viewModeEnabled: !edit, zenModeEnabled: !edit}}); }
+  else if (m.t === "edit" && X) { edit = !!m.on; if (edit) drawn = null; document.body.classList.toggle("ro", !edit); mounted = (edit ? "ed " : "ro ") + theme; view.render(props()); api?.updateScene({appState: {viewModeEnabled: !edit, zenModeEnabled: !edit}}); }
   else if (m.t === "png" && X) png(m.name).catch(e => post({t: "error", error: "export failed: " + e.message}));
 });
 try {
   X = await import("/sketch/vendor/excalidraw.js");
-  view = X.mount(document.getElementById("app"), props());
+  view = X.mount(document.getElementById("app"), props()); mounted = "ro " + theme;
   fonts();                                  // a frame made ahead of time has its fonts ready too: the first draw doesn't wait
   post({t: "ready"});
 } catch (e) { err("Excalidraw didn't load: " + e.message); post({t: "error", error: e.message}); }
