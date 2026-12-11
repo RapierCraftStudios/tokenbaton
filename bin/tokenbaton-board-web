@@ -7015,8 +7015,38 @@ AA_MODEL = os.environ.get("TOKENBATON_AA_MODEL", "claude-haiku-5-5")
 AA_TIMEOUT, AA_UNDO, AA_MIN_CONF, AA_MIN_N, AA_DEFAULT_PCT = 10, 10, 0.8, 5, 0.9
 AA_NEVER = {"goal", "goal_done", "stop", "spawn_many"}   # whole types the classifier never sees
 AA_PAGE = {"tab", "layout", "open"}                         # wake-turn cards only a page can run (the layout is the page's)
+class _MergeToMain:
+    """a merge or push to main/master, or a merge with no other target named (its base may be main): held. Not a
+       mention of main ('a worktree off origin/main'), a merge elsewhere ('merge #44112 to staging', 'merged to
+       staging'), the noun ('the merge decision') or a merge ruled out ('don't merge it yet'). Until 2026-12-12 any
+       'merge', 'merged' or 'main' anywhere held the card, which held nearly every instruction to a coding session."""
+    MAIN = r"(?:origin/)?(?:main|master)\b"
+    EXPLICIT = re.compile(r"\b(?:merg\w*|push\w*|land\w*|ship\w*|commit\w*|upstream\w*|backport\w*|fast-forward\w*)\b[^.\n;]{0,60}?"
+                          r"\b(?:(?:in)?to|onto|on)\s+(?:the\s+)?(?:[\w.-]+\s+)?" + MAIN +            # 'commit to SpectraCut main'
+                          r"|\bpush\w*\s+(?:the\s+)?" + MAIN +                                      # 'push main to origin'
+                          r"|\bgh\s+pr\s+merge\b|\bgit\s+merge\b|\bgit\s+push\s+\S+\s+(?:\S+:)?(?:main|master)\b"
+                          r"|\b(?:main|master)\s*(?:←|<-)|\bpull request\b.*\bland"
+                          r"|\bto\s+merged\b|\bget\w*\b[^.\n;]{0,50}?\bmerged\b(?![^.\n;]{0,20}?\b(?:in)?to\s+(?!(?:the\s+)?(?:origin/)?(?:main|master)\b)\w)",
+                          re.I)                                                         # 'get it reviewed and merged'
+
+    VERB = re.compile(r"\bmerg(?:e|es|ing)\b", re.I)
+    NEG = re.compile(r"(?:don'?t|do not|not|never|without|before|until|no need to|instead of)\s+(?:\w+\s+)?$", re.I)
+    NOUN = re.compile(r"\s+(?:decision|queue|chain|conflicts?|request|window|order|commit|base|status|button|checks?|train|plan|gate)\b", re.I)
+    ELSE = re.compile(r"[^.\n;]{0,80}?\b(?:in)?to\s+(?!(?:the\s+)?(?:origin/)?(?:main|master)\b)[\w/#.-]+", re.I)
+
+    def search(self, t):
+        m = self.EXPLICIT.search(t)
+        if m:
+            return m
+        for m in self.VERB.finditer(t):
+            if self.NEG.search(t[max(0, m.start() - 30):m.start()]) or self.NOUN.match(t, m.end()) or self.ELSE.match(t, m.end()):
+                continue
+            return m
+        return None
+
+
 AA_RULES = [                                                 # (category, pattern over every string field of the card)
-    ("merge to main", re.compile(r"\bmerg(e|ed|es|ing)\b|\b(origin/)?(main|master)\b|\bgh\s+pr\s+merge|\bpull request\b.*\bland", re.I)),
+    ("merge to main", _MergeToMain()),
     ("deploy", re.compile(r"deploy|\broll ?(out|back)\b|rollback|kubectl|terraform|helm\b|\bcutover\b", re.I)),
     ("release", re.compile(r"\breleas\w*|\bpublish\w*|\bnpm\s+publish|\bgit\s+tag\b|\bversion bump", re.I)),
     ("production", re.compile(r"\bprod\b|\bprd\b|production|\bmarcode\d?\b", re.I)),

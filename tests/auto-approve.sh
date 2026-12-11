@@ -20,7 +20,10 @@ cat = lambda c, **k: (hard(c, **k) or ("",))[0]
 
 # 1) hard rules: one per category, and a calm card passes through to the classifier
 ok(cat({"do": "send", "to": "%1", "text": "now merge the PR"}) == "merge to main", "merge -> always ask")
-ok(cat({"do": "send", "to": "%1", "text": "rebase on origin/main"}) == "merge to main", "main -> always ask")
+ok(cat({"do": "send", "to": "%1", "text": "merge it into origin/main"}) == "merge to main", "merge into main -> always ask")
+ok(cat({"do": "send", "to": "%1", "text": "then push main to origin"}) == "merge to main", "push main -> always ask")
+# a mention of main is not a merge to it (2026-12-12): the classifier decides, like any calm card (tests/merge-rule.py)
+ok(cat({"do": "send", "to": "%1", "text": "rebase on origin/main"}) != "merge to main", "rebase on main -> not a hard rule")
 ok(cat({"do": "send", "to": "%1", "text": "run the deploy script"}) == "deploy", "deploy -> always ask")
 ok(cat({"do": "send", "to": "%1", "text": "cut the v2 release"}) == "release", "release -> always ask")
 ok(cat({"do": "send", "to": "%1", "text": "check prod logs", "why": "x"}) == "production", "production -> always ask")

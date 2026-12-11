@@ -152,7 +152,10 @@ A = r.get("id", "")
 ok(st == 200 and A.startswith("%"), f"session started ({A})")
 ok(wait(lambda: os.path.exists(os.path.join(home, "panes", A.lstrip("%"))) and any(s["id"] == A and s["state"] == "idle" for s in get("/api/sessions")["sessions"]), 60),
    "it is idle at its prompt")
-post("/api/copilot/auto/settings", {"scale": 0.1})         # tests only: the 60 s undo window becomes 6 s
+# tests only: the 60 s undo window becomes 6 s; no quiet hours (learned cards wait in quiet hours by design, and this
+# test failed every night from 23:00 to 08:00 because the default 23:00-08:00 held the sweep)
+post("/api/copilot/auto/settings", {"scale": 0.1, "quiet_from": "", "quiet_to": ""})
+ok(not (get("/api/copilot/auto") or {}).get("settings", {}).get("quiet_from"), "quiet hours off for the test")
 
 print("== promotion: 7 answers from history, the 8th in the panel promotes it, with a note")
 now = time.time()
@@ -205,7 +208,7 @@ ok(wait(lambda: tray_item(T2) is None, 10), "the page's run (logged auto) answer
 ok(cls_row()["n"] == 8, "and is not counted as the owner's answer")
 
 print("== never learnable: a card of the learned class that touches main stays with the owner")
-T3 = "rebase the branch on origin/main"
+T3 = "merge the branch into origin/main"       # a real merge to main (a rebase onto main is not one: tests/merge-rule.py)
 st, evs = turn([{"do": "send", "to": A, "text": T3, "why": "never"}])
 a3 = next((e["aa"] for e in evs if e.get("t") == "aa"), None)
 ok(a3 and a3["decision"] == "ask" and a3["rule"] == "merge to main", f"asks: {a3 and a3['reason']}")
