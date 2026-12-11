@@ -107,14 +107,40 @@ ok("%1" not in ids(h), "…59 min 55 s past the card: still held")
 h = m.auto_idle(st, SS, now + 20 + 3601)
 ok("%1" in ids(h), "…60 min past the card with no click: wakes again")
 
-# 6) cards that don't hold steering: other kinds and other sessions
+# 6) every card that targets the session holds it, whatever its type; cards for other sessions don't
 reset()
 m.cop_questions(lambda qs: [q.update(state="answered", tc=now) for q in qs])
 dismiss(now + 40, B2)
 turn(now + 50, {"do": "label", "to": "%1", "label": "x", "why": "tidy"})
 m._dec_cache["key"] = None; m._dec_cache["at"] = 0
-ok("%1" not in m.idle_cards(now + 60), "a label card is not steering: it doesn't hold idle wakes")
-ok(ids(m.auto_idle(st, SS, now + 60)) == ["%1", "%2"], "an answered question frees %2")
+ok("%1" in m.idle_cards(now + 60), "a label card for %1 holds it too (every card that targets the session)")
+ok(ids(m.auto_idle(st, SS, now + 60)) == ["%2"], "an answered question frees %2; %1 held by its label card")
+dismiss(now + 61, {"do": "label", "to": "%1", "label": "x", "why": "tidy"})
+
+# 6b) exit, goal close / stop, archive by "id": the live miss of 7582e09 (13:48-13:50: exit and goal close cards)
+reset()
+C.state = "idle"; C.since = ago(400)
+turn(now + 70, {"do": "exit", "to": "%1", "why": "its work is pushed"},
+     {"do": "close", "goal": "g1", "to": "%2", "why": "goal sub-task done"},
+     {"do": "stop", "goal": "g1", "to": "%3", "why": "off track"})
+m._dec_cache["key"] = None; m._dec_cache["at"] = 0
+cs = m.idle_cards(now + 80)
+ok("%1" in cs, "a pending exit card holds %1")
+ok("%2" in cs, "a pending goal close card holds %2 (via its 'to')")
+ok("%3" in cs, "a pending goal stop card holds %3")
+h = m.auto_idle(st, SS, now + 80)
+ok(not ids(h) and ids(h, "idle_all") == [""], f"no IDLE wake for any of them; one combined line ({ids(h)}, {ids(h, 'idle_all')})")
+for c_ in ({"do": "exit", "to": "%1", "why": "its work is pushed"}, {"do": "close", "goal": "g1", "to": "%2", "why": "goal sub-task done"},
+           {"do": "stop", "goal": "g1", "to": "%3", "why": "off track"}):
+    dismiss(now + 85, c_)
+turn(now + 90, {"do": "archive", "id": "%2", "why": "finished"}, {"do": "draft", "to": "%1", "text": "next", "why": "d"})
+m._dec_cache["key"] = None; m._dec_cache["at"] = 0
+cs = m.idle_cards(now + 95)
+ok("%2" in cs and "%1" in cs and "%3" not in cs, f"an archive card naming the session by 'id' and a draft card hold too; %3 freed ({sorted(cs)})")
+h = m.auto_idle(st, SS, now + 95)
+ok(ids(h) == ["%3"], f"only %3 (its stop card dismissed) wakes ({ids(h)})")
+dismiss(now + 96, {"do": "archive", "id": "%2", "why": "finished"}); dismiss(now + 96, {"do": "draft", "to": "%1", "text": "next", "why": "d"})
+C.state = "job"; C.since = ago(10)
 
 # 7) the stamp: count and when the oldest automatic-update card was proposed
 m.auto_feed(lambda f: f["wakes"].extend([

@@ -55,15 +55,6 @@ sleep 28                                         # > 2 idle repeats (12 s each)
 ok '(( $(wakes "IDLE \\d+m: $A") == 1 && $(wakes "IDLE \\d+m: $B") == 1 ))' "28 s (2+ repeats) later: no new IDLE wake while their cards wait (A $(wakes "IDLE \\d+m: $A"), B $(wakes "IDLE \\d+m: $B"))"
 ok '(( $(wakes "2 sessions idle, all have cards waiting for you") == 1 ))' "one combined line instead ($(wakes "sessions idle, all have cards waiting for you"))"
 api /api/copilot/auto | python3 -c 'import json,sys; [print("   ", l) for w in json.load(sys.stdin)["wakes"] for l in w.get("lines", []) if "all have cards" in l]'
-# the page, while the cards are unclicked past card_stale
-TOK="$(cat "$H/board-web.token")"
-if [[ "${LOCAL:-0}" == 1 ]]; then
-  BATON_TEST_TOKEN="$TOK" nice -n19 node tests/idle-cards/page.mjs "$BASE" > "$O/page.log" 2>&1 && rc=0 || rc=$?
-else
-  timeout 300 legion-run env BATON_TEST_TOKEN="$TOK" node tests/idle-cards/page.mjs "$BASE" > "$O/page.log" 2>&1 && rc=0 || rc=$?
-fi
-sed 's/^/   /' "$O/page.log"
-ok '[[ $rc == 0 ]]' "page checks"
 
 for id in $(pending "$A"); do api /api/decisions "{\"op\": \"dismiss\", \"id\": \"$id\"}" >/dev/null; done
 ok '[[ -z "$(pending "$A")" ]]' "A's cards dismissed"
@@ -75,5 +66,14 @@ while (( $(date +%s) - T0 < 68 )); do api /api/sessions >/dev/null; sleep 2; don
 ok '(( $(wakes "IDLE \\d+m: $B") == 1 ))' "B still held just before 60 min (scaled) past its card"
 for i in $(seq 1 40); do api /api/sessions >/dev/null; (( $(wakes "IDLE \\d+m: $B") >= 2 )) && break; sleep 0.5; done
 ok '(( $(wakes "IDLE \\d+m: $B") == 2 ))' "B 60 min (scaled) past its card, no click: wakes again ($(( $(date +%s) - T0 )) s after its card)"
+# the page, last (a slow Legion run must not eat into B's 60 min): B's cards are still unclicked past card_stale
+TOK="$(cat "$H/board-web.token")"
+if [[ "${LOCAL:-0}" == 1 ]]; then
+  BATON_TEST_TOKEN="$TOK" nice -n19 node tests/idle-cards/page.mjs "$BASE" > "$O/page.log" 2>&1 && rc=0 || rc=$?
+else
+  timeout 300 legion-run env BATON_TEST_TOKEN="$TOK" node tests/idle-cards/page.mjs "$BASE" > "$O/page.log" 2>&1 && rc=0 || rc=$?
+fi
+sed 's/^/   /' "$O/page.log"
+ok '[[ $rc == 0 ]]' "page checks"
 echo; [[ $fails -eq 0 ]] && echo "all passed" || echo "$fails failed"
 exit $((fails > 0))

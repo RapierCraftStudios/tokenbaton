@@ -6020,11 +6020,12 @@ _wake_ids = set()                        # sessions named in the wake turn runni
 _idle_card = {}                          # pane -> its newest card still waiting on the owner, as the last idle scan saw it
 _idle_all = {"ids": (), "t": 0.0}        # the last combined 'all idle sessions have cards' line: which sessions, when
 _idle_cards_memo = [None, {}, None]              # (tray build, its pending cards by pane): the same build is read once
-IDLE_CARD_DO = ("send", "key")           # a pending send or key card (or a question for the owner) holds a session's idle wakes
 
 
 def idle_cards(now=None):
-    """{pane: time of its newest send/key card or question still waiting on the owner} from the Decisions tray (cached
+    """{pane: time of its newest card or question still waiting on the owner that targets it (send, draft, key, exit,
+       archive, label, goal close/stop/retry/answer…: any card whose "to" or "id" is the pane), snoozed ones included}
+       from the Decisions tray (cached
        until an input changes; /api/sessions builds the same tray, so this is usually a dict lookup). Snoozed items
        count: the owner said 'later', so steering waits too."""
     c = _dec_cache
@@ -6038,14 +6039,11 @@ def idle_cards(now=None):
         return memo[1]
     out = {}
     for it in d.get("items", []) + d.get("later", []):
-        if it.get("retired"):
+        if it.get("retired") or it.get("kind") not in ("approval", "question"):
             continue
-        to = str(it.get("to") or "")
-        if not to.startswith("%"):
-            continue
-        if it.get("kind") == "approval" and (it.get("card") or {}).get("do") not in IDLE_CARD_DO:
-            continue
-        if it.get("kind") not in ("approval", "question"):
+        cd = it.get("card") or {}
+        to = next((str(v) for v in (it.get("to"), cd.get("to"), cd.get("id")) if re.fullmatch(r"%\d+", str(v or ""))), "")
+        if not to:
             continue
         t = max(it.get("t") or 0, it.get("turn") or 0, it.get("upd") or 0)
         out[to] = max(out.get(to, 0), t)
@@ -6057,7 +6055,7 @@ def auto_idle(st, ss, now=None):
     """sessions left without direction: 'your move' for idle_move s with no open copilot task, or 'waiting on its own
        job' for idle_job s with no screen change. Each becomes an 'idle' event (at most one per session per
        idle_repeat s, idle_max per idle stretch: a new turn end or screen change starts a new one); the queue's usual
-       debounce and spacing turn them into one wake. A session whose send/key card or question still waits on the owner
+       debounce and spacing turn them into one wake. A session with any card or question still waiting on the owner
        (idle_cards) is left alone until that card is dismissed or answered, or card_wait s pass with no click; when
        every idle session is held that way, one 'idle_all' line says so instead (again only for a new session in the
        set, or after card_wait). Runs on the scan the monitor already did (sessions() is cached), so it costs no extra
