@@ -19,7 +19,7 @@ yourself; delete the token file to sign every device out.
 TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 """
 import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
-import datetime, glob, gzip, hashlib, sys, tempfile, threading, time, uuid
+import collections, datetime, glob, gzip, hashlib, sys, tempfile, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 try:
     from compression import zstd             # Python 3.14+
@@ -2492,6 +2492,11 @@ branch, time in that state, the end of what each last said, options on screen), 
 conversation. States: "needs you" = a permission prompt or question is on screen; "your move" = finished and
 waiting for a prompt; "working" = busy; "waiting on its own job" = its turn ended but it waits on its own CI run,
 check, background job or monitor and will carry on by itself (don't nudge it, and don't count it as waiting on the user).
+The snapshot is relative to the last one in this conversation (a full one comes at its start and every so often):
+a session new or changed since then gets its full line; an unchanged one a short line (id, name, state, time); archived
+ones that didn't change are named on one "ARCHIVED, unchanged" line. The focused session, the ones on screen and any
+your message or wake event mentions always get a full line. The COPILOT MEMORY index, ACTIONS and YOUR PATTERNS show
+only what changed (or say "unchanged"): the rest is as you last saw it. Unsure? read the session.
 
 Tools: you have Bash, Read, Grep, Glob, Write and Edit, under a fixed permission guard (deny by default):
 - Read-only checks run without asking: gh run/pr/issue view|list, gh pr checks|diff, gh api GET (no -f/-F/--input, no
@@ -2797,7 +2802,19 @@ def snapshot_tasks(all_tasks, since=None, now=None):
     return keep, older
 
 
-def cop_snapshot(focus="", tiles=(), tabs=None):
+def _snap_sig(text):
+    """what counts as a change in a snapshot line: times (between \\x01 \\x02) and the counters of a spinner or a job
+    line (elapsed time, tokens) don't"""
+    t = re.sub(r"\x01[^\x02]*\x02", "", text)
+    t = re.sub(r"(?m)^    last said: [✻✶✳✢✽✺✹✸✷*·] \S+…( \(.*)?$", "    last said: (spinner)", t)   # "✶ Shimmying… (2m 41s · ↓ 2.9k tokens)"
+    t = re.sub(r"(?m)^(    waiting on its own job[^:]*:.*)$",
+               lambda m: re.sub(r"\b(\d+h )?(\d+m )?\d+(\.\d+)?[hms]\b|↓ \d[\d.,]*[kKmM]? tokens", "#", m.group(1)), t)
+    return hashlib.sha1(t.encode()).hexdigest()[:12]
+
+
+def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), typed=None):
+    """the per-turn snapshot. seen: what this copilot conversation already saw (snap_seen), None for a full one;
+    nxt gets what this snapshot showed; keep: session ids always given a full line (focus, on screen, mentioned)"""
     info, meta = panes_info(), meta_load()["panes"]
     tag = {"ask": "needs you", "idle": "your move", "busy": "working", "job": "waiting on its own job"}
     ss = sessions()
@@ -2831,28 +2848,55 @@ def cop_snapshot(focus="", tiles=(), tabs=None):
     ksec = trackers_section()
     if ksec:
         lines += [ksec, ""] if lines[-1] == "" else ["", ksec, ""]
+    keep = set(keep)
+    prev = (seen or {}).get("sess")                # {pid: signature} of the lines the copilot last saw in full; None: all new
+    nxt = {} if nxt is None else nxt
+    nxt["sess"], short, archived = {}, [], []
+    body = []
     for s in ss:
         d = ser(s, info, meta)
         name = d["label"] or d["title"] or d["dir"]
+        A = lambda t: "\x01" + _ago(t) + "\x02"    # times: shown, but not part of what counts as a change
         last = next((t for kind, t in reversed(d["paras"]) if kind == "text"), "")
         extra = ("  options on screen: " + " | ".join(f"{k}. {v}" for k, v in d["options"])) if d["options"] else ""
-        lines.append(f"- {d['id']} \"{name}\"{' ARCHIVED' if d['archived'] else ''} [{d['group'] or 'no group'}] {tag.get(d['state'], d['state'])} for "
-                     f"{_ago(d['since'])} · {d['cwd']} ⎇{_branch(d['cwd']) or '-'} · acct {d['acct'] or '?'}"
-                     + (f" · queue {queue[d['id']][0]} (oldest {_ago(queue[d['id']][1])})" if d["id"] in queue else " · queue 0")
-                     + extra)
+        sl = [f"- {d['id']} \"{name}\"{' ARCHIVED' if d['archived'] else ''} [{d['group'] or 'no group'}] {tag.get(d['state'], d['state'])} for "
+              f"{A(d['since'])} · {d['cwd']} ⎇{_branch(d['cwd']) or '-'} · acct {d['acct'] or '?'}"
+              + (f" · queue {queue[d['id']][0]} (oldest {A(queue[d['id']][1])})" if d["id"] in queue else " · queue 0")
+              + extra]
         h = hung_info(d["id"]) if d["state"] == "busy" else None
         if h:
-            lines.append(f"    POSSIBLY HUNG: no new tokens or transcript output for {h['min']} min"
-                         + (f"; running {h['running'][:160]}" if h["running"] else ""))
+            sl.append(f"    POSSIBLY HUNG: no new tokens or transcript output for \x01{h['min']}\x02 min"
+                      + (f"; running {h['running'][:160]}" if h["running"] else ""))
         if d.get("unarchive_req"):
-            lines.append(f"    ASKS TO BE UNARCHIVED ({_ago(d['unarchive_req'].get('t'))} ago): {d['unarchive_req'].get('reason', '')[:200]}"
-                         " (propose an unarchive card if it should come back; the user decides)")
+            sl.append(f"    ASKS TO BE UNARCHIVED ({A(d['unarchive_req'].get('t'))} ago): {d['unarchive_req'].get('reason', '')[:200]}"
+                      " (propose an unarchive card if it should come back; the user decides)")
         if d.get("job"):
-            lines.append(f"    waiting on its own job, not on the user: {d['job'][:160]}")
+            sl.append(f"    waiting on its own job, not on the user: {d['job'][:160]}")
         if d["draft"]:
-            lines.append(f"    reply box has: {d['draft'][:160]}")
+            sl.append(f"    reply box has: {d['draft'][:160]}")
         if last:
-            lines.append("    last said: " + re.sub(r"\s+", " ", last)[:300])
+            sl.append("    last said: " + re.sub(r"\s+", " ", last)[:300])
+        sig = _snap_sig("\n".join(sl))
+        nxt["sess"][d["id"]] = sig
+        if prev is None and not d["archived"] or d["id"] in keep or d.get("unarchive_req") \
+                or prev is not None and prev.get(d["id"]) != sig or prev is None and d["state"] == "ask":
+            body += [re.sub("[\x01\x02]", "", x) for x in sl]
+        elif d["archived"]:
+            archived.append(f"{d['id']} \"{name[:40]}\"")
+        else:
+            body.append(f"- {d['id']} \"{name}\" {tag.get(d['state'], d['state'])} for {_ago(d['since'])}")
+            short.append(d["id"])
+    if prev is not None or archived:
+        lines += ["" if lines[-1] else None, ("SESSIONS (a full line is new or changed since the snapshot you last saw"
+                                              if prev is not None else "SESSIONS (all of them in full except archived ones")
+                  + ("; a short line '- %N \"name\" state for T' is unchanged since then" if short else "")
+                  + "; read any session with {\"read\": \"%N\"}):"]
+        lines = [x for x in lines if x is not None]
+    lines += body
+    if archived:
+        lines.append((f"- ARCHIVED, unchanged since you last saw them ({len(archived)}): " if prev is not None else
+                      f"- ARCHIVED, not listed in full ({len(archived)}; a change or an unarchive request brings one back "
+                      "in full; read one for details): ") + ", ".join(archived))
     if tabs:
         lines += ["", "TABS (terminal view; * = the one on screen):"]
         for t in tabs[:30]:
@@ -2868,7 +2912,7 @@ def cop_snapshot(focus="", tiles=(), tabs=None):
             for a in reversed(arts):
                 lines.append(f"  - \"{a['title']!s:.60}\" target {a['src']!s:.200}" + (f" from {a['pid']}" if a.get("pid") else "")
                              + f" · v{a.get('v', 1)} · {_ago(a.get('ut'))} ago")
-    typed = touch_lines()
+    typed = touch_lines() if typed is None else typed
     if typed:
         lines += ["", "THE USER TYPED STRAIGHT INTO THESE SESSIONS' TERMINALS since your last turn (they are steering "
                       "these themselves: don't send them the same thing, don't override it; ⏎ = they pressed Enter):", *typed]
@@ -3021,10 +3065,13 @@ def mem_score(m, words):
     return 2 * len(hit & head) + len(hit - head)
 
 
-def mem_context(msg, focus=""):
+def mem_context(msg, focus="", seen=None, nxt=None):
     """the index (one line per memory) for all of them; the full text only of those relevant to this turn's message
-    and events (shared distinctive words), at most MEM_FULL_MAX"""
+    and events (shared distinctive words), at most MEM_FULL_MAX. seen: the index lines this conversation already saw
+    (then only the lines new or changed since, and the names gone); nxt["mem"] gets the index lines"""
     ms = mem_list()
+    if nxt is not None:
+        nxt["mem"] = [f"- {m['name']} [{m['type']}]: {m['description']}" for m in ms]
     if not ms:
         return "COPILOT MEMORY: empty so far."
     words = mem_words(msg)
@@ -3039,9 +3086,20 @@ def mem_context(msg, focus=""):
             break
         full.append(f"## {m['name']} [{m['type']}]\n{m['text'][:budget]}")
         budget -= len(full[-1])
-    lines = ["COPILOT MEMORY (yours, kept across conversations; index, follow every one of them; read one in full with "
-             "{\"memory\": \"copilot\", \"name\": \"slug\"} when you need its details):"]
-    lines += [f"- {m['name']} [{m['type']}]: {m['description']}" for m in ms]
+    idx = [f"- {m['name']} [{m['type']}]: {m['description']}" for m in ms]
+    how = "follow every one of them; read one in full with {\"memory\": \"copilot\", \"name\": \"slug\"} when you need its details"
+    if seen is None:
+        lines = [f"COPILOT MEMORY (yours, kept across conversations; index, {how}):", *idx]
+    else:
+        old, cur = set(seen), set(idx)
+        new = [x for x in idx if x not in old]
+        names = {re.match(r"- (\S+)", x).group(1) for x in idx}
+        gone = sorted({m.group(1) for m in (re.match(r"- (\S+)", x) for x in seen) if m} - names)
+        lines = [f"COPILOT MEMORY ({len(idx)} entries; the index is as you last saw it in this conversation"
+                 + (", except these" if new or gone else ", unchanged") + f"; {how}):"]
+        lines += new
+        if gone:
+            lines.append("removed: " + ", ".join(gone))
     if full:
         lines += ["", "Relevant to this turn, in full:", *full]
     return "\n".join(lines)
@@ -4003,7 +4061,7 @@ def live_since(seen):
 
 # ── what the copilot did: built by baton from what it actually sent and ran, never from the copilot's own text ──
 COP_ACT_F = os.path.join(COP_DIR, "activity.jsonl")
-SECTION_RE = re.compile(r"^(BATON SNAPSHOT|OPEN TASKS|TABS|FOCUSED SESSION|COPILOT MEMORY|PROJECT MEMORY|STANDING APPROVALS|"
+SECTION_RE = re.compile(r"^(BATON SNAPSHOT|OPEN TASKS|SESSIONS|TABS|FOCUSED SESSION|COPILOT MEMORY|PROJECT MEMORY|STANDING APPROVALS|"
                         r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|WORKSTREAMS|ACTIVE WATCHES|ACTIVE TRACKERS)\b")
 
 
@@ -4012,7 +4070,9 @@ def cop_sections(prompt):
     out, cur, n = [], "", 0
     for line in prompt.split("\n"):
         m = SECTION_RE.match(line)
-        name = m.group(1) if m else ("sessions" if re.match(r"^- %\d+ ", line) and cur in ("BATON SNAPSHOT", "OPEN TASKS", "sessions") else None)
+        name = m.group(1) if m else ("sessions" if re.match(r"^- (%\d+ |ARCHIVED, )", line)
+                                     and cur in ("BATON SNAPSHOT", "OPEN TASKS", "ACTIVE WATCHES", "ACTIVE TRACKERS", "sessions") else None)
+        name = "sessions" if name == "SESSIONS" else name
         if name and name != cur:
             if cur:
                 out.append((cur, n))
@@ -4410,6 +4470,96 @@ def monitor_loop():
             print("monitor:", repr(ex), file=sys.stderr, flush=True)
 
 
+SNAP_SEEN_F = os.path.join(COP_DIR, "snapseen.json")
+SNAP_FULL_EVERY = 15     # turns: a full snapshot again after this many in one conversation (it may have been compacted)
+SNAP_FULL_AGE = 1800     # s: and when the last full one is older than this
+
+
+def snap_seen(sid):
+    """what the copilot conversation sid already saw in its snapshots (session signatures, memory index, ACTIONS and
+    YOUR PATTERNS lines), or None: a new conversation, or time for a full snapshot"""
+    try:
+        d = json.load(open(SNAP_SEEN_F))
+    except (OSError, ValueError):
+        return None
+    return d if sid and d.get("sid") == sid and d.get("n", 0) < SNAP_FULL_EVERY \
+        and time.time() - d.get("t_full", 0) < SNAP_FULL_AGE else None
+
+
+def snap_seen_save(sid, seen, nxt):
+    """after a turn the copilot received: nxt is what it saw; counts turns since the last full snapshot"""
+    if not sid:
+        return
+    os.makedirs(COP_DIR, exist_ok=True)
+    with open(SNAP_SEEN_F + ".tmp", "w") as f:
+        json.dump({**nxt, "sid": sid, "n": seen.get("n", 0) + 1 if seen else 1,
+                   "t_full": seen.get("t_full", 0) if seen else time.time()}, f)
+    os.replace(SNAP_SEEN_F + ".tmp", SNAP_SEEN_F)
+
+
+def snap_delta(text, prev, name):
+    """a section the copilot already saw in this conversation: one line when nothing changed, else its header and the
+    lines new or changed since (prev: its lines then; None: the whole section)"""
+    if prev is None:
+        return text
+    if not text:
+        return f"{name}: none now (the lines you saw before no longer apply)." if prev else ""
+    head, *body = text.split("\n")
+    left = collections.Counter(prev)
+    new = []
+    for x in body:                                 # a multiset diff: a repeated line counts each time
+        if left[x] > 0:
+            left[x] -= 1
+        else:
+            new.append(x)
+    gone = sum(left.values())
+    if not new and not gone:
+        return f"{name}: unchanged since your last turn ({len(body)} lines, as you saw them)."
+    if not new:
+        return f"{name}: nothing new since your last turn; {gone} of the lines you saw dropped out of it."
+    return (head.rstrip(":").rstrip(")") + ("; " if head.rstrip(":").endswith(")") else " (")
+            + "only what changed since your last turn: these lines are new or updated, the rest are as you saw them"
+            + (f"; {gone} of those are now out of date or gone" if gone else "") + "):\n" + "\n".join(new))
+
+
+def cop_prompt(msg, focus, tiles, tabs, standing="", since="", seen=None, typed=None):
+    """(the turn's prompt, project-memory folders shown, what the copilot saw in it): the snapshot and its sections,
+    in full when seen is None, else everything that changed since the copilot's last turn in full and the rest short.
+    Wake events (in msg) are always in full; focused, on-screen and mentioned sessions always get a full line."""
+    nxt = {}
+    extra = [mem_context(msg + "\n" + since, focus, (seen or {}).get("mem"), nxt)]
+    mentioned = re.findall(r"%\d+", msg + "\n" + since)
+    pm_text, pm_folders = pm_context(list(dict.fromkeys(([focus] if focus else []) + list(tiles) + re.findall(r"%\d+", msg))), msg, focus)
+    if pm_text:
+        extra.append(pm_text)
+    if standing:
+        extra.append(standing)
+    if since:
+        extra.append(since)
+    acts_sec = cop_actions_section()
+    nxt["acts"] = acts_sec.split("\n")[1:] if acts_sec else []
+    acts_sec = snap_delta(acts_sec, (seen or {}).get("acts"), "ACTIONS")
+    if acts_sec:
+        extra.append(acts_sec)
+    q_sec = cop_questions_section()
+    if q_sec:
+        extra.insert(0, q_sec)
+    gsec = goals_section()
+    if gsec:
+        extra.insert(0, gsec)
+    try:
+        pat = cop_patterns()
+    except Exception as ex:                       # stats never block a turn
+        pat = ""
+        print("patterns:", ex, file=sys.stderr, flush=True)
+    nxt["pat"] = pat.split("\n")[1:] if pat else []
+    pat = snap_delta(pat, (seen or {}).get("pat"), "YOUR PATTERNS")
+    if pat:
+        extra.append(pat)
+    snap = cop_snapshot(focus, tiles, tabs, seen=seen, nxt=nxt, keep=[focus, *tiles, *mentioned], typed=typed)
+    return snap + "\n\n" + "\n\n".join(extra) + "\n\n---\nUSER: " + msg, pm_folders, nxt
+
+
 def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since=""):
     """one user turn, maybe with a few read rounds; emit(dict) streams events to the page"""
     msg, answers = cop_answers_once(msg)
@@ -4424,34 +4574,11 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
             acct = ""
     if not str(acct).isdigit():
         raise ValueError("no tokenbaton account available")
-    extra = [mem_context(msg + "\n" + since, focus)]
-    mentioned = re.findall(r"%\d+", msg)
-    pm_text, pm_folders = pm_context(list(dict.fromkeys(([focus] if focus else []) + list(tiles) + mentioned)), msg, focus)
-    if pm_text:
-        extra.append(pm_text)
+    seen = snap_seen(st.get("sid"))
+    typed = touch_lines()                         # taken once: a retry's rebuilt prompt carries them too
+    prompt, pm_folders, snap_nxt = cop_prompt(msg, focus, tiles, tabs, standing, since, seen, typed)
     if pm_folders:
         emit({"t": "projmem", "folders": pm_folders})
-    if standing:
-        extra.append(standing)
-    if since:
-        extra.append(since)
-    acts_sec = cop_actions_section()
-    if acts_sec:
-        extra.append(acts_sec)
-    q_sec = cop_questions_section()
-    if q_sec:
-        extra.insert(0, q_sec)
-    gsec = goals_section()
-    if gsec:
-        extra.insert(0, gsec)
-    try:
-        pat = cop_patterns()
-    except Exception as ex:                       # stats never block a turn
-        pat = ""
-        print("patterns:", ex, file=sys.stderr, flush=True)
-    if pat:
-        extra.append(pat)
-    prompt = cop_snapshot(focus, tiles, tabs) + "\n\n" + "\n\n".join(extra) + "\n\n---\nUSER: " + msg
     for qid, ans in cop_answers(msg):
         cop_question_close(qid, "answered", ans)
     wk = re.match(r"BATON WAKE w(\d+)", msg)
@@ -4510,10 +4637,15 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
             if sid and not retried:              # a conversation that can't be resumed: start a fresh one once
                 retried = True
                 st = cop_state({"acct": acct})
+                if rnd == 0:                     # a fresh conversation saw nothing yet: the whole snapshot again
+                    seen = None
+                    prompt, _, snap_nxt = cop_prompt(msg, focus, tiles, tabs, standing, since, None, typed)
                 continue
             raise ValueError((err or f"claude exited {p.returncode}")[:300])
         if new_sid and new_sid != sid:
             st = cop_state({**st, "sid": new_sid, "acct": acct, "since": time.time() if not sid or retried else st.get("since", time.time())})
+        if rnd == 0:                              # the conversation has this snapshot now: the next one is relative to it
+            snap_seen_save(new_sid or sid, seen, snap_nxt)
         full += text
         reads = []
         for k, b in BLOCK_RE.findall(text):
@@ -6626,6 +6758,7 @@ TRACK_ALIAS = {"ontrack": "on track", "on_track": "on track", "on-track": "on tr
                "stuck": "blocked", "needs you": "blocked", "complete": "done", "completed": "done", "finished": "done",
                "success": "done", "fail": "failed", "failure": "failed", "error": "failed"}
 TRACK_CLOSED = ("done", "failed")
+TRACK_SHOW_ENDED = 1800     # s: a done or failed tracker stays in the snapshot this long after it ended
 TRACK_MAX = 30            # open trackers at once
 TRACK_HIST = 40           # history entries kept per tracker
 TRACK_KEEP = 7 * 86400    # closed trackers stay reachable under "done" this long
@@ -6890,7 +7023,10 @@ def _track_hook(fn, *a):
 
 def trackers_section(now=None):
     now = now or time.time()
-    ks = [k for k in trackers()["trackers"] if k["status"] not in TRACK_CLOSED or now - k.get("ended", now) < 3600]
+    seen_t = cop_last_turn() or now                # done or failed ones only for TRACK_SHOW_ENDED after they ended,
+    ks = [k for k in trackers()["trackers"]       # or until the copilot's next turn has seen them end
+          if k["status"] not in TRACK_CLOSED or now - (k.get("ended") or k.get("upd") or now) < TRACK_SHOW_ENDED
+          or (k.get("ended") or 0) > seen_t]
     if not ks:
         return ""
     lines = ["ACTIVE TRACKERS (things the user asked you to keep track of; the panel shows them live at the top; update one "
