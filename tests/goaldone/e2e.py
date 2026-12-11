@@ -105,6 +105,9 @@ def seed():
     feed = {"seq": 1, "v": 1, "wakes": [{"id": 1, "t": now - 5, "events": [], "lines": [], "text": "", "error": "", "actions": [
         {"do": "spawn", "goal": "g3", "task": "w1", "dir": "/tmp", "prompt": "queued", "name": "Queued", "auto": "queued", "due": now + 3600}]}]}
     json.dump(feed, open(os.path.join(COP, "auto-feed.json"), "w"))
+    q = {"id": "q7", "t": now - 200, "state": "open", "turn": "seed", "title": "Restart the live switch?", "options": ["Yes", "No"],
+         "cards": [{"do": "spawn", "goal": "g1", "task": "s1b", "dir": "/tmp", "prompt": "live switch", "name": "Live switch", "for": "Yes"}]}
+    json.dump([q], open(os.path.join(COP, "questions.json"), "w"))
 
 
 for _ in range(60):
@@ -141,6 +144,12 @@ for c in ({"do": "spawn", "goal": "g1", "task": "s1b", "dir": "/tmp", "prompt": 
 g1 = goals()["g1"]
 ok(not any("started" in e["text"] or e["text"] == "goal done" for e in g1["log"]), "nothing started and no second 'goal done' in g1's log")
 ok(len(sess()["sessions"]) == n0, "no new session on the board")
+
+print("== a question's option card for a done goal: the pick runs nothing")
+st, j = post("/api/copilot/question", {"id": "q7", "op": "answer", "text": "Yes", "server": True, "pick": "Yes"})
+ran = j.get("ran") or []
+ok(st == 200 and len(ran) == 1 and "g1 is done" in str(ran[0].get("error", "")), f"the picked spawn card is refused ({st} {ran})")
+ok(len(sess()["sessions"]) == n0 and not any("started" in e["text"] for e in goals()["g1"]["log"]), "still no new session")
 
 print("== no respawn after 2 sessions that found nothing to do")
 st, j = post("/api/goal/act", {"card": {"do": "spawn", "goal": "g2", "task": "v3", "dir": "/tmp", "prompt": "live switch"}})

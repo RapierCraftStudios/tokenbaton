@@ -61,6 +61,20 @@ check("spawn on an active goal still allowed", bw.goal_block({"do": "spawn", "go
 bw.goal_ctl({"goal": "g2", "op": "stop"})
 check("a stopped goal refuses spawns too", "g2 is stopped" in bw.goal_block({"do": "spawn", "goal": "g2", "task": "v1"}, ST, manual=True))
 
+print("== every approve path runs through goal_run's own check (a question pick, auto mode, batch)")
+seed([goal("g1", "done", [{"id": "s1", "status": "running", "attempts": 1, "owner": "%1"}], [{"pid": "%1", "task": "s1"}])])
+n0 = len(spawned)
+for c in cards[:4]:
+    for run in (lambda c: bw.goal_run(c, manual=True), bw.aa_run_card, lambda c: bw.cop_pick_run(c, "q1", "Yes")):
+        try:
+            r = run(dict(c))
+        except ValueError as ex:
+            r = "refused: " + str(ex)
+        check(f"{c['do']} on done g1 refused via {getattr(run, '__name__', 'run')}", "g1 is done" in r, r)
+check("nothing started", len(spawned) == n0, spawned[n0:])
+check("goal_done on a done goal through goal_run: a no-op, not an error",
+      "already done" in bw.goal_run({"do": "goal_done", "goal": "g1", "report": "x"}))
+
 print("== goal_done twice: the second changes nothing")
 seed([goal("g3", "active", [{"id": "a", "status": "running"}], [])])
 check("first goal_done finishes it", bw.goal_run({"do": "goal_done", "goal": "g3", "report": "r1"}) == "goal done")

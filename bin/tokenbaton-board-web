@@ -8698,6 +8698,19 @@ def goal_tag(c):
     return g["id"] if g else ""
 
 
+def goal_hard_block(g, c):
+    """what no approval overrides (empty: none): a done goal stays done; a task found already live twice isn't rerun"""
+    do = c.get("do")
+    if g["status"] in GOAL_CLOSED and do not in GOAL_CLEANUP:     # whoever approves it, a done goal stays done
+        return f"goal {g['id']} is {g['status']}: it starts, retries and reassigns nothing any more"
+    if do in ("spawn", "spawn_many", "retry", "reassign"):
+        for tid in ([i.get("task") for i in c.get("items") or []] if do == "spawn_many" else [c.get("task")]):
+            why = goal_task_noop(g, str(tid or ""))
+            if why:
+                return why
+    return ""
+
+
 def goal_block(c, st, manual=False):
     """why this goal card can't run by itself (empty: it may). manual=True: the user approved it, only hard facts apply"""
     gid = goal_tag(c)
@@ -8707,13 +8720,9 @@ def goal_block(c, st, manual=False):
     if c.get("invalid"):
         return c["invalid"]
     do = c.get("do")
-    if g["status"] in GOAL_CLOSED and do not in GOAL_CLEANUP:     # hard fact: whoever approves it, a done goal stays done
-        return f"goal {gid} is {g['status']}: it starts, retries and reassigns nothing any more"
-    if do in ("spawn", "spawn_many", "retry", "reassign"):
-        for tid in ([i.get("task") for i in c.get("items") or []] if do == "spawn_many" else [c.get("task")]):
-            why = goal_task_noop(g, str(tid or ""))
-            if why:
-                return why
+    why = goal_hard_block(g, c)
+    if why:
+        return why
     if not manual:
         if g["status"] != "active":
             return f"goal is {g['status']}" + (f" ({g.get('paused_why')})" if g.get("paused_why") else "")
@@ -8814,6 +8823,9 @@ def goal_run(c, manual=False):
     if not g:
         raise ValueError("no such goal")
     do, tgt = c["do"], c.get("to", "")
+    why = goal_hard_block(g, c) if do != "goal_done" else ""   # every path lands here: page, batch, question pick, auto
+    if why:
+        raise ValueError(why)
     if do == "spawn":
         return "started " + goal_spawn(g, c)
     if do == "spawn_many":
