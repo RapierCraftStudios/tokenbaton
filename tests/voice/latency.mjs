@@ -31,6 +31,7 @@ const arg = (k, d) => process.argv.includes(k) ? process.argv[process.argv.index
 const engines = arg("--engines", "auto,auto-cpu").split(",");
 const runs = +arg("--runs", "3");
 const LEGION = process.argv.includes("--legion"), electron = arg("--electron", "");
+const controls = +arg("--controls", "1");     // how many times the Esc / chip-tap checks run (with --runs 0: only those)
 const B = {first: +arg("--budget-first", "300"), final: +arg("--budget-final", "400"), wer: +arg("--max-wer", "0.045")};
 const token = process.env.BATON_TEST_TOKEN || "";
 const here = dirname(fileURLToPath(import.meta.url));
@@ -192,7 +193,7 @@ try {
     const s = k => med(R.runs.map(r => r[k]).filter(v => v != null));
     R.median = {first: s("first"), lag: s("lag"), final: s("final"), wer: s("wer"), micOpen: s("micOpen")};
     console.log(`median ${engine}: first ${R.median.first} ms · lag ${R.median.lag} ms · final ${R.median.final} ms · WER ${(R.median.wer * 100).toFixed(1)}% · ready cached ${R.ready.cached} ms`);
-    if (/^auto/.test(engine)) {
+    if (/^auto/.test(engine) && runs) {
       check(`${engine}: words show in the box while speaking`, R.runs.every(r => r.liveInBox));
       if (engine === "auto") {                       // the budget: what the owner gets on Legion
         if (LEGION) check("auto: the GPU speech server is the engine on Legion", R.device === "gpu-local" && R.runs.every(r => r.src === "gpu"), `${R.device} · ${R.runs.map(r => r.src).join(",")}`);
@@ -204,27 +205,33 @@ try {
         check("auto-cpu: final text within ~500 ms of release (median)", R.median.final <= 500, `${R.median.final} ms`);
         check("auto-cpu: WER ≤ 10% on the clip", R.median.wer <= 0.10, `${(R.median.wer * 100).toFixed(1)}%`);
       }
+    }
+    if (/^auto/.test(engine)) for (let k = 0; k < controls; k++) {
+      const tag = controls > 1 ? ` (${k + 1}/${controls})` : "";
       // Esc while talking: the box goes back to what it was
       await ev(BOX); await sleep(300);
       await key("rawKeyDown", RCTRL);
       await until("document.getElementById('vtestbox').value.length > 'Draft: '.length + 8", 15000, 50).catch(() => null);
       await key("rawKeyDown", ESC); await key("keyUp", ESC); await key("keyUp", RCTRL);
       await sleep(800);
-      check("Esc cancels and takes the words back out", await ev("document.getElementById('vtestbox').value === 'Draft: ' && !document.getElementById('vstrip')"));
+      check("Esc cancels and takes the words back out" + tag, await ev("document.getElementById('vtestbox').value === 'Draft: ' && !document.getElementById('vstrip')"));
       // tap the box's mic chip: starts; tap again: finishes, the text lands
       await ev(BOX); await sleep(300);
       const chip = await until("(() => { const c = document.getElementById('vchip'); if (!c) return null; const r = c.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()", 5000);
-      const tap = async () => { for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", {type, x: chip[0], y: chip[1], button: "left", clickCount: 1}); };
+      // a tap: press and release sent back to back (DevTools runs them in order). Awaiting the press before sending the release
+      // made the gap one round trip over Legion's relayed link (150 ms+, more when it is loaded): past 400 ms the page reads a
+      // hold, released before the mic was open, and cancels — the chip test failed that way once in ~10
+      const tap = () => Promise.all(["mousePressed", "mouseReleased"].map(type => cdp("Input.dispatchMouseEvent", {type, x: chip[0], y: chip[1], button: "left", clickCount: 1})));
       await tap();
       if (!await until("document.getElementById('vstrip')", 5000, 50).catch(() => null)) {     // say why, then go on
         const why = await ev(`(() => { const e = document.elementFromPoint(${chip[0]}, ${chip[1]}); return {at: e && (e.id || e.className || e.tagName), clips: window.batonVoiceStats.clips.length, state: window.batonVoiceState(), toast: document.querySelector('.toast, #toast')?.textContent || ""}; })()`);
         console.log("  the tap didn't start a clip:", JSON.stringify(why));
       }
       await sleep(4000);
-      check("tap on the mic chip: still listening after release (toggle)", await ev("!!document.getElementById('vstrip') && !document.querySelector('#vstrip .vspin')"));
+      check("tap on the mic chip: still listening after release (toggle)" + tag, await ev("!!document.getElementById('vstrip') && !document.querySelector('#vstrip .vspin')"));
       await tap();
       const tapped = await until("(() => { const c = window.batonVoiceStats.clips.at(-1); return c.final && document.getElementById('vtestbox').value; })()", 20000, 50).catch(() => "");
-      check("second tap finishes: text in the box", /^Draft: \w/.test(tapped), tapped.slice(0, 60));
+      check("second tap finishes: text in the box" + tag, /^Draft: \w/.test(tapped), tapped.slice(0, 60));
     }
   }
   const a = out.engines["auto-cpu"]?.median, b = out.engines.auto?.median;

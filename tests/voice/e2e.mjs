@@ -1,5 +1,6 @@
 // baton voice end-to-end, against the TEST instance only (tokenbaton-board-test start --https). Never :7461.
-//   node tests/voice/e2e.mjs https://<machine>.ts.net:7464 [--bench fast,fast-en]
+//   node tests/voice/e2e.mjs https://<machine>.ts.net:7464 [--bench fast,fast-en | --bench live] [--bench-only]
+//   (--bench live: the live engines only, streamed in real time: the GPU server when this machine has one, and in-browser)
 // A fresh headless Chromium profile whose fake microphone plays bin/voice/clips/jfk.wav, driven over the DevTools protocol.
 import {spawn} from "node:child_process";
 import {mkdtempSync, rmSync} from "node:fs";
@@ -50,14 +51,16 @@ try {
 
   if (token) await go(`${base}/?t=${encodeURIComponent(token)}`);   // sets the test instance's sign-in cookie
   if (benchArg) {
-    await go(`${base}/voice/bench.html?auto=1&models=${benchArg}`);
+    // --bench live: only the live engines (GPU server, in-browser streaming); otherwise these Whisper models, then the live engines
+    await go(`${base}/voice/bench.html?auto=1&${benchArg === "live" ? "live=1" : "models=" + benchArg}`);
     const b = await until("window.__bench", 8 * 60000, 2000).catch(async e => { console.log("  status:", await ev("document.getElementById('st').textContent").catch(() => "?")); throw e; });
     results.bench = b;
     console.log(`bench: gpu=${b.gpu} isolated=${b.isolated} cores=${b.cores}`);
     for (const r of b.results) console.log(r.error ? `  ${r.key}: ERROR ${r.error}` : `  ${r.key}: load ${r.loadMs} ms · 11 s clip in ${r.ms} ms (${(1 / r.rtf).toFixed(1)}x real time) · WER ${(r.wer * 100).toFixed(0)}% · "${r.text}"`);
-    check("bench ran every model", b.results.length && b.results.every(r => !r.error));
+    if (benchArg !== "live") check("bench ran every model", b.results.length && b.results.every(r => !r.error));
+    check("bench ran the live engines", (b.live || []).some(r => r.engine === "wasm"), (b.live || []).map(r => r.engine).join(", "));
     for (const r of b.live || []) {
-      console.log(`live ${r.engine}: ready ${r.ready} ms · first words ${r.first} ms after speech · final ${r.final} ms after the end · WER ${(r.wer * 100).toFixed(1)}%`);
+      console.log(`live ${r.engine}: ready ${r.ready} ms · first words ${r.first} ms after speech (${JSON.stringify(r.firstText || "")}) · final ${r.final} ms after the end · WER ${(r.wer * 100).toFixed(1)}%`);
       if (r.engine === "gpu") {      // the budget applies where the GPU server runs (Legion); in-browser is reported
         check("live (GPU server): first words within budget", r.first != null && r.first <= b.budget.first, `${r.first} ms`);
         check("live (GPU server): final within budget", r.final <= b.budget.final, `${r.final} ms`);

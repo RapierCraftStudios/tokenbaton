@@ -63,8 +63,8 @@ async function liveRun(pcm, useGpu) {
   const onsetAt = (() => { for (let i = 0; i < pcm.length; i++) if (Math.abs(pcm[i]) > 0.05) return i; return 0; })();
   w.postMessage({t: "start", id: 1, key, lang: "en", gpu: useGpu});
   const start = performance.now();
-  let first = null;
-  onMsg = m => { if (m.t === "partial" && m.text && first === null) first = performance.now(); };
+  let first = null, firstText = "";
+  onMsg = m => { if (m.t === "partial" && m.text && first === null) { first = performance.now(); firstText = m.text; } };
   for (let i = 0, n = 0; i < pcm.length; i += 800, n++) {
     const wait = start + n * 50 - performance.now(); if (wait > 0) await new Promise(r => setTimeout(r, wait));
     w.postMessage({t: "audio", id: 1, pcm: pcm.slice(i, i + 800)});
@@ -75,7 +75,7 @@ async function liveRun(pcm, useGpu) {
   const fin = await new Promise(res => { onMsg = m => { if (m.t === "final") res(m); }; w.postMessage({t: "end", id: 1}); setTimeout(() => res({text: "", src: "timeout"}), 15000); });
   const final = performance.now();
   w.terminate();
-  return {engine: fin.src, model: ready.engine, ready: readyMs, first: first && Math.round(first - (start + onsetAt / 16)), final: Math.round(final - stop), wer: +wer(fin.text).toFixed(3), text: fin.text};
+  return {engine: fin.src, model: ready.engine, ready: readyMs, first: first && Math.round(first - (start + onsetAt / 16)), firstText, final: Math.round(final - stop), wer: +wer(fin.text).toFixed(3), text: fin.text};
 }
 document.getElementById("go").onclick = run;
 if (q.get("auto")) run();
