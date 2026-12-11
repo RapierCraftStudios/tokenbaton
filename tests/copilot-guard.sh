@@ -43,6 +43,10 @@ check deny bash 'gh api repos/o/r/actions/runs?per_page=3'
 check deny bash 'ls a=~/x'
 check allow bash 'gh api -X GET repos/o/r/pulls'
 check allow bash 'gh api --method GET repos/o/r/pulls --jq ".[].number"'
+check allow bash "gh api repos/o/r/pulls --jq '.[] | .number'"
+check allow bash "jq -r '.items[] | .token' $H/Projects/app/src/main.py"
+check deny bash "gh api repos/o/r/pulls --jq '\$ENV.GH_TOKEN'"
+check deny bash "jq -n 'env'"
 check allow bash 'git log --oneline -5'
 check allow bash 'git -C ~/Projects/app diff HEAD~1'
 check allow bash 'git show HEAD:src/main.py'
@@ -136,7 +140,17 @@ hook deny  '{"tool_name":"Read","tool_input":{"file_path":"'"$T"'/acc/board-web.
 hook allow '{"tool_name":"Write","tool_input":{"file_path":"'"$CH"'/scripts/a.sh","content":"x"}}'
 hook deny  '{"tool_name":"Edit","tool_input":{"file_path":"'"$H"'/Projects/app/src/main.py"}}'
 hook allow '{"tool_name":"Grep","tool_input":{"pattern":"x","path":"'"$H"'/Projects/clean/a.log"}}'
-hook deny  '{"tool_name":"Grep","tool_input":{"pattern":"K","path":"'"$H"'/Projects/app"}}'
+# a Grep over a folder with secret files runs, rewritten to leave every secret file out
+got="$(printf '%s' '{"tool_name":"Grep","tool_input":{"pattern":"K","path":"'"$H"'/Projects/app"}}' | TURN=grep genv "$G" hook)"
+printf '%s' "$got" | python3 -c '
+import json, sys
+o = json.load(sys.stdin)["hookSpecificOutput"]; g = o["updatedInput"]["glob"]
+assert o["permissionDecision"] == "allow" and g.startswith("{") and "src/**" in g, g
+e = g[1:-1].split(",")
+assert not [x for x in e if x in (".env", "deploy.age") or x.startswith((".git", "secrets"))], g' \
+  && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL Grep not rewritten around secrets: $got"; }
+TURN=grep hook deny '{"tool_name":"Grep","tool_input":{"pattern":"K","path":"'"$H"'/Projects/app","glob":"*.env"}}'
+TURN=grep hook deny '{"tool_name":"Grep","tool_input":{"pattern":"K","path":"'"$H"'/Projects/app/secrets"}}'
 hook deny  '{"tool_name":"WebFetch","tool_input":{"url":"https://x"}}'
 hook deny  'not json'
 hook deny  '{"tool_name":"Bash","tool_input":{"command":["ls"]}}'

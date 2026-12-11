@@ -2649,8 +2649,9 @@ Tools: you have Bash, Read, Grep, Glob, Write and Edit, under a fixed permission
   graphql), git log|diff|show|status, curl GET to outside hosts (never localhost or baton's ports), tmux capture-pane -p
   and list-panes, ls/du/df/cat/head/tail/grep/rg/jq/find, journalctl --user, systemctl --user status. One simple command
   per call: no $(...), backticks, $VARS, globs, &, newlines, bash -c, eval, xargs, env; redirect only into ~/.copilot.
+  Quote jq filters in single quotes (jq '.[] | .name' f, gh ... --jq '.[].number'); jq's env/$ENV is refused.
 - Read, Grep and Glob work under ~/Projects, baton's state and logs; secret files (.env, keys, SOPS, tokens,
-  credentials) are refused.
+  credentials) are refused. A Grep over a folder that holds secret files searches everything else in it.
 - Write and Edit only inside ~/.copilot/scripts and ~/.copilot/watch (helper and watcher scripts). Run your own script
   by its path, e.g. ~/.copilot/scripts/ci.sh: it runs in a sandbox with no network where gh, git, curl and tmux are
   checked by the same guard, so a script can't do anything you couldn't.

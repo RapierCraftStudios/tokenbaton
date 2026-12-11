@@ -115,18 +115,167 @@ def check_write(p, cwd=None):
     return real
 
 
-def grep_dir_ok(real):
-    """a Grep over a directory is allowed only if no secret file sits anywhere under it"""
-    n = 0
+GREP_SKIP = ("node_modules", ".git", ".venv", "venv", "__pycache__")
+GREP_MAX_ENTRIES = 20000
+GREP_MAX_GLOB = 3000                          # whitelist entries a rewritten Grep glob may carry
+GLOB_UNSAFE = re.compile(r"[*?\[\]{}\\,!#\s]")    # names that can't be written into a glob literally
+GREP_ANCHOR = ".copilot-guard-none/x"         # matches nothing; keeps a brace whitelist anchored at the root
+
+
+def _risky(path):
+    """a secret file or folder, or any symlink (it may lead to one; a symlink is never searched)"""
+    return bool(secret_why(path)) or os.path.islink(path)
+
+
+def _walk(real):
+    """every entry under real (rel path -> is_dir), the risky ones, and whether each folder is clean
+    (holds nothing risky and no skipped folder). Raises Deny past GREP_MAX_ENTRIES."""
+    entries, risky, dirty, n = {}, set(), set(), 0
     for root, dirs, files in os.walk(real):
-        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "build")]
+        rel_root = os.path.relpath(root, real)
+        keep = []
+        for d in dirs:
+            if d in GREP_SKIP:
+                dirty.add(rel_root)               # never whitelisted, so never searched
+                continue
+            keep.append(d)
+        dirs[:] = keep
         for x in dirs + files:
             n += 1
-            if n > 20000:
-                raise Deny("directory too big to Grep safely: use Bash rg on it (rg skips secret files)")
-            if secret_why(os.path.join(root, x)):
-                raise Deny(f"{os.path.join(root, x)} is a secret file: use Bash rg on this folder (rg skips secret files) "
-                           "or Grep a narrower path")
+            if n > GREP_MAX_ENTRIES:
+                raise Deny("directory too big to Grep safely: use Bash rg on it (rg skips secret files) or Grep a "
+                           "narrower path")
+            rp = os.path.normpath(os.path.join(rel_root, x))
+            full = os.path.join(root, x)
+            entries[rp] = x in dirs and not os.path.islink(full)
+            if _risky(full):
+                risky.add(rp)
+    for rp in list(risky) + list(dirty):          # a folder holding something risky or skipped is not clean
+        d = os.path.dirname(rp) if rp in risky else rp
+        while d and d != ".":
+            dirty.add(d)
+            d = os.path.dirname(d)
+        dirty.add(".")
+    for rp in risky:                              # nothing inside a risky folder is clean either
+        dirty.add(rp)
+    return entries, risky, dirty
+
+
+def _inside(rp, folders):
+    return any(rp == f or rp.startswith(f + "/") for f in folders)
+
+
+def _glob_parts(g):
+    """a Grep glob as the parts a client may split it into: whitespace, commas outside braces, then braces expanded"""
+    parts, cur, depth = [], "", 0
+    for c in g:
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth = max(0, depth - 1)
+        if (c.isspace() or c == ",") and depth == 0:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += c
+    parts.append(cur)
+    out = []
+    for p in (x for x in parts if x):
+        stack = [p]
+        while stack:
+            q = stack.pop()
+            m = re.search(r"\{([^{}]*)\}", q)
+            if not m or len(out) > 200:
+                out.append(q)
+                continue
+            for alt in m.group(1).split(","):
+                stack.append(q[:m.start()] + alt + q[m.end():])
+    return out
+
+
+def _glob_re(p):
+    """gitignore-style: no slash matches the name at any depth, otherwise the path from the search root"""
+    p = p.rstrip("/")
+    anchored = "/" in p
+    p = p.lstrip("/")
+    rx, i = "", 0
+    while i < len(p):
+        if p.startswith("**/", i):
+            rx += "(?:.*/)?"
+            i += 3
+        elif p.startswith("**", i):
+            rx += ".*"
+            i += 2
+        elif p[i] == "*":
+            rx += "[^/]*"
+            i += 1
+        elif p[i] == "?":
+            rx += "[^/]"
+            i += 1
+        elif p[i] == "[":
+            j = p.find("]", i + 1)
+            if j < 0:
+                rx += re.escape(p[i])
+                i += 1
+            else:
+                body = p[i + 1:j]
+                rx += "[" + ("^" + re.escape(body[1:]) if body[:1] in "!^" and body else re.escape(body)) + "]"
+                i = j + 1
+        else:
+            rx += re.escape(p[i])
+            i += 1
+    return re.compile(("" if anchored else "(?:.*/)?") + rx + "(?:/.*)?", re.I)
+
+
+def grep_dir_input(real, inp):
+    """a Grep over a folder never reaches a secret file. Returns the input to run (None: run it unchanged).
+    Nothing secret, linked or skipped under it: unchanged. Otherwise the glob becomes a whitelist of exactly the clean
+    files and folders (secret files and folders, symlinks and node_modules/.git/.venv left out; with the caller's glob,
+    the clean files it selects), so the search runs on everything but the secrets. The caller's glob only narrows the
+    whitelist: whatever it says, nothing outside the whitelist is searched."""
+    entries, risky, dirty = _walk(real)
+    if not risky and not dirty:
+        return None
+    risky_dirs = {rp for rp in risky if entries.get(rp) or os.path.isdir(os.path.join(real, rp))}
+    under_risky = {rp for rp in entries if _inside(rp, risky_dirs)} | risky
+    g = str(inp.get("glob") or "").strip()
+    pos = [p for p in _glob_parts(g) if not p.startswith("!")] if g else []
+    # names deeper down that a client splitting the glob could confuse with a top-level file
+    deep_names = {os.path.basename(rp).lower() for rp in under_risky}
+    wl = []
+    if pos:                                       # the caller's files, minus the secrets: one entry per file
+        rxs = [_glob_re(p) for p in pos]
+        for rp, is_dir in sorted(entries.items()):
+            if is_dir or rp in under_risky or _inside(rp, risky) or not any(r.fullmatch(rp) for r in rxs):
+                continue
+            wl.append(rp)
+    else:                                         # clean folders whole, clean files one by one
+        def add(rel):
+            for name in sorted(os.listdir(os.path.join(real, rel))):
+                rp = os.path.normpath(os.path.join(rel, name))
+                if rp not in entries or rp in risky:
+                    continue
+                if entries[rp]:
+                    if rp in dirty:
+                        add(rp)
+                    else:
+                        wl.append(rp + "/**")
+                else:
+                    wl.append(rp)
+        add(".")
+    safe = []
+    for e in wl:
+        if GLOB_UNSAFE.search(e.replace("/**", "")):
+            continue                              # can't be written into a glob safely: left out, never searched
+        if "/" not in e and e.lower() in deep_names:
+            continue
+        safe.append(e)
+    if not safe:
+        raise Deny("every file this Grep would search is secret or can't be named safely: Grep a narrower path")
+    if len(safe) > GREP_MAX_GLOB:
+        raise Deny(f"too many files to Grep around the secret files under {real}: Grep a narrower path or use "
+                   "Bash rg (rg skips secret files)")
+    return dict(inp, path=real, glob="{" + ",".join(safe + [GREP_ANCHOR]) + "}")
 
 
 # ── shell ──
@@ -267,6 +416,23 @@ def paths_in(args, cwd):
             check_read(v, cwd)
 
 
+# jq/gojq builtins that reach past the input: the environment (tokens) and module files
+JQ_NEVER = re.compile(r"\$ENV\b|(?<![.$\w])(env|import|include|modulemeta|get_search_list)(?![\w])")
+
+
+JQ_SHORT = "nrjasScCMeRhV0"                  # never -f (program file) or -L (module path)
+JQ_LONG = {"--null-input", "--raw-output", "--join-output", "--raw-output0", "--ascii-output", "--slurp",
+           "--compact-output", "--color-output", "--monochrome-output", "--sort-keys", "--exit-status", "--raw-input",
+           "--tab", "--seq", "--stream", "--stream-errors", "--unbuffered", "--args", "--jsonargs", "--help",
+           "--version", "--build-configuration"}
+
+
+def check_jq_filter(f):
+    m = JQ_NEVER.search(f)
+    if m:
+        raise Deny(f"jq {m.group(0).strip()!r} reads the environment or other files: filter the input only")
+
+
 GH_READ = {
     "run": {"view", "list", "ls"}, "pr": {"view", "list", "ls", "checks", "diff", "status"},
     "issue": {"view", "list", "ls", "status"}, "repo": {"view", "list"}, "release": {"view", "list"},
@@ -280,6 +446,14 @@ def check_gh(args):
         raise Deny("gh needs a subcommand")
     sub, rest = args[0], args[1:]
     deny_flags(rest, ["--web", "-w"] if sub != "pr" else ["--web"], "opens a browser")
+    for j, a in enumerate(rest):                 # --jq runs gojq inside gh: same rules as jq
+        if a in ("-q", "--jq"):
+            check_jq_filter(rest[j + 1] if j + 1 < len(rest) else "")
+        elif a.startswith("--jq="):
+            check_jq_filter(a[5:])
+        elif re.match(r"-[A-Za-z]*q", a) and not a.startswith("--"):     # -q.., -iq .., -iqenv
+            k = a.index("q")
+            check_jq_filter(a[k + 1:] if k + 1 < len(a) else (rest[j + 1] if j + 1 < len(rest) else ""))
     if sub == "api":
         deny_flags(rest, ["-f", "-F", "--field", "--raw-field", "--input"],
                    "fields turn gh api into a POST; only true reads are allowed")
@@ -507,6 +681,29 @@ def check_simple(name, args, cwd):
                    "use rg for searching folders (it skips secret files)")
     if name == "jq":
         deny_flags(args, ["--rawfile", "--slurpfile", "-L", "--from-file", "-f"], "")
+        filt, files, i, opts = None, [], 0, True
+        while i < len(args):                     # the first word that isn't an option is the filter, not a path
+            a = args[i]
+            if opts and a == "--":
+                opts = False
+            elif opts and a in ("--arg", "--argjson"):
+                i += 2
+            elif opts and a == "--indent":
+                i += 1
+            elif opts and a.startswith("--"):
+                if a not in JQ_LONG:
+                    raise Deny(f"jq {a} is not allowed")
+            elif opts and a.startswith("-") and a != "-":
+                if not re.fullmatch(r"-[" + JQ_SHORT + r"]+", a):
+                    raise Deny(f"jq {a} is not allowed")
+            elif filt is None:
+                filt = a
+            else:
+                files.append(a)
+            i += 1
+        check_jq_filter(filt or "")
+        paths_in(files, cwd)
+        return
     if name == "sleep":
         if not args or not all(re.fullmatch(r"\d+(\.\d+)?", a) and float(a) <= 10 for a in args):
             raise Deny("sleep at most 10 s: long waits belong in a watch")
@@ -685,9 +882,8 @@ def decide(tool, inp, cwd=None):
         return "allow", "", None
     if tool == "Grep":
         real = check_read(str(inp.get("path") or cwd or COP_HOME), cwd)
-        if os.path.isdir(real):
-            grep_dir_ok(real)
-        return "allow", "", None
+        upd = grep_dir_input(real, inp) if os.path.isdir(real) else None
+        return "allow", "", upd
     if tool in ("Write", "Edit"):
         check_write(str(inp.get("file_path", "")), cwd)
         return "allow", "", None
