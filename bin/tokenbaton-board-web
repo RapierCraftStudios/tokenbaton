@@ -3122,6 +3122,10 @@ goal is approved it appears in GOALS, and you drive it, mostly in wake turns, wi
 - {"do": "goal_done", "goal": "g1", "report": "what was achieved, where, what's left"}
 Bookkeeping, applied at once: {"do": "goal_plan", "goal": "g1", "tasks": [...]} replaces the sub-task list;
 {"do": "task_status", "goal": "g1", "task": "s1", "status": "running|stuck|done|failed", "note": "..."}.
+A goal marked done (or stopped) stays so: baton refuses its spawn, retry, reassign, send and answer cards, whoever
+approves them, and drops its pending ones; only task_status, stop, close, archive and label still apply. When a
+session finds nothing to do because the work is already live, say so in its task_status note ("already live"):
+after two such sessions in a row baton won't start that task again.
 Baton enforces the goal's limits and scope: you can only act on its own sessions, and merges to main, deploys,
 releases, production, deleting data, secrets, permission prompts and closing sessions with unpushed work always wait
 for the user, so put those in their own card and say why. Keep sessions small and focused; give each a complete
@@ -4524,7 +4528,8 @@ def _decisions_build(sessions_now, now):
     asking = tuple((s.id, s.state, int(s.since.timestamp()) if s.since else 0, tuple(options(s)))
                    for s in ss if s.state == "ask" and not meta.get(s.id, {}).get("archived"))
     alive = tuple(sorted(live))
-    key = (_dec_log["off"], _dec_mt(COP_Q_F), _dec_mt(DEC_F), _dec_mt(AUTO_FEED_F), asking, alive,
+    closed = goals_closed()
+    key = (_dec_log["off"], _dec_mt(COP_Q_F), _dec_mt(DEC_F), _dec_mt(AUTO_FEED_F), asking, alive, closed,
            int(now // 60),                            # a minute bucket: snoozes end and cards expire on time
            int(now // 5) if _dec_cache.get("retiring") else 0)     # a retired item leaves 60 s after it was retired
     c = _dec_cache
@@ -4567,6 +4572,10 @@ def _decisions_build(sessions_now, now):
             status[vid] = "retired by you: " + r.get("reason", "")
             if iid not in rtd:
                 continue
+        gid = str(a.get("goal") or "")
+        if gid in closed and a.get("do") not in GOAL_CLEANUP:
+            status[vid] = f"expired (goal {gid} is {closed[gid]})"
+            continue
         card = {k: v for k, v in a.items() if k not in ("auto", "due", "aa", "why_not", "done", "dismissed", "stale")}
         wk = [x for x in feed.get(cid, []) if x[0] >= t - 5]
         if wk:
@@ -4653,6 +4662,22 @@ def _decisions_build(sessions_now, now):
     val = {"items": vis, "later": later, "n": len([x for x in vis if not x.get("retired")])}
     c.update(key=key, val=val, st=status, vids=vids, retiring=any(x.get("retired") for x in vis + later))
     return val
+
+
+_gclosed = {"mt": None, "val": {}}
+
+
+def goals_closed():
+    """{goal id: "done"|"stopped"} for the goals that are over, re-read only when goals.json changed"""
+    mt = _dec_mt(GOALS_F)
+    if mt != _gclosed["mt"]:
+        try:
+            gs = json.load(open(GOALS_F)).get("goals", [])
+        except (OSError, ValueError):
+            gs = []
+        val = {g["id"]: g["status"] for g in gs if g.get("status") in GOAL_CLOSED}
+        _gclosed.update(mt=mt, val=val if val != _gclosed["val"] else _gclosed["val"])
+    return _gclosed["val"]
 
 
 def decisions_public():
@@ -6649,6 +6674,12 @@ def auto_loop():
                 q = list(_auto_q)
             _goal_runs[:] = [t for t in _goal_runs if now - t < 3600]
             gq = [e for e in q if e.get("goal")]
+            if gq and goals_closed():                    # a done goal wakes nobody: its events are dropped
+                over = goals_closed()
+                with _auto_lock:
+                    _auto_q[:] = [e for e in _auto_q if e.get("goal") not in over]
+                q = [e for e in q if e.get("goal") not in over]
+                gq = [e for e in gq if e["goal"] not in over]
             if gq and not st["paused"] and _cop_lock.acquire(blocking=False):
                 ok_q = [e for e in gq if e["kind"] == "ask" or not auto_quiet(st)
                         or (goal_get(e["goal"]) or {}).get("limits", {}).get("overnight")]
@@ -8451,6 +8482,8 @@ GOAL_DEFAULT = {"max_live": 3, "max_total": 8, "budget": 15.0, "hours": 8, "over
 GOAL_CEIL = {"max_live": 6, "max_total": 20, "budget": 200.0, "hours": 48}
 GOAL_T = {"debounce": 60, "gap": 120, "per_hour": 20, "acts_hour": 20, "active_max": 2, "retries": 3}
 GOAL_ACTS = {"spawn", "spawn_many", "stop", "close", "retry", "reassign", "answer", "goal_done"}
+GOAL_CLOSED = ("done", "stopped")
+GOAL_CLEANUP = ("stop", "close", "archive", "label")   # what a done goal's cards may still do: wind its sessions down
 GOAL_RISKY = re.compile(r"merg\w*\s+(\S+\s+){0,3}(in)?to\s+(main|master)\b|push\w*\s+(\S+\s+){0,2}(to\s+)?(origin\s+)?(main|master)\b|"
                         r"\bdeploy|\brelease\b|production|\bprod\b|force[- ]?push|push\s+(-f|--force)|drop\s+(table|database|schema)|"
                         r"delet\w*\s+(\S+\s+){0,3}(data|database|records|rows|users|bucket|backups?)|\brm\s+-rf|truncate|"
@@ -8569,6 +8602,33 @@ def git_unsaved(d):
         return f"couldn't check git ({ex})"
 
 
+def git_own_unsaved(d):
+    """git_unsaved for one session: only its own worktree and HEAD. Other branches and the stash belong to whoever
+    shares the checkout (another session's old branch or stash must not keep this one open)"""
+    def g(*a):
+        r = subprocess.run(["git", "-C", d, *a], capture_output=True, text=True, timeout=10)
+        return r.returncode, r.stdout.strip()
+    try:
+        if not d or g("rev-parse", "--show-toplevel")[0]:
+            return "not a git folder, so its work can't be checked"
+        out = []
+        ch = g("status", "--porcelain", "--untracked-files=normal")[1].splitlines()
+        if any(not l.startswith("??") for l in ch):
+            out.append("uncommitted changes")
+        elif ch:
+            out.append("untracked files")
+        br = g("symbolic-ref", "-q", "--short", "HEAD")[1] or "a detached HEAD"
+        rc, n = g("rev-list", "--count", "@{u}..HEAD")
+        if rc == 0:
+            if n not in ("", "0"):
+                out.append(f"{n} unpushed commit(s) on {br}")
+        elif g("log", "HEAD", "--not", "--remotes", "--oneline", "-1")[1]:
+            out.append(f"unpushed commits on {br}")
+        return ", ".join(out)
+    except (OSError, subprocess.SubprocessError) as ex:
+        return f"couldn't check git ({ex})"
+
+
 def goal_usage(g):
     panes = panes_info()
     live = [s for s in g["sessions"] if not s.get("gone") and s["pid"] in panes]
@@ -8596,7 +8656,12 @@ def goal_refresh():
                 sid = session_id_for(s["pid"])
                 if sid:
                     s["sid"] = sid
-                    s["cost"] = round(max(0.0, transcript_cost(transcript_path(sid)) - s.get("base", 0.0)), 4)
+                    tp = transcript_path(sid)
+                    s["cost"] = round(max(0.0, transcript_cost(tp) - s.get("base", 0.0)), 4)
+                    if s.get("task") and tp:
+                        said = transcript_last_said(tp)
+                        if said:
+                            s["last"] = said[-400:]
             if g["status"] != "active":
                 continue
             u, L = goal_usage(g), g["limits"]
@@ -8644,6 +8709,13 @@ def goal_block(c, st, manual=False):
     if c.get("invalid"):
         return c["invalid"]
     do = c.get("do")
+    if g["status"] in GOAL_CLOSED and do not in GOAL_CLEANUP:     # hard fact: whoever approves it, a done goal stays done
+        return f"goal {gid} is {g['status']}: it starts, retries and reassigns nothing any more"
+    if do in ("spawn", "spawn_many", "retry", "reassign"):
+        for tid in ([i.get("task") for i in c.get("items") or []] if do == "spawn_many" else [c.get("task")]):
+            why = goal_task_noop(g, str(tid or ""))
+            if why:
+                return why
     if not manual:
         if g["status"] != "active":
             return f"goal is {g['status']}" + (f" ({g.get('paused_why')})" if g.get("paused_why") else "")
@@ -8683,7 +8755,7 @@ def goal_block(c, st, manual=False):
                 return "key not allowed"
         if do == "close":
             info = panes_info().get(tgt, {})
-            why = git_unsaved(info.get("cwd", "")) if info else "session gone"
+            why = git_own_unsaved(info.get("cwd", "")) if info else "session gone"
             if why and not manual:
                 return f"closing could lose work: {why}"
         if do == "retry" and not manual:
@@ -8791,8 +8863,7 @@ def goal_run(c, manual=False):
         goal_log(gid, f"{do} {c.get('task')} on {tgt}")
         return "sent"
     if do == "goal_done":
-        goal_finish(gid, str(c.get("report", "")))
-        return "goal done"
+        return "goal done" if goal_finish(gid, str(c.get("report", ""))) else f"goal {gid} was already {g['status']}"
     if do in ("send", "draft", "archive", "label"):
         res = auto_run_card(c)
         goal_log(gid, f"{do} {tgt}: {res}")
@@ -8807,17 +8878,24 @@ def goal_wake(gid, kind, pid="", label=""):
 
 
 def goal_finish(gid, report):
+    """the goal is done: once. A second goal_done on a done goal changes nothing (no new "ended", no re-check)"""
     def m(d):
         for g in d["goals"]:
             if g["id"] == gid:
+                if g["status"] in GOAL_CLOSED:
+                    return False
                 g.update(status="done", ended=time.time(), report=report[:4000])
-    goals(m)
+                return True
+        return False
+    if not goals(m):
+        return False
+    goal_cancel_pending(gid)
     g = goal_get(gid)
     kept = []
     for s in g["sessions"]:                       # finished: archive its sessions that are done working
         ss = find(s["pid"])
         if ss and ss.state != "busy" and not s.get("gone"):
-            why = git_unsaved(panes_info().get(s["pid"], {}).get("cwd", ""))
+            why = git_own_unsaved(panes_info().get(s["pid"], {}).get("cwd", ""))
             if why:                               # unsaved git work stays in sight, for the user to review
                 kept.append(f"{s.get('name') or s['pid']} ({why})")
             else:
@@ -8827,6 +8905,80 @@ def goal_finish(gid, report):
     sessions(fresh=True)
     goal_log(gid, "goal done")
     goal_notice(gid, "done. " + report[:600])
+    return True
+
+
+def goal_cancel_pending(gid):
+    """a goal that is done or stopped: its automatic cards still waiting to run are cancelled, its wakes dropped"""
+    n = []
+
+    def m(feed):
+        for w in feed.get("wakes", []):
+            for c in w.get("actions") or []:
+                if c.get("auto") in ("queued", "page") and goal_tag_static(c) == gid and c.get("do") not in GOAL_CLEANUP:
+                    c.update(auto="cancelled", dismissed=True, why_not=f"goal {gid} is done", due=0)
+                    n.append(1)
+    auto_feed(m)
+    with _auto_lock:
+        _auto_q[:] = [e for e in _auto_q if e.get("goal") != gid]
+    if n:
+        goal_log(gid, f"cancelled {len(n)} automatic card(s) still waiting to run")
+    return len(n)
+
+
+def goal_tag_static(c):
+    """the goal a card names (no lookup of its session's goal)"""
+    return str(c.get("goal") or "")
+
+
+NOOP_RE = re.compile(r"\bnothing (?:left |more |else )?to (?:do|change|fix|ship|deploy)\b|\balready (?:live|deployed|shipped|merged|"
+                     r"on main|in place|fixed|done)\b|\bno (?:changes?|work|action) (?:needed|required|to do|left)\b", re.I)
+_last_said = {}                                       # transcript path -> (size, last assistant text)
+
+
+def transcript_last_said(path):
+    """the last text the assistant wrote in a Claude transcript (its tail only), cached by size"""
+    try:
+        size = os.path.getsize(path)
+    except (OSError, TypeError):
+        return ""
+    hit = _last_said.get(path)
+    if hit and hit[0] == size:
+        return hit[1]
+    text = ""
+    with open(path, "rb") as f:
+        f.seek(max(0, size - 262144))
+        for line in reversed(f.read().splitlines()):
+            if b'"assistant"' not in line or b'"text"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            msg = d.get("message") or {}
+            if d.get("type") != "assistant" or not isinstance(msg, dict) or d.get("isSidechain"):
+                continue
+            parts = [b.get("text", "") for b in msg.get("content") or [] if isinstance(b, dict) and b.get("type") == "text"]
+            if any(p.strip() for p in parts):
+                text = "\n".join(parts).strip()[-2000:]
+                break
+    _last_said[path] = (size, text)
+    return text
+
+
+def goal_sess_noop(s):
+    """this goal session reported there was nothing to do (the work was already live), by its own last words or a note"""
+    return bool(s.get("noop") or NOOP_RE.search(str(s.get("last") or "")))
+
+
+def goal_task_noop(g, tid):
+    """why not to start this task again: its last 2 sessions both found nothing to do (empty: it may run)"""
+    if not tid:
+        return ""
+    last = [s for s in g["sessions"] if s.get("task") == tid][-2:]
+    if len(last) == 2 and all(goal_sess_noop(s) for s in last):
+        return f"task {tid}: its last 2 sessions found nothing to do (already live); not starting it again"
+    return ""
 
 
 def goal_apply(full, manual_turn):
@@ -8843,7 +8995,7 @@ def goal_apply(full, manual_turn):
             continue
         gid = str(a.get("goal", ""))
         g = goal_get(gid)
-        if not g or g["status"] in ("done", "stopped"):
+        if not g or (g["status"] in GOAL_CLOSED and a["do"] != "task_status"):   # a done goal's tasks can still be marked
             notes.append({"op": "failed", "goal": gid, "error": "no open goal " + gid})
             continue
         if a["do"] == "goal_plan":
@@ -8862,15 +9014,25 @@ def goal_apply(full, manual_turn):
             if st_ not in ("pending", "running", "stuck", "done", "failed"):
                 continue
 
-            def m(d, st_=st_):
+            def m(d, st_=st_, a=a):
+                hit = False
                 for x in d["goals"]:
                     if x["id"] == gid:
                         for t in x["tasks"]:
                             if t["id"] == str(a.get("task")):
-                                t["status"] = st_
+                                t["status"], hit = st_, True
+                                t.pop("stalled", None)
                                 if a.get("note"):
                                     t["note"] = str(a["note"])[:300]
-            goals(m)
+                                    if NOOP_RE.search(t["note"]):     # its session found nothing to do
+                                        for s in x["sessions"][::-1]:
+                                            if s.get("task") == t["id"] and (not t.get("owner") or s["pid"] == t["owner"]):
+                                                s["noop"] = True
+                                                break
+                return hit
+            if not goals(m):
+                notes.append({"op": "failed", "goal": gid, "error": f"no task {a.get('task')} in {gid}"})
+                continue
             notes.append({"op": "task", "goal": gid, "task": str(a.get("task")), "status": st_})
     return notes
 
@@ -8926,6 +9088,7 @@ def goal_ctl(req):
                 g["status"], g["paused_why"] = "active", ""
             elif op == "stop" and g["status"] in ("active", "paused"):
                 g["status"], g["ended"] = "stopped", time.time()
+                out["stopped"] = True
             elif op == "limits":
                 for k, v in (req.get("limits") or {}).items():
                     if k in GOAL_DEFAULT:
@@ -8949,6 +9112,8 @@ def goal_ctl(req):
             out["goal"] = g
     goals(m)
     goal_log(gid, f"{op} by you")
+    if out.get("stopped"):
+        goal_cancel_pending(gid)
     return out.get("goal")
 
 
@@ -8983,6 +9148,8 @@ def goals_section():
         u, L = goal_usage(g), g["limits"]
         lines.append(f"## {g['id']} “{g['title']}” {g['status'].upper()}{' (' + g['paused_why'] + ')' if g.get('paused_why') else ''}: "
                      f"{g['text'][:600]}")
+        if g["status"] in GOAL_CLOSED:
+            lines.append(f"   {g['status']}: start, retry or reassign nothing for it; mark its tasks with task_status only")
         lines.append(f"   limits: {u['live']}/{L['max_live']} live, {u['total']}/{L['max_total']} total sessions, "
                      f"${u['spent']:.2f}/${L['budget']:.2f}, {u['hours']:.1f}/{L['hours']} h{', runs overnight' if L['overnight'] else ''}")
         for t in g["tasks"]:
