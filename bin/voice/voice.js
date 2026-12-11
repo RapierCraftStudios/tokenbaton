@@ -45,7 +45,7 @@ let req = 0;
 const waiters = {}, progress = {}, loadErr = {}, sizeMb = {};
 let ready = {};                                  // model key → {device, ms}
 let onMsg = () => {};
-export const LIVE = "live-en";                    // the streaming model (models.json "stream")
+export const LIVE = "live-zip";                   // the streaming model (models.json "stream")
 const isLive = k => /^live/.test(k || "");
 const WK = k => W(isLive(k) ? "live" : "whisper");
 function W(kind = "whisper") {

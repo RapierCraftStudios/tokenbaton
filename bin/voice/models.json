@@ -31,12 +31,12 @@
     "fast-en":      {"label": "Fast English: Moonshine base (CPU)", "repo": "onnx-community/moonshine-base-ONNX", "rev": "b1e9b6aae3c3c7298f10c3798393fdf38e8fbbad",
                      "device": "wasm", "dtype": {"encoder_model": "q8", "decoder_model_merged": "q8"}, "multilingual": false, "mb": 63}
   },
-  "_stream": "Live (streaming) models for stream-worker.js: decoded as you speak. Kroko community model by Banafo, CC-BY-SA (huggingface.co/Banafo/Kroko-ASR).",
+  "_stream": "Live (streaming) models for stream-worker.js: decoded as you speak. icefall streaming zipformer (LibriSpeech), Apache-2.0, int8, 320 ms chunks (k2-fsa/sherpa-onnx asr-models 2023-06-26, chunk-16-left-128).",
   "stream": {
-    "live-en": {"label": "Live English: Kroko streaming (CPU)", "mb": 71,
-                "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06.tar.bz2",
-                "sha256": "c8676e5ff9ac2a85296e53ee0fd4d5fb1db6770e7a7647166eeafe349ade6834",
-                "files": {"sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06/encoder.onnx": "encoder.onnx", "sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06/decoder.onnx": "decoder.onnx", "sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06/joiner.onnx": "joiner.onnx", "sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06/tokens.txt": "tokens.txt"},
+    "live-zip": {"label": "Live English: streaming zipformer, 320 ms chunks (CPU)", "mb": 71,
+                "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2",
+                "sha256": "639e25b578e9e997131402199419c13a941f8e4e198e2da1ce57dbf5cf401282",
+                "files": {"sherpa-onnx-streaming-zipformer-en-2023-06-26/joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx": "joiner.onnx", "sherpa-onnx-streaming-zipformer-en-2023-06-26/decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx": "decoder.onnx", "sherpa-onnx-streaming-zipformer-en-2023-06-26/tokens.txt": "tokens.txt", "sherpa-onnx-streaming-zipformer-en-2023-06-26/encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx": "encoder.onnx"},
                 "roles": {"encoder": "encoder.onnx", "decoder": "decoder.onnx", "joiner": "joiner.onnx", "tokens": "tokens.txt"}}
   },
   "suffix": {"fp32": "", "fp16": "_fp16", "q8": "_quantized", "q4f16": "_q4f16", "q4": "_q4"},

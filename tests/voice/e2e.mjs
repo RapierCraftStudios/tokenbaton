@@ -73,7 +73,7 @@ try {
       if (v && (v.ready || v.err)) return v; await sleep(100); } throw new Error("the voice model never got ready"); })();
     results[pass] = {...st, wallMs: Date.now() - t0};
     console.log(`model load (${pass}): ${st.key} on ${st.device} · worker ${st.ms} ms · page open → ready ${Date.now() - t0} ms${st.err ? " · ERROR " + st.err : ""}`);
-    check(`default model loads in the background (${pass})`, st.ready && st.key === "live-en", st.err || st.key);
+    check(`default model loads in the background (${pass})`, st.ready && st.key === "live-zip", st.err || st.key);
     if (pass === "first") check("its progress shows next to the mic", sawPill);
     check(`no progress pill once ready (${pass})`, !(await ev("!!document.getElementById('vmodelpill')")));
   }
