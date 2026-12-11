@@ -10117,7 +10117,7 @@ def work_cached():
     return c["data"]
 
 
-_slug_cache = {}
+_work_slug_cache = {}             # cwd -> "owner/repo" (and _main: worktree -> main checkout)
 
 
 def work(full=False):
@@ -10128,14 +10128,14 @@ def work(full=False):
     for p in projects():
         d = os.path.expanduser(p["dir"])
         if p.get("worktree"):
-            if d not in _slug_cache.setdefault("_main", {}):
+            if d not in _work_slug_cache.setdefault("_main", {}):
                 common = _git_out(d, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
-                _slug_cache["_main"][d] = os.path.dirname(common) if common.endswith("/.git") else d
-            d = _slug_cache["_main"][d]
+                _work_slug_cache["_main"][d] = os.path.dirname(common) if common.endswith("/.git") else d
+            d = _work_slug_cache["_main"][d]
         if d in seen or not os.path.isdir(os.path.join(d, ".git")):
             continue
         seen.add(d)
-        slug = _slug_cache.get(d) or _slug_cache.setdefault(d, gh_slug(d))
+        slug = _work_slug_cache.get(d) or _work_slug_cache.setdefault(d, gh_slug(d))
         recent = time.time() - p.get("active", 0) < 7 * 86400
         if not (p.get("sessions") or recent):
             continue
