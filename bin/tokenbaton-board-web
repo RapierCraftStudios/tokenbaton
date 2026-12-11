@@ -10650,15 +10650,19 @@ H.do_GET = _perf_req(H.do_GET)
 H.do_POST = _perf_req(H.do_POST)
 
 
-def perf_tests():
-    t, n = _perf_cache["tests"]
-    if time.time() - t > 15:
-        try:
-            n = bperf.test_instances()
-        except OSError:
-            n = 0
-        _perf_cache["tests"] = (time.time(), n)
+def perf_tests_scan():
+    """count the running test instances (a walk over /proc): run by perf_loop, never on a request. Under the live
+    server's load each of its ~1,700 opens waits for the GIL, so on a request it held /api/perf for 2-4 s (p95 2.8 s)"""
+    try:
+        n = bperf.test_instances()
+    except OSError:
+        n = 0
+    _perf_cache["tests"] = (time.time(), n)
     return n
+
+
+def perf_tests():
+    return _perf_cache["tests"][1]
 
 
 def perf_load():
@@ -10691,10 +10695,13 @@ def perf_copilot_line():
 def perf_loop():
     """every 10 s: /api/sessions' p95 over the last minute over budget for 2 min straight wakes the copilot, once"""
     b = bperf.Budget(hold=float(os.environ.get("TOKENBATON_PERF_HOLD") or bperf.HOLD_S))
+    perf_tests_scan()
     while True:
         time.sleep(10)
         try:
             now = time.time()
+            if now - _perf_cache["tests"][0] >= 15:
+                perf_tests_scan()
             st = PERF.stats("/api/sessions", now, 60)
             if b.update(st["p95"] if st["n"] >= 5 else None, now):
                 with _auto_lock:

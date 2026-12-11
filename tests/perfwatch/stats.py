@@ -149,6 +149,14 @@ check("a reply the client hung up on counts as an abort, even when swallowed", l
 bw._perf_req(hung_up)(FakeH("/api/term?ids=%1"))
 check("a stream closing is not an abort, nor timed", len(bw.PERF.aborts()) == 1 and bw.PERF.stats("/api/term")["n"] == 0)
 check("the handler class is wrapped", getattr(bw.H.do_GET, "__wrapped__", None) is not None and bw.H.setup is bw._perf_setup)
+walks = []
+_ti = bw.bperf.test_instances
+bw.bperf.test_instances = lambda *a: walks.append(1) or 2
+bw._perf_cache.update(t=0.0, r=None, tests=(0.0, 0))
+r = bw.perf_report()
+check("/api/perf never walks /proc on a request (on live that walk held the reply 2-4 s)", not walks, walks)
+check("the background scan fills the test count the report shows", bw.perf_tests_scan() == 2 and bw.perf_tests() == 2 and len(walks) == 1)
+bw.bperf.test_instances = _ti
 r = bw.perf_report()
 check("/api/perf report has the numbers the page shows", all(k in r for k in ("endpoints", "aborts", "load", "starts", "sessions", "tests", "recent", "budget"))
       and r["recent"]["aborts"] == 1, list(r))
