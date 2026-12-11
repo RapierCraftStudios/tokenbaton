@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""a stand-in copilot CLI for tests/sessionflow/page.sh (TOKENBATON_COP_FAKE, test instance only). A message holding
+[sflow:<base64 of a JSON list of cards>] is answered with those cards as baton-action blocks; anything else with a line."""
+import base64, json, re, sys, uuid
+args = sys.argv[1:]
+sid = args[args.index("--resume") + 1] if "--resume" in args else (args[args.index("--session-id") + 1] if "--session-id" in args else str(uuid.uuid4()))
+prompt = sys.stdin.read()
+partial = "--include-partial-messages" in args
+def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+m = re.findall(r"\[sflow:([A-Za-z0-9+/=]+)\]", prompt)
+cards = json.loads(base64.b64decode(m[-1])) if m else []
+text = "Here is what I propose." if cards else "Nothing to propose."
+full = text + "".join("\n\n```baton-action\n" + json.dumps(c) + "\n```" for c in cards)
+out({"type": "system", "subtype": "init", "session_id": sid})
+if partial:
+    out({"type": "stream_event", "session_id": sid, "event": {"type": "message_start"}})
+    out({"type": "stream_event", "session_id": sid, "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": full}}})
+out({"type": "assistant", "session_id": sid, "message": {"role": "assistant", "content": [{"type": "text", "text": full}]}})
+out({"type": "result", "subtype": "success", "is_error": False, "result": full, "session_id": sid})

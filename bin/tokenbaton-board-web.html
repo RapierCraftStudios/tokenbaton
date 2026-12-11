@@ -1339,12 +1339,12 @@ function actLine(it) {
 }
 const DO_LABEL = {archive: "Archive", unarchive: "Unarchive", send: "Send prompt", draft: "Draft into reply box", new: "Start session", open: "Open as tile", label: "Rename / regroup", key: "Answer prompt", tab: "Tabs", layout: "Tiles",
   goal: "New goal", spawn: "Start goal session", spawn_many: "Start sessions in parallel", stop: "Interrupt", close: "Close session",
-  retry: "Retry task", reassign: "Reassign task", answer: "Answer question", goal_done: "Goal done", watch: "Watch", unwatch: "Stop watching"};
+  retry: "Retry task", reassign: "Reassign task", answer: "Answer question", goal_done: "Goal done", watch: "Watch", unwatch: "Stop watching", exit: "End session"};
 const GOAL_DO = new Set(["spawn", "spawn_many", "stop", "close", "retry", "reassign", "answer", "goal_done"]);
 const goalName = id => (D.goals || []).find(g => g.id === id)?.title || id;
 const money = v => "$" + (+v || 0).toFixed(2);
 function goalBody(c, s) {
-  const sess = i => `<div class="gsp"><b>${esc(i.name || "session")}</b> <span class="small">${esc(i.dir)}${i.account ? " · account " + esc(i.account) : ""}${i.task ? " · task " + esc(i.task) : ""}</span><div class="gpr">${esc(i.prompt)}</div></div>`;
+  const sess = i => `<div class="gsp"><b>${esc(i.name || "session")}</b> <span class="small">${esc(i.dir)}${i.account ? " · account " + esc(i.account) : ""}${i.task ? " · task " + esc(i.task) : ""}${i.group ? " · group " + esc(i.group) : ""}${i.track ? " · " + tkName(i.track) : ""}${i.worktree ? " · ⎇ new worktree" : ""}</span><div class="gpr">${esc(i.prompt)}</div></div>`;
   if (c.do === "goal") { const L = c.limits || {}, d = D.goaldef || {};
     return `<div class="cline"><b>${esc(c.title)}</b></div><div class="gpr">${esc(c.text)}</div>${(c.tasks || []).map(t => `<div class="gst">${esc(t.id)} · ${esc(t.text)}</div>`).join("")}
       <div class="cline small">limits: ${L.max_live ?? d.max_live ?? 3} live sessions · ${L.max_total ?? d.max_total ?? 8} in total · ${money(L.budget ?? d.budget ?? 15)} · ${L.hours ?? d.hours ?? 8} h${(L.overnight ?? d.overnight) ? " · runs overnight" : ""}</div>`; }
@@ -2035,7 +2035,8 @@ function cardHTML(c, mi, ci, opt) {      // opt: a question's option card: no bu
   const od = !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" ? cardOutdated(mi) : "";
   const left = (c.do === "send" || c.do === "draft") && s && s.draft && !c.done ? `<div class="cwarn">its input box has “${esc(s.draft.slice(0, 80))}”: this replaces it</div>` : "";
   const body = left + (c.do === "goal" || GOAL_DO.has(c.do) ? `<div class="gbody">${goalBody(c, s)}</div>` : c.do === "send" || c.do === "draft" ? `<textarea class="cbody" rows="${Math.min(8, 1 + (c.text.match(/\n/g) || []).length + Math.ceil(c.text.length / 60))}">${esc(c.text)}</textarea>`
-    : c.do === "new" ? `<textarea class="cbody" rows="3">${esc(c.prompt)}</textarea>`
+    : c.do === "new" ? `<textarea class="cbody" rows="3">${esc(c.prompt)}</textarea>${[c.name && "name " + esc(c.name), c.group && "group " + esc(c.group), c.worktree && "⎇ new worktree off origin/main", c.track && tkName(c.track)].filter(Boolean).join(" · ").replace(/^(.+)$/, '<div class="cline small">$1</div>')}`
+    : c.do === "exit" ? `<div class="cline">sends /exit once it is idle, its worktree clean and every commit pushed</div>${s && s.cwd ? `<div class="cline small">${esc(s.cwd)}${s.branch ? " · ⎇ " + esc(s.branch) : ""}</div>` : ""}`
     : c.do === "watch" ? `<div class="cline">${esc(c.shown || [c.kind, c.target, c.until].filter(Boolean).join(" "))}</div>`
     : c.do === "unwatch" ? `<div class="cline">${esc(c.id)} ${esc(watchSum((D.watches || []).find(w => w.id === c.id)))}</div>`
     : c.do === "label" ? `<div class="cline">${esc(c.label || "(keep name)")} · group ${esc(c.group || "(keep)")}</div>`
@@ -2297,7 +2298,7 @@ async function copSend(msg, opt = {}) {
 // approve all: every card shows approved at once (straight into the DOM, in the click), then one request carries the
 // session cards to the server, which runs them in parallel (one worker per session, a session's cards in order) and
 // streams back each result. Page-only cards (tabs, layout, open, watches, goals) run alongside, not one after another
-const BATCH_DO = new Set(["send", "draft", "key", "label", "archive", "unarchive", "new"]);
+const BATCH_DO = new Set(["send", "draft", "key", "label", "archive", "unarchive", "new", "exit"]);
 async function copApproveAll(mi, allBtn) {
   const it = COP.items[mi], acts = it.acts;
   const pick = acts.flatMap((c, ci) => c.q || c.do === "ask" || c.done || c.dismissed || c.invalid || c.auto === "queued" || aaBusy(c) ? [] : [ci]);
@@ -2311,7 +2312,7 @@ async function copApproveAll(mi, allBtn) {
     if (c.do === "key" && s.state !== "ask") { c.invalid = "it isn't waiting on that prompt any more"; continue; }
     c.moved = s && (s.state !== c.state || (c.since && s.since && s.since !== c.since)) ? ` (it had changed: was ${TAG[c.state] || c.state}, now ${TAG[s.state] || s.state})` : "";
     c.stale = ""; c.done = "approved · queued"; c.user = ask; c.bid = c.bid || Math.random().toString(36).slice(2) + Date.now().toString(36);
-    batch.push({card: Object.assign({}, c, {done: ""}), moved: c.moved || "", ...(c.wake ? {wake: c.wake, wi: c.wi} : {}), i: ci, bid: c.bid, do: c.do, to: c.to || "", text: c.text, key: c.key, label: c.label, group: c.group, dir: c.dir, prompt: c.prompt, tmux: D.tmux?.[0] || "", cop: {why: c.why || "", user: ask}});
+    batch.push({card: Object.assign({}, c, {done: ""}), moved: c.moved || "", ...(c.wake ? {wake: c.wake, wi: c.wi} : {}), i: ci, bid: c.bid, do: c.do, to: c.to || "", text: c.text, key: c.key, label: c.label, group: c.group, dir: c.dir, prompt: c.prompt, name: c.name, track: c.track, worktree: c.worktree, tmux: D.tmux?.[0] || "", cop: {why: c.why || "", user: ask}});
     if (el) { el.classList.add("spent"); const a = el.querySelector(".cacts"); if (a) a.innerHTML = `<span class="cst ok">✓ approved · queued</span>`; }
   }
   const bar = allBtn?.closest(".cacts"); if (bar) bar.style.display = "none";
@@ -2376,7 +2377,7 @@ async function copApprove(mi, ci, btn, pick) {
   if (c.do === "key" && s.state !== "ask") { c.invalid = "it isn't waiting on that prompt any more"; return copDraw(); }
   btn.disabled = true;
   // the card shows it at once; the server answers as soon as it has checked the request (the typing follows)
-  const soon = {send: "sending…", draft: "typing…", key: "pressing " + c.key + "…", new: "starting…", archive: "archiving…", unarchive: "unarchiving…", label: "updating…"}[c.do];
+  const soon = {send: "sending…", draft: "typing…", key: "pressing " + c.key + "…", new: "starting…", archive: "archiving…", unarchive: "unarchiving…", label: "updating…", exit: "ending…"}[c.do];
   if (soon) { c.done = soon; copRedraw(mi); }
   let ask = ""; for (let i = mi; i >= 0; i--) if (COP.items[i].k === "you") { ask = COP.items[i].t; break; }
   const cop = {why: c.why || "", user: ask}; c.user = ask;            // recorded as an open copilot task until its answer is reported
@@ -2389,7 +2390,8 @@ async function copApprove(mi, ci, btn, pick) {
       c.done = "typed into its input box, not sent";
     }
     else if (c.do === "archive" || c.do === "unarchive") { await archive(c.to, c.do === "archive"); c.done = c.do === "archive" ? "archived" : "unarchived"; }
-    else if (c.do === "new") { const j = await api("/api/new", {dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}); pendingNew.push(c.newid = j.id); setTimeout(poll, 600); c.done = "started"; }
+    else if (c.do === "new") { const j = await api("/api/new", Object.assign({dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}, c.name ? {name: c.name} : {}, c.group ? {group: c.group} : {}, c.track ? {track: c.track} : {}, c.worktree ? {worktree: true} : {})); pendingNew.push(c.newid = j.id); setTimeout(poll, 600); c.done = j.done || "started"; }
+    else if (c.do === "exit") { const j = await api("/api/exit", {id: c.to}); c.done = j.done || "sent /exit"; }
     else if (c.do === "open" && c.kind) {
       if (ws.mode !== "term") setMode("term");
       const r = ptOpen(c.kind, c.target, {tab: c.tab || "", init: {title: c.title, src: c.src}}); if (!r) throw new Error("couldn't open it: that tab is full");
@@ -2486,6 +2488,7 @@ function copTasks() {
 // ── trackers: things the copilot keeps track of for the owner, live; one row each, click for history and links ──
 const TK = {open: LS("baton.tkopen", true), x: new Set(), done: false};
 const TKS = {"on track": "ok", waiting: "wait", blocked: "blk", done: "done", failed: "fail"};
+const tkName = id => { const k = (D.trackers || []).find(k => k.id === id); return "tracker " + (k && k.title ? esc(k.title) : esc(id)); };
 const tkClosed = k => k.status === "done" || k.status === "failed";
 const ago2 = t => !t ? "" : now - t < 60 ? "just now" : dur(now - t) + " ago";
 const tkLink = u => { const m = /github\.com\/([\w.-]+\/[\w.-]+)\/(pull|actions\/runs)\/(\d+)/.exec(u);

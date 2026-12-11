@@ -643,14 +643,20 @@ def cop_task_add(pid, text, cop, t0=None, late=False, s=None):
     label = e.get("label") or (s.title if s else "") or pid
     t0 = float(t0) if t0 else time.time()
 
+    tid = []
+
     def add(tasks):
-        if any(t["to"] == pid and t["q"] == text[:4000] and abs(t0 - t["t"]) < 300 for t in tasks):
+        old = next((t for t in tasks if t["to"] == pid and t["q"] == text[:4000] and abs(t0 - t["t"]) < 300), None)
+        if old:
+            tid.append(old["id"])
             return
         n = max([int(t["id"][1:]) for t in tasks if t.get("id", "")[1:].isdigit()] or [0]) + 1
         tasks.append({"id": f"t{n}", "to": pid, "label": str(label)[:80], "q": text[:4000],
                       "why": str(cop.get("why", ""))[:300], "user": str(cop.get("user", ""))[:1000],
                       "t": t0, "state": "asked", **({"late": True} if late else {})})
+        tid.append(f"t{n}")
     cop_tasks(add)
+    return tid[0] if tid else None
 
 
 def _iso(ts):
@@ -2104,7 +2110,8 @@ def new_session(req):
     pid = board.tmux(*args).strip()
     if not pid.startswith("%"):
         raise ValueError("tmux could not open a window")
-    cmd = shlex.quote(TOKENBATON)
+    # a test instance may start a stand-in instead of Claude (TOKENBATON_TEST_LAUNCH, same arguments)
+    cmd = shlex.quote(os.environ.get("TOKENBATON_TEST_LAUNCH") or TOKENBATON if TEST_MODE else TOKENBATON)
     if TEST_MODE:      # the shell's rc file may export the real TOKENBATON_HOME: the session's hooks must write the test's
         cmd = f"TOKENBATON_HOME={shlex.quote(ACC)} " + cmd
     acct = str(req.get("account") or "").strip()
@@ -2122,6 +2129,142 @@ def new_session(req):
     meta_update(pid, label=name or None, auto=False if name else None,
                 group=str(req.get("group") or "").strip()[:24] or None, tags=tags or None)
     return pid
+
+
+# ── a session started from a card: in a fresh git worktree if asked, labelled, its task and session on a tracker ──
+_wt_lock = threading.Lock()
+
+
+def wt_slug(*texts):
+    """a branch/folder name from the session's name (or its prompt): lower-case words joined by -, at most 40 chars"""
+    for t in texts:
+        w = re.sub(r"[^a-z0-9]+", "-", str(t or "").lower()).strip("-").split("-")
+        slug = "-".join(x for x in w[:6] if x)[:40].strip("-")
+        if slug:
+            return slug
+    return time.strftime("wt-%m%d-%H%M")
+
+
+def make_worktree(d, *names):
+    """a git worktree for a new session: <repo>-wt/<slug> next to the main checkout, on a fresh branch <slug> (no
+    upstream) off origin/main (origin's default branch when it has no main), fetched first. Starts in the same
+    subfolder d was in. Returns (folder to start in, worktree, branch)"""
+    def g(*a, t=20):
+        r = subprocess.run(["git", "-C", d, *a], capture_output=True, text=True, timeout=t)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    rc, top, _ = g("rev-parse", "--show-toplevel")
+    if rc:
+        raise ValueError(f"{d.replace(HOME, '~', 1)} is not in a git repository, so it can't get a worktree")
+    main = next((l[9:] for l in g("worktree", "list", "--porcelain")[1].splitlines() if l.startswith("worktree ")), top)
+    rel = os.path.relpath(os.path.realpath(d), os.path.realpath(top))
+    if g("remote", "get-url", "origin")[0]:
+        raise ValueError("that repository has no origin remote to branch from")
+    note = "" if g("fetch", "-q", "origin", t=60)[0] == 0 else "fetch failed, branched off the last fetched origin"
+    base = "origin/main"
+    if g("rev-parse", "--verify", "-q", base + "^{commit}")[0]:
+        rc, head, _ = g("symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+        if rc or not head:
+            raise ValueError("origin has no main branch to start from")
+        base = head
+    slug = wt_slug(*names)
+    with _wt_lock:
+        for n in range(1, 50):
+            br = slug if n == 1 else f"{slug}-{n}"
+            wt = os.path.join(main.rstrip("/") + "-wt", br)
+            if not os.path.exists(wt) and g("show-ref", "--verify", "-q", "refs/heads/" + br)[0]:
+                break
+        else:
+            raise ValueError(f"no free worktree name for {slug}")
+        os.makedirs(os.path.dirname(wt), exist_ok=True)
+        rc, _, err = g("worktree", "add", "-q", "--no-track", "-b", br, wt, base, t=120)
+        if rc:
+            raise ValueError("git worktree add failed: " + (err.splitlines() or ["?"])[-1][:200])
+    start = os.path.join(wt, rel) if rel != "." and os.path.isdir(os.path.join(wt, rel)) else wt
+    return start, wt, br, base, note
+
+
+def start_session(req, cop=None, t0=None):
+    """start a session the way a "new" card (or a goal spawn) asks: dir, prompt, name, group, account, tmux, plus
+    worktree (true: a fresh git worktree off origin/main) and track (a tracker id: the session and its task are linked
+    to it). Returns {"id", "worktree"?, "branch"?, "track"?, "note"?}"""
+    t0 = t0 or time.time()
+    req, out, notes = dict(req), {}, []
+    if req.get("worktree") in (True, "true", 1, "1"):
+        d = os.path.realpath(os.path.expanduser(str(req.get("dir") or "~/Projects").strip()))
+        if not (d == HOME or d.startswith(HOME + os.sep)) or not os.path.isdir(d):
+            raise ValueError(f"no such folder in your home: {d}")
+        req["dir"], wt, br, base, note = make_worktree(d, req.get("name"), req.get("prompt"))
+        out.update(worktree=wt.replace(HOME, "~", 1), branch=br, base=base)
+        notes += [note] if note else []
+    pid = new_session(req)
+    out["id"] = pid
+    if TEST_MODE:
+        test_own(add=pid)
+    if wt := out.get("worktree"):
+        meta_update(pid, worktree=wt, branch=out["branch"])
+    tid = None
+    prompt = str(req.get("prompt") or "").strip()
+    if cop and prompt:
+        tid = cop_task_add(pid, prompt, cop, t0)
+    k = str(req.get("track") or "").strip()
+    if k:
+        if not any(x["id"] == k for x in trackers()["trackers"]):
+            notes.append(f"no tracker {k} to link it to")
+        else:
+            label = str(req.get("name") or "").strip() or pid
+            track_one({"do": "track", "id": k, "links": {"sessions": [pid], "tasks": [tid] if tid else []},
+                       "note": f"started {label}" + (f" in worktree {out['branch']}" if out.get("worktree") else "")})
+            out["track"] = k
+    if notes:
+        out["note"] = "; ".join(notes)
+    return out
+
+
+def exit_block(pid, s=None):
+    """why /exit must not be sent to this session now (empty: it may end): it must be idle with an empty input box,
+    and its folder a git worktree with nothing uncommitted or untracked and every commit of HEAD on a remote"""
+    s = s or find(pid)
+    if not s:
+        return "that session is gone"
+    if s.state != "idle":
+        return {"busy": "it is working", "ask": "it is showing a prompt", "job": "it is waiting on its own job"}.get(s.state, f"it is {s.state}")
+    if (s.draft or "").strip():
+        return "its input box has text"
+    d = panes_info().get(pid, {}).get("cwd", "")
+    if not d:
+        return "its folder is unknown"
+
+    def g(*a):
+        r = subprocess.run(["git", "-C", d, *a], capture_output=True, text=True, timeout=10)
+        return r.returncode, r.stdout.strip()
+    try:
+        if g("rev-parse", "--show-toplevel")[0]:
+            return "its folder is not a git repository, so its work can't be checked"
+        out = []
+        ch = g("status", "--porcelain")[1].splitlines()
+        if any(not l.startswith("??") for l in ch):
+            out.append("uncommitted changes")
+        elif ch:
+            out.append("untracked files")
+        rc, n = g("rev-list", "--count", "HEAD", "--not", "--remotes")
+        if rc:
+            out.append("couldn't count its unpushed commits")
+        elif n not in ("", "0"):
+            out.append(f"{n} unpushed commit{'s' if n != '1' else ''}")
+        return ", ".join(out)
+    except (OSError, subprocess.SubprocessError) as ex:
+        return f"couldn't check git ({ex})"
+
+
+def exit_session(pid):
+    """send /exit to the session, after checking exit_block again at this moment"""
+    s = find(pid)
+    why = exit_block(pid, s)
+    if why:
+        raise ValueError("not ending it: " + why)
+    type_text(s, "/exit", enter=True)
+    sessions_stale()
+    return "sent /exit"
 
 
 def clear_input(pid, draft=""):
@@ -2192,7 +2335,13 @@ def _type_run(pid):
             done(err)
 
 
-BATCH_DO = ("send", "draft", "key", "label", "archive", "unarchive", "new")
+BATCH_DO = ("send", "draft", "key", "label", "archive", "unarchive", "new", "exit")
+
+
+def new_done(r):
+    """what a started session's card says"""
+    return "started" + (f" in worktree {os.path.basename(r['worktree'])} ({r['branch']})" if r.get("worktree") else "") \
+        + (f" · on tracker {r['track']}" if r.get("track") else "") + (f" · {r['note']}" if r.get("note") else "")
 
 
 def batch_card(c, seen=None):
@@ -2200,13 +2349,8 @@ def batch_card(c, seen=None):
     do, pid = c.get("do"), str(c.get("to") or "")
     cop = c.get("cop") if isinstance(c.get("cop"), dict) else None
     if do == "new":
-        t0 = time.time()
-        nid = new_session({"dir": c.get("dir"), "prompt": c.get("prompt", ""), "tmux": c.get("tmux") or ""})
-        if TEST_MODE:
-            test_own(add=nid)
-        if cop and str(c.get("prompt", "")).strip():
-            cop_task_add(nid, str(c["prompt"]), cop, t0)
-        return {"done": "started", "id": nid}
+        r = start_session({k: c.get(k) for k in ("dir", "prompt", "tmux", "name", "group", "track", "worktree")}, cop)
+        return {"done": new_done(r), "id": r["id"]}
     if not test_may(pid):
         raise ValueError("test instance: only sessions this test created")
     # a send, draft, label or archive is checked against the last scan (no new look at the pane: slow under load);
@@ -2251,6 +2395,8 @@ def batch_card(c, seen=None):
         meta_update(pid, archived=False)
         meta_pop(pid, "archived_at", "unarchive_req", "unarchive_seen")
         return {"done": "unarchived"}
+    if do == "exit":
+        return {"done": exit_session(pid)}
     raise ValueError(f"{do} cards don't run in a batch")
 
 
@@ -2478,7 +2624,7 @@ COP_GH_TOKEN_F = os.path.join(COP_DIR, "gh-token")      # a read-only fine-grain
 COP_MAX_CALLS = 12
 COP_ACTIONS = {"send", "draft", "new", "open", "label", "key", "tab", "layout", "archive", "unarchive", "ask",
                "goal", "spawn", "spawn_many", "stop", "close", "retry", "reassign", "answer", "goal_done",
-               "watch", "unwatch"}
+               "watch", "unwatch", "exit"}
 COP_KEYS = {"Escape", "Enter", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
 _cop_lock = threading.Lock()
 
@@ -2536,7 +2682,17 @@ happens. Allowed actions, exactly these:
 ```
    "send": type the prompt into that session and press Enter.
    "draft": put the text in that session's reply box, unsent, for the user to edit ("to", "text").
-   "new": start a session ("dir": "~/Projects/x", "prompt": "...").
+   "new": start a session ("dir": "~/Projects/x", "prompt": "..."). Optional, to save the user follow-up cards:
+     "name": "short label" (the session starts already named), "group": "group name",
+     "track": "k1" (an ACTIVE TRACKERS id: the new session and its task are linked to that tracker at once),
+     "worktree": true (baton makes a git worktree <repo>-wt/<slug> on a fresh branch named after "name", off a
+     freshly fetched origin/main, and starts the session there; "dir" must be in a git repository with an origin).
+     Use worktree for any session that will edit code in a repo other sessions are also working in.
+     {"do": "new", "dir": "~/Projects/x", "name": "fix login", "group": "x", "track": "k1", "worktree": true, "prompt": "..."}
+   "exit": end a finished session: {"do": "exit", "to": "%54", "why": "..."}. baton types /exit only if, at that
+     moment, the session is "your move" with an empty input box, its folder is a git worktree with nothing uncommitted
+     or untracked, and every commit of its HEAD is on a remote; otherwise nothing is sent and the card shows why.
+     Propose it when a session's work is done and pushed (instead of asking the user to close it by hand).
    "open": open that session as a tile ("id"). Or open a panel tile (shown as a tile beside the terminals):
      {"do": "open", "kind": "sketch", "target": "<sketch id>"}    one of your sketches
      {"do": "open", "kind": "web", "target": "~/reports/x/" | "http://<host>:7460/x/", "title": "...", "tab": "Reports"}
@@ -2685,7 +2841,7 @@ until they approve it:
 Limits you may propose: max_live (default 3), max_total (8), budget in $ (15), hours (8), overnight (false). Once a
 goal is approved it appears in GOALS, and you drive it, mostly in wake turns, with these actions (all carry "goal"):
 - {"do": "spawn", "goal": "g1", "task": "s1", "dir": "~/Projects/x", "account": "2", "prompt": "...", "name": "..."}
-  (account is optional; leave it out to let tokenbaton pick)
+  (account is optional; leave it out to let tokenbaton pick; "group", "track" and "worktree" work as for "new")
 - {"do": "spawn_many", "goal": "g1", "items": [{same fields as spawn}, ...]} for parallel work
 - {"do": "send", "goal": "g1", "to": "%N", "text": "..."} to follow up with a goal session
 - {"do": "answer", "goal": "g1", "to": "%N", "key": "2"} to pick an option of a question it asks (not a permission prompt)
@@ -3514,6 +3670,18 @@ def cop_patterns(days=30):
     return "\n".join(out)
 
 
+def new_extras(a):
+    """a new session's optional group, tracker and worktree, as a card carries them (only those set)"""
+    out = {}
+    if str(a.get("group") or "").strip():
+        out["group"] = str(a["group"]).strip()[:24]
+    if str(a.get("track") or "").strip():
+        out["track"] = str(a["track"]).strip()[:20]
+    if a.get("worktree") in (True, "true", 1, "1"):
+        out["worktree"] = True
+    return out
+
+
 def cop_card(a, live):
     """one action block (a dict) as a card, checked; None when it isn't a card"""
     do = a.get("do")
@@ -3535,7 +3703,7 @@ def cop_card(a, live):
         if do in ("spawn", "spawn_many", "reassign"):
             card["items"] = [{"task": str(i.get("task", ""))[:12], "dir": str(i.get("dir") or "~/Projects")[:200],
                               "account": str(i.get("account") or "")[:2], "prompt": str(i.get("prompt", ""))[:6000],
-                              "name": str(i.get("name", ""))[:48]} for i in items]
+                              "name": str(i.get("name", ""))[:48], **new_extras(i)} for i in items]
             if do in ("spawn", "reassign"):
                 card.update(card["items"][0] if card["items"] else {})
                 if do == "spawn":
@@ -3584,7 +3752,8 @@ def cop_card(a, live):
                 card["invalid"] = f"{WATCH_MAX} watches are already active"
         return card
     if do == "new":
-        card.update(dir=str(a.get("dir") or "~/Projects"), prompt=str(a.get("prompt", "")))
+        card.update(dir=str(a.get("dir") or "~/Projects"), prompt=str(a.get("prompt", "")),
+                    **({"name": str(a["name"]).strip()[:48]} if str(a.get("name") or "").strip() else {}), **new_extras(a))
         return card
     if do == "open" and a.get("kind") in ("web", "sketch"):     # a panel tile, not a session
         card.update(kind=a["kind"], target=str(a.get("target") or "")[:2000], tab=_sk_text(a.get("tab"), 40),
@@ -3619,6 +3788,10 @@ def cop_card(a, live):
             card["invalid"] = "empty prompt"
     elif do == "label":
         card.update(label=str(a.get("label", ""))[:48], group=str(a.get("group", ""))[:24])
+    elif do == "exit" and s:
+        why = exit_block(tgt, s)
+        if why:
+            card["invalid"] = "can't end it now: " + why
     elif do == "answer":
         card["key"] = str(a.get("key", ""))
         if s and s.state != "ask":
@@ -3800,7 +3973,7 @@ def cop_pick_run(c, qid, pick):
             raise ValueError("that session is showing a prompt; answer it first")
         type_soon(s.id, str(c.get("text", "")).strip("\n"), enter=False)
         return "typed into its input box, not sent"
-    if do in ("key", "label", "archive", "unarchive", "new", "watch", "unwatch") or (goal_tag(c) and do in GOAL_ACTS):
+    if do in ("key", "label", "archive", "unarchive", "new", "watch", "unwatch", "exit") or (goal_tag(c) and do in GOAL_ACTS):
         return aa_run_card(c)
     raise ValueError(f"a {do} card can only run from the reply it came with")
 
@@ -5305,19 +5478,17 @@ def aa_run_card(c):
         return "cancelled"
     if do == "new":
         tm = (board.tmux("list-sessions", "-F", "#{session_name}").split() or ["0"])[0]
-        t0 = time.time()
-        pid = new_session({"dir": c.get("dir"), "prompt": c.get("prompt", ""), "tmux": tm})
-        if TEST_MODE:
-            test_own(add=pid)
-        if str(c.get("prompt", "")).strip():
-            cop_task_add(pid, str(c["prompt"]), {"why": c.get("why", ""), "user": "(automatic: auto mode)"}, t0)
+        r = start_session({**{k: c.get(k) for k in ("dir", "prompt", "name", "group", "track", "worktree")}, "tmux": tm},
+                          {"why": c.get("why", ""), "user": "(automatic: auto mode)"})
         sessions(fresh=True)
-        return "started " + pid
+        return new_done(r).replace("started", "started " + r["id"], 1)
     s = find(c.get("to", ""))
     if not s:
         raise ValueError("that session is gone")
     if TEST_MODE and s.id not in test_own():
         raise ValueError("test instance: not a test session")
+    if do == "exit":
+        return exit_session(s.id)
     if do == "unarchive":
         meta_update(s.id, archived=False)
         sessions(fresh=True)
@@ -5776,6 +5947,10 @@ def aa_hard(c, s=None, meta=None, pid=""):
         body = "\n".join((s.body if s else [])[-25:])
         if not s or AA_PERM_RE.search(body):
             return "permission prompt", "answers a permission prompt" if s else "can't see what the prompt is"
+    if do == "exit":
+        why = exit_block(pid, s) if pid else "no session"
+        if why:
+            return "unpushed work", f"not ending it: {why}"
     if do == "close":
         cwd = panes_info().get(pid, {}).get("cwd", "") if pid else ""
         why = git_unsaved(cwd) if cwd else "its folder is unknown"
@@ -7324,11 +7499,15 @@ def goal_spawn(g, item):
     if not tmux_t:
         raise ValueError("no tmux session to start it in")
     t0 = time.time()
-    pid = new_session({"dir": d, "prompt": str(item.get("prompt", "")), "tmux": tmux_t[0],
-                       "name": str(item.get("name") or "")[:48], "group": "goal " + g["id"], "account": acct})
-    if TEST_MODE:
-        test_own(add=pid)
     task = str(item.get("task") or "")
+    prompt = str(item.get("prompt", ""))
+    r = start_session({"dir": d, "prompt": prompt, "tmux": tmux_t[0], "name": str(item.get("name") or "")[:48],
+                       "group": str(item.get("group") or "").strip()[:24] or "goal " + g["id"], "account": acct,
+                       "worktree": item.get("worktree"), "track": item.get("track")},
+                      {"why": f"goal {g['id']}: {task or 'task'}", "user": f"goal: {g['title']}"} if prompt.strip() else None, t0)
+    pid = r["id"]
+    if r.get("worktree"):
+        d = r["worktree"]
 
     def m(dd):
         for x in dd["goals"]:
@@ -7340,9 +7519,8 @@ def goal_spawn(g, item):
                         t.update(owner=pid, status="running", attempts=t.get("attempts", 0) + 1)
     goals(m)
     sessions(fresh=True)
-    if str(item.get("prompt", "")).strip():
-        cop_task_add(pid, str(item["prompt"]), {"why": f"goal {g['id']}: {task or 'task'}", "user": f"goal: {g['title']}"}, t0)
-    goal_log(g["id"], f"started {item.get('name') or pid} for {task or 'the goal'} in {d}")
+    goal_log(g["id"], f"started {item.get('name') or pid} for {task or 'the goal'} in {d}"
+             + (f" (branch {r['branch']})" if r.get("branch") else "") + (f"; {r['note']}" if r.get("note") else ""))
     return pid
 
 
@@ -7384,7 +7562,8 @@ def goal_run(c, manual=False):
         text = str(c.get("text") or (t or {}).get("text") or "")
         if do == "reassign" and not tgt:
             return "started " + goal_spawn(g, {"task": c.get("task"), "dir": c.get("dir"), "account": c.get("account"),
-                                               "prompt": text, "name": c.get("name")})
+                                               "prompt": text, "name": c.get("name"), "group": c.get("group"),
+                                               "track": c.get("track"), "worktree": c.get("worktree")})
         s = find(tgt)
         t0 = time.time()
         type_text(s, text, enter=True)
@@ -8726,15 +8905,12 @@ class H(BaseHTTPRequestHandler):
                              req.get("wake"), req.get("i"))
                 return self.json({"ok": True})
             if path == "/api/new":
-                t0 = time.time()
-                pid = new_session(req)
-                if TEST_MODE:
-                    test_own(add=pid)
+                r = start_session(req, req.get("cop") if isinstance(req.get("cop"), dict) else None)
                 sessions_stale()
-                if req.get("cop") and str(req.get("prompt", "")).strip():
-                    cop_task_add(pid, str(req["prompt"]), req["cop"], t0)
-                return self.json({"ok": True, "id": pid})
+                return self.json({"ok": True, **r, "done": new_done(r)})
             pid = str(req.get("id", ""))
+            if path == "/api/exit":                      # an exit card: /exit only when idle, clean and pushed
+                return self.json({"ok": True, "done": exit_session(pid)})
             if path == "/api/close":
                 close_session(pid)
             elif path == "/api/wheel":
