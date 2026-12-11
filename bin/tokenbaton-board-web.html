@@ -2400,6 +2400,8 @@ async function copSend(msg, opt = {}) {
 // approve all: every card shows approved at once (straight into the DOM, in the click), then one request carries the
 // session cards to the server, which runs them in parallel (one worker per session, a session's cards in order) and
 // streams back each result. Page-only cards (tabs, layout, open, watches, goals) run alongside, not one after another
+// a card's run-once id (stamped by the server when the copilot proposed it; an automatic update's card: its place)
+const cardCid = c => c.cid || (Number.isInteger(c.wake) && Number.isInteger(c.wi) ? `w${c.wake}.${c.wi}` : "");
 const BATCH_DO = new Set(["send", "draft", "key", "label", "archive", "unarchive", "new", "exit"]);
 async function copApproveAll(mi, allBtn) {
   const it = COP.items[mi], acts = it.acts;
@@ -2427,7 +2429,7 @@ async function copApproveAll(mi, allBtn) {
   const got = new Set();
   const take = r => {
     const c = acts[r.i]; if (!c || got.has(r.i)) return; got.add(r.i);
-    if (r.dup) { if (c.done === "approved · queued") c.done = "already approved"; redraw(); return; }   // an earlier request ran it
+    if (r.dup) { if (c.done === "approved · queued") c.done = r.done ? r.done + " (already run)" : "already approved"; redraw(); return; }   // an earlier request ran it
     if (r.error) { c.done = ""; c.stale = r.error; }
     else {
       c.done = r.done + (c.moved || "");
@@ -2483,17 +2485,19 @@ async function copApprove(mi, ci, btn, pick) {
   if (soon) { c.done = soon; copRedraw(mi); }
   let ask = ""; for (let i = mi; i >= 0; i--) if (COP.items[i].k === "you") { ask = COP.items[i].t; break; }
   const cop = {why: c.why || "", user: ask}; c.user = ask;            // recorded as an open copilot task until its answer is reported
+  // the card's run-once id: the server runs it once, whichever page, tab, tray or automatic approval asks first
+  const cid = cardCid(c), K = cid ? {cid} : {}, dupNote = j => j && j.dup ? " (already run)" : "";
   try {
-    if (c.do === "send") { await api("/api/send", {id: c.to, text: c.text, cop}); c.done = "sent"; }
+    if (c.do === "send") { const j = await api("/api/send", Object.assign({id: c.to, text: c.text, cop}, K)); c.done = (j.done || "sent") + dupNote(j); }
     else if (c.do === "draft") {
-      await api("/api/draft", {id: c.to, text: c.text});           // typed into Claude's own input box, not sent
+      await api("/api/draft", Object.assign({id: c.to, text: c.text}, K));           // typed into Claude's own input box, not sent
       drafts[c.to] = ""; saveDrafts();
       $$(`.panel[data-key="${CSS.escape(c.to)}"] textarea:not(.kin)`).forEach(t => { t.value = ""; grow(t); });
       c.done = "typed into its input box, not sent";
     }
     else if (c.do === "archive" || c.do === "unarchive") { await archive(c.to, c.do === "archive"); c.done = c.do === "archive" ? "archived" : "unarchived"; }
-    else if (c.do === "new") { const j = await api("/api/new", Object.assign({dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}, c.name ? {name: c.name} : {}, c.group ? {group: c.group} : {}, c.track ? {track: c.track} : {}, c.worktree ? {worktree: true} : {})); pendingNew.push(c.newid = j.id); setTimeout(poll, 600); c.done = j.done || "started"; }
-    else if (c.do === "exit") { const j = await api("/api/exit", {id: c.to}); c.done = j.done || "sent /exit"; }
+    else if (c.do === "new") { const j = await api("/api/new", Object.assign({dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}, c.name ? {name: c.name} : {}, c.group ? {group: c.group} : {}, c.track ? {track: c.track} : {}, c.worktree ? {worktree: true} : {}, K)); if (j.id) pendingNew.push(c.newid = j.id); setTimeout(poll, 600); c.done = (j.done || "started") + dupNote(j); }
+    else if (c.do === "exit") { const j = await api("/api/exit", Object.assign({id: c.to}, K)); c.done = (j.done || "sent /exit") + dupNote(j); }
     else if (c.do === "open" && c.kind) {
       if (ws.mode !== "term") setMode("term");
       const r = ptOpen(c.kind, c.target, {tab: c.tab || "", init: {title: c.title, src: c.src}}); if (!r) throw new Error("couldn't open it: that tab is full");
@@ -2502,7 +2506,7 @@ async function copApprove(mi, ci, btn, pick) {
     }
     else if (c.do === "open") { place(c.to); c.done = "opened"; }
     else if (c.do === "label") { await api("/api/meta", Object.assign({id: c.to}, c.label ? {label: c.label} : {}, c.group ? {group: c.group} : {})); c.done = "updated"; }
-    else if (c.do === "key") { await api("/api/key", {id: c.to, key: c.key}); c.done = "pressed " + c.key; }
+    else if (c.do === "key") { const j = await api("/api/key", Object.assign({id: c.to, key: c.key}, K)); c.done = (j.done || "pressed " + c.key) + dupNote(j); }
     else if (c.do === "layout") { if (ws.mode !== "term") setMode("term"); c.op === "equalize" ? equalize() : retile(); c.done = "done"; }
     else if (c.do === "tab") {
       const cur = ws.tab;
@@ -2649,7 +2653,7 @@ async function decApproveBatch(its) {         // one /api/copilot/batch request 
     const x = idx[r.i]; if (!x || got.has(r.i)) return; got.add(r.i);
     const l = COP.items && decFindCard(x), a = l?.c;
     if (r.error) { decFail(x, r.error); return; }
-    if (a && !r.dup) { a.done = r.done + (batch[r.i].moved || ""); copRedraw(l.mi); }
+    if (a && !a.done) { a.done = r.dup ? (r.done ? r.done + " (already run)" : "already approved") : r.done + (batch[r.i].moved || ""); copRedraw(l.mi); }
     const c = x.card;
     if (!r.dup && c.do === "draft") { drafts[c.to] = ""; saveDrafts(); $$(`.panel[data-key="${CSS.escape(c.to)}"] textarea:not(.kin)`).forEach(t => { t.value = ""; grow(t); }); }
     if (!r.dup && c.do === "new" && r.id) pendingNew.push(r.id);

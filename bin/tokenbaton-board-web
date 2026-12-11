@@ -2650,21 +2650,188 @@ def batch_card(c, seen=None):
     raise ValueError(f"{do} cards don't run in a batch")
 
 
-_batch_seen, _batch_lock = {}, threading.Lock()       # card ids already run by approve-all (10 min): never twice
+# ── a card runs once: every card carries an id (cid, stamped when the copilot proposes it: <turn>.<index>); whatever
+# asks to run it (a click on any page or tab, approve-all, the tray, a learned or automatic approval, a retry after a
+# slow answer) claims that id first, atomically and on disk. A second claim of the same id runs nothing: it waits for
+# the first run and returns its result. A failed run gives the id back, so the owner can try again. ──
+CLAIM_KEEP_S = 3 * 86400
+_claims, _claims_lock, _claims_loaded, _claims_local = {}, threading.Lock(), [False], threading.local()
 
 
-def batch_claim(bid):
-    """True the first time this card id is seen; a second click, tab or retry gets False"""
-    if not bid:
-        return True
-    now = time.time()
-    with _batch_lock:
-        for k in [k for k, t in _batch_seen.items() if now - t > 600]:
-            del _batch_seen[k]
-        if bid in _batch_seen:
-            return False
-        _batch_seen[bid] = now
-        return True
+def _claims_f():
+    return os.path.join(COP_DIR, "card-claims.jsonl")
+
+
+def card_cid(c, wake=None, wi=None):
+    """a card's run-once id: its stamped cid, else its place in an automatic update (wake, index); '' when it has none"""
+    if not isinstance(c, dict):
+        return ""
+    cid = str(c.get("cid") or "")
+    if re.fullmatch(r"[\w.:-]{1,64}", cid):
+        return cid
+    w, i = c.get("wake", wake), c.get("wi", wi)
+    return f"w{w}.{i}" if isinstance(w, int) and isinstance(i, int) and not isinstance(w, bool) else ""
+
+
+def _claims_load():
+    """once per process, under _claims_lock: what ran before (a restart never runs a card twice); a claim left
+    'running' by a crash counts as run, since nobody knows how far it got"""
+    if _claims_loaded[0]:
+        return
+    _claims_loaded[0] = True
+    keep, now = [], time.time()
+    try:
+        with open(_claims_f()) as f:
+            for l in f:
+                try:
+                    d = json.loads(l)
+                except ValueError:
+                    continue
+                if not isinstance(d, dict) or now - d.get("t", 0) > CLAIM_KEEP_S or not d.get("cid"):
+                    continue
+                keep.append(l if l.endswith("\n") else l + "\n")
+                if d.get("st") == "failed":
+                    _claims.pop(d["cid"], None)
+                else:
+                    ev = threading.Event(); ev.set()
+                    _claims[d["cid"]] = {"st": "done", "t": d["t"], "ev": ev,
+                                         "res": d.get("res", {"done": "ran before baton restarted"}) if d.get("st") == "done"
+                                         else {"done": "started before baton restarted"}}
+    except OSError:
+        return
+    try:                                           # drop what is past keeping
+        with open(_claims_f() + ".tmp", "w") as f:
+            f.writelines(keep)
+        os.replace(_claims_f() + ".tmp", _claims_f())
+        if _claims_fh[0] is not None:                # appends go to the new file
+            _claims_fh[0].close()
+            _claims_fh[:] = [None, ""]
+    except OSError as ex:
+        print("card claims:", ex, file=sys.stderr, flush=True)
+
+
+_claims_fh = [None, ""]                           # the claims file, kept open for appending (one write per line)
+
+
+def _claims_append(d):
+    """under _claims_lock: one line, written through to the file before the card runs"""
+    try:
+        if _claims_fh[0] is None or _claims_fh[1] != _claims_f():
+            os.makedirs(COP_DIR, exist_ok=True)
+            _claims_fh[:] = [open(_claims_f(), "a", buffering=1), _claims_f()]
+        _claims_fh[0].write(json.dumps(d) + "\n")
+    except (OSError, ValueError) as ex:            # the in-memory claim still holds for this process
+        print("card claims:", ex, file=sys.stderr, flush=True)
+        _claims_fh[:] = [None, ""]
+
+
+def _claim_res(res):
+    """what a later claim gets back: the result's plain values (no session objects or callbacks)"""
+    if isinstance(res, dict):
+        return {k: v for k, v in res.items() if isinstance(v, (str, int, float, bool)) or v is None}
+    return res if isinstance(res, (str, int, float, bool)) or res is None else str(res)
+
+
+def card_run_once(cid, fn, wait=90.0):
+    """(fn(), False) the first time this card id is claimed; (the first run's result, True) for every later or
+    concurrent claim. A run that raises gives the id back (its error goes to whoever waited on it). No id: just fn()"""
+    if not cid:
+        return fn(), False
+    held = getattr(_claims_local, "held", None)
+    if held is None:
+        held = _claims_local.held = set()
+    if cid in held:                                # this thread is running that card already (a nested path)
+        return fn(), False
+    with _claims_lock:
+        _claims_load()
+        e = _claims.get(cid)
+        if e is None:
+            if len(_claims) > 20000:                # a long-running process: forget what is past keeping
+                old = time.time() - CLAIM_KEEP_S
+                for k in [k for k, v in _claims.items() if v["t"] < old and v["st"] == "done"]:
+                    del _claims[k]
+            e = _claims[cid] = {"st": "running", "t": time.time(), "ev": threading.Event()}
+            _claims_append({"cid": cid, "t": e["t"], "st": "running"})
+            mine = True
+        else:
+            mine = False
+    if not mine:
+        e["ev"].wait(wait)
+        if e["st"] == "failed":
+            raise ValueError(e["err"])
+        if e["st"] != "done":                      # still running after the wait: says so, never runs it again
+            return {"done": "already running"}, True
+        return e["res"], True
+    held.add(cid)
+    try:
+        res = fn()
+    except BaseException as ex:
+        with _claims_lock:
+            e.update(st="failed", err=str(ex)[:200] or type(ex).__name__)
+            if _claims.get(cid) is e:
+                del _claims[cid]
+            _claims_append({"cid": cid, "t": time.time(), "st": "failed", "err": e["err"]})
+        e["ev"].set()
+        raise
+    finally:
+        held.discard(cid)
+    with _claims_lock:
+        e.update(st="done", res=_claim_res(res))
+        _claims_append({"cid": cid, "t": time.time(), "st": "done", "res": e["res"]})
+    e["ev"].set()
+    return res, False
+
+
+CARD_PATHS = {"/api/new", "/api/exit", "/api/send", "/api/draft", "/api/key"}     # endpoints a card runs through
+
+
+def card_act(path, pid, s, req):
+    """/api/send, /api/draft or /api/key on a session already found; returns what a card shows"""
+    if path == "/api/send":
+        text = str(req.get("text", "")).strip("\n")
+        if not text.strip():
+            raise ValueError("empty reply")
+        t0 = time.time()
+        type_soon(pid, text, enter=True)
+        if req.get("cop"):
+            cop_task_add(pid, text, req["cop"], t0)
+        else:
+            auto_touch(pid)
+            if send_kind(text) != "status question":
+                auto_grant(pid)        # the user set its direction themselves
+            beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(text), text=text[:300])
+        return "sent"
+    if path == "/api/draft":
+        if s.state == "ask":
+            raise ValueError("that session is showing a prompt; answer it first")
+        type_soon(pid, str(req.get("text", "")).strip("\n"), enter=False)
+        return "typed into its input box, not sent"
+    auto_touch(pid)
+    k = str(req.get("key", ""))
+    if k not in KEYS_OK:
+        raise ValueError("key not allowed")
+    touch_note(pid, [{"key": k}])
+    board.tmux("send-keys", "-t", s.id, k)
+    if s.state == "ask":
+        beh_log(ev="key", to=s.id, group=_group(s.id), key=k)
+    kick(s.id)
+    return "pressed " + k
+
+
+def claim_done(r):
+    """the line a card shows for a result, whatever shape its runner returns"""
+    return str(r.get("done", "")) if isinstance(r, dict) else str(r)
+
+
+def card_claimed(cid):
+    """the first run's result once this card id has run, else None (also while it runs: card_run_once waits for that
+    one). For checks before any other work, so a card that ran answers with its result even if its session is gone"""
+    if not cid:
+        return None
+    with _claims_lock:
+        _claims_load()
+        e = _claims.get(cid)
+    return e["res"] if e is not None and e["st"] == "done" else None
 
 
 def cop_log_card(ev, c, wake=None, i=None, turns=None, task=True):
@@ -2713,17 +2880,21 @@ def batch_run(cards, emit):
     def work(cs):
         seen, books = None, []
         for c in cs:
-            if not batch_claim(str(c.get("bid") or "")[:40]):
-                r = {"i": c.get("i"), "dup": True}     # already run: nothing happens again
-                with lock:
-                    try:
-                        emit(r)
-                    except OSError:
-                        pass
-                continue
+            bid = str(c.get("bid") or "")[:40]
+            cid = card_cid(c.get("card"), c.get("wake"), c.get("wi")) or card_cid(c) or (f"b{bid}" if re.fullmatch(r"\w+", bid) else "")
             after = None
             try:
-                r = {"i": c.get("i"), **batch_card(c, seen)}
+                out, dup = card_run_once(cid, lambda c=c: batch_card(c, seen))
+                if dup:                                # already run (another page, tab, retry or auto): nothing again
+                    r = {"i": c.get("i"), "dup": True, "done": claim_done(out),
+                         **({"id": out["id"]} if isinstance(out, dict) and out.get("id") else {})}
+                    with lock:
+                        try:
+                            emit(r)
+                        except OSError:
+                            pass
+                    continue
+                r = {"i": c.get("i"), **out}
                 seen = r.pop("s", None) or seen
                 after = r.pop("after", None)
             except Exception as ex:                    # noqa: BLE001 — that card's error, the others go on
@@ -4239,9 +4410,11 @@ def cop_question_answer(qid, text, server=False, pick=""):
             continue
         c.pop("ran")
         try:
-            r = cop_pick_run(c, qid, pick)
-            cop_log(ev="approve", card={**c, "done": r}, pick=pick)
-            out.append({"do": c.get("do"), "to": c.get("to", ""), "done": r})
+            r, dup = card_run_once(card_cid(c), lambda c=c: cop_pick_run(c, qid, pick))
+            r = claim_done(r)
+            if not dup:
+                cop_log(ev="approve", card={**c, "done": r}, pick=pick)
+            out.append({"do": c.get("do"), "to": c.get("to", ""), "done": r, **({"dup": True} if dup else {})})
         except Exception as ex:                        # noqa: BLE001 — reported to the page and the copilot
             cop_log(ev="pick-failed", card=c, pick=pick, error=str(ex)[:200])
             out.append({"do": c.get("do"), "to": c.get("to", ""), "error": str(ex)[:200]})
@@ -5664,6 +5837,8 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         prompt = "BATON READ RESULTS (now answer the user):\n\n" + "\n\n".join(res)
         rnd += 1
     acts = [c for c in cop_actions(full)]
+    for i, c in enumerate(acts):                   # every card's run-once id: this turn, its place in it
+        c.setdefault("cid", f"{rec['id']}.{i}")
     mem_notes = mem_apply(full)
     track_notes = track_apply(full)
     goal_notes = goal_apply(full, True)
@@ -6288,6 +6463,14 @@ def auto_execute():
         c = next(w for w in auto_feed()["wakes"] if w["id"] == wid)["actions"][i]
         if c.get("auto") != "queued":              # undone in the meantime
             continue
+        first = card_claimed(card_cid(c, wid, i))
+        if first is not None:                      # a click, another page or the tray ran it first: it is done
+            def upd(feed, wid=wid, i=i, res=claim_done(first)):
+                for w in feed["wakes"]:
+                    if w["id"] == wid and w["actions"][i].get("auto") == "queued":
+                        w["actions"][i].update(auto="done", why_not="", done=res + " (already run)")
+            auto_feed(upd)
+            continue
         if c.get("tc"):
             res, state = tc_execute(c, wid)
 
@@ -6306,13 +6489,17 @@ def auto_execute():
             if why:
                 res, state = why, "needs you"
             else:
-                res, state = (goal_run(c) if isgoal else aa_run_card(c) if isaa else auto_run_card(c)), "done"
-                if isgoal or (isaa and goal_tag(c)):
+                res, dup = card_run_once(card_cid(c, wid, i), lambda c=c: goal_run(c) if isgoal else aa_run_card(c) if isaa else auto_run_card(c))
+                res, state = claim_done(res), "done"
+                if dup:                                # a page, the tray or a click ran it first: not twice
+                    res += " (already run)"
+                elif isgoal or (isaa and goal_tag(c)):
                     _goal_acts.append((time.time(), goal_tag(c)))
                 else:
                     _auto_acts.append((time.time(), c.get("to")))
-                cop_log(ev="approve", card={**c, "done": res}, auto=True)
-                if isaa:
+                if not dup:
+                    cop_log(ev="approve", card={**c, "done": res}, auto=True)
+                if isaa and not dup:
                     aa_audit(ev="run", card=aa_fields(c), to=c.get("to", ""), wake=wid, result=res, by="server")
         except Exception as ex:
             res, state = str(ex)[:200], "failed"
@@ -7791,6 +7978,7 @@ def tc_queue(s, c):
     t = c["tc"]
     wid, now, name = auto_newid(), time.time(), tc_name(s.id)
     c.update(why="safe temp cleanup: " + t["reason"], auto="queued", due=now + TC_UNDO)
+    c.setdefault("cid", f"w{wid}.0")
     cmd = t["cmd"] if len(t["cmd"]) <= 1500 else t["cmd"][:1500] + "\n…"
     text = (f"**Safe temp cleanup** · {s.id} stopped on Claude Code's “runs rm and could not be checked”. "
             f"Baton presses 1 (Yes) in {TC_UNDO} s unless you undo it.\n\nWhy it passes: {t['reason']}.\n\n```\n{cmd.replace('```', '` ` `')}\n```")
@@ -7838,10 +8026,14 @@ def tc_execute(c, wid):
         if why:
             res, state = why, "needs you"
         else:
-            board.tmux("send-keys", "-t", c["to"], "1")
-            kick(c["to"])
-            res, state = "pressed 1 (Yes)", "done"
-            cop_log(ev="approve", card={**c, "done": res}, auto=True)
+            def press():
+                board.tmux("send-keys", "-t", c["to"], "1")
+                kick(c["to"])
+                return "pressed 1 (Yes)"
+            res, dup = card_run_once(card_cid(c, wid, 0), press)   # the owner's click may have pressed it already
+            res, state = claim_done(res) + (" (already run)" if dup else ""), "done"
+            if not dup:
+                cop_log(ev="approve", card={**c, "done": res}, auto=True)
     except Exception as ex:
         res, state = str(ex)[:200], "failed"
     _tc_hold.pop(c.get("to"), None)
@@ -10740,23 +10932,34 @@ class H(BaseHTTPRequestHandler):
                 c = req.get("card") if isinstance(req.get("card"), dict) else {}
                 if c.get("do") != "goal":
                     raise ValueError("not a goal card")
-                gid = goal_create(c)
-                if isinstance(req.get("wake"), int) and isinstance(req.get("i"), int):
-                    auto_mark(req["wake"], req["i"], "goal " + gid)
-                return self.json({"ok": True, "goal": gid})
+                def run_goal():
+                    gid = goal_create(c)
+                    if isinstance(req.get("wake"), int) and isinstance(req.get("i"), int):
+                        auto_mark(req["wake"], req["i"], "goal " + gid)
+                    return {"goal": gid, "done": "goal started"}
+                r, dup = card_run_once(card_cid(c, req.get("wake"), req.get("i")), run_goal)
+                return self.json({"ok": True, **r, **({"dup": True} if dup else {})})
             if path == "/api/goal/act":                  # the user approved a goal action card: only hard facts are checked
                 c = req.get("card") if isinstance(req.get("card"), dict) else {}
                 if c.get("do") not in GOAL_ACTS and not goal_tag(c):
                     raise ValueError("not a goal action")
+                gcid = card_cid(c, req.get("wake"), req.get("i"))
+                first = card_claimed(gcid)
+                if first is not None:                    # spawn, spawn_many...: ran already, nothing again
+                    return self.json({"ok": True, "dup": True, "done": claim_done(first)})
                 why = goal_block(c, auto_settings(), manual=True)
                 if why:
                     raise ValueError(why)
-                res = goal_run(c, manual=True)
-                if c.get("do") not in ("close", "goal_done"):
-                    goal_wake(goal_tag(c), "gact", c.get("to", ""), f"{c.get('do')}: {res}")
-                if isinstance(req.get("wake"), int) and isinstance(req.get("i"), int):
-                    auto_mark(req["wake"], req["i"], res)
-                return self.json({"ok": True, "done": res})
+
+                def run_gact():
+                    res = goal_run(c, manual=True)
+                    if c.get("do") not in ("close", "goal_done"):
+                        goal_wake(goal_tag(c), "gact", c.get("to", ""), f"{c.get('do')}: {res}")
+                    if isinstance(req.get("wake"), int) and isinstance(req.get("i"), int):
+                        auto_mark(req["wake"], req["i"], res)
+                    return res
+                res, dup = card_run_once(gcid, run_gact)
+                return self.json({"ok": True, "done": claim_done(res), **({"dup": True} if dup else {})})
             if path == "/api/watch/approve":             # the user approved a watch or unwatch card
                 c = req.get("card") if isinstance(req.get("card"), dict) else {}
                 if c.get("do") == "watch":
@@ -10835,13 +11038,22 @@ class H(BaseHTTPRequestHandler):
                 cop_log_card(str(req.get("ev", ""))[:20], req.get("card") if isinstance(req.get("card"), dict) else {},
                              req.get("wake"), req.get("i"))
                 return self.json({"ok": True})
+            cid = card_cid(req) if path in CARD_PATHS else ""     # a card's run: once, whoever asks
+            if cid:
+                first = card_claimed(cid)
+                if first is not None:                    # ran already: its result, nothing again
+                    return self.json({"ok": True, "dup": True, **(first if isinstance(first, dict) else {"done": claim_done(first)})})
             if path == "/api/new":
-                r = start_session(req, req.get("cop") if isinstance(req.get("cop"), dict) else None)
+                def run_new():
+                    r = start_session(req, req.get("cop") if isinstance(req.get("cop"), dict) else None)
+                    return {**r, "done": new_done(r)}
+                r, dup = card_run_once(cid, run_new)
                 sessions_stale()
-                return self.json({"ok": True, **r, "done": new_done(r)})
+                return self.json({"ok": True, **r, **({"dup": True} if dup else {})})
             pid = str(req.get("id", ""))
             if path == "/api/exit":                      # an exit card: /exit only when idle, clean and pushed
-                return self.json({"ok": True, "done": exit_session(pid)})
+                r, dup = card_run_once(cid, lambda: {"done": exit_session(pid)})
+                return self.json({"ok": True, **r, **({"dup": True} if dup else {})})
             if path == "/api/close":
                 close_session(pid)
             elif path == "/api/wheel":
@@ -10893,23 +11105,11 @@ class H(BaseHTTPRequestHandler):
                 s = find(pid)
                 if not s:
                     raise ValueError("that session is gone")
-                if path == "/api/send":
-                    text = str(req.get("text", "")).strip("\n")
-                    if not text.strip():
-                        raise ValueError("empty reply")
-                    t0 = time.time()
-                    type_soon(pid, text, enter=True)
-                    if req.get("cop"):
-                        cop_task_add(pid, text, req["cop"], t0)
-                    else:
-                        auto_touch(pid)
-                        if send_kind(text) != "status question":
-                            auto_grant(pid)        # the user set its direction themselves
-                        beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(text), text=text[:300])
-                elif path == "/api/draft":
-                    if s.state == "ask":
-                        raise ValueError("that session is showing a prompt; answer it first")
-                    type_soon(pid, str(req.get("text", "")).strip("\n"), enter=False)
+                if cid:                                  # a card: send, draft or key, run once under its claim
+                    r, dup = card_run_once(cid, lambda: {"done": card_act(path, pid, s, req)})
+                    return self.json({"ok": True, **r, **({"dup": True} if dup else {})})
+                if path in ("/api/send", "/api/draft", "/api/key"):
+                    card_act(path, pid, s, req)
                 elif path == "/api/archive":
                     on = bool(req.get("on", True))
                     if on:
@@ -10927,16 +11127,6 @@ class H(BaseHTTPRequestHandler):
                     meta_pop(pid, "unarchive_req")
                     if had:
                         unarchive_log(pid, "dismissed", reason=had.get("reason", ""))
-                elif path == "/api/key":
-                    auto_touch(pid)
-                    k = str(req.get("key", ""))
-                    if k not in KEYS_OK:
-                        raise ValueError("key not allowed")
-                    touch_note(pid, [{"key": k}])
-                    board.tmux("send-keys", "-t", s.id, k)
-                    if s.state == "ask":
-                        beh_log(ev="key", to=s.id, group=_group(s.id), key=k)
-                    kick(s.id)
                 elif path == "/api/open":
                     board.jump(s, str(req.get("client", "")))
                 else:
