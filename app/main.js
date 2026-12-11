@@ -36,6 +36,9 @@ const WEBPREFS = {spellcheck: false, contextIsolation: true, sandbox: true};
 const ICON = path.join(__dirname, "icon.png");
 const ours = url => { try { return [origin, httpOrigin].includes(new URL(url).origin); } catch (e) { return false; } };
 const outside = url => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); };   // web links only: never file:, ms-…: or other handlers
+// a report page (baton's /r/<key>/…: a web tile's "open full size") is a page to read, not part of baton: your browser
+// opens it, at baton's plain address (the *.ts.net name may resolve only inside this app). The key in the path is its permission.
+const report = url => { try { const u = new URL(url); return ours(url) && /^\/r\/[0-9a-f]{20}\//.test(u.pathname) ? httpOrigin + u.pathname + u.search : ""; } catch (e) { return ""; } };
 
 // ── pop-out windows: one per view ("tab:…", "session:…", "tile:…"), their bounds remembered in popouts.json ──
 const POPS = path.join(app.getPath("userData"), "popouts.json");
@@ -146,7 +149,9 @@ function wire(w, home) {
   });
   // links to anywhere else (GitHub, docs) open in your normal browser; our own ?view= pages open as pop-outs
   wc.setWindowOpenHandler(({url}) => {
-    if (!ours(url)) outside(url);
+    const r = report(url);
+    if (r) outside(r);
+    else if (!ours(url)) outside(url);
     else { const v = viewOf(url); if (v) openPop(v, {}); }
     return {action: "deny"};
   });

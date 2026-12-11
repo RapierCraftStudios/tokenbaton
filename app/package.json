@@ -1,7 +1,7 @@
 {
   "name": "baton",
   "productName": "RapierCraft TokenBaton",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "baton, the tokenbaton console, as a desktop app",
   "main": "main.js",
   "private": true,

@@ -1243,6 +1243,28 @@ def web_target(s, cwd=""):
     return url, ""
 
 
+_REP = {"t": 0.0, "url": ""}
+
+
+def reports_url(host):
+    """the report server's address (http://<host>:7460/, which serves ~/reports), or '' when it isn't up or serves another
+    folder. The desktop app keeps baton's own address to itself, so its web tiles open a report full size from there.
+    TOKENBATON_REPORTS_URL sets it (a test's own server)."""
+    if os.environ.get("TOKENBATON_REPORTS_URL"):
+        return os.environ["TOKENBATON_REPORTS_URL"].rstrip("/") + "/"
+    if REPORTS != os.path.realpath(os.path.expanduser("~/reports")) or not host:
+        return ""
+    if time.time() - _REP["t"] > 60:
+        import socket
+        try:
+            socket.create_connection((host, int(REPORT_PORT)), timeout=0.3).close()
+            _REP["url"] = f"http://{host}:{REPORT_PORT}/"
+        except OSError:
+            _REP["url"] = ""
+        _REP["t"] = time.time()
+    return _REP["url"]
+
+
 def report_file(url):
     """the file behind a /r/<key>/... url (its index.html for a folder), or None"""
     m = re.match(r"^/r/[0-9a-f]{20}/(.*)$", url or "")
@@ -7960,7 +7982,8 @@ class H(BaseHTTPRequestHandler):
             sk = sketch_get((q.get("id") or [""])[0], int(v) if v.isdigit() else 0)
             return self.json(sk) if sk else self.json({"error": "no such sketch"}, 404)
         if u.path == "/api/artifacts":
-            return self.json({"artifacts": art_public(), "stamp": art_stamp(), "now": time.time()})
+            return self.json({"artifacts": art_public(), "stamp": art_stamp(), "now": time.time(),
+                              "reports": reports_url(self.server.server_address[0])})
         if u.path == "/api/projicon":
             out = {}
             for d in (q.get("dir") or [])[:40]:

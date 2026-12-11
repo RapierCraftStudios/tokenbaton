@@ -1797,6 +1797,19 @@ function webReload(p, sp) {
   const f = $("iframe.ptf", p); if (f) { f.src = "about:blank"; setTimeout(() => { f.src = sp.target; }, 30); }
   $(".ptupd", p)?.classList.add("hidden"); renderTabs();
 }
+// "open full size": the page itself in a new browser tab, at an absolute address. The desktop app hands your browser
+// only addresses other than baton's own (it keeps baton's to itself, and an app before 0.5.1 dropped them), so there a
+// report opens from the report server (:7460) when it is up
+const inApp = () => /\bbaton-app\/|\bElectron\//.test(navigator.userAgent);
+function webFullUrl(sp) {
+  const u = String(sp.target || ""), m = /^\/r\/[0-9a-f]{20}\/(.*)$/.exec(u);
+  if (m && inApp() && ART.rep) return ART.rep + m[1];
+  return new URL(u, location.href).href;
+}
+function webFull(sp) {
+  let u; try { u = webFullUrl(sp); } catch (e) { return toast("can't open " + sp.target, true); }
+  window.open(u, "_blank", "noopener");
+}
 ptRegister("web", {
   key: u => ptHash(u),
   title: sp => sp.title || String(sp.src || sp.target).replace(/\/$/, "").split("/").pop() || "page",
@@ -1805,19 +1818,19 @@ ptRegister("web", {
   body: sp => `<iframe class="ptf web" sandbox="${WEB_SANDBOX}" credentialless referrerpolicy="no-referrer" src="${esc(sp.target)}" title="${esc(sp.title || "page")}"></iframe>`,
   act(act, p, sp) {
     if (act === "reload") webReload(p, sp);
-    else if (act === "full") { window.open(sp.target, "_blank", "noopener"); if ((sp.v || 0) > (sp.seen || 0)) { sp.seen = sp.v; saveWs(); render(); } }
+    else if (act === "full") { webFull(sp); if ((sp.v || 0) > (sp.seen || 0)) { sp.seen = sp.v; saveWs(); render(); } }
   },
 });
 
 // artifacts: pages sessions announce with "BATON: ARTIFACT: <url-or-path> | <title> | tab: <name>". Each one printed
 // since this layout started watching opens once as a web tile in its tab (made if missing); a newer version of an
 // open one only puts an "updated" badge on its tile and a dot on its tab
-const ART = {stamp: null, list: [], busy: false};
+const ART = {stamp: null, list: [], busy: false, rep: ""};
 async function artCheck(stamp) {
   if (stamp === undefined || stamp === ART.stamp || ART.busy || !ws.tabs) return;
   ART.busy = true;
   let j; try { j = await api("/api/artifacts"); } catch (e) { ART.busy = false; return; }
-  ART.busy = false; ART.stamp = stamp; ART.list = j.artifacts || [];
+  ART.busy = false; ART.stamp = stamp; ART.list = j.artifacts || []; ART.rep = j.reports || "";
   const A = ws.arts ||= {since: j.now, h: {}};
   let ch = false; const opened = [];
   for (const a of ART.list) {
