@@ -7944,7 +7944,11 @@ class H(BaseHTTPRequestHandler):
         if not self.authed():
             return self.reply(LOCKED, "text/html; charset=utf-8", 403)
         if u.path == "/":
-            return self.static(os.path.join(HERE, "tokenbaton-board-web.html"), "text/html; charset=utf-8", extra=ISOLATED)
+            # /?pv=<this version>: the page pop-out windows load (the view rides in the hash). It can't change under
+            # that version, so the browser keeps it and a pop-out opens without a round trip (tests/popout)
+            pv = (q.get("pv") or [""])[0]
+            return self.static(os.path.join(HERE, "tokenbaton-board-web.html"), "text/html; charset=utf-8", extra=ISOLATED,
+                               cache="private, max-age=86400, immutable" if pv and pv == ui_version() else "no-cache")
         if u.path.startswith("/voice/") or u.path.startswith("/stt/"):
             return self.voice_file(u.path)
         if u.path.startswith("/sketch/"):

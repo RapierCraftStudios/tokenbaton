@@ -27,65 +27,167 @@ if (conf.httpsUrl && /\.ts\.net$/.test(new URL(conf.httpsUrl).hostname) && /^100
 app.setAppUserModelId("io.tokenbaton.baton");
 
 if (!app.requestSingleInstanceLock()) app.quit();
-let win;
-app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+let win, quitting = false;
+const focusWin = w => { if (w && !w.isDestroyed()) { if (w.isMinimized()) w.restore(); w.show(); w.focus(); } };
+app.on("second-instance", () => focusWin(win));
+app.on("before-quit", () => { quitting = true; });
+
+const WEBPREFS = {spellcheck: false, contextIsolation: true, sandbox: true};
+const ICON = path.join(__dirname, "icon.png");
+const ours = url => { try { return [origin, httpOrigin].includes(new URL(url).origin); } catch (e) { return false; } };
+const outside = url => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); };   // web links only: never file:, ms-…: or other handlers
+
+// ── pop-out windows: one per view ("tab:…", "session:…", "tile:…"), their bounds remembered in popouts.json ──
+const POPS = path.join(app.getPath("userData"), "popouts.json");
+const VIEW_RE = /^(tab|session|tile):[^\s]{1,200}$/;
+const isView = v => typeof v === "string" && VIEW_RE.test(v);
+// pv (the page's version): the cached page every pop-out shares, with the view in the hash (see POPC.fastUrl in the page)
+const popUrl = (view, base, pv) => new URL(/^[0-9a-f]{1,16}$/.test(pv || "") ? "/?pv=" + pv + "#view=" + encodeURIComponent(view) : "/?view=" + encodeURIComponent(view), base || start).href;
+const viewOf = url => { try { const v = new URL(url).searchParams.get("view"); return isView(v) ? v : null; } catch (e) { return null; } };
+const num = v => (typeof v === "number" && isFinite(v) ? Math.round(v) : undefined);
+const ovl = (r, a) => Math.max(0, Math.min(r.x + r.width, a.x + a.width) - Math.max(r.x, a.x)) * Math.max(0, Math.min(r.y + r.height, a.y + a.height) - Math.max(r.y, a.y));
+const DEF_W = 900, DEF_H = 640;
+// where a pop-out goes: {x, y, width, height}, always inside a display that exists now
+function placePop(saved, msg, cursor, displays, mainBounds) {
+  saved = saved || {}; msg = msg || {};
+  const wa = d => d.workArea || d.bounds || d;
+  const ds = (displays && displays.length ? displays : [{workArea: {x: 0, y: 0, width: 1920, height: 1080}}]).map(wa);
+  const sw = num(saved.width) > 0 && num(saved.height) > 0 ? {width: num(saved.width), height: num(saved.height)} : null;
+  const mw = num(msg.w) > 0 && num(msg.h) > 0 ? {width: num(msg.w), height: num(msg.h)} : null;
+  const size = sw || mw || {width: DEF_W, height: DEF_H};
+  let x, y;
+  if (msg.drop && cursor) { x = cursor.x - 40; y = cursor.y - 20; }
+  else if (num(saved.x) !== undefined && num(saved.y) !== undefined) { x = saved.x; y = saved.y; }
+  else if (num(msg.x) !== undefined && num(msg.y) !== undefined) { x = msg.x; y = msg.y; }
+  else if (mainBounds) { x = mainBounds.x + 60; y = mainBounds.y + 60; }
+  else { x = ds[0].x + 60; y = ds[0].y + 60; }
+  const r = {x, y, ...size};
+  let best = null, bo = 0;
+  for (const a of ds) { const o = ovl(r, a); if (o > bo) { bo = o; best = a; } }
+  if (!best && mainBounds) {            // the saved monitor is gone: use the one the main window is on
+    const cx = mainBounds.x + mainBounds.width / 2, cy = mainBounds.y + mainBounds.height / 2;
+    best = ds.find(a => cx >= a.x && cx < a.x + a.width && cy >= a.y && cy < a.y + a.height);
+  }
+  if (!best) best = ds[0];
+  const width = Math.min(r.width, best.width), height = Math.min(r.height, best.height);
+  return {
+    x: Math.round(Math.max(best.x, Math.min(r.x, best.x + best.width - width))),
+    y: Math.round(Math.max(best.y, Math.min(r.y, best.y + best.height - height))),
+    width, height,
+  };
+}
+const popStore = read(POPS, {});
+const pops = new Map();                       // view -> BrowserWindow
+let popSaveT = null;
+const popFlush = () => { clearTimeout(popSaveT); popSaveT = null; try { fs.writeFileSync(POPS, JSON.stringify(popStore)); } catch (e) {} };
+const popSoon = () => { if (!popSaveT) popSaveT = setTimeout(popFlush, 500); };
+function popRemember(view, w, open) {
+  if (!w.isDestroyed() && !w.isMinimized()) {
+    const max = w.isMaximized(), b = w.getNormalBounds ? w.getNormalBounds() : w.getBounds();
+    popStore[view] = {...popStore[view], x: b.x, y: b.y, width: b.width, height: b.height, max};
+  }
+  popStore[view] = {...popStore[view], open};
+}
+function openPop(view, msg) {
+  if (!isView(view)) return null;
+  const have = pops.get(view);
+  if (have && !have.isDestroyed()) { focusWin(have); return have; }
+  msg = msg || {};
+  const saved = popStore[view];
+  const scr = require("electron").screen;
+  const b = placePop(saved, msg, msg.drop ? scr.getCursorScreenPoint() : null, scr.getAllDisplays(), win && !win.isDestroyed() ? win.getBounds() : null);
+  const w = new BrowserWindow({
+    ...b, minWidth: 300, minHeight: 200, backgroundColor: "#0a0a0a", title: typeof msg.title === "string" && msg.title ? msg.title.slice(0, 200) : "baton",
+    autoHideMenuBar: true, icon: ICON, webPreferences: WEBPREFS,
+  });
+  pops.set(view, w);
+  if (saved && saved.max && !msg.drop) w.maximize();
+  popStore[view] = {...saved, ...b, max: !!(saved && saved.max && !msg.drop), open: true}; popSoon();
+  wire(w, popUrl(view));
+  w.loadURL(popUrl(view, null, msg.pv));
+  const track = () => { if (!w.isDestroyed() && !w.isMinimized()) popRemember(view, w, true); popSoon(); };
+  w.on("move", track); w.on("resize", track);
+  w.on("close", () => { popRemember(view, w, quitting); popFlush(); });   // closed by you → not reopened; closed by quitting → reopened
+  w.on("closed", () => { if (pops.get(view) === w) pops.delete(view); });
+  return w;
+}
+function onAppMessage(m, from) {
+  if (typeof m !== "string" || !m.startsWith("baton-app:")) return;
+  if (m === "baton-app:install") return install();
+  if (m === "baton-app:dismiss") { dismissedAt = Date.now(); hideBanner(); return; }
+  const sp = m.indexOf(" ");
+  if (sp < 0) return;
+  let d; try { d = JSON.parse(m.slice(sp + 1)); } catch (e) { return; }
+  if (!d || typeof d !== "object") return;
+  const cmd = m.slice(0, sp);
+  if (cmd === "baton-app:pop") {
+    openPop(d.view, {x: num(d.x), y: num(d.y), w: num(d.w), h: num(d.h), drop: d.drop === true, title: d.title, pv: typeof d.pv === "string" ? d.pv : ""});
+  } else if (cmd === "baton-app:dock") {
+    const w = pops.get(d.view); if (w && !w.isDestroyed()) w.close();
+  } else if (cmd === "baton-app:focus") {
+    focusWin(d.view === "main" ? win : pops.get(d.view));
+  }
+}
+
+// the look and behaviour every baton window shares: the main window and the pop-outs
+function wire(w, home) {
+  const wc = w.webContents;
+  wc.setUserAgent(wc.getUserAgent() + " baton-app/" + app.getVersion());
+  // only app-level keys are taken here; everything else (Ctrl+W, Ctrl+T, Ctrl+R, …) reaches the page
+  wc.on("before-input-event", (e, i) => {
+    if (i.type !== "keyDown") return;
+    const c = i.control || i.meta, k = i.key.toLowerCase();
+    if (k === "f5" || (c && i.shift && k === "r")) { wc.reloadIgnoringCache(); e.preventDefault(); }
+    else if (k === "f11") { w.setFullScreen(!w.isFullScreen()); e.preventDefault(); }
+    else if (k === "f12" || (c && i.shift && k === "i")) { wc.toggleDevTools(); e.preventDefault(); }
+    else if (c && (k === "=" || k === "+")) { wc.setZoomLevel(wc.getZoomLevel() + 0.5); e.preventDefault(); }
+    else if (c && k === "-") { wc.setZoomLevel(wc.getZoomLevel() - 0.5); e.preventDefault(); }
+    else if (c && k === "0") { wc.setZoomLevel(0); e.preventDefault(); }
+  });
+  // links to anywhere else (GitHub, docs) open in your normal browser; our own ?view= pages open as pop-outs
+  wc.setWindowOpenHandler(({url}) => {
+    if (!ours(url)) outside(url);
+    else { const v = viewOf(url); if (v) openPop(v, {}); }
+    return {action: "deny"};
+  });
+  wc.on("will-navigate", (e, url) => {
+    if (!ours(url)) { e.preventDefault(); outside(url); }
+  });
+  wc.on("console-message", (e, ...a) => {        // the update popup's buttons and the pop-out commands talk back this way
+    onAppMessage(typeof e.message === "string" ? e.message : a[1], w);
+  });
+  wc.on("page-title-updated", (e, t) => {          // "(3) baton" → taskbar flash when something needs you
+    const n = +((/^\((\d+)\)/.exec(t) || [])[1] || 0);
+    if (n && !w.isFocused()) w.flashFrame(true);
+    if (w === win && process.platform === "darwin") app.setBadgeCount(n);
+  });
+  w.on("focus", () => w.flashFrame(false));
+  // can't reach the server (tailnet down, box asleep): say so and retry
+  wc.on("did-fail-load", (e, code, desc, url, main) => {
+    if (!main || code === -3) return;
+    if (conf.httpsUrl && url.startsWith(origin) && origin !== httpOrigin) { w.loadURL(home.replace(origin, httpOrigin)); return; }   // HTTPS not reachable: plain address
+    w.loadURL("data:text/html," + encodeURIComponent(`<body style="background:#0a0a0a;color:#ddd;font:14px ui-monospace,monospace;padding:2em">
+      <h3>baton can't reach ${origin}</h3><p>${desc}. Is Tailscale up on this computer? Retrying every 5 seconds…</p>
+      <p style="color:#777">The address lives in ${CONF.replace(/\\/g, "/")}</p>
+      <script>setTimeout(() => location.replace(${JSON.stringify(home)}), 5000)</script>`));
+  });
+}
 
 function create() {
   const st = read(STATE, {width: 1500, height: 920});
   win = new BrowserWindow({
     x: st.x, y: st.y, width: st.width, height: st.height, minWidth: 600, minHeight: 400,
     backgroundColor: "#0a0a0a", title: "RapierCraft TokenBaton", autoHideMenuBar: true,
-    icon: path.join(__dirname, "icon.png"),
-    webPreferences: {spellcheck: false, contextIsolation: true, sandbox: true},
+    icon: ICON, webPreferences: WEBPREFS,
   });
   if (st.max) win.maximize();
-  const ua = win.webContents.getUserAgent() + " baton-app/" + app.getVersion();
-  win.webContents.setUserAgent(ua);
+  wire(win, start);
   win.loadURL(start);
-
   const save = () => { if (!win.isMinimized()) fs.writeFileSync(STATE, JSON.stringify({...(win.isMaximized() ? read(STATE, {}) : win.getBounds()), max: win.isMaximized()})); };
-  win.on("close", save);
-
-  // only app-level keys are taken here; everything else (Ctrl+W, Ctrl+T, Ctrl+R, …) reaches the page
-  win.webContents.on("before-input-event", (e, i) => {
-    if (i.type !== "keyDown") return;
-    const c = i.control || i.meta, k = i.key.toLowerCase();
-    if (k === "f5" || (c && i.shift && k === "r")) { win.webContents.reloadIgnoringCache(); e.preventDefault(); }
-    else if (k === "f11") { win.setFullScreen(!win.isFullScreen()); e.preventDefault(); }
-    else if (k === "f12" || (c && i.shift && k === "i")) { win.webContents.toggleDevTools(); e.preventDefault(); }
-    else if (c && (k === "=" || k === "+")) { win.webContents.setZoomLevel(win.webContents.getZoomLevel() + 0.5); e.preventDefault(); }
-    else if (c && k === "-") { win.webContents.setZoomLevel(win.webContents.getZoomLevel() - 0.5); e.preventDefault(); }
-    else if (c && k === "0") { win.webContents.setZoomLevel(0); e.preventDefault(); }
-  });
-
-  // links to anywhere else (GitHub, docs) open in your normal browser
-  const ours = url => { try { return [origin, httpOrigin].includes(new URL(url).origin); } catch (e) { return false; } };
-  const outside = url => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); };   // web links only: never file:, ms-…: or other handlers
-  win.webContents.setWindowOpenHandler(({url}) => { if (!ours(url)) outside(url); return {action: "deny"}; });
-  win.webContents.on("will-navigate", (e, url) => {
-    if (!ours(url)) { e.preventDefault(); outside(url); }
-  });
-  win.webContents.on("console-message", (e, ...a) => {        // the update popup's buttons talk back this way
-    const m = typeof e.message === "string" ? e.message : a[1];
-    if (m === "baton-app:install") install();
-    else if (m === "baton-app:dismiss") { dismissedAt = Date.now(); hideBanner(); }
-  });
+  win.on("close", () => { quitting = true; save(); });   // closing the main window quits; pop-outs stay remembered as open
   win.webContents.on("did-finish-load", () => { if (offer && !installing && Date.now() - dismissedAt > REOFFER) showBanner(); });
-  win.webContents.on("page-title-updated", (e, t) => {          // "(3) baton" → taskbar flash when something needs you
-    const n = +((/^\((\d+)\)/.exec(t) || [])[1] || 0);
-    if (n && !win.isFocused()) win.flashFrame(true);
-    if (process.platform === "darwin") app.setBadgeCount(n);
-  });
-  win.on("focus", () => win.flashFrame(false));
-  // can't reach the server (tailnet down, box asleep): say so and retry
-  win.webContents.on("did-fail-load", (e, code, desc, url, main) => {
-    if (!main || code === -3) return;
-    if (conf.httpsUrl && url.startsWith(origin) && origin !== httpOrigin) { win.loadURL(httpUrl); return; }   // HTTPS not reachable: plain address
-    win.loadURL("data:text/html," + encodeURIComponent(`<body style="background:#0a0a0a;color:#ddd;font:14px ui-monospace,monospace;padding:2em">
-      <h3>baton can't reach ${origin}</h3><p>${desc}. Is Tailscale up on this computer? Retrying every 5 seconds…</p>
-      <p style="color:#777">The address lives in ${CONF.replace(/\\/g, "/")}</p>
-      <script>setTimeout(() => location.replace(${JSON.stringify(start)}), 5000)</script>`));
-  });
+  win.on("closed", () => { app.quit(); });
+  for (const [view, s] of Object.entries(popStore)) if (s && s.open === true && isView(view)) openPop(view, {});   // pop-outs left open last time
 }
 
 // ── self-update: baton's server carries this app's newest code. A closable popup offers it; nothing installs until you click ──
@@ -164,3 +266,5 @@ app.whenReady().then(() => {
   setInterval(checkUpdate, 15 * 60 * 1000);
 });
 app.on("window-all-closed", () => app.quit());
+
+if (process.env.BATON_APP_TEST) module.exports = {placePop, isView, viewOf, popUrl, onAppMessage, openPop, popStore, pops};   // for tests only

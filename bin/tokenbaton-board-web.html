@@ -1003,6 +1003,24 @@ body.vrec .vchip{color:#fff;background:oklch(0.6 0.2 25);border-color:oklch(0.6 
 #perfp .pfsp{display:block;margin-left:auto;color:var(--text2)} #perfp .pfsp rect{fill:currentColor;opacity:.75} #perfp .pfsp rect.ov{fill:var(--idle);opacity:1}
 #perfp .pfsp line{stroke:var(--idle);stroke-dasharray:2 2;stroke-width:1}
 #perfp .pfn{color:var(--faint);font-size:11px}
+/* pop-out windows: a tab, tile or session in a window of its own */
+.tab .tpop{width:18px;height:18px;color:var(--faint);visibility:hidden;font-size:12px} .tab:hover .tpop,.tab.popd .tpop{visibility:visible} .tab .tpop:hover{color:var(--text)}
+.tab.popd{opacity:.75} .tab.popd .tpop{color:var(--accent)} .tab.popd .tn{font-style:italic}
+.row.popd .t::after{content:" ⧉";color:var(--faint);font-weight:400}
+.panel.popd{border-style:dashed}
+.popholder{flex:1;display:grid;place-items:center;text-align:center;color:var(--dim);padding:20px;min-height:0}
+#ws > .popholder{height:100%}
+.popholder b{display:block;color:var(--text2);margin-bottom:6px;font-weight:600} .popholder p{margin:0 0 12px;font-size:12.5px}
+body.dockover::after{content:"Drop to dock it back here";position:fixed;inset:8px;border:2px dashed var(--accent);border-radius:14px;display:grid;place-items:center;
+  font:600 15px var(--mono,ui-monospace);color:var(--accent);background:oklch(from var(--bg) l c h / .6);z-index:9999;pointer-events:none}
+body.popwin header.top,body.popwin .rail,body.popwin #tabs,body.popwin #subtabs,body.popwin #cop,body.popwin #keybar,body.popwin #fab,body.popwin .popb{display:none!important}
+body.popwin #app{grid-template-rows:minmax(0,1fr)!important}   /* header and key bar hidden: the body is the only row */
+body.popwin .body,body.popwin .body.norail,body.popwin .body.norail.copon{grid-template-columns:minmax(0,1fr)!important}   /* the hidden rail takes no column */
+#popbar{display:flex;align-items:center;gap:10px;padding:5px 10px;border-bottom:1px solid var(--line);background:var(--rail);font-size:12.5px;min-height:34px}
+#popbar #popgrip{cursor:grab;color:var(--dim);font-size:15px;padding:0 4px;user-select:none} #popbar #popgrip:active{cursor:grabbing}
+#popbar .popk{font:600 10px var(--mono,ui-monospace);text-transform:uppercase;color:var(--faint);letter-spacing:.06em}
+#popbar b{color:var(--text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis} #popbar .sp{flex:1}
+#popbar .btn{padding:3px 10px;font-size:12px}
 </style></head>
 <body>
 <div id="app">
@@ -1069,6 +1087,52 @@ const qh = s => (s.queue ? ` · ${s.queue} queued` : "") + (s.hung ? ` · possib
 const LAYOUTS = {"1": [1, 1], "2": [2, 1], "3": [3, 1], "2x2": [2, 2], "3x2": [3, 2], "4x2": [4, 2]};
 const LS = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
 
+// ── pop-out windows: a tab, a tile or a session in a window of its own (another monitor). A view names the item:
+// tab:<tab id>, session:<pane id>, tile:<panel id>; /?view=<view> renders only that item. Every window on this device
+// shares one /api/sessions poll and one layout over a BroadcastChannel; the main window shows a popped item as a
+// placeholder, never twice. The pure part (no DOM, no page globals) is tested on its own: tests/popout/core.test.mjs
+/* pop:core */
+const POPC = {
+  RE: /^(tab|session|tile):([^\s\x00-\x1f]{1,200})$/,
+  split(view) {
+    const m = typeof view === "string" && POPC.RE.exec(view); if (!m) return null;
+    const [, kind, id] = m;
+    if (kind === "tab" && !/^[\w-]+$/.test(id)) return null;
+    if (kind === "session" && !/^[%@$\w.:-]+$/.test(id)) return null;
+    if (kind === "tile" && id[0] !== "@") return null;
+    return {kind, id};
+  },
+  parse(search) {
+    let v = null; try { v = new URLSearchParams(search || "").get("view"); } catch (e) { return null; }
+    return v && POPC.split(v) ? v : null;
+  },
+  url: view => "/?view=" + encodeURIComponent(view),
+  // the fast form: every pop-out loads the same page URL (the view rides in the hash), which the server lets the
+  // browser keep for good while it is this version (pv) and the main window prefetches: no round trip to open one
+  fastUrl: (view, pv) => /^[0-9a-f]{1,16}$/.test(pv || "") ? "/?pv=" + pv + "#view=" + encodeURIComponent(view) : POPC.url(view),
+  live(pops, now, ttl = 12000) { return new Set(Object.entries(pops || {}).filter(([v, t]) => now - t <= ttl && POPC.split(v)).map(([v]) => v)); },
+  covers: (live, kind, id) => !!live && live.has(kind + ":" + id),
+  // a routine tick fetches only when no window has fetched lately; a poll after an action always does
+  shouldFetch: (lastShared, now, routine, every = 2500) => !routine || !(now - (+lastShared || 0) < every * 0.9),
+  outside: (x, y, b) => !(x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h),
+  features: (x, y, w, h) => `popup,left=${Math.round(x)},top=${Math.round(y)},width=${Math.round(w)},height=${Math.round(h)}`,
+  adopt(ws, shared, localKeys) {
+    for (const k of Object.keys(ws)) if (!localKeys.includes(k) && !(k in shared)) delete ws[k];
+    for (const [k, v] of Object.entries(shared)) if (!localKeys.includes(k)) ws[k] = v;
+    return ws;
+  },
+};
+/* /pop:core */
+const POP = (() => {                                  // this window's own view, if it is a pop-out
+  const view = POPC.parse(location.search) || POPC.parse(location.hash.slice(1)); if (!view) return null;
+  if (!location.search.includes("view=")) history.replaceState(null, "", POPC.url(view));   // a reload keeps the view
+  const {kind, id} = POPC.split(view);
+  return {view, kind, id, tab: kind === "tab" ? null : {id: "pop", name: "", kind: "manual", layout: "auto", slots: [{pin: id, cur: id}], focus: 0, max: null, cols: {}}};
+})();
+const BC = "BroadcastChannel" in window ? new BroadcastChannel("baton") : null;
+const bcPost = m => { try { BC?.postMessage(m); } catch (e) {} };
+let POPS = POP ? {} : Object.fromEntries([...POPC.live(LS("baton.pops", {}), Date.now())].map(v => [v, Date.now()])), POPW = {}, POPLIVE = new Set(Object.keys(POPS));
+
 let D = {sessions: [], clients: [], groups: [], tags: [], dirs: [], tmux: []}, now = Date.now() / 1000;
 const blank = layout => ({layout, cols: {}, slots: [], focus: 0, max: null});
 let ws = Object.assign({mode: "term", rail: true, term: blank("2x2"), inbox: blank("2")}, LS("baton.ws3", {}));
@@ -1076,8 +1140,8 @@ let railView = LS("baton.rail", "wait"), query = "", shut = LS("baton.shut", {})
 let drafts = LS("baton.drafts", {}), mobId = null, stopArm = {};
 let notes = LS("baton.notes", []), nset = Object.assign({sound: true, pop: true, idle: true}, LS("baton.nset", {}));
 let lastEv = 0, booted = false;
-const curTab = () => ws.tabs?.find(t => t.id === ws.tab) || ws.tabs?.[0] || ws.term;
-const W = () => ws.mode === "inbox" ? ws.inbox : curTab();
+const curTab = () => POP ? POP.tab || ws.tabs?.find(t => t.id === POP.id) || POP.gone || (POP.gone = blank("auto")) : ws.tabs?.find(t => t.id === ws.tab) || ws.tabs?.[0] || ws.term;
+const W = () => POP?.tab || (ws.mode === "inbox" ? ws.inbox : curTab());   // a session pop-out: its one tile, as terminal or chat
 const isAuto = () => W().layout === "auto";
 const MAX_TILES = 12;
 if (!ws.tiling) {                     // auto-tiling becomes the terminal default; what's on screen now becomes its tiles
@@ -1102,11 +1166,17 @@ const wsShared = () => Object.fromEntries(Object.entries(ws).filter(([k]) => !WS
 let wsLocalT = 0, wsLocal = "";
 function wsFlush() {
   clearTimeout(wsLocalT); wsLocalT = 0;
-  const j = JSON.stringify(ws); if (j !== wsLocal) { localStorage.setItem("baton.ws3", j); wsLocal = j; }
+  // a pop-out keeps the main window's own view (mode, rail, tab) in storage: it writes the shared layout only
+  const j = JSON.stringify(POP ? Object.assign(LS("baton.ws3", {}), wsShared()) : ws); if (j !== wsLocal) { localStorage.setItem("baton.ws3", j); wsLocal = j; }
 }
 addEventListener("pagehide", wsFlush);
+let wsBcT = 0, wsBcLast = "";
 const saveWs = () => {
   if (!wsLocalT) wsLocalT = setTimeout(wsFlush, 250);     // renders call this all the time: write once things settle
+  if (BC && !wsBusy && !wsBcT) wsBcT = setTimeout(() => {  // the other windows on this device follow at once
+    wsBcT = 0; const cur = JSON.stringify(wsShared()); if (cur === wsBcLast) return;
+    wsBcLast = cur; bcPost({t: "ws", ws: cur});
+  }, 30);
   if (!wsSynced || wsBusy) return;
   clearTimeout(wsPush);
   wsPush = setTimeout(async () => {
@@ -1117,10 +1187,16 @@ const saveWs = () => {
 };
 function wsAdopt(w, t) {
   wsBusy = true;
-  for (const k of Object.keys(ws)) if (!WS_LOCAL.includes(k) && !(k in w)) delete ws[k];
-  Object.assign(ws, Object.fromEntries(Object.entries(w).filter(([k]) => !WS_LOCAL.includes(k))));
-  wsT = t; localStorage.setItem("baton.wst", JSON.stringify(wsT)); localStorage.setItem("baton.ws3", JSON.stringify(ws));
-  try { render(true); } finally { wsBusy = false; wsLast = JSON.stringify(wsShared()); }
+  POPC.adopt(ws, w, WS_LOCAL);
+  wsT = t; localStorage.setItem("baton.wst", JSON.stringify(wsT)); wsFlush();
+  try { render(true); } finally { wsBusy = false; wsLast = wsBcLast = JSON.stringify(wsShared()); bcPost({t: "ws", ws: wsBcLast}); }
+}
+function wsFromWindow(txt) {                      // another window on this device changed the layout
+  if (txt === JSON.stringify(wsShared())) return;
+  wsBusy = true;
+  // compared with this window's own serialization afterwards (key order can differ): only real changes go back out
+  try { POPC.adopt(ws, JSON.parse(txt), WS_LOCAL); wsLast = wsBcLast = JSON.stringify(wsShared()); if (!POP) wsFlush(); renderSoon(true); }
+  catch (e) {} finally { wsBusy = false; }
 }
 async function wsSync() {
   try {
@@ -1133,13 +1209,14 @@ async function wsSync() {
   wsSynced = true;
 }
 function wsCheck(stamp) {                         // from each poll: another device changed the layout
-  if (!WS_SYNC || !wsSynced || !stamp || stamp.t <= wsT || stamp.dev === DEV) return;
+  if (POP || !WS_SYNC || !wsSynced || !stamp || stamp.t <= wsT || stamp.dev === DEV) return;   // pop-outs follow the main window
   if (document.querySelector(".dragging, .selhold")) return;          // not in the middle of a drag
   wsSynced = false; wsSync();
 }
 // ?nosync, automated and headless browsers never touch the shared layout (the server refuses headless writes too)
 const WS_SYNC = !new URLSearchParams(location.search).has("nosync") && !navigator.webdriver && !/Headless/.test(navigator.userAgent);
-if (WS_SYNC) (function go() { D.all ? wsSync() : setTimeout(go, 300); })();   // after the session list, so the score sees live sessions
+if (WS_SYNC && POP) wsSynced = true;          // a pop-out starts from this device's layout and pushes its own changes
+else if (WS_SYNC) (function go() { D.all ? wsSync() : setTimeout(go, 300); })();   // after the session list, so the score sees live sessions
 const IN_APP = /baton-app/.test(navigator.userAgent);
 if (IN_APP && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
 document.addEventListener("keydown", e => {          // Ctrl+W deletes a word in text boxes too (the app lets it through)
@@ -1583,7 +1660,7 @@ function ptToBoard(id) {                           // "open in its own tab": the
 function ptHead(i, sp, K, id) {
   return `<div class="ph" draggable="true"><span class="no">${i + 1}</span><span class="picw">${K.icon(sp, id)}</span>
     <div class="ti"><div class="tl"><span class="x"></span><b class="ptupd hidden" data-pact="reload" title="This page changed: click to reload">updated</b></div></div>
-    ${K.tools(sp, id)}<button class="ib hide-m" data-pact="max" title="Maximise (Alt+M, or double-click the header)">${ICON.max}</button>
+    ${K.tools(sp, id)}<button class="ib hide-m popb" data-pact="popout" title="Pop out into its own window (or drag this bar out of baton)">⧉</button><button class="ib hide-m" data-pact="max" title="Maximise (Alt+M, or double-click the header)">${ICON.max}</button>
     <button class="ib untile hide-m" data-pact="untile" title="Close this tile (Alt+X)">✕</button></div>`;
 }
 function ptPatch(p, sl, i) {
@@ -1607,6 +1684,7 @@ function ptClick(e, p) {
   const a = e.target.closest("[data-pact]"); if (!a || a.tagName === "SELECT") return;
   const id = p.dataset.key, sp = ptSpec(id), K = sp && PT.kinds[sp.kind], i = slotIndex(p), act = a.dataset.pact;
   if (act === "untile") { untile(i); return; }
+  if (act === "popout") { popOut("tile:" + id, popRect(p)); return; }
   if (act === "max") { const w = W(); w.max = w.max === i ? null : i; saveWs(); render(); setTimeout(redrawAll, 30); return; }
   if (K) K.act?.(act, p, sp, id, a);
 }
@@ -1972,7 +2050,7 @@ function copCtx() {
   const h = fs ? `focused: <b>${esc(nm(fs))}</b> <span class="small">${esc(fs.id)}</span>` : `<span class="small">no session focused</span>`;
   if (el.innerHTML !== h) el.innerHTML = h;
 }
-const copLogCard = (ev, c) => api("/api/copilot/log", Object.assign({ev, card: c}, c.wake ? {wake: c.wake, i: c.wi} : {})).catch(() => {});
+const copLogCard = (ev, c) => api("/api/copilot/log", Object.assign({ev, card: c}, c.wake ? {wake: c.wake, i: c.wi} : {})).then(() => bcPost({t: "cop"}), () => {});
 
 // ── auto mode: low-risk cards approve themselves (hard rules in baton, then a Haiku classifier); 10 s to undo ──
 const AA = {on: true, data: null, undo: 10};
@@ -2196,6 +2274,7 @@ async function copSend(msg, opt = {}) {
     }
   } catch (e) { if (e.name === "AbortError") { a.err = "stopped to steer"; a.corrected = true; } else a.err = e.message; a.status = ""; }
   a.live = false; COP.busy = false; COP.ctrl = null; copDraw(true); copQueueDraw(); if (a.acts.some(c => c.do === "ask")) copQsLoad();
+  bcPost({t: "cop"});                      // the other baton windows on this device catch up
   if (COP.steer) {                         // restart: the original message plus the correction
     const q = COP.steer; COP.steer = null;
     setTimeout(() => copSend(COP.orig + "\n\nCORRECTION (I stopped your previous answer to add this; it wins where it conflicts):\n" +
@@ -2909,9 +2988,13 @@ document.addEventListener("visibilitychange", () => { if (document.hidden && upd
 let pollP = null, pollAgain = false, pollSig = "", pollDrawn = 0;
 function poll(routine) {
   if (pollP) { if (routine !== true) pollAgain = true; return pollP; }
+  // every baton window on this device shares one poll: a routine tick fetches only when no window did lately
+  // (the claim is a timestamp in localStorage) and the answer goes to the others over the BroadcastChannel
+  if (routine === true && BC && !POPC.shouldFetch(LS("baton.pollT", 0), Date.now(), true)) return Promise.resolve();
   pollP = (async () => { try { do { pollAgain = false; await poll1(); } while (pollAgain); } finally { pollP = null; } })();
   return pollP;
 }
+let pollTxt = "", pollDate = "";
 // the last answer, kept on this device: a fresh page shows it at once (marked offline) instead of a blank screen
 // until the first poll is back
 let snapT = 0, snapTxt = "";
@@ -2931,11 +3014,20 @@ function snapBoot() {
 async function poll1() {
   const ac = new AbortController(), to = setTimeout(() => ac.abort(), 20000);
   try {
+    if (BC) localStorage.setItem("baton.pollT", Date.now());
     const r = await fetch("/api/sessions", {cache: "no-cache", signal: ac.signal});
     if (r.status === 403) { location.reload(); throw new Error("locked"); }
     if (!r.ok) throw new Error("HTTP " + r.status);
+    const txt = await r.text(), date = r.headers.get("Date") || "";
+    pollTxt = txt; pollDate = date; bcPost({t: "sessions", txt, date});
+    took(txt, date);
+  } catch (e) { $("#live").classList.add("off"); }
+  finally { clearTimeout(to); }
+}
+function took(txt, date) {                  // an /api/sessions answer: this window's fetch, or another window's
+  try {
     // the build time and the artifacts stamp (its file is rewritten on every scan) aren't news; artCheck looks at the stamp
-    const txt = await r.text(), sig = txt.replace(/^\{"now": [\d.]+, /, "").replace(/"arts": [\d.]+/, ""), hd = Date.parse(r.headers.get("Date") || "");
+    const sig = txt.replace(/^\{"now": [\d.]+, /, "").replace(/"arts": [\d.]+/, ""), hd = Date.parse(date || "");
     $("#live").classList.remove("off");
     if (COP.qsT && Date.now() - COP.qsT > 10000) copQsLoad(true);   // questions a wake turn raised while the page sat open
     if (booted && sig === pollSig && Date.now() - pollDrawn < 15000) {     // nothing new: no parse, no render (ages redraw every 15 s)
@@ -2946,19 +3038,18 @@ async function poll1() {
     const j = JSON.parse(txt);
     if (hd) j.now = Math.max(j.now || 0, Math.floor(hd / 1000));
     pollSig = sig; pollDrawn = Date.now(); snapTxt = txt; snapSave();
-    if (j.ver) { BOOT_VER ??= j.ver; if (j.ver !== BOOT_VER) offerUpdate(); }
+    if (j.ver) { BOOT_VER ??= j.ver; if (j.ver !== BOOT_VER) offerUpdate(); else if (!POP) popPrefetch(); }
     D = j; D.all = j.sessions; D.archived = j.sessions.filter(s => s.archived); D.sessions = j.sessions.filter(s => !s.archived);
     unarchNotify();
     now = j.now;
     unTileArchived();
-    for (const e of j.events || []) { if (e.t > lastEv) { lastEv = e.t; if (booted) onEvent(e); } }
+    for (const e of j.events || []) { if (e.t > lastEv) { lastEv = e.t; if (booted && !POP) onEvent(e); } }   // the main window notifies, once
     if (!lastEv) lastEv = now;
     if (!booted) (window.requestIdleCallback || setTimeout)(() => skfWarm(), {timeout: 4000});   // the drawing code, ready before it's needed
     booted = true;
     for (const id of pendingNew.filter(byId)) { pendingNew = pendingNew.filter(x => x !== id); placeNew(id); }
     render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); skCheck(j.sketch); artCheck(j.arts);
-  } catch (e) { $("#live").classList.add("off"); }
-  finally { clearTimeout(to); }
+  } catch (e) { console.warn("sessions", e); }
 }
 const byId = id => (D.all || D.sessions).find(s => s.id === id);
 // ── archive: hidden everywhere (tiles, tabs, inbox, counts, notifications) but still running ──
@@ -3050,6 +3141,7 @@ function assign() {
   saveWs();
 }
 function place(id, i, soon) {          // soon (a click in the list): the row lights up now, the tile comes in the next frame
+  if (!POP && popdId(id)) { popFocus(popViewOf(id)); return; }
   if (phone()) { openMobile(id); return; }
   if (ws.mode === "overview") setMode("term");
   const w = W(); assign();
@@ -3074,6 +3166,7 @@ function place(id, i, soon) {          // soon (a click in the list): the row li
 }
 const slotOf = id => W().slots.findIndex(sl => sl.cur === id);
 function untile(i) {
+  if (POP?.tab) { popDock(POP.view); return; }
   const w = W(); if (!isAuto() || i < 0 || i >= w.slots.length) return;
   if (w.kind && w.kind !== "manual") (w.hidden ??= []).push(w.slots[i].pin);   // a smart tab remembers you closed it
   w.slots.splice(i, 1);
@@ -3127,11 +3220,13 @@ function renderTabs() {
   el.classList.toggle("hidden", !show); if (!show) return;
   const html = ws.tabs.map((t, k) => {
     const ids = tabIds(t), ss = ids.map(byId).filter(Boolean), ask = ss.filter(s => s.state === "ask").length, idle = ss.filter(s => s.state === "idle").length;
-    return `<div class="tab ${t.id === curTab().id ? "on" : ""}" data-tab="${t.id}" title="${k < 9 ? "Alt+Shift+" + (k + 1) : ""}${t.kind !== "manual" ? " · fills itself: " + esc(t.kind) + " " + esc(t.rule) : ""}">
+    const out = POPLIVE.has("tab:" + t.id);
+    return `<div class="tab ${t.id === curTab().id ? "on" : ""} ${out ? "popd" : ""}" draggable="true" data-tab="${t.id}" title="${out ? "In its own window · " : ""}"${k < 9 ? "Alt+Shift+" + (k + 1) : ""}${t.kind !== "manual" ? " · fills itself: " + esc(t.kind) + " " + esc(t.rule) : ""}">
       ${t.kind === "project" ? projIcon(t.rule) || `<span class="tk">~</span>` : t.dir ? projIcon(t.dir) : t.kind !== "manual" ? `<span class="tk">#</span>` : ""}<span class="tn">${esc(t.name)}</span><span class="tc">${ids.length}</span>${tabUpd(t) ? `<b class="tupd" title="A page in this tab changed">●</b>` : ""}
       ${ask ? `<b class="tw ask">${ask}</b>` : ""}${idle ? `<b class="tw">${idle}</b>` : ""}
+      <button class="tpop" data-tpop="${t.id}" title="${out ? "In its own window: bring it forward" : "Pop out into its own window (or drag the tab out of baton)"}">⧉</button>
       ${ws.tabs.length > 1 ? `<button class="tx" data-tx="${t.id}" title="Close tab (sessions keep running)">×</button>` : ""}</div>`;
-  }).join("") + `<button class="tadd" id="tadd" title="New tab (Alt+N)">+</button><span class="sp"></span><span class="thint">Alt+[ ] switch · drag a tile or session onto a tab</span>`;
+  }).join("") + `<button class="tadd" id="tadd" title="New tab (Alt+N)">+</button><span class="sp"></span><span class="thint">Alt+[ ] switch · drag a tile or session onto a tab · drag a tab, tile or session out of baton for its own window</span>`;
   if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
 }
 function renderSub() {
@@ -3146,6 +3241,7 @@ function renderSub() {
   if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
 }
 function switchTab(id, soon) {      // soon (a click or key): the tab lights up in this frame, its tiles come in the next
+  if (POP) return;
   if (!ws.tabs.some(t => t.id === id) || ws.tab === id) return; ws.tab = id; saveWs();
   if (soon) { renderTabs(); renderSoon(true); } else render(true);
 }
@@ -3345,7 +3441,7 @@ function layoutTree() {
   trects(w.tree, 4, 4, W_, H_, r, divs);
   const maxId = w.max !== null ? w.slots[w.max]?.pin : null;
   for (const p of $$(":scope > .panel", el)) {
-    const b = maxId ? (p.dataset.key === maxId ? {x: 4, y: 4, w: W_, h: H_} : null) : r[p.dataset.key];
+    const k = (p.dataset.key || "").replace(/^⧉/, ""), b = maxId ? (k === maxId ? {x: 4, y: 4, w: W_, h: H_} : null) : r[k];
     if (!b) { p.style.display = "none"; continue; }
     Object.assign(p.style, {display: "", left: b.x + "px", top: b.y + "px", width: b.w + "px", height: b.h + "px"});
   }
@@ -3441,7 +3537,7 @@ function render(full) {
   if (rsFull) full = true;
   rsFull = false; rsTok++;
   const after = rsAfter.splice(0);
-  try { render0(full); } finally { after.forEach(f => f()); }
+  try { render0(full); } finally { after.forEach(f => f()); if (POP && !POP.ready) popReady(); }
 }
 function render0(full) {
   renderTop();
@@ -3454,6 +3550,7 @@ function render0(full) {
   if (ov) { ws.mode === "work" ? renderWork() : renderOverview(); skfSync(); if (!phone()) return; }
   assign(); renderRail();
   if (wlOn()) renderWaitList();
+  else if (!POP && ws.mode === "term" && !phone() && POPLIVE.has("tab:" + curTab().id)) popHolder();
   else { $("#bodyel").classList.remove("wlm"); $("#ws").classList.remove("wl"); phone() ? renderMobile() : renderWs(full); }
   syncStreamSoon();
 }
@@ -3495,7 +3592,8 @@ function headCounts(S) {
 function renderTop() {
   renderKeybar();
   const hc = headCounts(D.sessions), n = st => hc[st], w = n("ask") + n("idle");
-  const title = (unread() ? `(${unread()}) ` : w ? `· ${w} ` : "") + "RapierCraft TokenBaton"; if (document.title !== title) document.title = title;
+  const title = POP ? popTitle(POP.view) + " · baton" : (unread() ? `(${unread()}) ` : w ? `· ${w} ` : "") + "RapierCraft TokenBaton"; if (document.title !== title) document.title = title;
+  if (POP) setText($("#poptitle"), popTitle(POP.view));
   $$(".md,.mtabs button").forEach(b => b.classList.toggle("on", b.dataset.mode === ws.mode));
   setText($("#mwait"), w || ""); $("#mwait").classList.toggle("ask", !!n("ask"));
   setHTML($("#counts"), `<span class="cnt"><span class="d ask"></span><b>${n("ask")}</b><i class="cl"> need you</i></span>
@@ -3547,7 +3645,7 @@ function row(s) {
   const i = phone() ? -1 : slotOf(s.id);
   const sub = s.draft ? `<span style="color:var(--idle)">✎ ${esc(s.draft)}</span>` : s.suggest ? `<span class="sg">💡 ${esc(s.suggest)}</span>`
     : esc([s.group, s.dir, s.loc].filter(Boolean).join(" · "));
-  return `<div class="row ${s.state} ${i >= 0 ? "on" : ""}" draggable="true" data-id="${esc(s.id)}">
+  return `<div class="row ${s.state} ${i >= 0 ? "on" : ""} ${popdId(s.id) ? "popd" : ""}" draggable="true" data-id="${esc(s.id)}">
     ${rowMark(s)}<span class="t">${esc(nm(s))}${s.labeling ? " ✨" : ""}</span>
     <span class="a">${s.state === "busy" ? "working" : age(s.since)}${i >= 0 ? `<span class="slotno">${i + 1}</span>` : ""}</span>
     <span class="s">${sub}</span>${waitBar(s)}<button class="rarch" data-arch="${esc(s.id)}" title="Archive: hide it, keep it running">⌫</button></div>`;
@@ -3575,8 +3673,9 @@ function renderWs(full) {
   const old = $$(":scope > .panel", el), byKey = new Map(), empties = [];
   for (const p of old) { const k = p.dataset.key; if (k && k !== "empty" && !byKey.has(k)) byKey.set(k, p); else empties.push(p); }
   const order = w.slots.map(sl => {
-    let p = sl.cur && byKey.get(sl.cur);
-    if (p) byKey.delete(sl.cur); else p = (kind === "term" && sl.cur && tileTake(sl.cur)) || empties.shift();
+    const out = sl.cur && popdId(sl.cur), k = out ? "⧉" + sl.cur : sl.cur;
+    let p = k && byKey.get(k);
+    if (p) byKey.delete(k); else p = (kind === "term" && !out && sl.cur && tileTake(sl.cur)) || empties.shift();
     if (!p) { p = document.createElement("section"); p.className = "panel fresh"; setTimeout(() => p.classList.remove("fresh"), 400); }
     return p;
   });
@@ -3612,7 +3711,7 @@ function renderWs(full) {
     order.forEach(p => { p.style.gridRow = ""; p.style.gridColumn = ""; });
     el.insertAdjacentHTML("beforeend", [...Array(c - 1)].map((_, k) => `<div class="gutter" data-g="${k}"></div>`).join(""));
   }
-  w.slots.forEach((sl, i) => (kind === "term" ? (isPt(sl.cur || sl.pin) ? ptPatch : patchTile) : patchPanel)(order[i], sl, i));
+  w.slots.forEach((sl, i) => (sl.cur && popdId(sl.cur) ? popPatch : kind === "term" ? (isPt(sl.cur || sl.pin) ? ptPatch : patchTile) : patchPanel)(order[i], sl, i));
   if (treeOn) layoutTree();            // again: fresh panels only now carry their session (data-key), which places them
   if (kind === "term") fitAll(!resizing);
   skfSync();
@@ -3658,6 +3757,7 @@ function headHTML(i, other) {
     <div class="ti"><div class="tl"><span class="d"></span><span class="picw"></span><span class="x"></span><span class="ms"></span><span class="typ hidden">TYPING</span><span class="mode"></span></div><div class="sub"></div></div>
     <button class="ib pinb" data-act="pin">${ICON.pin}</button>
     <button class="ib" data-act="${other}" title="${other === "chat" ? "Open as chat" : "Open as live terminal"}">${ICON[other]}</button>
+    <button class="ib hide-m popb" data-act="popout" title="Pop out into its own window (or drag this bar out of baton)">⧉</button>
     <button class="ib hide-m" data-act="max" title="Maximise (Alt+M, or double-click the header)">${ICON.max}</button>
     <button class="ib" data-act="menu" title="Name, group, tags, show in tmux, close">${ICON.more}</button>
     <button class="ib untile hide-m" data-act="untile" title="Close this tile (Alt+X); the session keeps running">✕</button></div>`;
@@ -4298,7 +4398,7 @@ function renderMobile(full) {
 addEventListener("popstate", () => { if (mobId) { saveDraft($(".panel.mob")); mobId = null; render(); syncStream(); } });
 
 // ── Waiting as a list: one row per session waiting on you, the urgent group first; a row opens only on click ──
-const wlOn = () => ws.mode === "inbox" && !(phone() && mobId);
+const wlOn = () => ws.mode === "inbox" && !POP && !(phone() && mobId);
 const WL = {open: new Set(), q: "", work: false, sel: null, gone: new Map()};     // gone: id → when you archived it
 const wlClean = t => String(t || "").replace(/^[\s╭╮╰╯│─┌┐└┘├┤═║]+|[\s╭╮╰╯│─┌┐└┘├┤═║]+$/g, "");
 const WL_OPT = /^(❯\s*)?\d+\.\s/, WL_GENERIC = /^(Do you want to|Would you like to)\b.{0,48}\?$/;
@@ -4422,7 +4522,7 @@ function wlOpen(id) { if (phone()) { openMobile(id); return; } setMode("term"); 
     if (!inList(e)) return;
     if (e.target.id === "wlq") { WL.q = e.target.value; renderWaitList(); return; }
     const t = e.target, id = t.closest(".wr")?.dataset.k;
-    if (t.tagName === "TEXTAREA" && id) { t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 160) + "px"; drafts[id] = t.value; saveDrafts(); }
+    if (t.tagName === "TEXTAREA" && id) { t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 160) + "px"; bcPost({t: "draft", key: id, value: t.value}); drafts[id] = t.value; saveDrafts(); }
   });
   wsel.addEventListener("keydown", e => {
     if (!inList(e)) return;
@@ -4520,8 +4620,8 @@ document.addEventListener("paste", e => {          // a screenshot or file on th
 // ── chat actions ──
 const panelSession = p => byId(p.dataset.key);
 const slotIndex = p => p.dataset.slot === "m" ? -1 : +p.dataset.slot;
-function saveDraft(p) { const ta = p && $("textarea:not(.kin)", p); if (ta && p.dataset.key && p.dataset.key !== "empty") { drafts[p.dataset.key] = ta.value; saveDrafts(); } }
-function grow(ta) { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 220) + "px"; ta.closest(".cmp").querySelector(".send").disabled = !ta.value.trim(); }
+function saveDraft(p) { const ta = p && $("textarea:not(.kin)", p); if (ta && p.dataset.key && p.dataset.key !== "empty") { if (drafts[p.dataset.key] !== ta.value) bcPost({t: "draft", key: p.dataset.key, value: ta.value}); drafts[p.dataset.key] = ta.value; saveDrafts(); } }
+function grow(ta) { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 220) + "px"; const b = ta.closest(".cmp")?.querySelector(".send"); if (b) b.disabled = !ta.value.trim(); }
 async function send(p, text) {
   const s = panelSession(p); text = text.trim(); if (!s || !text) return;
   const ta = $("textarea", p); $(".send", p).disabled = true;
@@ -4550,6 +4650,7 @@ function toast(msg, err, ms) {
 }
 function focusSlot(i) { if (wlOn() || i < 0 || i >= nslots()) return; W().focus = i; saveWs(); render(); focusInput(i); }
 function setMode(m, soon) {          // soon (a click or key): the button lights up in this frame, the view comes in the next
+  if (POP && !(m === "term" || (m === "inbox" && POP.tab))) return;   // a pop-out shows its one item (a session: as terminal or chat)
   ws.mode = m; saveWs(); if (m === "overview") loadStats(); if (m === "work") loadWork();
   if (soon) { renderTop(); renderSoon(true); } else render(true);
 }
@@ -4926,6 +5027,7 @@ function menu(s) {
       <div class="acts"><button class="btn pri" id="msave">Save</button></div></div>
     <div class="menu"><hr>
       <button id="mauto" title="Haiku names and groups it">✨ Label it for me</button>
+      ${POP ? "" : `<button id="mpop" title="Its own window, to put on another monitor (or drag its bar out of baton)">⧉ Pop out into its own window</button>`}
       ${s.fullscreen ? `<button id="mrestart" title="exits and resumes the same conversation">↻ Restart with full scrollback</button>` : ""}
       ${cl.map(c => `<button data-tty="${esc(c.tty)}">${c.width < 90 ? "📱" : "🖥"} Show in tmux on ${esc(c.tty)} <small>${esc(c.size)}${c === cl[0] ? " · active last" : ""}</small></button>`).join("")}
       <hr><button id="march">${s.archived ? "↩ Unarchive" : "⌫ Archive"}</button>
@@ -4936,6 +5038,7 @@ function menu(s) {
         await api("/api/meta", {id: s.id, label: $("#ml").value, group: $("#mg").value, tags: $("#mt").value.split(",").map(t => t.trim()).filter(Boolean)});
         closeOv(); toast("Saved"); poll();
       } else if (b.id === "mrestart") { closeOv(); restart([s.id]); }
+      else if (b.id === "mpop") { closeOv(); popOut("session:" + s.id); }
       else if (b.id === "march") { closeOv(); archive(s.id, !s.archived); }
       else if (b.id === "mauto") { await api("/api/autolabel", {id: s.id}); closeOv(); toast("Labelling…"); setTimeout(poll, 3500); }
       else if (b.dataset.tty) { await api("/api/open", {id: s.id, client: b.dataset.tty}); closeOv(); toast("Shown in tmux"); }
@@ -5003,13 +5106,15 @@ copInit();
 $("#tabs").addEventListener("click", e => {
   const x = e.target.closest("[data-tx]"); if (x) { e.stopPropagation(); closeTab(x.dataset.tx); return; }
   if (e.target.closest("#tadd")) { tabMenu(); return; }
+  const tp = e.target.closest("[data-tpop]"); if (tp) { e.stopPropagation(); const v = "tab:" + tp.dataset.tpop; POPLIVE.has(v) ? popFocus(v) : popOut(v); return; }
   const t = e.target.closest(".tab"); if (t) switchTab(t.dataset.tab, true);
 });
 $("#subtabs").addEventListener("click", e => { const b = e.target.closest("[data-sub]"); if (b) place(b.dataset.sub, W().focus); });
 $("#subtabs").addEventListener("dragstart", e => { const b = e.target.closest("[data-sub]"); if (b) drag = {id: b.dataset.sub}; });
+$("#tabs").addEventListener("contextmenu", e => { const t = e.target.closest(".tab"); if (!t) return; e.preventDefault(); tabCtx(t.dataset.tab); });
 $("#tabs").addEventListener("dblclick", e => { const t = e.target.closest(".tab"); if (t) renameTab(t.dataset.tab); });
 $("#tabs").addEventListener("auxclick", e => { const t = e.target.closest(".tab"); if (t && e.button === 1) closeTab(t.dataset.tab); });
-$("#tabs").addEventListener("dragover", e => { const t = e.target.closest(".tab"); if (!drag || !t) return; e.preventDefault(); $$(".tab").forEach(x => x.classList.toggle("drop", x === t)); });
+$("#tabs").addEventListener("dragover", e => { const t = e.target.closest(".tab"); if (!drag || drag.tab || !t) return; e.preventDefault(); $$(".tab").forEach(x => x.classList.toggle("drop", x === t)); });
 $("#tabs").addEventListener("dragleave", () => $$(".tab").forEach(x => x.classList.remove("drop")));
 $("#tabs").addEventListener("drop", e => {
   e.preventDefault(); $$(".tab").forEach(x => x.classList.remove("drop"));
@@ -5050,6 +5155,7 @@ ws_.addEventListener("click", e => {
     if (act === "pin") { const w = W(); if (w.slots[i].pin) { w.slots[i].pin = null; toast("Unpinned: this panel is automatic again"); } else { w.slots[i].pin = s.id; toast("Pinned here"); } saveWs(); render(); }
     if (act === "max") { const w = W(); w.max = w.max === i ? null : i; saveWs(); render(); setTimeout(() => { placeGutters(); redrawAll(); }, 30); }
     if (act === "menu") menu(s);
+    if (act === "popout") popOut("session:" + s.id, popRect(p));
     if (act === "untile") { const mt = manTab(); if (mt) tabRemove(mt, s.id); else untile(i); }
     if (act === "keys") { p.dataset.keys = p.dataset.keys === "1" ? "" : "1"; a.classList.toggle("on"); render(); }
     if (act === "chat" || act === "term") { const id = s.id; setMode(act === "chat" ? "inbox" : "term"); if (!phone()) place(id, W().focus); else openMobile(id); }
@@ -5119,12 +5225,13 @@ document.addEventListener("copy", e => {
 });
 let drag = null;
 document.addEventListener("dragstart", e => {
-  const r = e.target.closest?.(".row"), h = e.target.closest?.(".ph");
-  if (r) drag = {id: r.dataset.id}; else if (h) drag = {from: +h.closest(".panel").dataset.slot}; else return;
+  const r = e.target.closest?.(".row"), h = e.target.closest?.(".ph"), tb = e.target.closest?.("#tabs .tab");
+  if (r) drag = {id: r.dataset.id}; else if (h) drag = {from: +h.closest(".panel").dataset.slot}; else if (tb) drag = {tab: tb.dataset.tab}; else return;
   document.body.classList.add("ptdrag");          // frames would swallow the drag: they let it through while it lasts
   e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", "baton");
 });
 ws_.addEventListener("dragover", e => {
+  if (drag?.tab) return;
   if (drag && ws_.classList.contains("tree")) { const z = dropZone(e); if (z) { e.preventDefault(); showZone(z); } else showZone(null); return; }
   const p = e.target.closest(".panel"); if (!drag || !p) return; e.preventDefault(); $$(".panel").forEach(x => x.classList.toggle("drop", x === p)); });
 ws_.addEventListener("dragleave", e => { if (!ws_.contains(e.relatedTarget)) { $$(".panel").forEach(x => x.classList.remove("drop")); showZone(null); } });
@@ -5141,7 +5248,11 @@ ws_.addEventListener("drop", e => {
   else if (drag.from !== to) { [w.slots[drag.from], w.slots[to]] = [w.slots[to], w.slots[drag.from]]; w.focus = to; saveWs(); render(true); }
   drag = null;
 });
-document.addEventListener("dragend", () => { drag = null; document.body.classList.remove("ptdrag"); $$(".panel").forEach(x => x.classList.remove("drop")); showZone(null); });
+document.addEventListener("dragend", e => {
+  const d = drag, v = d && !POP && dragView(d);       // let go outside baton's window: that item gets a window of its own, there
+  if (v && e.dataTransfer?.dropEffect === "none" && POPC.outside(e.screenX, e.screenY, {x: screenX, y: screenY, w: outerWidth, h: outerHeight}))
+    popOut(v, {x: e.screenX, y: e.screenY, drop: true});
+  drag = null; document.body.classList.remove("ptdrag"); $$(".panel").forEach(x => x.classList.remove("drop")); showZone(null); });
 ws_.addEventListener("pointerdown", e => { const g = e.target.closest(".tdiv"); if (g) dragDivider(e, g); });
 ws_.addEventListener("dblclick", e => { if (e.target.closest(".tdiv")) { e.stopPropagation(); equalize(); } }, true);
 ws_.addEventListener("change", e => {                // a sketch tile's version picker: the newest follows new versions
@@ -5262,8 +5373,160 @@ $("#ovw").addEventListener("click", e => {
 });
 $("#bodyel").classList.toggle("norail", !ws.rail);
 if (ws.mode === "overview") loadStats();
+// ── pop-out windows (POPC, POP and the channel are at the top) ──
+function popRefresh() {                     // which items are out in windows of their own; redraw when that changed
+  const live = POPC.live(POPS, Date.now(), Infinity), ch = [...live].sort().join() !== [...POPLIVE].sort().join();
+  POPLIVE = live;
+  if (!POP) try { localStorage.setItem("baton.pops", JSON.stringify(POPS)); } catch (e) {}
+  if (ch && !POP && booted) { renderTabs(); renderSoon(true); }
+}
+function popViewOf(id) {                    // the pop-out that shows this session or tile (its own, or its tab's)
+  const own = (isPt(id) ? "tile:" : "session:") + id; if (POPLIVE.has(own)) return own;
+  for (const v of POPLIVE) if (v.startsWith("tab:")) { const t = ws.tabs.find(t => "tab:" + t.id === v); if (t && tabIds(t).includes(id)) return v; }
+  return null;
+}
+const popdId = id => !POP && POPLIVE.size > 0 && !!id && !!popViewOf(id);
+function popTitle(view) {
+  const v = POPC.split(view); if (!v) return "";
+  if (v.kind === "tab") return ws.tabs.find(t => t.id === v.id)?.name || "Tab";
+  if (v.kind === "tile") return ptSpec(v.id)?.title || v.id.replace(/^@\w+-?/, "") || "Tile";
+  const s = byId(v.id); return s ? nm(s) : v.id;
+}
+function popRect(p) {                       // a tile's place on the screen: its window opens there, at its size
+  const r = p?.getBoundingClientRect?.(); if (!r) return {};
+  const dx = (outerWidth - innerWidth) / 2, dy = outerHeight - innerHeight - dx;
+  return {x: screenX + dx + r.left, y: screenY + dy + r.top, w: Math.max(480, r.width), h: Math.max(320, r.height + 40)};
+}
+function dragView(d) {
+  if (d.tab) return "tab:" + d.tab;
+  if (d.id) return "session:" + d.id;
+  const id = d.from !== undefined && (W().slots[d.from]?.cur || W().slots[d.from]?.pin);
+  return id && !id.startsWith?.("⧉") ? (isPt(id) ? "tile:" : "session:") + id : null;
+}
+function popOut(view, o = {}) {
+  if (POP || !POPC.split(view)) return;
+  if (POPLIVE.has(view)) { popFocus(view); return; }
+  const tab = view.startsWith("tab:"), w = o.w || (tab ? Math.round(outerWidth * 0.8) : 900), h = o.h || (tab ? Math.round(outerHeight * 0.8) : 640);
+  const x = o.x ?? screenX + 60, y = o.y ?? screenY + 60, title = popTitle(view);
+  if (IN_APP) console.info("baton-app:pop " + JSON.stringify({view, url: POPC.fastUrl(view, BOOT_VER), pv: BOOT_VER, x: Math.round(x), y: Math.round(y), w, h, drop: !!o.drop, title}));
+  else {                                    // the window first: marking this one comes after
+    const win = open(POPC.fastUrl(view, BOOT_VER), "baton-" + view.replace(/\W/g, "_"), POPC.features(o.drop ? x - 40 : x, o.drop ? y - 20 : y, w, h));
+    if (!win) { toast("The browser blocked the new window: allow pop-ups for baton", true); return; }
+    POPW[view] = win;
+  }
+  POPS[view] = Date.now(); popRefresh();    // marked at once; the window confirms itself when it is up
+}
+function popPrefetch() {                   // the page a pop-out loads, in the cache before you ask for one
+  if (popPrefetch.done || !/^[0-9a-f]{1,16}$/.test(BOOT_VER || "")) return; popPrefetch.done = true;
+  (window.requestIdleCallback || setTimeout)(() => { const l = document.createElement("link"); l.rel = "prefetch"; l.href = "/?pv=" + BOOT_VER; document.head.appendChild(l); }, {timeout: 5000});
+}
+function popDock(view) {                    // back into the main window
+  if (!view) return;
+  delete POPS[view]; bcPost({t: "dock", view});
+  if (IN_APP) console.info("baton-app:dock " + JSON.stringify({view}));
+  try { POPW[view]?.close(); } catch (e) {} delete POPW[view];
+  if (POP?.view === view) { popBye(); window.close(); setTimeout(() => toast("Docked back in baton: you can close this window"), 300); return; }
+  popRefresh();
+}
+function popFocus(view) {
+  if (!view) return;
+  if (IN_APP) console.info("baton-app:focus " + JSON.stringify({view}));
+  else try { if (view === "main") opener?.focus(); else if (POPW[view] && !POPW[view].closed) POPW[view].focus(); } catch (e) {}
+  bcPost({t: "focus", view});
+}
+function popHolder() {                      // the current tab is out in its own window: say so where its tiles were
+  const el = $("#ws"), v = "tab:" + curTab().id;
+  if (el.dataset.kind !== "popd") {
+    for (const c of [...el.children]) tileKeep(c) || c.remove();
+    el._h = "";
+    el.dataset.kind = "popd"; el.dataset.lay = ""; el.classList.remove("tree", "tiling", "maxed");
+    el.style.gridTemplateColumns = el.style.gridTemplateRows = "minmax(0,1fr)";
+  }
+  const html = `<div class="popholder"><div><b>⧉ “${esc(popTitle(v))}” is in its own window</b><p>Its tiles live there now; this window keeps everything else.</p>
+    <button class="btn pri" data-popfocus="${esc(v)}">Show it</button> <button class="btn" data-popdock="${esc(v)}">Dock back here</button></div></div>`;
+  if (el._h !== html) { el.innerHTML = html; el._h = html; }
+  skfSync();
+}
+function popPatch(p, sl, i) {               // a session or tile that is out in a window of its own
+  const id = sl.cur || sl.pin, key = "⧉" + id, v = popViewOf(id);
+  p.className = "panel popd" + (W().focus === i ? " focus" : "");
+  if (p.dataset.key !== key || p.dataset.v !== v) {
+    p.dataset.key = key; p.dataset.v = v; p.dataset.sig = "";
+    p.innerHTML = `<div class="ph" draggable="true"><span class="no">${i + 1}</span><div class="ti"><div class="tl"><span class="x"></span></div></div></div>
+      <div class="popholder"><div><b>⧉ In its own window</b><p class="popn"></p><button class="btn pri" data-popfocus="${esc(v)}">Show it</button> <button class="btn" data-popdock="${esc(v)}">Dock back here</button></div></div>`;
+  }
+  setText($(".ph .x", p), popTitle((isPt(id) ? "tile:" : "session:") + id));
+  setText($(".popn", p), v.startsWith("tab:") ? "with its tab, “" + popTitle(v) + "”" : "");
+}
+function tabCtx(id) {
+  const t = ws.tabs.find(x => x.id === id); if (!t) return;
+  const v = "tab:" + id, out = POPLIVE.has(v);
+  overlay(`<div class="form" style="padding-bottom:4px"><h2>${esc(t.name)}</h2></div><div class="menu">
+      ${out ? `<button data-tc="focus">⧉ Show its window</button><button data-tc="dock">↩ Dock it back here</button>` : `<button data-tc="pop">⧉ Pop out into its own window <small>or drag the tab out of baton</small></button>`}
+      <hr><button data-tc="rename">Rename…</button>${ws.tabs.length > 1 ? `<button data-tc="close" class="danger">Close tab</button>` : ""}</div>`, "", e => {
+    const b = e.target.closest("[data-tc]"); if (!b) return; closeOv();
+    ({pop: () => popOut(v), focus: () => popFocus(v), dock: () => popDock(v), rename: () => renameTab(id), close: () => closeTab(id)})[b.dataset.tc]();
+  });
+}
+function draftFromWindow(key, value) {      // a reply box typed into in another window
+  drafts[key] = value;
+  for (const ta of [...$$(`.panel[data-key="${CSS.escape(key)}"] textarea:not(.kin)`), ...$$(`[data-k="${CSS.escape(key)}"] .wx textarea`)])
+    if (ta !== document.activeElement && ta.value !== value) { ta.value = value; if (ta.closest(".cmp")) grow(ta); }
+}
+function popReady() {                       // first drawn: the speed check reads this (tests/popout)
+  if (!D.all?.length || !window.batonPop) return;
+  if (POP.tab && !$(`#ws > .panel[data-key="${CSS.escape(POP.id)}"]`) && byId(POP.id)) return;
+  POP.ready = true; window.batonPop.readyMs = performance.now(); document.body.dataset.popready = "1";
+}
+const popHello = () => bcPost({t: "pop", view: POP.view, on: true, title: document.title});
+const popBye = () => bcPost({t: "pop", view: POP.view, on: false});
+if (BC) BC.onmessage = e => {
+  const m = e.data || {};
+  if (m.t === "sessions") { pollTxt = m.txt; pollDate = m.date; took(m.txt, m.date); }
+  else if (m.t === "need") { if (pollTxt) bcPost({t: "sessions", txt: pollTxt, date: pollDate}); }
+  else if (m.t === "ws") wsFromWindow(m.ws);
+  else if (m.t === "pop") { if (!POP && POPC.split(m.view)) { if (m.on) POPS[m.view] = Date.now(); else delete POPS[m.view]; popRefresh(); } }
+  else if (m.t === "who") { if (POP) popHello(); }
+  else if (m.t === "dock") { if (POP?.view === m.view) window.close(); else if (!POP) { delete POPS[m.view]; popRefresh(); } }
+  else if (m.t === "focus") { if (POP ? POP.view === m.view : m.view === "main") window.focus(); }
+  else if (m.t === "draft") draftFromWindow(m.key, m.value);
+  else if (m.t === "cop") { if (COP.open && !COP.busy) copLoad(); }
+};
+window.batonPop = {view: POP?.view || null, readyMs: 0, popOut, dock: popDock, focus: popFocus, pops: () => new Set(POPLIVE)};
+document.addEventListener("click", e => {
+  const f = e.target.closest?.("[data-popfocus]"); if (f) { e.stopPropagation(); popFocus(f.dataset.popfocus); return; }
+  const d = e.target.closest?.("[data-popdock]"); if (d) { e.stopPropagation(); popDock(d.dataset.popdock || POP?.view); }
+}, true);
+// a pop-out's grip dropped onto the main window docks it back
+let dockT = 0;
+document.addEventListener("dragover", e => {
+  if (POP || ![...(e.dataTransfer?.types || [])].includes("application/x-baton-dock")) return;
+  e.preventDefault(); e.dataTransfer.dropEffect = "move"; document.body.classList.add("dockover");
+  clearTimeout(dockT); dockT = setTimeout(() => document.body.classList.remove("dockover"), 250);
+}, true);
+document.addEventListener("drop", e => {
+  const v = !POP && e.dataTransfer?.getData("application/x-baton-dock"); if (!v) return;
+  e.preventDefault(); e.stopPropagation(); document.body.classList.remove("dockover"); popDock(v); toast("Docked back");
+}, true);
+if (POP) {                                  // this window shows one item: no rail, tab bar or copilot; a slim bar instead
+  ws.mode = "term"; ws.rail = false;
+  document.body.classList.add("popwin"); $("#bodyel").classList.add("norail");
+  $(".mainc").insertAdjacentHTML("afterbegin", `<div id="popbar"><span id="popgrip" draggable="true" title="Drag onto the main baton window to dock it back">⠿</span>
+    <span class="popk">${POP.kind}</span><b id="poptitle"></b><span class="sp"></span><span class="live" id="poplive"></span>
+    <button class="btn" data-popfocus="main" title="Bring the main baton window forward">Main window</button><button class="btn" data-popdock title="Back into the main window">↩ Dock back</button></div>`);
+  $("#popgrip").addEventListener("dragstart", e => { e.dataTransfer.setData("application/x-baton-dock", POP.view); e.dataTransfer.setData("text/plain", "baton " + POP.view); e.dataTransfer.effectAllowed = "move"; });
+  $("#popgrip").addEventListener("dragend", e => { if (e.dataTransfer.dropEffect !== "none") popDock(POP.view); });
+  popHello(); bcPost({t: "need"});          // the main window marks it; the freshest sessions list comes over the channel
+  addEventListener("pagehide", popBye);
+} else if (BC) {                            // the main window: who is out there (at start, then every 4 s)
+  let whoAt = 0;
+  const who = () => { const prev = whoAt; whoAt = Date.now();
+    for (const [v, t] of Object.entries(POPS)) if (prev && t < prev - 1000) delete POPS[v];   // didn't answer the last call
+    popRefresh(); bcPost({t: "who"}); };
+  who(); setInterval(who, 4000);
+}
 try { snapBoot(); } catch (e) { console.warn("snapshot", e); }
-poll();
+poll(POP && BC ? true : undefined);          // a pop-out takes the latest answer from the other windows when there is a fresh one
 
 // ── voice dictation (bin/voice/voice.js): the page's side. Loaded on first use, or at start when it's on for this device ──
 let VOICE = null;
@@ -5390,7 +5653,7 @@ function pfPanel() {
     <div class="pfn">Server numbers are /api/perf (every request baton answered, streams left out); page numbers are this tab's own. Long tasks: total blocked per 10 s.</div>`;
 }
 async function pfPoll() {
-  if (PF.busy || document.hidden) return; PF.busy = true;
+  if (PF.busy || document.hidden || POP) return; PF.busy = true;
   try { const r = await fetch("/api/perf", {cache: "no-store"}); if (r.ok) { PF.r = await r.json(); pfReadout(); pfPanel(); } }
   catch (e) {} finally { PF.busy = false; }
 }
