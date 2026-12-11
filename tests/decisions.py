@@ -49,9 +49,13 @@ check("questions stored open", [q["id"] for q in qs] == ["q1", "q2"] and all(q["
 sec = bw.cop_questions_section()
 check("snapshot lists PENDING QUESTIONS", sec.startswith("PENDING QUESTIONS") and "q1" in sec and "Merge #44037" in sec, sec)
 
-acts2 = bw.cop_actions('```baton-action\n{"do": "ask", "id": "q1", "title": "Another q1", "options": ["a", "b"]}\n```')
+acts2 = bw.cop_actions('```baton-action\n{"do": "ask", "id": "q1", "title": "Another q1", "options": ["a", "b"]}\n'
+                       '```\n```baton-action\n{"do": "ask", "id": "q1", "title": "Another q1", "options": ["a", "b"]}\n```')
 bw.cop_questions_add(acts2, "turn2")
-check("a reused open id gets a suffix, also on the card", acts2[0]["q"] == "q1-2" and any(q["id"] == "q1-2" for q in bw.cop_questions()), acts2)
+q1 = next(q for q in bw.cop_questions() if q["id"] == "q1")
+check("re-asking an open id updates it in place (owner changed direction)", acts2[0]["q"] == "q1" and q1["title"] == "Another q1"
+      and q1["options"] == ["a", "b"] and q1.get("upd") and "title" in q1.get("diff", ""), q1)
+check("a second ask with that id in the same turn gets a suffix", acts2[1]["q"] == "q1-2" and any(q["id"] == "q1-2" for q in bw.cop_questions()), acts2)
 
 got = bw.cop_answers("ANSWER [q2] Keep the 85% gate?: Keep\nANSWER [q1-2] Another q1: b\nnot an ANSWER [q9] line: x")
 check("answers parsed from the message", got == [("q2", "Keep"), ("q1-2", "b")], got)

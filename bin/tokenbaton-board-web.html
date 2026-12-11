@@ -862,6 +862,25 @@ svg.bars{height:auto}
 #copwatches .trh b{flex:none}#copwatches .trh .trg{flex:1;min-width:0;margin:0}
 .coph{flex-wrap:nowrap}.coph .small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.trbar .ib.tx{white-space:nowrap}
 #copautob.on{color:var(--hl)}#copautob,#copbtn{position:relative}.cstale{position:absolute;top:-3px;right:-3px;min-width:14px;height:14px;padding:0 3px;border-radius:7px;background:var(--ask,#e5484d);color:#fff;font:700 9.5px/14px system-ui,sans-serif;text-align:center;pointer-events:none}#copautob.off{color:var(--faint)}#copaab{width:auto;padding:0 6px;font-size:10.5px;font-weight:700;letter-spacing:.04em}#copaab.on{color:var(--busy)}#copaab.off{color:var(--faint);text-decoration:line-through}.aat{display:grid;grid-template-columns:auto 1fr auto;gap:2px 8px;align-items:center;font-size:11.5px;padding:2px 10px}.aat small{color:var(--faint)}.note.cop{border-left-color:var(--hl)}
+.decbtn{height:28px;padding:0 9px;white-space:nowrap;flex:none;border:1px solid var(--line2);border-radius:8px;color:var(--text2);font-weight:600;font-size:12.5px;display:inline-flex;align-items:center;gap:6px}
+.decbtn:hover{border-color:var(--focus);color:var(--text)}.decn{min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--panel2);border:1px solid var(--line2);color:var(--text);font:700 10px/14px system-ui,sans-serif;text-align:center}.decn:empty{display:none}
+.decbox{overflow-y:auto;font-size:12.5px}.decbox .btn{height:24px;padding:0 9px;font-size:11.5px}.decfull{flex:1;min-height:0}.decbox .dech{padding-bottom:4px}.decbox .dech .btn{height:22px}
+.decg .cth{padding-top:8px}.deci{margin:2px 10px 6px;padding:6px 8px;border:1px solid var(--line);border-left:3px solid var(--line2);border-radius:6px;display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
+.deci[data-kind=question]{border-left-color:var(--ask)}.deci[data-kind=session]{border-left-color:var(--busy)}.deci.later{opacity:.8}
+.decti{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.dectt{font-size:12.5px;font-weight:600;color:var(--text);text-align:left;text-decoration:none}.dectt:hover{text-decoration:underline}.decm{font-size:11px;color:var(--faint)}
+.decc{color:var(--dim);font-size:11.5px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.decw{color:var(--body)}
+.decx{white-space:pre-wrap;color:var(--text2);font-size:11.5px;max-height:30vh;overflow:auto}.decmore summary{cursor:pointer;color:var(--text2);font-size:11.5px}
+.decol{display:grid;gap:3px}.decb{display:grid;gap:1px;text-align:left;width:100%;padding:5px 8px;border-radius:6px;border:1px solid var(--line2);background:var(--panel2);color:var(--body);font:inherit;font-size:12px;cursor:pointer}
+.decb:hover{background:var(--hover);border-color:var(--focus)}.decb:focus-visible,.decbox .btn:focus-visible,.decbox .lnk:focus-visible{outline:2px solid var(--hl);outline-offset:1px}.decb.rec{border-color:var(--busy)}
+.decb .dbl{display:flex;gap:6px;align-items:baseline;font-weight:600}.decb .dbd{font-size:11px;color:var(--dim)}.decrb{font-size:9.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ink);background:var(--busy);border-radius:3px;padding:0 4px}
+.dect{display:flex;gap:6px;align-items:flex-end}.dect textarea{flex:1;min-width:0;resize:none;font:inherit;font-size:12px;padding:4px 6px;border-radius:6px;border:1px solid var(--line2);background:var(--field);color:var(--body)}
+.deca{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.deca .lnk{color:var(--dim);font-size:11px;text-decoration:underline;background:none;border:0;cursor:pointer;padding:0}.deca .sp{flex:1}
+.decupd,.decedit{color:var(--text2);text-decoration:underline dotted;cursor:help}.deci.retired{border-left-color:var(--faint);opacity:.6}.deci.retired .dectt,.deci.retired .decw{text-decoration:line-through}.decret{color:var(--dim);font-size:11.5px}
+.decin,.decta{width:100%;min-width:0;font:inherit;font-size:12px;padding:4px 6px;border-radius:6px;border:1px solid var(--line2);background:var(--field);color:var(--body)}.decta{resize:vertical;max-height:40vh}.decin:focus-visible,.decta:focus-visible{outline:2px solid var(--hl);outline-offset:1px}
+.decempty{padding:8px 12px;color:var(--faint)}.declater{padding:2px 12px 6px}.declater .lnk{background:none;border:0;cursor:pointer;color:var(--dim);font-size:11px}
+.dechl{animation:dechl 1.8s ease-out}@keyframes dechl{from{background:color-mix(in srgb,var(--hl) 22%,transparent)}to{background:transparent}}
+.decsheet{position:fixed;inset:0;z-index:46;background:var(--bg);display:flex;flex-direction:column}.dsh{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line2)}.decsheet .decbox{flex:1;min-height:0;font-size:13.5px}
+@media (max-width:820px){.deci{padding:9px}.decb{min-height:40px;padding:8px 10px}.decbox .btn{height:34px}.decbox .dech .btn{height:30px}.deca .lnk{padding:6px 0}}
 
 /* trackers: "where is X right now", pinned at the top of the copilot panel */
 #coptrack{max-height:50%}#coptrack .trbar{padding:5px 12px;cursor:pointer;gap:7px;flex-shrink:0}#coptrack .trbar em{font-style:normal;text-transform:none;letter-spacing:0}
@@ -1042,6 +1061,7 @@ body.popwin .body,body.popwin .body.norail,body.popwin .body.norail.copon{grid-t
     <button class="cmdk" id="cmdk">⌕ Jump to a session… <span class="sp"></span><kbd>Ctrl</kbd><kbd>K</kbd></button>
     <div class="fsz hide-m" id="fsz" title="Terminal text size (Alt + / Alt −)"><button data-fs="-1">A−</button><span id="fsv"></span><button data-fs="1">A+</button></div>
     <div class="layouts" id="layouts"></div>
+    <button class="decbtn hidden" id="decbtn" title="Decisions: nothing waiting">◧ <span class="hide-m">Decisions</span><b class="decn"></b></button>
     <button class="copbtn" id="copbtn" title="Copilot (Alt+C)">✦ <span class="hide-m">Copilot</span></button>
     <button class="bell hide-m micbtn" id="micbtn" data-mic title="Voice dictation: click to start and stop, or hold Right Ctrl (Shift+click: settings)"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5"/><path d="M3 8a5 5 0 0010 0M8 13v2"/></svg></button>
     <button class="bell hide-m" id="themebtn" title="Theme (Alt+Y cycles)"><svg width="15" height="15" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
@@ -1384,7 +1404,7 @@ function copToggle(on = !COP.open) {
   COP.open = on; localStorage.setItem("baton.cop", JSON.stringify(on));
   $("#bodyel").classList.toggle("copon", on); $("#copbtn").classList.toggle("on", on);
   document.documentElement.style.setProperty("--copw", COP.w + "px");
-  if (on) { if (!COP.items) copLoad(); setTimeout(() => $("#copin")?.focus(), 30); }
+  if (on) { if (!COP.items) copLoad(); decDraw(); setTimeout(() => $("#copin")?.focus(), 30); }
   copLiveSync();
   setTimeout(() => { render(true); redrawAll(); syncStream(); }, 60);
 }
@@ -2125,7 +2145,7 @@ function aaDraw() {
 
 // ── approve with the keyboard: Enter approves the highlighted card, Esc dismisses it, ↑↓ move the highlight ──
 let copSel = null, copArmed = true;               // copArmed: Enter must be released before it can approve again
-const pendingCards = () => COP.items.flatMap((it, mi) => (it.acts || []).map((c, ci) => ({c, mi, ci}))).filter(x => x.c.do !== "ask" && !x.c.q && !x.c.done && !x.c.dismissed && !x.c.invalid && x.c.auto !== "queued" && !aaBusy(x.c));
+const pendingCards = () => COP.items.flatMap((it, mi) => it.k === "dec" ? [] : (it.acts || []).map((c, ci) => ({c, mi, ci}))).filter(x => x.c.do !== "ask" && !x.c.q && !x.c.done && !x.c.dismissed && !x.c.invalid && x.c.auto !== "queued" && !aaBusy(x.c));
 function copHl() {
   const P = pendingCards(); if (!P.length) { copSel = null; return null; }
   let x = P.find(p => `${p.mi}:${p.ci}` === copSel); if (!x) { x = P[0]; copSel = `${x.mi}:${x.ci}`; }
@@ -2134,7 +2154,7 @@ function copHl() {
 function copCardKey(e) {                          // true when the key was for the cards
   if (!COP.open || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return false;
   const t = e.target;
-  if (t.classList?.contains("cbody") || t.closest?.(".memf")) return false;                 // editing a card's text or a memory
+  if (t.classList?.contains("cbody") || t.closest?.(".memf, .decbox")) return false;                 // editing a card's text or a memory
   if (t.id === "copin" && t.value.trim()) return false;                                     // typing a message: Enter sends it
   if (!t.closest?.("#cop")) return false;
   if (!["Enter", "Escape", "ArrowUp", "ArrowDown"].includes(e.key) || (e.key === "Enter" && e.shiftKey)) return false;
@@ -2176,7 +2196,8 @@ function copDraw(live) {
   if (COP.stick) el.scrollTop = el.scrollHeight;
 }
 function copItemHTML(it, mi, live) {
-  return it.k === "you" ? `<div class="cm you${it.corr ? " corr" : ""}">${it.corr ? `<span class="ctag">correction</span>` : ""}${esc(it.t)}</div>`
+  return it.k === "dec" ? `<div class="hidden"></div>`          // a tray approval's card with no chat copy: it runs through copApprove from here
+      : it.k === "you" ? `<div class="cm you${it.corr ? " corr" : ""}">${it.corr ? `<span class="ctag">correction</span>` : ""}${esc(it.t)}</div>`
       : it.k === "wake" ? `<div class="cm wake"><b>${it.kind === "tempclean" ? "🧹 safe temp cleanup" : "⚡ automatic update"}</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, "")).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
       : `<div class="cm ai">${aiBody(it, mi, live)}${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
           ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${it.activity ? actLine(it) : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">◉ ${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.trk || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">⌖ ${n.op === "failed" ? "couldn't update tracker" : n.op} <b>${esc(named(n.title || n.id))}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => c.do === "ask" || c.q ? "" : cardHTML(c, mi, ci)).join("")}
@@ -2431,6 +2452,250 @@ async function copApprove(mi, ci, btn, pick) {
   } catch (e) { if (soon && c.done === soon) c.done = ""; c.stale = e.message; btn.disabled = false; }
   copDraw(); setTimeout(poll, 400);
 }
+// ── Decisions tray: everything waiting on the owner in one place (the server's D.decisions: open questions, copilot
+// proposals nobody approved, sessions asking), rendered from D alone: no fetch to open it. One render function feeds
+// every place it shows: the copilot panel's top section (#copdec), panel tiles of kind "decisions", and the phone sheet
+// (#decsheet). A click hides the item in the same frame (DEC.gone) and the server confirms on the next poll ──
+const DEC = {gone: new Map(), ung: new Set(), x: new Set(), txt: {}, edit: new Set(), ed: {}, v: 0, later: false, open: LS("baton.decopen", true), sheet: false};
+const decD = () => D.decisions || {items: [], later: [], n: 0};
+const decItems = () => decD().items.filter(x => !DEC.gone.has(x.id)).sort((a, b) => b.t - a.t);
+const decFind = id => decD().items.find(x => x.id === id) || decD().later.find(x => x.id === id);
+const decTr = (s, n) => { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+const decUntil = u => { const d = new Date(u * 1000); return (d.toDateString() === new Date().toDateString() ? "" : d.toLocaleDateString([], {weekday: "short"}) + " ") + ghm(u); };
+function decGone(id) { DEC.gone.set(id, Date.now()); DEC.v++; }
+function decItemHTML(x, snoozed) {
+  const src = x.src === "copilot" ? "copilot" : named(x.src || ""), z = x.kind;
+  const mk = (x.upd ? ` · <span class="decupd" title="${esc(x.diff || "the copilot revised it")}">updated ${esc(ghm(x.upd))}</span>` : "") + (x.edited ? ` · <span class="decedit" title="${esc(x.edited.diff || "")}">edited by you</span>` : "");
+  const head = `<div class="decti">${x.retired ? `<span class="dectt">${esc(named(x.title))}</span>` : `<button class="lnk dectt" data-dec="go" title="Show where this came from">${esc(named(x.title))}</button>`}<span class="decm">${esc(src)} · ${esc(age(x.t))}${mk}${snoozed ? ` · back ${esc(decUntil(x.until))}` : ""}</span></div>`;
+  const tail = `<button class="lnk" data-dec="dismiss" title="Drop it for good">Dismiss</button>`;
+  if (x.retired) return `<div class="deci retired" data-id="${esc(x.id)}" data-kind="${z}">${head}${x.what ? `<div class="decw">${esc(named(x.what))}</div>` : ""}<div class="decret">${esc(x.retired.reason || "retired by the copilot")}</div></div>`;
+  if (snoozed) return `<div class="deci later" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="deca"><button class="btn" data-dec="unsnooze" title="Bring it back now">Unsnooze</button><span class="sp"></span>${tail}</div></div>`;
+  let body = "", main = "";
+  const ed = DEC.edit.has(x.id), E = DEC.ed[x.id] ||= {};
+  const edbar = `<div class="deca"><button class="btn pri" data-dec="save" title="Save your edit">Save</button><button class="btn" data-dec="cancel" title="Drop the edit">Cancel</button></div>`;
+  if (ed && z === "question") return `<div class="deci editing" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="decol">${(x.options || []).map((o, i) => `<input class="decin" data-dec-ed="o${i}" value="${esc(E["o" + i] ?? o)}" aria-label="Option ${i + 1}" title="Option ${i + 1}">`).join("")}</div>${edbar}</div>`;
+  if (ed && z === "approval") { const f = x.card?.do === "new" ? "prompt" : "text";
+    return `<div class="deci editing" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="decw">${esc(named(x.what || ""))}</div><textarea class="decta" rows="5" data-dec-ed="${f}" aria-label="${f}">${esc(E[f] ?? x.card?.[f] ?? "")}</textarea>${edbar}</div>`; }
+  const editable = z === "question" || (z === "approval" && ["send", "draft", "new"].includes(x.card?.do)), elnk = editable ? `<button class="lnk" data-dec="edit" title="Change the wording before you decide">Edit</button>` : "";
+  if (z === "question") {
+    const rec = askRec(x), descs = x.descs || [];
+    body = (x.context ? `<div class="decc" title="${esc(named(x.context))}">${esc(named(x.context))}</div>` : "")
+      + `<div class="decol">${(x.options || []).map((o, i) => `<button class="decb${i === rec ? " rec" : ""}" data-dec="answer" data-o="${i}" title="${i === rec ? "Recommended: " : ""}${esc(o)}"><span class="dbl">${esc(o)}${i === rec ? `<span class="decrb">Recommended</span>` : ""}</span>${descs[i] ? `<span class="dbd">${esc(named(descs[i]))}</span>` : ""}</button>`).join("")}</div>`
+      + (rec < 0 && x.recommend ? `<div class="decc">Recommended: ${esc(named(x.recommend))}</div>` : "")
+      + `<div class="dect"><textarea rows="1" data-dec-txt placeholder="Something else? Answer in your own words…" title="Enter sends · Shift+Enter new line">${esc(DEC.txt[x.id] || "")}</textarea><button class="btn" data-dec="send" title="Send this answer instead of an option">Send</button></div>`;
+    main = x.sketch ? `<button class="btn" data-dec="sketch" title="Open the sketch for this decision">✎ sketch</button>` : "";
+  } else if (z === "approval") {
+    const c = x.card || {}, tx = c.do === "send" || c.do === "draft" ? c.text : c.do === "new" ? c.prompt : "";
+    body = `<div class="decw">${esc(named(x.what || c.do))}</div>` + (c.why ? `<div class="decc" title="${esc(named(c.why))}">${esc(named(c.why))}</div>` : "")
+      + (!tx ? "" : String(tx).length <= 140 ? `<div class="decx">${esc(named(tx))}</div>`
+        : `<details class="decmore"${DEC.x.has(x.id) ? " open" : ""}><summary data-dec="x" title="Show all of it">${esc(decTr(named(tx), 140))}</summary><div class="decx">${esc(named(tx))}</div></details>`);
+    main = `<button class="btn pri" data-dec="approve" title="Approve the copilot's proposal: ${esc(named(x.what || c.do))}">Approve</button>`;
+  } else {
+    const rec = x.rec || "";
+    body = (x.question ? `<div class="decc" title="${esc(x.question)}">${esc(x.question)}</div>` : "")
+      + `<div class="decol">${(x.options || []).map(([k, l]) => `<button class="decb${k === rec ? " rec" : ""}" data-dec="key" data-k="${esc(k)}" title="Press ${esc(k)} in that session${k === rec ? " (recommended)" : ""}"><span class="dbl">${esc(l || k)}${k === rec ? `<span class="decrb">Recommended</span>` : ""}</span></button>`).join("")}</div>`;
+    main = x.to ? `<button class="btn" data-dec="go" title="Open that session">Open</button>` : "";
+  }
+  return `<div class="deci" data-id="${esc(x.id)}" data-kind="${z}">${head}${body}<div class="deca">${main}<span class="sp"></span>${elnk}<button class="lnk" data-dec="snooze" data-until="1h" title="Hide it for an hour">Snooze 1 h</button><button class="lnk" data-dec="snooze" data-until="tomorrow" title="Hide it until 08:00 tomorrow">Until tomorrow</button>${tail}</div></div>`;
+}
+const DEC_G = [["question", "Questions"], ["approval", "Approvals"], ["session", "Sessions needing you"]];
+const decRecN = items => items.filter(x => !x.retired && !DEC.edit.has(x.id) && (x.kind === "approval" && x.batch) || (x.kind === "question" && askRec(x) >= 0)).length;
+function decHTML(mode) {
+  const items = decItems(), later = (decD().later || []).filter(x => !DEC.ung.has(x.id)), cop = mode === "cop", nr = decRecN(items);
+  if (cop && !items.length && !later.length) return "";
+  const all = nr ? `<button class="btn pri" data-dec="all" title="Approve every proposal that can run in one go and answer every question with its recommended option">Approve all recommended · ${nr}</button>` : "";
+  let h = `<div class="cth trbar dech">${cop ? `<b data-dec="fold" title="Fold or unfold">${DEC.open ? "▾" : "▸"} decisions</b>` : `<b>decisions</b>`}<span class="small">${items.length ? items.length + " waiting" : "none waiting"}</span><span class="sp"></span>${all}</div>`;
+  if (cop && !DEC.open) return h;
+  h += !items.length ? `<div class="decempty">Nothing is waiting on you.</div>`
+    : DEC_G.map(([k, t]) => { const L = items.filter(x => x.kind === k); return L.length ? `<div class="decg" data-kind="${k}"><div class="cth"><b>${t}</b><span class="small">${L.length}</span></div>${L.map(x => decItemHTML(x)).join("")}</div>` : ""; }).join("");
+  if (later.length) h += `<div class="declater"><button class="lnk" data-dec="later" title="Snoozed items come back by themselves">${DEC.later ? "▾" : "▸"} later · ${later.length}</button></div>` + (DEC.later ? later.map(x => decItemHTML(x, true)).join("") : "");
+  return h;
+}
+function decDraw() {
+  const d = D.decisions, b = $("#decbtn");
+  if (d) for (const [id, t] of DEC.gone) if (!d.items.some(x => x.id === id) || Date.now() - t > 20000) DEC.gone.delete(id);
+  if (d) for (const id of DEC.ung) if (!d.later.some(x => x.id === id)) DEC.ung.delete(id);
+  if (b) {
+    const n = d ? decItems().length : 0; b.classList.toggle("hidden", !d);
+    const k = $(".decn", b); if (k && k.textContent !== (n ? String(n) : "")) { k.textContent = n || ""; b.title = n ? `${n} decision${n === 1 ? "" : "s"} waiting on you` : "Decisions: nothing waiting"; }
+  }
+  const T = [];
+  if (COP.open) { const e = $("#copdec"); if (e) T.push([e, "cop"]); }
+  for (const e of $$("#ws .decbox[data-dectile]")) T.push([e, "tile"]);
+  if (DEC.sheet) { const e = $("#decsheetb"); if (e) T.push([e, "tile"]); }
+  if (!T.length) return;
+  const key = JSON.stringify(d || 0) + "|" + DEC.v + "|" + (now / 60 | 0), H = {};     // ages move once a minute
+  for (const [el, mode] of T) {
+    if (el._k === key + mode) continue; el._k = key + mode;
+    const ae = document.activeElement, keep = ae && el.contains(ae) && ae.matches?.("[data-dec-txt],[data-dec-ed]") ? {id: ae.closest(".deci")?.dataset.id, sel: ae.matches("[data-dec-ed]") ? `[data-dec-ed="${ae.dataset.decEd}"]` : "[data-dec-txt]", s: ae.selectionStart, e: ae.selectionEnd} : null;
+    el.innerHTML = H[mode] ??= decHTML(mode);
+    if (keep?.id) { const t = $(`.deci[data-id="${CSS.escape(keep.id)}"] ${keep.sel}`, el); if (t) { t.focus(); t.setSelectionRange(keep.s, keep.e); } }
+  }
+}
+const decReady = async () => { if (!COP.items) await copLoad(); };
+function decFail(x, why) { DEC.gone.delete(x.id); DEC.v++; toast(`${decTr(named(x.what || x.title), 50)}: ${why}`, true); decDraw(); }
+// the chat's own copy of an approval's card, if this page has it: by wake id, else the same card, else the turn nearest in time
+function decFindCard(x) {
+  const c = x.card || {}, same = a => c.wake ? a.wake === c.wake && a.wi === c.wi : a.do === c.do && (a.to || "") === (c.to || "") && (a.why || "") === (c.why || "") && (a.text || a.prompt || "") === (c.text || c.prompt || "");
+  let near = null, bd = 1e12;
+  const I = COP.items || [];
+  for (let mi = I.length - 1; mi >= 0; mi--) { const it = I[mi]; if (it.k !== "ai") continue;
+    const ci = (it.acts || []).findIndex(a => same(a) && !a.done && !a.dismissed); if (ci >= 0) return {mi, ci, c: it.acts[ci]};
+    const dt = Math.abs((it.at || 0) - (x.turn || 0)); if (it.at && x.turn && dt < bd) { bd = dt; near = {mi}; } }
+  return near;
+}
+function decGo(x) {
+  if (x.kind === "session") { if (!x.to || !byId(x.to)) return toast("that session is gone", true); decSheet(false); if (phone() && COP.open) copToggle(false); wlOpen(x.to); return; }
+  decSheet(false); if (!COP.open) copToggle(true);
+  const L = () => $("#coplog"), find = x.kind === "question"
+    ? () => $(`#coplog .dq[data-qid="${CSS.escape(x.q)}"], #copqs .dq[data-qid="${CSS.escape(x.q)}"]`) || ($("#copqs")?.children.length ? $("#copqs") : null)
+    : () => { const l = decFindCard(x); return !l ? null : l.ci !== undefined ? $(`#coplog .card[data-card="${l.mi}:${l.ci}"]`) || L()?.children[l.mi] : L()?.children[l.mi]; };
+  const go = n => { const el = find(); if (el) { el.scrollIntoView({block: "center"}); el.classList.add("dechl"); setTimeout(() => el.classList.remove("dechl"), 1800); }
+    else if (n > 0) setTimeout(() => go(n - 1), 150); };           // the chat may still be loading
+  go(12);
+}
+async function decApproveBatch(its) {         // one /api/copilot/batch request for these approvals (the shape approve-all in the chat sends)
+  const batch = [], idx = [], tmux = D.tmux?.[0] || "";
+  for (const x of its) {
+    const c = x.card, s = c.to ? byId(c.to) : null;
+    if (c.to && !s) { decFail(x, "that session is gone"); continue; }
+    if (c.do === "key" && s.state !== "ask") { decFail(x, "it isn't waiting on that prompt any more"); continue; }
+    const moved = s && (s.state !== c.state || (c.since && s.since && s.since !== c.since)) ? ` (it had changed: was ${TAG[c.state] || c.state}, now ${TAG[s.state] || s.state})` : "";
+    c.bid = c.bid || Math.random().toString(36).slice(2) + Date.now().toString(36);
+    batch.push({card: Object.assign({}, c), moved, ...(c.wake ? {wake: c.wake, wi: c.wi} : {}), i: batch.length, bid: c.bid, do: c.do, to: c.to || "", text: c.text, key: c.key, label: c.label, group: c.group, dir: c.dir, prompt: c.prompt, name: c.name, track: c.track, worktree: c.worktree, tmux, cop: {why: c.why || "", user: ""}});
+    idx.push(x);
+  }
+  if (!batch.length) return;
+  const got = new Set();
+  const take = r => {
+    const x = idx[r.i]; if (!x || got.has(r.i)) return; got.add(r.i);
+    const l = COP.items && decFindCard(x), a = l?.c;
+    if (r.error) { decFail(x, r.error); return; }
+    if (a && !r.dup) { a.done = r.done + (batch[r.i].moved || ""); copRedraw(l.mi); }
+    const c = x.card;
+    if (!r.dup && c.do === "draft") { drafts[c.to] = ""; saveDrafts(); $$(`.panel[data-key="${CSS.escape(c.to)}"] textarea:not(.kin)`).forEach(t => { t.value = ""; grow(t); }); }
+    if (!r.dup && c.do === "new" && r.id) pendingNew.push(r.id);
+  };
+  try {
+    const res = await fetch("/api/copilot/batch", {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({cards: batch})});
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const rd = res.body.getReader(), dec = new TextDecoder(); let buf = "";
+    for (;;) { const {value, done} = await rd.read(); if (done) break;
+      buf += dec.decode(value, {stream: true}); let k;
+      while ((k = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); if (line.trim()) take(JSON.parse(line)); } }
+  } catch (e) { toast("approve: " + e.message, true); }
+  idx.forEach((x, i) => { if (!got.has(i)) decFail(x, "didn't go through: try again"); });
+  setTimeout(poll, 300);
+}
+async function decApprove(x) {
+  decGone(x.id); decDraw();
+  if (x.batch) return decApproveBatch([x]);
+  // pages, tabs, layouts, goals, watches...: the chat's own approve path, on its card (or a hidden copy of it)
+  await decReady();
+  let l = decFindCard(x), syn = null;
+  if (!l?.c) { syn = {k: "dec", t: "", acts: [Object.assign({}, x.card)], at: x.turn}; COP.items.push(syn); l = {mi: COP.items.length - 1, ci: 0, c: syn.acts[0]}; }
+  const c = l.c; c.confirm = true; c.stale = "";
+  try { await copApprove(l.mi, l.ci, null); } catch (e) { c.stale = e.message; }
+  if (!c.done) decFail(x, c.stale || c.invalid || "it didn't run");
+  if (syn && COP.items.at(-1) === syn) { COP.items.pop(); copDraw(); }
+  DEC.v++; decDraw();
+}
+async function decAnswer(x, oi, text) {        // a question, exactly as the chat's "Pending questions" block answers a record-only one
+  decGone(x.id); decDraw();
+  await decReady();
+  const pick = oi >= 0 ? x.options[oi] : text;
+  const rec = COP.qs.find(q => q.id === x.q) || {id: x.q, t: x.t, title: x.title, context: x.context, recommend: x.recommend, rec: x.rec, options: x.options, descs: x.descs, to: x.to, sketch: x.sketch};
+  const S = {qid: x.q, title: x.title, pick, oi, cards: null, st: "sending", tries: 1, t0: Date.now(), mi: -1, q: null, rec};
+  COP.qst[rec.id + "@" + rec.t] = S; copQsDraw();
+  await copAnswer(S);
+  if (S.st === "error") { delete COP.qst[rec.id + "@" + rec.t]; decFail(x, S.err || "didn't go through"); copQsDraw(); }
+  setTimeout(poll, 300);
+}
+async function decKey(x, key) {
+  decGone(x.id); decDraw();
+  try { await api("/api/key", {id: x.to, key}); } catch (e) { decFail(x, e.message); }
+  setTimeout(poll, 400);
+}
+async function decOp(x, op, until) {
+  if (op === "unsnooze") { DEC.ung.add(x.id); DEC.gone.delete(x.id); DEC.v++; } else decGone(x.id);
+  decDraw();
+  try { const j = await api("/api/decisions", Object.assign({op, id: x.id}, until ? {until} : {})); if (j.decisions) D.decisions = j.decisions; }
+  catch (e) { DEC.gone.delete(x.id); DEC.ung.delete(x.id); toast(e.message, true); }
+  DEC.v++; decDraw();
+}
+async function decSave(x, row) {
+  const E = DEC.ed[x.id] || {}, body = {op: "edit", id: x.id};
+  if (x.kind === "question") { body.options = (x.options || []).map((o, i) => String(E["o" + i] ?? o).trim()); if (body.options.some(o => !o)) return toast("an option can't be empty", true); }
+  else { const f = x.card?.do === "new" ? "prompt" : "text"; body[f] = E[f] ?? x.card?.[f] ?? ""; if (!String(body[f]).trim()) return toast("it can't be empty", true); }
+  row.querySelectorAll("button,input,textarea").forEach(b => { b.disabled = true; });
+  try { const j = await api("/api/decisions", body); if (j.decisions) D.decisions = j.decisions; DEC.edit.delete(x.id); delete DEC.ed[x.id]; }
+  catch (e) { toast(e.message, true); }
+  DEC.v++; decDraw();
+}
+async function decApproveAll() {
+  const L = decItems().filter(x => !x.retired && !DEC.edit.has(x.id)), ap = L.filter(x => x.kind === "approval" && x.batch), qs = L.filter(x => x.kind === "question" && askRec(x) >= 0);
+  if (!ap.length && !qs.length) return;
+  [...ap, ...qs].forEach(x => DEC.gone.set(x.id, Date.now())); DEC.v++; decDraw();          // all gone in the click's frame
+  await new Promise(r => requestAnimationFrame(() => setTimeout(r)));
+  const run = ap.length ? decApproveBatch(ap) : null;
+  for (const x of qs) await decAnswer(Object.assign({}, x), askRec(x), "");    // gone already: decAnswer re-marks it, harmless
+  await run;
+}
+function decSheet(on = !DEC.sheet) {                 // the phone's entry: a full-screen sheet over everything
+  DEC.sheet = on; let el = $("#decsheet");
+  if (on && !el) {
+    el = document.createElement("div"); el.id = "decsheet"; el.className = "decsheet";
+    el.innerHTML = `<div class="dsh"><b>Decisions</b><span class="sp"></span><button class="ib" data-dec="close" title="Close (Esc)">✕</button></div><div class="decbox" id="decsheetb"></div>`;
+    document.body.appendChild(el);
+  }
+  el?.classList.toggle("hidden", !on);
+  if (on) { $("#decsheetb")._k = ""; decDraw(); }
+}
+function decOpen() {                                   // the header button
+  if (phone()) return decSheet(true);
+  DEC.open = true; localStorage.setItem("baton.decopen", "true"); DEC.v++;
+  if (!COP.open) copToggle(true);
+  decDraw(); $("#copdec")?.scrollIntoView({block: "nearest"});
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-dec]"); if (!b || !b.closest(".decbox,.decsheet")) return;
+  const act = b.dataset.dec, row = b.closest(".deci"), x = row && decFind(row.dataset.id);
+  if (act === "close") return decSheet(false);
+  if (act === "fold") { DEC.open = !DEC.open; localStorage.setItem("baton.decopen", JSON.stringify(DEC.open)); DEC.v++; return decDraw(); }
+  if (act === "later") { DEC.later = !DEC.later; DEC.v++; return decDraw(); }
+  if (act === "all") return decApproveAll();
+  if (act === "x" && x) { DEC.x.has(x.id) ? DEC.x.delete(x.id) : DEC.x.add(x.id); return; }        // the <details> toggles itself
+  if (!x || DEC.gone.has(x.id) || x.retired) return;
+  if (act === "edit") { DEC.edit.add(x.id); DEC.v++; decDraw(); const f = $(`.deci[data-id="${CSS.escape(x.id)}"] [data-dec-ed]`, b.closest(".decbox,.decsheet")); f?.focus(); return; }
+  if (act === "cancel") { DEC.edit.delete(x.id); delete DEC.ed[x.id]; DEC.v++; return decDraw(); }
+  if (act === "save") return decSave(x, row);
+  if (act === "go") decGo(x);
+  else if (act === "sketch") skShow(x.sketch);
+  else if (act === "approve") decApprove(x);
+  else if (act === "answer") decAnswer(x, +b.dataset.o, "");
+  else if (act === "send") { const t = $("[data-dec-txt]", row).value.trim(); if (!t) return; delete DEC.txt[x.id]; decAnswer(x, -1, t); }
+  else if (act === "key") decKey(x, b.dataset.k);
+  else if (act === "dismiss") decOp(x, "dismiss");
+  else if (act === "snooze") decOp(x, "snooze", b.dataset.until);
+  else if (act === "unsnooze") decOp(x, "unsnooze");
+});
+document.addEventListener("input", e => { const t = e.target.closest?.("[data-dec-txt]"); if (t) DEC.txt[t.closest(".deci").dataset.id] = t.value;
+  const u = e.target.closest?.("[data-dec-ed]"); if (u) (DEC.ed[u.closest(".deci").dataset.id] ||= {})[u.dataset.decEd] = u.value; });   // an edit in progress survives redraws
+document.addEventListener("keydown", e => {
+  const t = e.target.closest?.("[data-dec-txt],[data-dec-ed]");
+  if (t?.matches("[data-dec-ed]")) { if (e.key === "Escape") { e.preventDefault(); t.closest(".deci").querySelector('[data-dec="cancel"]').click(); } else if (e.key === "Enter" && t.tagName === "INPUT") { e.preventDefault(); t.closest(".deci").querySelector('[data-dec="save"]').click(); } return; }
+  if (t && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); t.closest(".deci").querySelector('[data-dec="send"]').click(); }
+  else if (e.key === "Escape" && DEC.sheet && !t) decSheet(false);
+});
+$("#decbtn").onclick = decOpen;
+ptRegister("decisions", {
+  key: () => "tray",
+  title: () => "Decisions",
+  icon: () => `<i class="pic glyph">◧</i>`,
+  tools: () => "",
+  body: () => `<div class="decbox decfull" data-dectile></div>`,
+  mount: () => queueMicrotask(decDraw),               // the tile is in the page by then
+});
 // ── copilot memory: list, edit, add, delete ──
 const MEM = {open: false, list: [], edit: null};
 async function memLoad() { try { MEM.list = (await api("/api/copilot/memory")).memories || []; } catch (e) { MEM.list = []; } memDraw(); }
@@ -2579,6 +2844,7 @@ function copInit() {
       <button class="ib" id="copaab" title="Auto mode">AUTO</button><button class="ib" id="copautob" title="Automatic mode">⚡</button><button class="ib" id="copmemb" title="Memory: what the copilot remembers about you and your projects">◉</button><button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
     <div class="copmem hidden" id="copmem"></div>
     <div class="copmem hidden" id="copauto"></div>
+    <div class="coptasks decbox" id="copdec"></div>
     <div class="coptasks" id="coptrack"></div>
     <div class="coptasks" id="copgoals"></div>
     <div class="coptasks cqs" id="copqs"></div>
@@ -3028,7 +3294,7 @@ function snapBoot() {
   if (!j?.sessions) return;
   j.events = []; D = j; D.all = j.sessions; D.archived = j.sessions.filter(s => s.archived); D.sessions = j.sessions.filter(s => !s.archived);
   now = j.now; $("#live").classList.add("off");      // not live until the first poll is back
-  render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw();
+  render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); decDraw();
 }
 async function poll1() {
   const ac = new AbortController(), to = setTimeout(() => ac.abort(), 20000);
@@ -3067,7 +3333,7 @@ function took(txt, date) {                  // an /api/sessions answer: this win
     if (!booted) (window.requestIdleCallback || setTimeout)(() => skfWarm(), {timeout: 4000});   // the drawing code, ready before it's needed
     booted = true;
     for (const id of pendingNew.filter(byId)) { pendingNew = pendingNew.filter(x => x !== id); placeNew(id); }
-    render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); skCheck(j.sketch); artCheck(j.arts);
+    render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); skCheck(j.sketch); artCheck(j.arts);
   } catch (e) { console.warn("sessions", e); }
 }
 const byId = id => (D.all || D.sessions).find(s => s.id === id);
@@ -3281,7 +3547,8 @@ function tabMenu() {
   const have = (k, r) => ws.tabs.some(t => t.kind === k && t.rule === r);
   overlay(`<div class="form" style="padding-bottom:4px"><h2>New tab</h2></div>
     <div class="menu">
-      <button data-nt="empty">＋ Empty tab <small>open sessions into it yourself</small></button><hr>
+      <button data-nt="empty">＋ Empty tab <small>open sessions into it yourself</small></button>
+      <button data-nt="dectile">◧ Decisions tile <small>everything waiting on you, in this tab</small></button><hr>
       ${groups.map(g => `<button data-nt="group" data-r="${esc(g)}" ${have("group", g) ? "disabled" : ""}># ${esc(g)} <small>${D.sessions.filter(s => (s.group || "Ungrouped") === g).length} sessions${have("group", g) ? " · already a tab" : ""}</small></button>`).join("")}
       <button data-nt="allgroups">⧉ One tab per group <small>${groups.length} tabs</small></button><hr>
       ${Object.entries(roots).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([r, n]) => `<button data-nt="project" data-r="${esc(r)}" ${have("project", r) ? "disabled" : ""}>~ ${esc(r.replace(/^~\/Projects\//, ""))} <small>${n} session${n > 1 ? "s" : ""}</small></button>`).join("")}
@@ -3289,6 +3556,7 @@ function tabMenu() {
       const b = e.target.closest("[data-nt]"); if (!b || b.disabled) return; closeOv();
       const k = b.dataset.nt, r = b.dataset.r;
       if (k === "empty") addTab({name: "Tab " + (ws.tabs.length + 1)});
+      else if (k === "dectile") ptOpen("decisions", "tray");
       else if (k === "allgroups") { for (const g of groups) if (!have("group", g)) addTab({name: g, kind: "group", rule: g}); }
       else addTab({name: k === "group" ? r : r.split("/").pop(), kind: k, rule: r});
     });
@@ -4928,7 +5196,7 @@ function palette() {
   overlay(`<div class="pal"><input id="pq" placeholder="Jump or command…" autocomplete="off" autofocus><div class="res" id="pres"></div></div>`, "");
   const cmds = [["＋ New session", () => newSession()], ["Terminals", () => setMode("term")], ["Waiting for you", () => setMode("inbox")], ["Overview", () => setMode("overview")],
     ["Notifications", () => drawer()], ["New tab…", () => tabMenu()], ...ws.tabs.map(t => ["Tab: " + t.name, () => { setMode("term"); switchTab(t.id); }]), ["Layout: auto-tile", () => setLayout("auto")], ["Close the focused tile", () => untile(W().focus)], ...Object.keys(LAYOUTS).map(k => [`Layout ${k.replace("x", "×")}`, () => setLayout(k)]),
-    ["Toggle the session list", () => toggleRail()], ["Theme…", () => themePicker()], ["Copilot", () => copToggle(true)], ["Voice dictation…", () => voiceLoad().then(v => v.openDrawer())], ["Work: repos, worktrees, PRs", () => setMode("work")], ["Archived sessions", () => { railView = "arch"; if (!ws.rail) toggleRail(); renderRail(); }], ["Tiles: equal sizes", () => equalize()], ["Tiles: re-tile automatically", () => retile()], ...THEMES.map(([k, n]) => ["Theme: " + n, () => setTheme(k)]),
+    ["Toggle the session list", () => toggleRail()], ["Theme…", () => themePicker()], ["Copilot", () => copToggle(true)], ["Decisions: open as a tile", () => ptOpen("decisions", "tray")], ["Voice dictation…", () => voiceLoad().then(v => v.openDrawer())], ["Work: repos, worktrees, PRs", () => setMode("work")], ["Archived sessions", () => { railView = "arch"; if (!ws.rail) toggleRail(); renderRail(); }], ["Tiles: equal sizes", () => equalize()], ["Tiles: re-tile automatically", () => retile()], ...THEMES.map(([k, n]) => ["Theme: " + n, () => setTheme(k)]),
     ["Restart every waiting fullscreen session with full scrollback", () => { const ids = D.sessions.filter(s => s.fullscreen && s.state !== "busy").map(s => s.id); ids.length ? restart(ids) : toast("No waiting session runs fullscreen"); }], ["Unpin every panel", () => { W().slots.forEach(sl => sl.pin = null); render(true); }]];
   const draw = () => {
     const q = $("#pq").value.toLowerCase().trim();
