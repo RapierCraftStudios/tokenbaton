@@ -28,7 +28,8 @@ HOLD = ["merge it to main", "Merge #44112 into main once CI is green", "gh pr me
         "Keep shipping baton changes straight to main (live runs from the pinned copy)", "Ship to main; don't switch live (I'll approve that)",
         "Commit to main and report in 3 lines", "commit to SpectraCut main with tests", "upstream it to main", "then push main to origin (plain fast-forward, no force)",
         "backport hotfixes to main before cutting it", "get #6724 through precheck to merged (fix forward if it fails)",
-        "get it reviewed and merged per the repo flow"]
+        "get it reviewed and merged per the repo flow", "Don't wait, merge it", "don't push yet; merge it when green",
+        "No more waiting: merge the PR"]
 PASS = [  # real cards held from 2026-12-11 19:28 on (copilot log), and close variants
     "Work in your own git worktree off a fresh origin/main; never stash, reset or check out in ~/Projects/tokenbaton",
     "While the merge decision is pending, make Test API the next target, read-only analysis first",
@@ -39,7 +40,10 @@ PASS = [  # real cards held from 2026-12-11 19:28 on (copilot log), and close va
     "Add #44126 and #44127 to the staging merge chain rather than skipping them",
     "rebase your branch on origin/main and rerun the tests", "the main thread stays free", "Do not merge; report back",
     "/exit", "merge the two lists into one table", "Then merge the clean PRs to staging and run the CI comparison",
-    "Header work is merged to staging; #44150 is its leftover bug", "Use the Main PC and Legion for Blender renders"]
+    "Header work is merged to staging; #44150 is its leftover bug", "Use the Main PC and Legion for Blender renders",
+    # live 2026-12-12 12:54 (c:8e8009e5bc, held until this fix): a ruled-out list
+    "(3) if it failed, the root cause and a fix-PR plan, without merging anything. Don't push, merge or trigger runs yourself.",
+    "never rebase or merge on your own", "do not commit, push, merge or deploy anything"]
 for t in HOLD:
     m = rule.search(t)
     check(f"holds: {t!r}", m is not None)

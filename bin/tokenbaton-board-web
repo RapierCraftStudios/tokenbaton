@@ -7036,6 +7036,9 @@ class _MergeToMain:
 
     VERB = re.compile(r"\bmerg(?:e|es|ing)\b", re.I)
     NEG = re.compile(r"(?:don'?t|do not|not|never|without|before|until|no need to|instead of)\s+(?:\w+\s+)?$", re.I)
+    NEGLIST = re.compile(r"\b(?:don'?t|do not|never|without|no)\s+(?:[\w/#-]+,?\s+){0,4}$", re.I)
+    OR_BEFORE = re.compile(r"\b(?:or|nor)\s+$", re.I)
+    OR_AFTER = re.compile(r"\s*,?\s*(?:or|nor)\b|\w*\s*,\s*(?:or\s+)?\w+\s+(?:or|nor)\b", re.I)
     NOUN = re.compile(r"\s+(?:decision|queue|chain|conflicts?|request|window|order|commit|base|status|button|checks?|train|plan|gate)\b", re.I)
     ELSE = re.compile(r"[^.\n;]{0,80}?\b(?:in)?to\s+(?!(?:the\s+)?(?:origin/)?(?:main|master)\b)[\w/#.-]+", re.I)
 
@@ -7044,7 +7047,11 @@ class _MergeToMain:
         if m:
             return m
         for m in self.VERB.finditer(t):
-            if self.NEG.search(t[max(0, m.start() - 30):m.start()]) or self.NOUN.match(t, m.end()) or self.ELSE.match(t, m.end()):
+            pre = t[max(0, m.start() - 60):m.start()]
+            if self.NEG.search(pre[-30:]) or self.NOUN.match(t, m.end()) or self.ELSE.match(t, m.end()):
+                continue
+            if self.NEGLIST.search(pre) and (self.OR_BEFORE.search(pre) or self.OR_AFTER.match(t, m.end())):
+                continue                               # one of a ruled-out list: "don't push, merge or trigger runs"
                 continue
             return m
         return None

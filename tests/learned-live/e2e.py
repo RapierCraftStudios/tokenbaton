@@ -142,26 +142,32 @@ ok(r1 and r1["n"] == 12, f"'{CLS}' is learned from the log on disk ({r1 and (r1[
 REAL = ["Copilot call (owner delegated AlterLab UI approvals): fix the three layout bugs from your report as one PR to staging "
         "(don't merge it yet), in its own worktree off origin/staging.",
         "Copilot call (owner delegated AlterLab UI approvals). One PR off the latest origin/staging, in your own worktree, fixing: "
-        "1. /batch-scraping layout shift 0.097 at 390px: reserve the space so CLS < 0.01. Merge to staging once the web tests are green."]
+        "1. /batch-scraping layout shift 0.097 at 390px: reserve the space so CLS < 0.01. Merge to staging once the web tests are green.",
+        # the ruled-out list of live's 2026-12-12 12:54 card (c:8e8009e5bc), which held it on 'merge to main'; that card
+        # also watches a production deploy, so the production/deploy rules still hold it by design (not this one)
+        "Start a background monitor, for up to 6 h, that polls the next staging CI run every 2 min. When that run finishes, report in 3 lines: (1) its conclusion and duration; (2) whether any job that your "
+        "audit fixed (#44118, #44121, #44156) failed or flaked; (3) if it failed, the root cause and a fix-PR plan, without "
+        "merging anything. Don't push, merge or trigger runs yourself."]
 MAIN = "merge the header PR into origin/main"
 print("== the copilot proposes them; nobody answers (no page open)")
 t_turn = time.time()
 st, evs = turn([{"do": "send", "to": A, "text": REAL[0], "why": "the layout fixes are approved"},
                 {"do": "send", "to": A, "text": REAL[1], "why": "#44149 merged to staging; the layout fixes are next"},
+                {"do": "send", "to": A, "text": REAL[2], "why": "Last tracker stage needs someone to check the CI run"},
                 {"do": "send", "to": A, "text": MAIN, "why": "ship it"}])
 aas = [e for e in evs if e.get("t") == "aa"]
 byi = {e["i"]: e["aa"] for e in aas}
-ok(st == 200 and len(byi) == 3, f"three cards, each decided ({len(byi)})")
-for i in (0, 1):
+ok(st == 200 and len(byi) == len(REAL) + 1, f"{len(REAL) + 1} cards, each decided ({len(byi)})")
+for i in range(len(REAL)):
     a = byi.get(i) or {}
     ok(a.get("decision") == "approve" and a.get("rule") == "learned" and a.get("wait") == 60, f"real card {i}: learned approve, 60 s window ({a.get('decision')}, {a.get('rule')}, {a.get('wait')}, {a.get('reason')})")
-a = byi.get(2) or {}
+a = byi.get(len(REAL)) or {}
 ok(a.get("decision") == "ask" and a.get("rule") == "merge to main", f"the merge to main asks ({a.get('reason')})")
 
 print("== the sweep takes them after the page window (90 s), baton runs them 60 s later")
-ok(wait(lambda: all(tray_item(t) and tray_item(t).get("retired") for t in REAL), 130), "both leave the tray with a learned note")
+ok(wait(lambda: all(tray_item(t) and tray_item(t).get("retired") for t in REAL), 130), "all leave the tray with a learned note")
 print(f"   taken {time.time() - t_turn:.0f} s after the turn")
-ok(wait(lambda: all(t in typed(A) for t in REAL), 90), "and the session got both texts (run by baton, nobody clicked)")
+ok(wait(lambda: all(t in typed(A) for t in REAL), 90), "and the session got every text (run by baton, nobody clicked)")
 print(f"   run {time.time() - t_turn:.0f} s after the turn")
 ok(time.time() - t_turn >= 140, "not before the undo window (>= 90 + 60 s)")
 ok(MAIN not in typed(A) and tray_item(MAIN) and not tray_item(MAIN).get("retired"), "the merge to main is still in the tray, not run")
@@ -170,8 +176,8 @@ ticks = [l for l in J.splitlines() if l.startswith("learner sweep:")]
 ok(any(" run " in l and "send instruction · Homepage" in l for l in ticks), "journal: a sweep tick line with the run")
 ok(any("held" in l and "merge to main" in l for l in ticks), "journal: the tick line names the held card and why")
 runl = lambda: [l for l in journal().splitlines() if l.startswith("auto-approve: learned send " + A) and ": done: sent" in l]
-runs = wait(lambda: (lambda r: r if len(r) >= 2 else None)(runl()), 15) or runl()
-ok(len(runs) == 2, f"journal: one run line per card ({len(runs)})")
+runs = wait(lambda: (lambda r: r if len(r) >= len(REAL) else None)(runl()), 15) or runl()
+ok(len(runs) == len(REAL), f"journal: one run line per card ({len(runs)})")
 for l in (ticks[-3:] + runs):
     print("   |", l[:220])
 print("\nall passed" if not fails else f"\n{len(fails)} FAILED: " + "; ".join(fails))
