@@ -5947,13 +5947,87 @@ AUTO_T = {"goal_debounce": 60, "goal_gap": 120, "debounce": 20, "debounce_ask": 
           "stall_alone": 1800, "status_repeat": 1800, "grant": 8 * 3600,
           "idle_move": 180, "idle_job": 1800, "idle_repeat": 600, "idle_max": 3, "idle_scan": 30, "card_stale": 300,
           "card_wait": 3600}
-# never automatic, whatever the settings say: checked in code on the card and on what the session is doing
+class _Intent:
+    """a risky word holds a card only when the card asks the session to do it (owner, 2026-12-12): 'deploy to prod',
+       'run the deploy workflow', 'cut the release', 'delete X', 'rotate the secret'. Not when it is the object of a
+       read-only verb ('watch / verify / check / report on / wait for the next production deploy', 'gh run list
+       --workflow ...'), is ruled out ("don't deploy", 'without deleting anything', "don't push, deploy or ..."), or is a
+       mention nothing acts on ('the next release is waiting'). Fail closed: the word used as a verb ('deploy it', 'then
+       delete the logs', 'release v2'), or any other verb acting on it in its clause, holds. strict: always holds."""
+    READ = re.compile(r"\b(?:watch\w*|monitor\w*|verif\w*|check\w*|report\w*|wait\w*|poll\w*|look\w*|read\w*|review\w*|"
+                      r"track\w*|confirm\w*|inspect\w*|audit\w*|list\w*|show\w*|tell\w*|see|sees|investigat\w*|summari[sz]\w*|"
+                      r"measur\w*|observ\w*|compar\w*|diagnos\w*|find out|explain\w*|describ\w*|gh run (?:list|view|watch))\b", re.I)
+    ACT = re.compile(r"\b(?:run|runs|running|trigger\w*|start\w*|kick\w*|dispatch\w*|cut|cuts|cutting|ship\w*|push\w*|publish\w*|"
+                     r"tag|tags|tagging|deploy\w*|releas\w*|delet\w*|remov\w*|drop\w*|wipe\w*|purg\w*|destroy\w*|prun\w*|"
+                     r"rotat\w*|revok\w*|reset\w*|set|sets|setting|chang\w*|appl\w*|roll\w*|restart\w*|merg\w*|open\w*|"
+                     r"creat\w*|prepar\w*|updat\w*|upgrad\w*|bump\w*|write|writes|edit\w*|fix\w*|execut\w*|do|does|doing|"
+                     r"make|makes|making|go|goes|switch\w*|mov\w*|upload\w*|replac\w*|migrat\w*|truncat\w*|clean\w*|clear\w*|"
+                     r"erase\w*|overwrit\w*|discard\w*|unlink\w*|add\w*|put\w*|send\w*|copy|copies|share\w*|expos\w*|"
+                     r"commit\w*|land\w*|promot\w*|cutover|ssh|kubectl|terraform|helm|npm|git|rm|dd|use|using|uses|"
+                     r"rollback|shred\w*|refund\w*|charg\w*|bill\w*|pay\w*|print\w*|paste\w*|post\w*|log|logs|"
+                     r"re-?deploy\w*|re-?releas\w*|re-?run\w*|redo\w*|re-?dispatch\w*|build\w*|rebuild\w*|install\w*|compil\w*|"
+                     r"captur\w*|recaptur\w*|render\w*|re-?render\w*|generat\w*|download\w*|launch\w*|spawn\w*|stop\w*|"
+                     r"kill\w*|shut\w*|enabl\w*|disabl\w*|configur\w*|provision\w*|grant\w*|scal\w*|free|frees|freeing|"
+                     r"reclaim\w*|empty\w*|format\w*|restor\w*|import\w*|export\w*|load\w*|seed\w*|sync\w*|"
+                     r"follow\w*)\b", re.I)
+    NEG = re.compile(r"(?:don'?t|do not|not|never|without|no need to|instead of)\s+(?:\w+\s+)?$", re.I)
+    NEGLIST = re.compile(r"\b(?:don'?t|do not|never|without|no)\s+(?:[\w/#-]+,?\s+){0,4}$", re.I)
+    OR_AFTER = re.compile(r"\s*,?\s*(?:or|nor)\b|\w*\s*,\s*(?:or\s+)?\w+\s+(?:or|nor)\b", re.I)
+    VERBPOS = re.compile(r"(?:^\W*|\b(?:to|then|and|please|now|can|could|should|must|will|you|we|just|also|go|first|finally|"
+                         r"immediately|ok|okay|yes|so|or|safely|carefully|actually|before|after|once|when|until)\s*|,\s*)$", re.I)
+    NOUN = re.compile(r"(?:\b(?:the|a|an|your|my|our|its|their|his|her|this|that|these|those|next|last|any|each|every|no|"
+                      r"some|whose|which)|\w's|['\"“‘])\s*$", re.I)
+    CLAUSE = re.compile(r"[.!?:](?=\s|$)|[;\n]|\(\d+\)|\bthen\b|\band then\b|\bafter that\b", re.I)
+
+    def __init__(self, rx, strict=None):
+        self.rx, self.strict = rx, strict
+        self.pattern = rx.pattern
+
+    def intent(self, t, m):
+        s0 = m.start()
+        while s0 > 0 and (t[s0 - 1].isalnum() or t[s0 - 1] in "-_"):
+            s0 -= 1                                     # the whole word: 'redeploy', 're-release'
+        word = t[s0:m.end()]
+        pre = t[max(0, s0 - 160):s0]
+        cut = [x.end() for x in self.CLAUSE.finditer(pre)]
+        clause = pre[cut[-1]:] if cut else pre
+        if self.NEG.search(clause[-40:]):
+            return False
+        if self.NEGLIST.search(clause[-60:]) and (re.search(r"\b(?:or|nor)\s+$", clause, re.I) or self.OR_AFTER.match(t, m.end())):
+            return False                                # one of a ruled-out list
+        if self.ACT.match(word) and self.VERBPOS.search(clause):
+            return True                                 # the risky word is the verb: 'deploy it', 'then delete the logs'
+        reads = [(v.start(), v.end()) for v in self.READ.finditer(clause)]
+        acts = [v for v in self.ACT.finditer(clause) if not any(a <= v.start() < b for a, b in reads)
+                and not self.NOUN.search(clause[:v.start()])]   # 'your fixes', "the 'Deploy to Production' run": nouns
+        last_read = max((a for a, b in reads), default=-1)
+        last_act = max((v.start() for v in acts), default=-1)
+        if last_act > last_read:                        # the nearest verb acts on it, unless that verb is ruled out
+            return not self.NEG.search(clause[:last_act][-40:])
+        return False                                    # a read-only verb governs it, or nothing does (a mention)
+
+    def search(self, t, literal=False):
+        if literal:
+            return self.rx.search(t)
+        if self.strict is not None:
+            m = self.strict.search(t)
+            if m:
+                return m
+        for m in self.rx.finditer(t):
+            if self.intent(t, m):
+                return m
+        return None
+
+
+# never automatic, whatever the settings say: checked in code on the card and on what the session is doing; a word
+# holds only when the card asks for it (_Intent), force-push / reset --hard / rm - / truncate / kubectl / terraform always
 # (a merge to main is the 'merge to main' hard rule's call, aa_merge_main: until 2026-12-12 this list held any card
 # saying 'merge', 'merged', 'main' or 'master', which held nearly every learned 'send instruction' card)
-AUTO_RISKY = re.compile(r"deploy|\brelease|force[- ]?push|push\s+(-f|--force)|"
+AUTO_RISKY = _Intent(re.compile(r"deploy|\brelease|force[- ]?push|push\s+(-f|--force)|"
                         r"\bprod\b|production|\bdelet|\bremov|\bdrop\b|\brm\s+-|truncate|secret|credential|password|"
                         r"\btokens?\b|api[ _-]?key|\.env\b|migrat|reset\s+--hard|rollback|kubectl|terraform|\bssh\b|"
-                        r"\bwipe\b|\bpurge\b|billing|payment|refund", re.I)
+                        r"\bwipe\b|\bpurge\b|billing|payment|refund", re.I),
+                     strict=re.compile(r"force[- ]?push|push\s+(-f|--force)|\brm\s+-|truncate|reset\s+--hard|kubectl|terraform", re.I))
 AUTO_RISKY_SCREEN = re.compile(r"deploy|\brelease\b|force[- ]?push|production|\bprod\b|drop table|rm -rf|secret|"
                                r"merg\w* (in)?to (main|master)|migrat", re.I)
 _auto_lock = threading.Lock()
@@ -6392,7 +6466,7 @@ def auto_block(c, st):
     if c.get("invalid"):
         return c["invalid"]
     txt = " ".join(str(c.get(k, "")) for k in ("text", "label", "group", "why"))
-    m = AUTO_RISKY.search(txt) or aa_merge_main(txt)
+    m = AUTO_RISKY.search(txt, literal=c.get("do") == "key") or aa_merge_main(txt)
     if m:
         return f"mentions “{m.group(0)}”"
     s = find(c.get("to", ""))
@@ -7042,7 +7116,7 @@ class _MergeToMain:
     NOUN = re.compile(r"\s+(?:decision|queue|chain|conflicts?|request|window|order|commit|base|status|button|checks?|train|plan|gate)\b", re.I)
     ELSE = re.compile(r"[^.\n;]{0,80}?\b(?:in)?to\s+(?!(?:the\s+)?(?:origin/)?(?:main|master)\b)[\w/#.-]+", re.I)
 
-    def search(self, t):
+    def search(self, t, literal=False):
         m = self.EXPLICIT.search(t)
         if m:
             return m
@@ -7059,15 +7133,15 @@ class _MergeToMain:
 
 AA_RULES = [                                                 # (category, pattern over every string field of the card)
     ("merge to main", _MergeToMain()),
-    ("deploy", re.compile(r"deploy|\broll ?(out|back)\b|rollback|kubectl|terraform|helm\b|\bcutover\b", re.I)),
-    ("release", re.compile(r"\breleas\w*|\bpublish\w*|\bnpm\s+publish|\bgit\s+tag\b|\bversion bump", re.I)),
-    ("production", re.compile(r"\bprod\b|\bprd\b|production|\bmarcode\d?\b", re.I)),
-    ("live baton switch", re.compile(r"tokenbaton-live|:7461\b|\bswitch\w*\b.{0,20}\blive\b|\blive\b.{0,20}\bswitch|\bgo live\b", re.I)),
-    ("secrets", re.compile(r"secret|credential|passw|\btokens?\b|api[ _-]?keys?\b|\.env\b|private key|\bssh[ -]key|"
-                           r"\bsops\b|\.pem\b|\.netrc|\bgh auth\b|oauth", re.I)),
-    ("deleting data", re.compile(r"\bdelet\w*|\brm\s+-\w*[rf]|\brm\s+\S|\bdrop\s+(table|database|schema|column)|truncate|"
-                                 r"\bwipe|\bpurge|\bdestroy|reset\s+--hard|\bgit\s+clean\b|\bprune\b|\bshred\b|\bdd\s+if=", re.I)),
-    ("force-push", re.compile(r"force[- ]?push|push\s+.*(-f\b|--force)|--force-with-lease", re.I)),
+    ("deploy", _Intent(re.compile(r"deploy|\broll ?(out|back)\b|rollback|kubectl|terraform|helm\b|\bcutover\b", re.I), strict=re.compile(r"kubectl|terraform|helm\b", re.I))),
+    ("release", _Intent(re.compile(r"\breleas\w*|\bpublish\w*|\bnpm\s+publish|\bgit\s+tag\b|\bversion bump", re.I), strict=re.compile(r"\bnpm\s+publish|\bgit\s+tag\b", re.I))),
+    ("production", _Intent(re.compile(r"\bprod\b|\bprd\b|production|\bmarcode\d?\b|\blive[- ]mode\b", re.I))),
+    ("live baton switch", _Intent(_rx := re.compile(r"tokenbaton-live|:7461\b|\bswitch\w*\b.{0,20}\blive\b|\blive\b.{0,20}\bswitch|\bgo live\b", re.I), strict=_rx)),
+    ("secrets", _Intent(re.compile(r"secret|credential|passw|\btokens?\b|api[ _-]?keys?\b|\.env\b|private key|\bssh[ -]key|"
+                           r"\bsops\b|\.pem\b|\.netrc|\bgh auth\b|oauth", re.I))),
+    ("deleting data", _Intent(re.compile(r"\bdelet\w*|\brm\s+-\w*[rf]|\brm\s+\S|\bdrop\s+(table|database|schema|column)|truncate|"
+                                 r"\bwipe|\bpurge|\bdestroy|reset\s+--hard|\bgit\s+clean\b|\bprune\b|\bshred\b|\bdd\s+if=", re.I), strict=re.compile(r"\brm\s+-\w*[rf]|\bdrop\s+(table|database|schema|column)|truncate|reset\s+--hard|\bgit\s+clean\b|\bshred\b|\bdd\s+if=", re.I))),
+    ("force-push", _Intent(_rx := re.compile(r"force[- ]?push|push\s+.*(-f\b|--force)|--force-with-lease", re.I), strict=_rx)),
 ]
 
 
@@ -7113,8 +7187,8 @@ def aa_hard(c, s=None, meta=None, pid=""):
     if do in AA_NEVER or do not in COP_ACTIONS:
         return "always yours", f"{do} cards always ask"
     txt = "\n".join(aa_strings(c))
-    for cat, rx in AA_RULES:
-        m = rx.search(txt)
+    for cat, rx in AA_RULES:                       # a key card's text says what pressing it does: words count as asked for
+        m = rx.search(txt, literal=c.get("do") == "key")
         if m:
             return cat, f"mentions “{m.group(0)}”"
     meta = meta or {}
@@ -7439,8 +7513,8 @@ LEARN_FRESH = 900                                          # s: older tray cards
 LEARN_GROUPED = {"send", "draft", "key", "label", "archive", "unarchive"}
 LEARN_NEVER_DO = {"ask": "decision asks", "goal": "new goals", "goal_done": "goal_done", "stop": "stopping a session",
                   "spawn_many": "spawning many sessions", "close": "closing a session"}
-LEARN_RISK = re.compile(r"\bremov\w*|\berase\w*|\bunlink\w*|\brmi\b|\bimages?\b.{0,30}\b(rm|clean|clear|drop|del)\w*|"
-                        r"\bdiscard\w*|\boverwrit\w*", re.I)
+LEARN_RISK = _Intent(re.compile(r"\bremov\w*|\berase\w*|\bunlink\w*|\brmi\b|\bimages?\b.{0,30}\b(rm|clean|clear|drop|del)\w*|"
+                        r"\bdiscard\w*|\boverwrit\w*", re.I))
 _learn = {"promoted": {}, "classes": {}, "notes": [], "revoked": {}, "events": [], "off": {}, "v": 0, "stamp": {},
           "page": {}, "taken": set(), "ready": False, "backfill": None}
 LEARN_VERB = {"dismissed": "dismissed", "edited": "edited", "undone": "undid"}
@@ -7481,7 +7555,8 @@ def learn_block(c, s=None, meta=None, pid=""):
     if hard:
         return f"always asks: {hard[0]} ({hard[1]})"
     txt = "\n".join(aa_strings(c))
-    m = AUTO_RISKY.search(txt) or LEARN_RISK.search(txt) or aa_merge_main(txt)
+    lit = c.get("do") == "key"
+    m = AUTO_RISKY.search(txt, literal=lit) or LEARN_RISK.search(txt, literal=lit) or aa_merge_main(txt)
     if m:
         return f"flagged risky: mentions “{m.group(0)}”"
     if pid and meta.get("archived"):

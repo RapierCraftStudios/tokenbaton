@@ -88,9 +88,12 @@ ok(m.auto_block(card("Yes, open the PR and run the tests first"), st) == "standi
 st = m.auto_settings({"classes": {"steer": True}})
 ok(m.auto_block(card("Yes, open the PR and run the tests first"), st) == "", "switched on: it may run")
 ok(m.auto_block(card("what's the status?"), st) == "", "a status question to an idle session runs under 'steer' too")
-for t, word in (("then merge it", "merge"), ("deploy it", "deploy"), ("check production logs", "production"),
+for t, word in (("then merge it", "merge"), ("deploy it", "deploy"), ("restart the production API", "production"),
                 ("delete the old branch", "delet"), ("rotate the secret", "secret")):
     ok(word in m.auto_block(card(t), st).lower(), f"guarded: '{t}' waits")
+# a risky word waits only when the card asks for it (2026-12-12; tests/intent-rule.py)
+for t in ("check production logs", "watch the next deploy run and report", "don't delete anything"):
+    ok("mentions" not in m.auto_block(card(t), st), f"read-only or ruled out: '{t}' is not guarded by its words")
 m.auto_touch("%1")
 ok("typed" in m.auto_block(card("open the PR"), st), "you typed into it in the last 2 min: it waits")
 m._touch.clear()

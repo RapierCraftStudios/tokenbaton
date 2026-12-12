@@ -119,8 +119,10 @@ calm = S(body=["all tests pass"])
 meta1 = {"label": "infra box", "group": "Infra"}
 blk = lambda c, s=calm, meta=meta1, pid="%1": m.learn_block(c, s, meta, pid)
 ok(blk({"do": "draft", "to": "%1", "text": "add a unit test for the parser"}) == "", "a calm draft to Infra: learnable")
+for text in ("check the production logs", "watch the next production deploy run and report", "don't delete anything"):   # 2026-12-12
+    ok(blk({"do": "send", "to": "%1", "text": text}) == "", f"read-only or ruled out: learnable ({text!r})")
 for text, what in (("merge the PR when green", "merges"), ("run the deploy", "deploys"), ("cut the release", "releases"),
-                   ("check the production logs", "production"), ("delete the old rows", "deleting data"),
+                   ("restart the production API", "production"), ("delete the old rows", "deleting data"),
                    ("remove the old docker images", "deleting images"), ("clean the images with docker rmi", "deleting images (rmi)"),
                    ("put the API key in .env", "secrets"), ("rotate the credentials", "secrets"),
                    ("refund the payment", "risky (existing classifier list)"), ("run the migration", "risky (migration)")):
