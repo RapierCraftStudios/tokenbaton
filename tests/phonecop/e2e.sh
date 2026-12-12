@@ -3,7 +3,9 @@
 # a watch) the conversation and the input box stay in view, the top area is at most ~40% of the screen, and every block
 # folds and unfolds from its header (44 px), its state kept across a reload. A test instance of its own (unit
 # tokenbaton-board-test-phonecop, port 7537), seeded by tests/tray/seed.py, tests/trackers-seed and seed-extra.py.
-# The browser (page.mjs) runs on Legion via legion-run (LOCAL=1: here at nice 19).
+# Then ux.mjs: one-thumb cards and options, the on-screen keyboard, the Decisions sheet, nothing sideways, 15 px text,
+# full-screen sketches and web tiles, and the first load on Slow 4G (ONLY=ux runs just that).
+# The browser runs on Legion via legion-run (LOCAL=1: here at nice 19).
 #   MODE=before ROOT=<export of an older tree> SHOT=<dir> tests/phonecop/e2e.sh     screenshots only, checks skipped
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -29,8 +31,11 @@ nice -n19 python3 "$HERE/tests/phonecop/seed-extra.py" "$H" $(python3 -c 'import
 echo "   page against $BASE ($MODE)"
 for i in $(seq 1 40); do n="$(curl -s -H "Cookie: bt=$TOK" "$BASE/api/sessions" | python3 -c 'import json,sys; print(json.load(sys.stdin)["decisions"]["n"])' 2>/dev/null)"; [[ "${n:-0}" -ge 8 ]] && break; sleep 0.5; done
 cd "$HERE"
-if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env MODE="$MODE" DBG="${DBG:-}" BATON_TEST_TOKEN="$TOK" node tests/phonecop/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?
-else timeout 400 legion-run env MODE="$MODE" DBG="${DBG:-}" BATON_TEST_TOKEN="$TOK" node tests/phonecop/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
+rc=0
+for pg in ${ONLY:-page ux}; do
+  if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env MODE="$MODE" DBG="${DBG:-}" CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/phonecop/$pg.mjs "$BASE" >> "$O/page.log" 2>&1 || rc=1
+  else timeout 500 legion-run env MODE="$MODE" DBG="${DBG:-}" CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/phonecop/$pg.mjs "$BASE" >> "$O/page.log" 2>&1 || rc=1; fi
+done
 { grep -v '^SHOTB64:' "$O/page.log" || true; } | sed 's/^/   /'
 if [[ -n "${SHOT:-}" ]]; then mkdir -p "$SHOT"; python3 - "$O/page.log" "$SHOT" "$MODE" <<'PY'
 import base64, re, sys

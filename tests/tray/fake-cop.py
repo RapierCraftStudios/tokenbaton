@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """stand-in copilot CLI (TOKENBATON_COP_FAKE, test instance only). A message holding [sflow:<base64 JSON list of cards>]
-is answered with those cards as baton-action blocks (an "ask" card becomes a pending question); else with a line."""
+is answered with those cards as baton-action blocks (an "ask" card becomes a pending question); else with a line.
+[text:<base64>] sets the reply's text."""
 import base64, json, re, sys, uuid
 args = sys.argv[1:]
 sid = args[args.index("--resume") + 1] if "--resume" in args else (args[args.index("--session-id") + 1] if "--session-id" in args else str(uuid.uuid4()))
@@ -9,7 +10,8 @@ partial = "--include-partial-messages" in args
 def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
 m = re.findall(r"\[sflow:([A-Za-z0-9+/=]+)\]", prompt)
 cards = json.loads(base64.b64decode(m[-1])) if m else []
-text = "Here is what I propose." if cards else "Nothing to propose right now."
+t = re.findall(r"\[text:([A-Za-z0-9+/=]+)\]", prompt)          # [text:<base64>]: the reply's text (long code, URLs, JSON)
+text = base64.b64decode(t[-1]).decode() if t else "Here is what I propose." if cards else "Nothing to propose right now."
 full = text + "".join("\n\n```baton-action\n" + json.dumps(c) + "\n```" for c in cards)
 out({"type": "system", "subtype": "init", "session_id": sid})
 if partial:

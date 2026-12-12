@@ -892,7 +892,7 @@ svg.bars{height:auto}
 .decin,.decta{width:100%;min-width:0;font:inherit;font-size:12px;padding:4px 6px;border-radius:6px;border:1px solid var(--line2);background:var(--field);color:var(--body)}.decta{resize:vertical;max-height:40vh}.decin:focus-visible,.decta:focus-visible{outline:2px solid var(--hl);outline-offset:1px}
 .decempty{padding:8px 12px;color:var(--faint)}.declater{padding:2px 12px 6px}.declater .lnk{background:none;border:0;cursor:pointer;color:var(--dim);font-size:11px}
 .dechl{animation:dechl 1.8s ease-out}@keyframes dechl{from{background:color-mix(in srgb,var(--hl) 22%,transparent)}to{background:transparent}}
-.decsheet{position:fixed;inset:0;z-index:46;background:var(--bg);display:flex;flex-direction:column}.dsh{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line2)}.decsheet .decbox{flex:1;min-height:0;font-size:13.5px}
+.dsh{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line2)}
 @media (max-width:820px){.deci{padding:9px}.decb{min-height:40px;padding:8px 10px}.decbox .btn{height:34px}.decbox .dech .btn{height:30px}.deca .lnk{padding:6px 0}}
 
 /* trackers: "where is X right now", pinned at the top of the copilot panel */
@@ -1000,6 +1000,32 @@ body.vrec .vchip{color:#fff;background:oklch(0.6 0.2 25);border-color:oklch(0.6 
 
 /* ── copilot messages fit the panel at any width: a container query on the panel, not the viewport ── */
 .cop{container:cop / inline-size}
+/* the copilot on a phone (the panel is the whole screen under 820 px): one thumb, 15 px text, the keyboard, sheets */
+.copdecb{display:none}.webfull{position:fixed;inset:0;z-index:48;display:flex;flex-direction:column;background:var(--bg)}
+.wfh{display:flex;align-items:center;gap:4px;min-height:48px;padding:var(--safe-t,0px) 4px 0 14px;border-bottom:1px solid var(--line2);background:var(--rail)}
+.wfh b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px}.wfh .ib{width:44px;height:44px;display:grid;place-items:center;font-size:18px;color:var(--text)}
+.webfull iframe{flex:1;min-height:0;width:100%;border:0;background:#fff}
+.decsheet{position:fixed;inset:0;z-index:46;background:rgb(0 0 0 / .45);display:block}
+.dspanel{position:absolute;left:0;right:0;bottom:0;max-height:85vh;max-height:85dvh;display:flex;flex-direction:column;background:var(--bg);border-top:1px solid var(--line2);border-radius:14px 14px 0 0;padding-bottom:var(--safe-b,0px);transition:transform .18s ease;box-shadow:0 -10px 30px rgb(0 0 0 / .4)}
+.dsgrip{width:44px;height:5px;border-radius:3px;background:var(--line2);margin:8px auto 0;flex:none}
+.decsheet .dsh{min-height:48px;touch-action:none;border-bottom:1px solid var(--line2)}.decsheet .dsh .ib{width:44px;height:44px;font-size:16px}
+.decsheet .decbox{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;font-size:15px}.decsheet .decbox{overflow-x:hidden}.decsheet .dech>b,.decsheet .dech>.small{display:none}.decsheet .dech .btn{flex:1;white-space:normal}
+.decbox .dech{flex-wrap:wrap}.decbox .dech .btn{max-width:100%;white-space:normal}
+.tap{background:var(--hover)!important;border-color:var(--hl)!important;box-shadow:inset 3px 0 0 var(--hl)!important}
+@media (max-width:820px){
+  .body.copon .cop{top:var(--vvt,0px);bottom:auto;height:var(--vvh,100dvh)}
+  .cop.kbd #coptop,.cop.kbd .copctx{display:none}
+  .copdecb:not(.hidden){display:inline-flex;align-items:center;gap:3px;width:auto;padding:0 8px}.copdecb .decn{font-size:11px;min-width:18px;padding:0 5px;border-radius:9px;background:var(--ask);color:#fff;line-height:18px;text-align:center}
+  .coph{gap:0}.coph .ib{min-width:34px;height:44px}.coph>b{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .coplog,.cm,.cm.ai .ctext,.cm.you,.card .cline,.card .cbody,.card .cwhy,.dqb,.dqc,.dqt textarea,.decbox .decw,.decbox .decb,.decbox .decc,.decbox .decx,.cbh{font-size:15px}
+  #copin,.decbox textarea,.dqt textarea{font-size:16px}
+  .card .btn,.cacts .btn,.dqt button,.decbox .btn,.decbox .dech .btn,.decsheet .btn{height:auto;min-height:44px;min-width:44px;font-size:14px;padding:0 14px}
+  .dqb{min-height:48px}.decbox .decb{min-height:48px}.dq.done .dqti{font-size:15px}
+  .decbox .lnk,.deca .lnk{min-height:44px;min-width:44px;display:inline-flex;align-items:center;justify-content:center;padding:0 6px}
+  .copf .attbtn,.copf .send{width:44px;height:44px;flex:none}
+  #skx,#skhead .ib{min-width:44px;min-height:44px}
+  .toast{bottom:auto;top:calc(10px + var(--safe-t,0px))}
+}
 .coplog>*,.coptasks>*,.copmem>*{min-width:0;max-width:100%}
 .cm,.dq,.card,.coptasks{overflow-wrap:anywhere;min-width:0}
 .cm pre{max-width:100%;overflow-x:auto;white-space:pre;overflow-wrap:normal;margin:4px 0 8px;padding:6px 8px;background:var(--field,var(--panel2));border:1px solid var(--line2);border-radius:6px}
@@ -1419,7 +1445,8 @@ function copToggle(on = !COP.open) {
   COP.open = on; localStorage.setItem("baton.cop", JSON.stringify(on));
   $("#bodyel").classList.toggle("copon", on); $("#copbtn").classList.toggle("on", on);
   document.documentElement.style.setProperty("--copw", COP.w + "px");
-  if (on) { if (!COP.items) copLoad(); decDraw(); setTimeout(() => $("#copin")?.focus(), 30); }
+  if (on) { if (!COP.items) copLoad(); decDraw(); if (!phone()) setTimeout(() => $("#copin")?.focus(), 30); }   // a phone: no keyboard over the panel until asked for
+  vvSync();
   copLiveSync();
   setTimeout(() => { render(true); redrawAll(); syncStream(); }, 60);
 }
@@ -1644,7 +1671,8 @@ function skCheck(stamp) {                 // from each poll: a new sketch or a n
   if ($(`#ws > .panel[data-key="${CSS.escape(tid)}"]`)) skTileRefresh(tid, stamp.v);
 }
 function skHead() {
-  const h = $("#skhead"); if (!h || !SK.cur) return;
+  const h = $("#skhead"); if (!h) return;
+  if (!SK.cur) { if (!$("#skx", h)) h.innerHTML = `<b class="skt">✎ sketch</b><span class="sp"></span><button class="ib" id="skx" title="Close" aria-label="Close">✕</button>`; return; }   // loading, or it failed: still a way out
   const vs = SK.cur.versions || [], others = SK.list.filter(s => s.id !== SK.id).slice(0, 30);
   h.innerHTML = `<b class="skt">✎ ${esc(SK.cur.title || SK.id)}</b>
     <select id="sksel" title="Sketches and versions">${vs.slice().reverse().map(x => `<option value="${esc(SK.id)}:${x.v}" ${x.v === SK.v ? "selected" : ""}>v${x.v} · ${new Date(x.t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}</option>`).join("")}
@@ -1731,10 +1759,34 @@ function ptOpen(kind, target, o = {}) {
   }
   ws.panels[id] = Object.assign(ptSpec(id) ? {} : {kind, target, ...(o.init || {})}, ptSpec(id) || {}, o.set || {});
   if (o.focus !== false) { t.focus = k; t.max = null; }
+  if (kind === "web" && o.focus !== false && phone()) webSheet(target, ws.panels[id].title || o.init?.title);
   saveWs();
   if (ws.mode === "term" && t === curTab()) render(); else renderTabs();
   return {id, tab: t};
 }
+document.addEventListener("pointerdown", e => {
+  const t = e.target.closest?.(".dqb, .card .btn, .cacts .btn, .decb, .deca .btn, .dqt button"); if (!t || t.disabled || t.closest(".dq.locked")) return;
+  t.classList.add("tap"); setTimeout(() => t.classList.remove("tap"), 700);
+}, {passive: true, capture: true});
+// the on-screen keyboard: the panel follows the visible part of the screen (visualViewport), so the input box, send and
+// mic stay above the keyboard; while it is open the blocks above the conversation step aside
+function vvSync() {
+  const vv = window.visualViewport, c = $("#cop"), R = document.documentElement.style; if (!vv || !c) return;
+  const on = phone() && COP.open, kb = on && vv.height < innerHeight * 0.8;
+  if (on) { R.setProperty("--vvh", Math.round(vv.height) + "px"); R.setProperty("--vvt", Math.round(vv.offsetTop) + "px"); }
+  else { R.removeProperty("--vvh"); R.removeProperty("--vvt"); }
+  if (c.classList.contains("kbd") !== kb) { c.classList.toggle("kbd", kb); if (kb && COP.stick !== false) { const l = $("#coplog"); if (l) l.scrollTop = l.scrollHeight; } }
+}
+window.visualViewport?.addEventListener("resize", vvSync); window.visualViewport?.addEventListener("scroll", vvSync);
+function webSheet(url, title) {                     // a phone: a web tile opens over everything, closed with ✕ (or Esc)
+  let el = $("#webfull");
+  if (!url) { el?.remove(); return; }
+  if (!el) { el = document.createElement("div"); el.id = "webfull"; el.className = "webfull"; document.body.appendChild(el);
+    el.addEventListener("click", e => { if (e.target.closest("[data-webx]")) webSheet(null); }); }
+  el.innerHTML = `<div class="wfh"><b title="${esc(url)}">${esc(title || url)}</b><a class="ib" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Open in a new browser tab">↗</a><button class="ib" data-webx title="Close (Esc)" aria-label="Close">✕</button></div>`
+    + `<iframe class="ptf" sandbox="${WEB_SANDBOX}" credentialless referrerpolicy="no-referrer" src="${esc(url)}" title="${esc(title || "web page")}"></iframe>`;
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#webfull")) { e.preventDefault(); webSheet(null); } });
 function ptToBoard(id) {                           // "open in its own tab": the Board tab, made or found
   const cur = curTab();
   let b = ws.tabs.find(t => t.board) || ws.tabs.find(t => t.kind === "manual" && t.name === "Board");
@@ -2610,10 +2662,12 @@ function decDraw() {
   const d = D.decisions, b = $("#decbtn");
   if (d) for (const [id, t] of DEC.gone) if (!d.items.some(x => x.id === id) || Date.now() - t > 20000) DEC.gone.delete(id);
   if (d) for (const id of DEC.ung) if (!d.later.some(x => x.id === id)) DEC.ung.delete(id);
-  if (b) {
-    const n = d ? decItems().length : 0; b.classList.toggle("hidden", !d);
-    const k = $(".decn", b); if (k && k.textContent !== (n ? String(n) : "")) { k.textContent = n || ""; b.title = n ? `${n} decision${n === 1 ? "" : "s"} waiting on you` : "Decisions: nothing waiting"; }
+  const n = d ? decItems().length : 0;
+  for (const bb of [b, $("#copdecb")]) if (bb) {
+    bb.classList.toggle("hidden", bb === b ? !d : !n);
+    const k = $(".decn", bb); if (k && k.textContent !== (n ? String(n) : "")) { k.textContent = n || ""; bb.title = n ? `${n} decision${n === 1 ? "" : "s"} waiting on you` : "Decisions: nothing waiting"; }
   }
+  const st = $("#decsheet .dst"); if (st && st.textContent !== `Decisions · ${n}`) st.textContent = `Decisions · ${n}`;
   const T = [];
   if (COP.open) { const e = $("#copdec"); if (e) { T.push([e, "cop"]); foldSoon(); } }
   for (const e of $$("#ws .decbox[data-dectile]")) T.push([e, "tile"]);
@@ -2740,8 +2794,13 @@ function decSheet(on = !DEC.sheet) {                 // the phone's entry: a ful
   DEC.sheet = on; let el = $("#decsheet");
   if (on && !el) {
     el = document.createElement("div"); el.id = "decsheet"; el.className = "decsheet";
-    el.innerHTML = `<div class="dsh"><b>Decisions</b><span class="sp"></span><button class="ib" data-dec="close" title="Close (Esc)">✕</button></div><div class="decbox" id="decsheetb"></div>`;
+    el.innerHTML = `<div class="dspanel" role="dialog" aria-label="Decisions"><div class="dsgrip" aria-hidden="true"></div><div class="dsh"><b class="dst">Decisions</b><span class="sp"></span><button class="ib" data-dec="close" title="Close (Esc)">✕</button></div><div class="decbox" id="decsheetb"></div></div>`;
     document.body.appendChild(el);
+    const p = el.firstElementChild; let y0 = null, dy = 0;
+    el.addEventListener("click", e => { if (e.target === el) decSheet(false); });            // the dimmed screen above it
+    el.addEventListener("touchstart", e => { if (!e.target.closest(".dsgrip, .dsh") || e.target.closest("button")) return; y0 = e.touches[0].clientY; dy = 0; p.style.transition = "none"; }, {passive: true});
+    el.addEventListener("touchmove", e => { if (y0 === null) return; dy = Math.max(0, e.touches[0].clientY - y0); p.style.transform = dy ? `translateY(${dy}px)` : ""; }, {passive: true});
+    el.addEventListener("touchend", () => { if (y0 === null) return; y0 = null; p.style.transition = ""; p.style.transform = ""; if (dy > 70) decSheet(false); }, {passive: true});
   }
   el?.classList.toggle("hidden", !on);
   if (on) { $("#decsheetb")._k = ""; decDraw(); }
@@ -2981,7 +3040,7 @@ async function goalCtl(b) {
   poll();
 }
 function copInit() {
-  $("#cop").innerHTML = `<div class="coph"><b>✦ copilot</b><span class="sp"></span>
+  $("#cop").innerHTML = `<div class="coph"><b>✦ copilot</b><span class="sp"></span><button class="ib copdecb hidden" id="copdecb" title="Decisions waiting on you">◧<b class="decn"></b></button>
       <button class="ib" id="copaab" title="Auto mode">AUTO</button><button class="ib" id="copautob" title="Automatic mode">⚡</button><button class="ib" id="copmemb" title="Memory: what the copilot remembers about you and your projects">◉</button><button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
     <div class="copmem hidden" id="copmem"></div>
     <div class="copmem hidden" id="copauto"></div>
@@ -2993,6 +3052,7 @@ function copInit() {
       <button class="send" id="copgo" title="Send">↑</button></div></div>
     <div class="copgrip" id="copgrip" title="Drag to resize"></div>`;
   $("#copx").onclick = () => copToggle(false);
+  $("#copdecb").onclick = () => decSheet(true);
   $("#coptop").addEventListener("click", e => { const h = e.target.closest("[data-pf]"); if (h) foldToggle(h.dataset.pf); });
   $("#copnew").onclick = async () => { if (COP.busy) return; await api("/api/copilot/reset", {}); COP.items = []; copDraw(); toast("New copilot conversation"); };
   $("#copgo").onclick = () => copSend($("#copin").value);
@@ -3461,14 +3521,14 @@ function took(txt, date) {                  // an /api/sessions answer: this win
     const j = JSON.parse(txt);
     if (hd) j.now = Math.max(j.now || 0, Math.floor(hd / 1000));
     pollSig = sig; pollDrawn = Date.now(); snapTxt = txt; snapSave();
-    if (j.ver) { BOOT_VER ??= j.ver; if (j.ver !== BOOT_VER) offerUpdate(); else if (!POP) popPrefetch(); }
+    if (j.ver) { BOOT_VER ??= j.ver; if (j.ver !== BOOT_VER) offerUpdate(); else if (!POP && !phone()) popPrefetch(); }   // a phone has no pop-out windows: not 150 KB of mobile data for one
     D = j; D.all = j.sessions; D.archived = j.sessions.filter(s => s.archived); D.sessions = j.sessions.filter(s => !s.archived);
     unarchNotify();
     now = j.now;
     unTileArchived();
     for (const e of j.events || []) { if (e.t > lastEv) { lastEv = e.t; if (booted && !POP) onEvent(e); } }   // the main window notifies, once
     if (!lastEv) lastEv = now;
-    if (!booted) (window.requestIdleCallback || setTimeout)(() => { skfWarm(); skWarm(); }, {timeout: 4000});   // the drawing code, ready before it's needed
+    if (!booted && !phone()) (window.requestIdleCallback || setTimeout)(() => { skfWarm(); skWarm(); }, {timeout: 4000});   // not on a phone: the drawing code is a big download on mobile data, so a sketch loads when opened   // the drawing code, ready before it's needed
     booted = true;
     for (const id of pendingNew.filter(byId)) { pendingNew = pendingNew.filter(x => x !== id); placeNew(id); }
     render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); skCheck(j.sketch); artCheck(j.arts);
@@ -5988,7 +6048,7 @@ document.addEventListener("click", e => {
   const b = e.target.closest?.("[data-mic]"); if (!b) return;
   e.preventDefault(); voiceLoad().then(v => v.click(b, e)).catch(() => {});
 });
-voiceLoad().catch(() => {});      // always: its keys (hold Right Ctrl) must answer even when voice is off here, if only to say so
+if (!phone() || LS("baton.voice", {}).enabled) voiceLoad().catch(() => {});   // a computer always: its keys (hold Right Ctrl) must answer even when voice is off here, if only to say so. A phone has no such keys: at start only when voice is on for it (hold-to-talk, the mic chip), else on the first tap of the mic (mobile data)
 </script>
 <script>
 // ── perf: baton's speed, live. The top bar's readout (/api/sessions over the last minute, load), amber over budget, red
