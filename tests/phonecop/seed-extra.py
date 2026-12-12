@@ -20,4 +20,12 @@ tasks = [{"id": f"t{k}", "to": to, "label": "auth-redirect", "q": f"status of st
           "t": now - 900 + k, "state": ["answered", "asked", "answered", "reported"][k % 4], "answer": f"Step {k} is done; tests pass.",
           "ta": now - 300 + k, "tc": now - 200, "waiting": ""} for k in range(5)]
 json.dump(tasks, open(os.path.join(home, "baton-cop-tasks.json"), "w"))
-print("goals 3, tasks 5")
+# more trackers: 10 open in all with tests/trackers-seed's 3
+import importlib.machinery, importlib.util
+os.environ["TOKENBATON_HOME"] = home
+L = importlib.machinery.SourceFileLoader("bw", os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../bin/tokenbaton-board-web"))
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("bw", L)); L.exec_module(m)
+for k in range(7):
+    m.track_apply("```baton-action\n" + json.dumps({"do": "track", "id": f"x{k}", "title": f"Release train {k}: service {k} rollout", "stages": ["build", "CI", "deploy"],
+                  "stage": "CI", "status": ["on track", "waiting", "blocked"][k % 3], "note": f"step {k} running"}) + "\n```", now - 300)
+print("goals 3, tasks 5, trackers +7")

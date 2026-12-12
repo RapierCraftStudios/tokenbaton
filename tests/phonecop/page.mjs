@@ -1,78 +1,106 @@
-// The copilot panel on a phone, against a TEST instance only. Started by tests/phonecop/e2e.sh (seeded state).
-//   MODE=after|before BATON_TEST_TOKEN=.. node tests/phonecop/page.mjs http://<host>:<test port>
+// The copilot on a phone, chat first, against a TEST instance only. Started by tests/phonecop/e2e.sh.
+//   STAGE=empty|full MODE=after|before BATON_TEST_TOKEN=.. node tests/phonecop/page.mjs http://<host>:<test port>
+// At 390x844 and 360x780 with touch: the phone opens into the chat; a bar of at most 44 px on top, nothing above the
+// conversation, which gets at least 70% of the screen; the blocks are badges over the input box, each opening a bottom
+// sheet closed by a tap above it, a swipe down or ✕; the Decisions badge stands out when something needs the owner; the
+// views and session filters are in a menu, not tabs; a toast covers neither the input box nor the conversation's last
+// line. On a computer nothing of this shows.
 import {launch, checker, sleep} from "../tray/lib.mjs";
-const base = process.argv[2], mode = process.env.MODE || "after";
-const {check, ok} = checker();
+const base = process.argv[2], mode = process.env.MODE || "after", stage = process.env.STAGE || "full", before = mode === "before";
+const {check: check0, ok} = checker();
+const check = (n, c, i) => before ? (console.log(`${c ? "ok  " : "no  "}  ${n}${!c && i !== undefined ? "  · " + JSON.stringify(i).slice(0, 300) : ""}`), !!c) : check0(`[${stage}] ${n}`, c, i);
 const b = await launch(base, process.env.BATON_TEST_TOKEN || "", {width: 390, height: 844, mobile: true, tag: "phonecop"});
 const {ev, until, shot, cdp} = b;
 const Q = JSON.stringify;
-const BLK = ["dec", "track", "goals", "qs", "tasks", "watches"];
-// what of the input box and the conversation is on screen (and not covered: elementFromPoint)
-const VIEW = `(() => { const H = innerHeight, i = document.getElementById("copin"), l = document.getElementById("coplog"), top = document.getElementById("coptop");
-  const ri = i.getBoundingClientRect(), rl = l.getBoundingClientRect(), hit = document.elementFromPoint(ri.left + ri.width / 2, ri.top + ri.height / 2);
-  const vis = Math.max(0, Math.min(rl.bottom, H) - Math.max(rl.top, 0));
-  const msgs = [...l.querySelectorAll(".cm")].filter(m => { const r = m.getBoundingClientRect(); return r.bottom > Math.max(rl.top, 0) + 4 && r.top < Math.min(rl.bottom, H) - 4; }).length;
-  return {inTop: ri.top, inBottom: ri.bottom, H, inHit: hit === i || i.contains(hit), logVis: Math.round(vis), msgs, topH: top ? Math.round(top.getBoundingClientRect().height) : null,
-    pageW: document.documentElement.scrollWidth, W: innerWidth,
-    hitWas: hit ? hit.tagName + "#" + hit.id + "." + [...hit.classList].join(".") + " in " + (hit.closest("[id]")?.id || "") : "", logKids: [...l.children].slice(-4).map(c => c.className).join(","),
-    open: [...document.querySelectorAll("#coptop .cblk.open")].map(w => w.dataset.blk).join(), topKids: top ? [...top.children].map(c => c.dataset.blk + ":" + Math.round(c.getBoundingClientRect().height)).join() : ""}; })()`;
-const setup = async () => { await b.goto(); await ev(`copToggle(true), 1`); await until(`!!document.getElementById("coplog") && !COP.loading`, 15000);
-  await until(`document.querySelectorAll("#copdec .deci").length >= 8 && !!document.querySelector("#coptrack *") && !!document.querySelector("#copgoals *") && !!document.querySelector("#coptasks *")`, 20000, 200); await sleep(600); };
+const touch = async (x, y) => { await cdp("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [{x, y}]}); await cdp("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []}); await sleep(250); };
+const tap = async sel => { const r = await ev(`(() => { const e = ${sel}; if (!e || !e.getClientRects().length) return null; e.scrollIntoView({block: "nearest", inline: "nearest"}); const r = e.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()`); if (!r) return false; await touch(r.x, r.y); return true; };
+const swipe = async sel => { const r = await ev(`(() => { const r = ${sel}.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()`);
+  await cdp("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [r]});
+  for (let k = 1; k <= 8; k++) { await cdp("Input.dispatchTouchEvent", {type: "touchMove", touchPoints: [{x: r.x, y: r.y + k * 30}]}); await sleep(16); }
+  await cdp("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []}); await sleep(450); };
+const VIEW = `(() => { const H = innerHeight, i = document.getElementById("copin"), l = document.getElementById("coplog"), h = document.querySelector("#cop .coph");
+  const ri = i.getBoundingClientRect(), rl = l.getBoundingClientRect(), rh = h.getBoundingClientRect(), hit = document.elementFromPoint(ri.left + ri.width / 2, ri.top + ri.height / 2);
+  return {H, W: innerWidth, bar: Math.round(rh.height), logTop: Math.round(rl.top), barBottom: Math.round(rh.bottom), log: Math.round(Math.max(0, Math.min(rl.bottom, H) - Math.max(rl.top, 0))),
+    inBottom: Math.round(ri.bottom), inHit: hit === i || i.contains(hit), pageW: document.documentElement.scrollWidth,
+    top: getComputedStyle(document.getElementById("coptop")).display, badges: [...document.querySelectorAll("#copbar [data-sheet]")].map(e => e.dataset.sheet + (e.classList.contains("hot") ? "*" : "") + ":" + e.querySelector("b")?.textContent)}; })()`;
+const SHEET = `(() => { const s = document.getElementById("bsheet")?.classList.contains("hidden") === false ? document.getElementById("bsheet") : document.getElementById("decsheet")?.classList.contains("hidden") === false ? document.getElementById("decsheet") : null;
+  if (!s) return null; const p = s.querySelector(".dspanel").getBoundingClientRect(), body = s.querySelector(".bsb, .decbox");
+  return {id: s.id, top: Math.round(p.top), bottom: Math.round(p.bottom), H: innerHeight, title: s.querySelector(".dst")?.textContent, items: body ? body.querySelectorAll(".tk, .gcard, .g, .tr, .dq, .deci, .bsmenu button").length : 0, text: (body?.textContent || "").trim().length}; })()`;
+const closed = `!document.querySelector("#bsheet:not(.hidden), #decsheet:not(.hidden)")`;
 try {
   await cdp("Emulation.setTouchEmulationEnabled", {enabled: true, maxTouchPoints: 5});
-  await b.viewport(390, 844, true);
-  await b.goto(); await ev(`localStorage.clear(), 1`);
-  await setup();
+  await b.goto(); await ev(`localStorage.clear(), 1`); await b.goto();
+  if (before) { await ev(`COP.open || copToggle(true), 1`); await until(`!!document.getElementById("coplog") && !COP.loading`, 15000); }
+  check("a phone opens into the chat", await until(`COP.open && !!document.getElementById("coplog") && !COP.loading`, 15000));
+  if (stage === "full") await until(`decItems().length >= 20 && (D.trackers || []).filter(k => !tkClosed(k)).length >= 10 && !!document.querySelector("#coptrack *") && !!document.querySelector("#copgoals *")`, 30000, 250);
   for (const m of ["how is the release going", "and the invoices?"]) { const n0 = await ev(`COP.items.length`); await ev(`copSend(${Q(m)}), 1`);
-    await until(`COP.items.length > ${n0} && !COP.busy && !COP.items.at(-1).live`, 30000, 200); }
-  if (process.env.DBG) console.log("items: " + JSON.stringify(await ev(`(COP.items || []).map(i => i.k + ":" + (i.err || "") + (i.t || "").slice(0, 40))`)));
-  await sleep(500); console.log("toast: " + await ev(`document.getElementById("toast")?.textContent || ""`));
-  await ev(`(() => { const t = document.getElementById("toast"); if (t) t.classList.add("hidden"); const l = document.getElementById("coplog"); l.scrollTop = l.scrollHeight; return 1; })()`); await sleep(300);
-  await shot("phone-390x844");
-  if (mode === "before") { console.log("before: " + JSON.stringify(await ev(VIEW))); process.exit(0); }
-  let v = await ev(VIEW);
-  check("the input box is fully on screen and not covered", v.inTop >= 0 && v.inBottom <= v.H && v.inHit, v);
-  check("at least 150 px of the conversation shows, with a message in it", v.logVis >= 150 && v.msgs >= 1, v);
-  check("the top area is at most 40% of the screen", v.topH <= Math.ceil(v.H * 0.4) + 1, v);
-  check("no sideways scrolling", v.pageW <= v.W, v);
-  const st = await ev(`${Q(BLK)}.map(k => { const w = document.querySelector('#coptop .cblk[data-blk="' + k + '"]'), h = w?.querySelector(".cbh"), r = h?.getBoundingClientRect();
-    return {k, shown: !!w && getComputedStyle(w).display !== "none", open: !!w?.classList.contains("open"), hot: !!w?.classList.contains("hot"), h: r ? Math.round(r.height) : 0, text: h?.textContent.replace(/\\s+/g, " ").trim()}; })`);
-  for (const s of st) check(`${s.k}: shown with a header "Title · n" at least 44 px tall (${s.text}, ${s.h} px)`, s.shown && s.h >= 44 && /^[▸▾] \w+ · \d+/.test(s.text), s);
-  check("by default only what needs the owner now is open (questions, a session asking)", st.every(s => s.open === s.hot), st);
-  check("decisions header counts them", /Decisions · ([89]|1\d)/.test(st.find(s => s.k === "dec").text), st[0]);
-  // every block folds and unfolds on a tap (a real touch at the header's centre)
-  const tap = async k => { const r = await ev(`(() => { const h = document.querySelector('#coptop .cblk[data-blk="${k}"] .cbh'); h.scrollIntoView({block: "nearest"}); const r = h.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()`);
-    if (process.env.DBG) console.log("tap " + k + " hits " + await ev(`(() => { const e = document.elementFromPoint(${r.x}, ${r.y}); return e ? e.tagName + "." + e.className + " in " + (e.closest("[id]")?.id || "") : "none"; })()`));
-    await cdp("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [{x: r.x, y: r.y}]}); await cdp("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []}); await sleep(250); };
-  const state = k => ev(`(() => { const w = document.querySelector('#coptop .cblk[data-blk="${k}"]'), c = w.querySelector(".coptasks"); return {open: w.classList.contains("open"), body: c.getBoundingClientRect().height, aria: w.querySelector(".cbh").getAttribute("aria-expanded")}; })()`);
-  for (const k of BLK) {
-    const s0 = await state(k); await tap(k); const s1 = await state(k); await tap(k); const s2 = await state(k);
-    const shut = x => x.open ? x.body > 0 : x.body === 0;
-    check(`${k}: a tap ${s0.open ? "folds" : "unfolds"} it, a second tap puts it back`, s1.open !== s0.open && s2.open === s0.open && shut(s0) && shut(s1) && shut(s2) && s1.aria === String(s1.open), [s0, s1, s2]);
+    await until(`COP.items.length > ${n0} + 1 && !COP.busy && !COP.items.at(-1).live`, 30000, 200); }
+  await ev(`(() => { document.getElementById("toast")?.classList.add("hidden"); const l = document.getElementById("coplog"); l.scrollTop = l.scrollHeight; return 1; })()`); await sleep(500);
+  if (stage === "full") console.log("tray: " + JSON.stringify(await ev(`({decisions: decItems().length, trackers: (D.trackers || []).filter(k => !tkClosed(k)).length, goals: goalList().length, questions: document.querySelectorAll("#copqs > .dq").length, tasks: ctList().length})`)));
+  for (const [w, h] of [[390, 844], [360, 780]]) {
+    await b.viewport(w, h, true); await sleep(600);
+    const v = await ev(VIEW);
+    if (w === 390) { await shot(`chat-${stage}-${w}`); console.log(`view ${w}x${h}: ` + JSON.stringify(v)); }
+    check(`${w}x${h}: the top bar is at most 44 px and the conversation starts right under it`, v.bar <= 44 && v.logTop - v.barBottom <= 1 && v.top === "none", v);
+    check(`${w}x${h}: the conversation gets at least 70% of the screen (${Math.round(100 * v.log / v.H)}%)`, v.log >= 0.7 * v.H, v);
+    check(`${w}x${h}: the input box is on screen and not covered, nothing sideways`, v.inBottom <= v.H && v.inHit && v.pageW <= v.W, v);
   }
-  // all open at once: still capped, the input box and the conversation still show
-  for (const k of BLK) if (!(await state(k)).open) await tap(k);
-  v = await ev(VIEW);
-  check("everything open: the top area is still capped at 40% and scrolls inside itself", v.topH <= Math.ceil(v.H * 0.4) + 1 && await ev(`(() => { const t = document.getElementById("coptop"); return t.scrollHeight > t.clientHeight && getComputedStyle(t).overflowY === "auto"; })()`), v);
-  check("everything open: the input box and the conversation still show", v.inTop >= 0 && v.inBottom <= v.H && v.inHit && v.logVis >= 150 && v.msgs >= 1, v);
-  await ev(`document.getElementById("coptop").scrollTop = 0, 1`); await shot("phone-all-open");
-  // fold decisions and trackers, reload: kept
-  await tap("dec"); await tap("track");
-  await setup();
-  const after = await ev(`${Q(BLK)}.map(k => document.querySelector('#coptop .cblk[data-blk="' + k + '"]').classList.contains("open"))`);
-  check("after a reload each block keeps its state (decisions and trackers folded, the rest open)", Q(after) === Q([false, false, true, true, true, true]), after);
-  for (const k of BLK) if ((await state(k)).open) await tap(k);
-  await ev(`document.getElementById("coptop").scrollTop = 0, 1`); await shot("phone-all-folded");
-  v = await ev(VIEW);
-  check("all folded: one line each, the conversation gets the screen", v.topH <= 6 * 46 && v.logVis >= 300, v);
-  // 360 wide too
-  await b.viewport(360, 780, true); await sleep(500); v = await ev(VIEW);
-  check("360x780: the input box and the conversation show, nothing sideways", v.inTop >= 0 && v.inBottom <= v.H && v.inHit && v.logVis >= 150 && v.pageW <= v.W, v);
-  // desktop: unchanged (no fold headers, the blocks in the panel as before)
-  await b.viewport(1440, 900, false); await sleep(500);
-  check("desktop: no fold headers, the top-area wrapper takes no box", await ev(`[...document.querySelectorAll(".cbh")].every(h => getComputedStyle(h).display === "none") && getComputedStyle(document.getElementById("coptop")).display === "contents"`));
-  check("desktop: the decisions show as before (their own fold)", await ev(`document.querySelectorAll("#copdec .deci").length >= 8 || !!document.querySelector("#copdec [data-dec=fold]")`));
+  await b.viewport(390, 844, true); await sleep(400);
+  let v = await ev(VIEW);
+  if (stage === "empty") check("an empty tray: no badges", v.badges.length === 0, v.badges);
+  else {
+    check("a full tray: a badge each for decisions, questions, trackers, goals, tasks and watches, with counts", ["dec", "qs", "track", "goals", "tasks", "watches"].every(k => v.badges.some(x => x.startsWith(k))) && v.badges.every(x => /:\d+$/.test(x)), v.badges);
+    check("the Decisions badge stands out (a session asking, open questions)", v.badges.some(x => x.startsWith("dec*")), v.badges);
+    check("nothing opened by itself over the chat", await ev(closed));
+    check("the chat's bar has no second Decisions button (the badge is it)", await ev(`!document.getElementById("copdecb").getClientRects().length`));
+    for (const w of [390, 360]) { await b.viewport(w, w === 390 ? 844 : 780, true); await sleep(300);
+      check(`${w} px: all six badges fit in the bar, none cut off, none scrolled away`, await ev(`(() => { const b = document.getElementById("copbar"), R = b.getBoundingClientRect(); return b.scrollWidth <= b.clientWidth + 1 && [...b.children].every(c => { const r = c.getBoundingClientRect(); return r.left >= R.left - 1 && r.right <= R.right + 1 && r.width >= 44; }); })()`)); }
+    await b.viewport(390, 844, true); await sleep(300);
+    const sz = await ev(`[...document.querySelectorAll("#copbar [data-sheet]")].map(e => { const r = e.getBoundingClientRect(); return Math.min(r.width, r.height); })`);
+    check("every badge is at least 44 px", sz.length && sz.every(x => x >= 44), sz);
+    const ways = ["tap", "swipe", "x"]; let i = 0;
+    for (const k of ["dec", "qs", "track", "goals", "tasks", "watches"]) {
+      await tap(`document.querySelector('#copbar [data-sheet="${k}"]')`); await sleep(300);
+      const s = await ev(SHEET);
+      check(`${k}: its badge opens a bottom sheet with its title and its items`, s && Math.abs(s.bottom - s.H) <= 1 && s.top >= 40 && /\w+ · \d+/.test(s.title || "") && (s.items > 0 || s.text > 20), s);
+      if (k === "track") await shot("sheet-trackers");
+      const how = ways[i++ % 3];
+      if (how === "tap") await touch(195, 12);
+      else if (how === "swipe") await swipe(`document.querySelector("#bsheet:not(.hidden) .dsh, #decsheet:not(.hidden) .dsh")`);
+      else await tap(`document.querySelector("#bsheet:not(.hidden) [data-bsx], #decsheet:not(.hidden) [data-dec=close]")`);
+      check(`${k}: the sheet closes with a ${how === "x" ? "tap on ✕" : how === "tap" ? "tap above it" : "swipe down"}`, await until(closed, 2000, 100));
+    }
+    const back = await ev(`({blocks: ["copdec", "coptrack", "copgoals", "copqs", "coptasks", "copwatches"].every(id => document.getElementById(id)?.closest("#coptop")), bars: document.querySelectorAll("#copbar [data-sheet]").length})`);
+    check("every block went back to its place after its sheet closed", back.blocks && back.bars >= 6, back);
+  }
+  if (before) { await ev(`copToggle(false), 1`); await sleep(1200); await shot(`sessions-${stage}`); throw new Error("before: shots only"); }
+  // a toast: not over the input box, nor over the conversation's last line
+  await ev(`toast("Saved to the tray"), 1`); await sleep(150);
+  const t = await ev(`(() => { const t = document.getElementById("toast").getBoundingClientRect(), i = document.getElementById("copin").getBoundingClientRect(), l = document.getElementById("coplog").getBoundingClientRect();
+    const last = {top: Math.min(l.bottom, innerHeight) - 28, bottom: Math.min(l.bottom, innerHeight)}, over = (a, b) => a.top < b.bottom && b.top < a.bottom;
+    return {toast: [t.top, t.bottom].map(Math.round), input: !!t.height && over(t, i), last: !!t.height && over(t, last), shown: t.height > 0}; })()`);
+  check("a toast covers neither the input box nor the conversation's last line", t.shown && !t.input && !t.last, t);
+  await shot(`toast-${stage}`);
+  // the menu: the views and the session filters (no tab rows on a phone)
+  await ev(`document.getElementById("toast").classList.add("hidden"), 1`);
+  await tap(`document.getElementById("copmenu")`); await sleep(300);
+  let s = await ev(SHEET);
+  check("☰ in the chat's bar opens the menu as a bottom sheet", s && s.id === "bsheet" && s.title === "Menu" && s.items >= 6, s);
+  await shot(`menu-${stage}`);
+  await tap(`document.querySelector('#bsheet [data-menu="rail"][data-v="all"]')`); await sleep(700);
+  const home = await ev(`({cop: COP.open, mode: ws.mode, rail: railView, tabs: [...document.querySelectorAll(".mtabs, .rtabs, #tabs, #subtabs")].filter(e => e.getClientRects().length && e.getBoundingClientRect().height > 0).map(e => e.className),
+    menu: (() => { const r = document.getElementById("menubtn").getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })()})`);
+  check("the menu's 'All sessions' shows the session list, with no tab rows on screen", !home.cop && home.mode === "term" && home.rail === "all" && home.tabs.length === 0, home);
+  check("the app's top bar has the menu button (44 px)", home.menu[0] >= 44 && home.menu[1] >= 44, home.menu);
+  await shot(`sessions-${stage}`);
+  await tap(`document.getElementById("menubtn")`); await sleep(300);
+  await tap(`document.querySelector('#bsheet [data-menu="view"][data-v="chat"]')`); await sleep(600);
+  check("…and its 'Copilot chat' brings the chat back", await ev(`COP.open && ${closed}`));
+  // a computer: none of this
+  await b.viewport(1440, 900, false); await sleep(600);
+  const d = await ev(`({bar: getComputedStyle(document.getElementById("copbar")).display, menu: getComputedStyle(document.getElementById("copmenu")).display, mb: getComputedStyle(document.getElementById("menubtn")).display, top: getComputedStyle(document.getElementById("coptop")).display})`);
+  check("a computer: no badge bar, no menu buttons, the blocks in the panel as before", d.bar === "none" && d.menu === "none" && d.mb === "none" && d.top === "contents", d);
 } catch (e) { check("no error: " + e.message, false); }
 finally { b.close(); }
-console.log(ok() ? "all passed" : "FAILED");
-process.exit(ok() ? 0 : 1);
+console.log(before || ok() ? "all passed" : "FAILED");
+process.exit(before || ok() ? 0 : 1);

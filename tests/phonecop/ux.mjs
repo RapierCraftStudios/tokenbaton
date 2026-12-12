@@ -100,8 +100,8 @@ try {
 
   // ── 3. the Decisions tray as a bottom sheet ──
   const nd = await ev(`D.decisions?.n || 0`);
-  const DB = `[...document.querySelectorAll("#copdecb, #decbtn")].find(e => { const r = e.getBoundingClientRect(); if (!r.width) return false; const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return h && e.contains(h); })`;
-  const badge = await ev(`${DB}?.querySelector(".decn")?.textContent.trim()`);
+  const DB = `[...document.querySelectorAll('#copbar [data-sheet="dec"], #copdecb, #decbtn')].find(e => { const r = e.getBoundingClientRect(); if (!r.width) return false; const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return h && e.contains(h); })`;
+  const badge = await ev(`${DB}?.querySelector(".decn, b")?.textContent.trim()`);
   check("the Decisions button shows its count", +badge > 0 && +badge === (await ev(`decItems().length`)), {badge, nd});
   await tap(DB); await sleep(400);
   const sh = await ev(`(() => { const s = document.getElementById("decsheet"), p = s?.querySelector(".dspanel") || s, r = p?.getBoundingClientRect(); return s && !s.classList.contains("hidden") ? {top: r.top, bottom: r.bottom, h: r.height, H: innerHeight, head: s.querySelector(".dsh")?.textContent.replace(/\\s+/g, " ").trim(), grip: !!s.querySelector(".dsgrip")} : null; })()`);

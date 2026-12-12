@@ -789,18 +789,33 @@ svg.bars{height:auto}
 .gbody{padding:6px 10px 2px}.gbody .cline{padding:2px 0}.gbody .gpr{margin:3px 0 6px}.gst{padding:2px 0 2px 10px;text-indent:-10px;color:var(--body)}
 .gtag{margin-left:auto;font-size:10.5px;color:var(--hl);border:1px solid var(--line2);padding:0 5px;white-space:nowrap}
 .coptasks{max-height:38%;overflow-y:auto;border-bottom:1px solid var(--line2);flex-shrink:0}.coptasks:empty{display:none}
-#coptop,.cblk{display:contents}.cbh{display:none}
+#coptop,.cblk{display:contents}.copbar,.copmenu,#menubtn{display:none}
+/* a phone (under 700 px): the chat owns the screen. A 44 px bar on top; no blocks above the conversation. Decisions, questions,
+   trackers, goals, tasks and watches are badges with counts in a bar over the input box, each opening a bottom sheet;
+   the views and session filters are in a menu (☰) */
 @media (max-width:699px){
-#coptop{display:block;flex-shrink:0;max-height:40vh;max-height:40dvh;overflow-y:auto;overscroll-behavior:contain;border-bottom:1px solid var(--line2)}
-#coptop:not(:has(.coptasks:not(:empty))){display:none}
-.cblk{display:block}.cblk:has(>.coptasks:empty){display:none}.cblk+.cblk .cbh{border-top:1px solid var(--line2)}
-.cbh{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:0 14px;margin:0;background:var(--rail);border:0;border-radius:0;color:var(--dim);font:inherit;font-size:13px;text-align:left;cursor:pointer;position:sticky;top:0;z-index:2;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
-.cbh b{color:var(--text);font-weight:600;letter-spacing:0;text-transform:none;white-space:nowrap}.cbh .cbx{margin-left:auto;font-size:12px;color:var(--faint);white-space:nowrap}
-.cblk.hot .cbh{box-shadow:inset 3px 0 0 var(--idle)}.cbh:active{background:var(--hover)}
-#coptop .cblk:not(.open)>.coptasks{display:none}
-#coptop .cblk .coptasks{max-height:none;overflow:visible;border-bottom:0}
-#copgoals>.trbar,#coptrack>.trbar,#copwatches>.trbar,#copqs>.cth,#coptasks>.trbar>b,#coptasks>.trbar>.trn,#coptasks>.trbar>.trnew,#copdec .dech>b{display:none}
-#coptasks>.trbar,#copdec .dech{pointer-events:none}#coptasks>.trbar button,#copdec .dech button{pointer-events:auto}
+  #coptop{display:none!important}
+  .coph{height:44px;padding:0 2px 0 0;gap:0}.coph>b{padding-left:4px}
+  .copmenu{display:grid;place-items:center;width:44px!important;height:44px;font-size:18px;color:var(--text)}
+  #copdecb.copdecb{display:none}
+  .copctx{display:none}
+  .copbar{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px;padding:4px 6px;border-top:1px solid var(--line2);flex:none}.copbar:empty{display:none}
+  .cbadge{display:grid;place-items:center;align-content:center;gap:0;min-width:0;height:48px;padding:0 2px;border-radius:10px;border:1px solid var(--line2);background:var(--panel);color:var(--dim);touch-action:manipulation;overflow:hidden}
+  .cbadge b{font-size:16px;line-height:20px;color:var(--text);font-weight:700}.cbadge span{font-size:11px;line-height:14px;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+  .cbadge.hot{border-color:var(--ask);background:oklch(from var(--ask) l c h / .16);box-shadow:0 0 0 1px var(--ask)}.cbadge.hot b{color:var(--ask)}
+  .cbadge:active{background:var(--hover)}
+  .mtabs,.rtabs{display:none!important}
+  #menubtn{display:grid;place-items:center;width:44px;height:44px;font-size:18px;color:var(--text)}
+  .toast{top:calc(50px + var(--safe-t,0px))!important;bottom:auto!important;pointer-events:none;max-width:calc(100vw - 24px)}
+}
+.bsheet .bsb{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;font-size:15px;padding-bottom:8px}
+.bsheet .coptasks{max-height:none!important;overflow:visible;border-bottom:0;display:flex;flex-direction:column}
+#bsheet #copgoals>.trbar,#bsheet #coptrack>.trbar,#bsheet #copwatches>.trbar,#bsheet #copqs>.cth,#bsheet #coptasks>.trbar>b,#bsheet #coptasks>.trbar>.trn,#bsheet #coptasks>.trbar>.trnew{display:none}
+#bsheet #coptasks>.trbar{pointer-events:none}#bsheet #coptasks>.trbar button{pointer-events:auto}
+.bsmenu{display:grid;gap:4px;padding:6px 12px}.bsmenu h4{margin:10px 2px 2px;font-size:12px;color:var(--faint);font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+.bsmenu button{display:flex;align-items:center;gap:8px;min-height:48px;padding:0 14px;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--text);font-size:15px;text-align:left}
+.bsmenu button.on{border-color:var(--focus);background:var(--accent2)}.bsmenu button b{margin-left:auto;color:var(--dim);font-weight:600}
+.bsempty{padding:18px 14px;color:var(--dim)}
 }
 .cth{display:flex;gap:8px;align-items:baseline;padding:6px 12px 2px;font-size:10.5px;color:var(--faint)}.cth b{letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
 .ct{padding:5px 12px 6px;border-top:1px solid var(--line);font-size:12px}.ct.s-reported,.ct.s-dismissed{opacity:.55}
@@ -1014,7 +1029,7 @@ body.vrec .vchip{color:#fff;background:oklch(0.6 0.2 25);border-color:oklch(0.6 
 .tap{background:var(--hover)!important;border-color:var(--hl)!important;box-shadow:inset 3px 0 0 var(--hl)!important}
 @media (max-width:820px){
   .body.copon .cop{top:var(--vvt,0px);bottom:auto;height:var(--vvh,100dvh)}
-  .cop.kbd #coptop,.cop.kbd .copctx{display:none}
+  .cop.kbd #coptop,.cop.kbd .copctx,.cop.kbd .copbar{display:none}
   .copdecb:not(.hidden){display:inline-flex;align-items:center;gap:3px;width:auto;padding:0 8px}.copdecb .decn{font-size:11px;min-width:18px;padding:0 5px;border-radius:9px;background:var(--ask);color:#fff;line-height:18px;text-align:center}
   .coph{gap:0}.coph .ib{min-width:34px;height:44px}.coph>b{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
   .coplog,.cm,.cm.ai .ctext,.cm.you,.card .cline,.card .cbody,.card .cwhy,.dqb,.dqc,.dqt textarea,.decbox .decw,.decbox .decb,.decbox .decc,.decbox .decx,.cbh{font-size:15px}
@@ -1086,6 +1101,7 @@ body.popwin .body,body.popwin .body.norail,body.popwin .body.norail.copon{grid-t
 <body>
 <div id="app">
   <header class="top">
+    <button class="ib" id="menubtn" title="Menu: views and sessions" aria-label="Menu">☰</button>
     <button class="ib hide-m" id="railbtn" title="Toggle the session list ( [ )">☰</button>
     <div class="logo" title="RapierCraft TokenBaton"><svg class="mark" viewBox="0 0 433 302" width="26" height="18" aria-hidden="true"><path fill="currentColor" d="M293,125 L236,125 L222,127 L201,135 L181,149 L166,164 L149,185 L122,227 L96,277 L95,291 L97,295 L106,301 L193,301 L203,298 L217,289 L229,273 L235,257 L286,144Z M0,103 L5,109 L10,111 L142,111 L151,93 L164,79 L174,72 L193,64 L203,62 L300,62 L314,58 L322,54 L330,48 L340,37 L358,1 L352,0 L141,0 L140,1 L103,0 L98,1 L95,0 L81,2 L71,5 L57,12 L47,19 L35,31 L28,41 L1,90Z"/><path fill="#3ef5b0" d="M430,7 L424,2 L415,0 L359,0 L347,28 L340,39 L327,52 L313,60 L302,63 L209,63 L200,64 L183,69 L166,79 L159,85 L151,95 L143,112 L99,268 L120,228 L149,183 L176,152 L192,139 L202,133 L217,127 L231,124 L352,124 L369,119 L384,110 L397,97 L405,84 L418,52 L431,25 L432,12Z"/></svg><span class="wm"><span class="rc">RapierCraft </span>TokenBaton</span><i></i> <span class="live" id="live"></span></div>
     <div class="modes" id="modes">
@@ -1372,7 +1388,7 @@ addEventListener("resize", () => AC.close()); addEventListener("blur", () => AC.
 
 
 // ── copilot: side panel. It reads your sessions; anything it wants done becomes a card you approve ──
-const COP = {open: LS("baton.cop", false), busy: false, items: null, w: LS("baton.copw", 420)};
+const COP = {open: matchMedia("(max-width:699px)").matches || LS("baton.cop", false), busy: false, items: null, w: LS("baton.copw", 420)};
 // "what the copilot did": baton's own record of the turn (snapshot sent, reads it ran, cards and their fate)
 const ACT = {open: new Set(), full: {}};
 const ktok = n => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
@@ -2842,6 +2858,7 @@ document.addEventListener("keydown", e => {
   else if (e.key === "Escape" && DEC.sheet && !t) decSheet(false);
 });
 $("#decbtn").onclick = decOpen;
+$("#menubtn").onclick = () => bsOpen("menu");
 ptRegister("decisions", {
   key: () => "tray",
   title: () => "Decisions",
@@ -2882,48 +2899,78 @@ async function memAct(b) {
   memDraw();
 }
 
-// ── phone: the blocks above the copilot's conversation fold. Under 700 px each block (decisions, trackers, goals,
-// questions, tasks, watches) gets a 44 px header row, "Title · n", that folds it; folded is one line. Each block's state is
-// kept per device (baton.pfold); with none kept, a block is folded unless something in it needs the owner now (a session
-// asking, an open question), and a new such thing unfolds it again. The whole top area is capped at 40% of the screen
-// and scrolls inside itself, so the conversation and the input box always show. On wider screens the wrapper is
-// display:contents and the headers don't exist for layout: the desktop panel is unchanged. ──
+// ── a phone (under 700 px): chat first. Nothing stacks above the conversation: the blocks that sit there on a computer
+// (decisions, questions, trackers, goals, tasks, watches) are badges with counts in a bar over the input box, and each
+// opens a bottom sheet (decisions: the Decisions sheet; the others: the block itself, moved into a sheet and back when it
+// closes), closed by a tap above it, a swipe down or ✕. The Decisions badge stands out when something needs the owner (a
+// session asking, an open question); nothing opens by itself. The views and session filters are in a menu (☰). ──
 const NARROW_MQ = matchMedia("(max-width:699px)"), narrow = () => NARROW_MQ.matches;
 const PF_B = [["dec", "Decisions", "copdec", " decbox"], ["track", "Trackers", "coptrack", ""], ["goals", "Goals", "copgoals", ""],
   ["qs", "Questions", "copqs", " cqs"], ["tasks", "Tasks", "coptasks", ""], ["watches", "Watches", "copwatches", ""]];
-const PFOLD = LS("baton.pfold", {});
+const BADGES = ["dec", "qs", "track", "goals", "tasks", "watches"], BADGE_L = {dec: "Decide", qs: "Asks", track: "Track", goals: "Goals", tasks: "Tasks", watches: "Watch"};
 const ctList = () => (D.coptasks || []).filter(t => t.state === "asked" || t.state === "answered" || (t.state === "reported" && now - (t.tc || t.t) < 1800));
 const goalList = () => (D.goals || []).filter(g => g.status === "active" || g.status === "paused" || now - (g.ended || 0) < 86400);
-function foldMeta() {          // per block: count, a short extra, and what needs the owner now ("" when nothing)
-  const it = decItems(), lat = (decD().later || []).length, ks = (D.trackers || []).filter(k => !tkClosed(k)), bl = ks.filter(k => k.status === "blocked").length;
-  const gs = goalList(), ga = gs.filter(g => g.status === "active").length, qs = $$("#copqs > .dq").map(x => x.dataset.qid), ts = ctList(), nw = ts.filter(t => t.state === "answered").length;
-  return {dec: {n: it.length, x: lat ? lat + " later" : "", hot: it.filter(x => x.kind === "session").map(x => x.id).join()},
-    track: {n: ks.length, x: bl ? bl + " blocked" : ""}, goals: {n: gs.length, x: ga ? ga + " active" : ""},
-    qs: {n: qs.length, x: "", hot: qs.join()}, tasks: {n: ts.length, x: nw ? nw + " new" : ""},
-    watches: {n: (D.watches || []).filter(w => w.state === "active").length, x: ""}};
+function foldMeta() {          // per block: count, and what needs the owner now ("" when nothing)
+  const it = decItems(), ks = (D.trackers || []).filter(k => !tkClosed(k)), qs = $$("#copqs > .dq").map(x => x.dataset.qid);
+  return {dec: {n: it.length, hot: it.filter(x => x.kind === "session" || x.kind === "question").map(x => x.id).join()},
+    track: {n: ks.length, hot: ""}, goals: {n: goalList().length, hot: ""}, qs: {n: qs.length, hot: qs.join()},
+    tasks: {n: ctList().length, hot: ""}, watches: {n: (D.watches || []).filter(w => w.state === "active").length, hot: ""}};
 }
-const foldOpen = (k, hot) => { const s = PFOLD[k]; return hot && (!s || s.s !== hot) ? true : !!s?.o; };
-function foldToggle(k) {
-  const w = $(`#coptop .cblk[data-blk="${k}"]`); if (!w) return;
-  PFOLD[k] = {o: !w.classList.contains("open"), s: foldMeta()[k]?.hot || ""};
-  try { localStorage.setItem("baton.pfold", JSON.stringify(PFOLD)); } catch (e) {}
-  copFoldSync();
-}
-function copFoldSync() {     // headers and folds; writes only what changed (it runs after every redraw of a block)
-  if (!narrow() || !COP.open || !$("#coptop")) return;
-  const M = foldMeta();
-  for (const [k, t] of PF_B) {
-    const w = $(`#coptop .cblk[data-blk="${k}"]`), m = M[k]; if (!w || !m) continue;
-    const o = foldOpen(k, m.hot), h = w.firstElementChild, b = h.firstElementChild, x = b.nextElementSibling;
-    if (w.classList.contains("open") !== o) { w.classList.toggle("open", o); h.setAttribute("aria-expanded", o); }
-    w.classList.toggle("hot", !!m.hot);
-    const bt = `${o ? "▾" : "▸"} ${t} · ${m.n}`;
-    if (b.textContent !== bt) b.textContent = bt; if (x.textContent !== m.x) x.textContent = m.x;
-  }
+function copFoldSync() {       // the badge bar and an open sheet's title; writes only what changed (runs after every redraw of a block)
+  if (!narrow() || !COP.open) return;
+  const bar = $("#copbar"); if (!bar) return;
+  const M = foldMeta(), T = Object.fromEntries(PF_B.map(([k, t]) => [k, t]));
+  const h = BADGES.filter(k => M[k].n > 0 || (k !== "dec" && k !== "qs" && $("#" + PF_B.find(b => b[0] === k)[2])?.childElementCount))
+    .map(k => `<button class="cbadge${k === "dec" && (M.dec.hot || M.qs.hot) ? " hot" : ""}" data-sheet="${k}" title="${T[k]}" aria-label="${T[k]}: ${M[k].n}"><b>${M[k].n}</b><span>${BADGE_L[k]}</span></button>`).join("");
+  if (bar._h !== h) { bar._h = h; bar.innerHTML = h; }
+  if (BS.k && T[BS.k]) { const st = $("#bsheet .dst"), t = `${T[BS.k]} · ${M[BS.k].n}`; if (st && st.textContent !== t) st.textContent = t; }
 }
 let foldQ = false;
 const foldSoon = () => { if (!foldQ) { foldQ = true; queueMicrotask(() => { foldQ = false; copFoldSync(); }); } };
-NARROW_MQ.addEventListener("change", () => { if (!COP.open) return; decDraw(); trackDraw(); goalsDraw(); watchesDraw(); copTasks(); copQsDraw(); copFoldSync(); });
+NARROW_MQ.addEventListener("change", () => { if (!narrow()) bsClose(); if (!COP.open) return; decDraw(); trackDraw(); goalsDraw(); watchesDraw(); copTasks(); copQsDraw(); copFoldSync(); });
+// bottom sheets (a block, or the menu): one at a time
+const BS = {k: null};
+function bsEl() {
+  let el = $("#bsheet"); if (el) return el;
+  el = document.createElement("div"); el.id = "bsheet"; el.className = "decsheet bsheet hidden";
+  el.innerHTML = `<div class="dspanel" role="dialog"><div class="dsgrip" aria-hidden="true"></div><div class="dsh"><b class="dst"></b><span class="sp"></span><button class="ib" data-bsx title="Close (Esc)" aria-label="Close">✕</button></div><div class="bsb"></div></div>`;
+  document.body.appendChild(el);
+  const p = el.firstElementChild; let y0 = null, dy = 0;
+  el.addEventListener("click", e => { if (e.target === el || e.target.closest("[data-bsx]")) return bsClose(); const m = e.target.closest("[data-menu]"); if (m) menuGo(m.dataset.menu, m.dataset.v); });
+  el.addEventListener("touchstart", e => { if (!e.target.closest(".dsgrip, .dsh") || e.target.closest("button")) return; y0 = e.touches[0].clientY; dy = 0; p.style.transition = "none"; }, {passive: true});
+  el.addEventListener("touchmove", e => { if (y0 === null) return; dy = Math.max(0, e.touches[0].clientY - y0); p.style.transform = dy ? `translateY(${dy}px)` : ""; }, {passive: true});
+  el.addEventListener("touchend", () => { if (y0 === null) return; y0 = null; p.style.transition = ""; p.style.transform = ""; if (dy > 70) bsClose(); }, {passive: true});
+  return el;
+}
+function bsOpen(k) {
+  if (k === "dec") return decSheet(true);
+  bsClose(); const el = bsEl(), body = $(".bsb", el); BS.k = k;
+  if (k === "menu") { $(".dst", el).textContent = "Menu"; body.innerHTML = menuHTML(); }
+  else { const b = $("#" + PF_B.find(x => x[0] === k)[2]); body.innerHTML = ""; if (b) body.appendChild(b);
+    body.insertAdjacentHTML("beforeend", `<div class="bsempty">Nothing here right now.</div>`); }
+  el.classList.remove("hidden"); copFoldSync();
+}
+function bsClose() {
+  const el = $("#bsheet"); if (!el || !BS.k) return;
+  if (BS.k !== "menu") { const id = PF_B.find(x => x[0] === BS.k)[2], b = $("#" + id, el), w = $(`#coptop .cblk[data-blk="${BS.k}"]`); if (b && w) w.appendChild(b); }
+  BS.k = null; el.classList.add("hidden"); $(".bsb", el).innerHTML = "";
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape" && BS.k) { e.preventDefault(); bsClose(); } });
+document.addEventListener("click", e => { const b = e.target.closest?.("[data-sheet]"); if (b) bsOpen(b.dataset.sheet); });
+// the menu: the views (Waiting, Terminals, Overview, Work) and the session filters that are tabs on a computer
+function menuHTML() {
+  const S = D.sessions || [], w = S.filter(s => s.state === "ask" || s.state === "idle").length;
+  const views = [["chat", "Copilot chat", ""], ["inbox", "Waiting", $("#mwait")?.textContent || ""], ["term", "Sessions", S.length], ["overview", "Overview", ""], ["work", "Work", ""]];
+  const on = v => v === "chat" ? COP.open : !COP.open && ws.mode === v;
+  return `<div class="bsmenu"><h4>Views</h4>${views.map(([v, l, n]) => `<button data-menu="view" data-v="${v}" class="${on(v) ? "on" : ""}">${l}${n !== "" ? `<b>${esc(String(n))}</b>` : ""}</button>`).join("")}
+    <h4>Sessions</h4>${[["wait", "Waiting", w], ["all", "All", S.length], ["busy", "Working", S.filter(s => s.state === "busy").length]].concat(D.archived?.length ? [["arch", "Archived", D.archived.length]] : [])
+      .map(([v, l, n]) => `<button data-menu="rail" data-v="${v}" class="${!COP.open && ws.mode === "term" && railView === v ? "on" : ""}">${l}<b>${n}</b></button>`).join("")}</div>`;
+}
+function menuGo(kind, v) {
+  bsClose();
+  if (kind === "view") { if (v === "chat") { if (!COP.open) copToggle(true); return; } if (COP.open) copToggle(false); setMode(v); return; }
+  if (kind === "rail") { if (COP.open) copToggle(false); if (ws.mode !== "term") setMode("term"); railView = v; localStorage.setItem("baton.rail", JSON.stringify(railView)); renderRail(); }
+}
 
 // ── copilot tasks: asked → answered → reported (or dismissed) ──
 const CT_OPEN = new Set();
@@ -3040,12 +3087,13 @@ async function goalCtl(b) {
   poll();
 }
 function copInit() {
-  $("#cop").innerHTML = `<div class="coph"><b>✦ copilot</b><span class="sp"></span><button class="ib copdecb hidden" id="copdecb" title="Decisions waiting on you">◧<b class="decn"></b></button>
+  $("#cop").innerHTML = `<div class="coph"><button class="ib copmenu" id="copmenu" title="Menu: views and sessions" aria-label="Menu">☰</button><b>✦ copilot</b><span class="sp"></span><button class="ib copdecb hidden" id="copdecb" title="Decisions waiting on you">◧<b class="decn"></b></button>
       <button class="ib" id="copaab" title="Auto mode">AUTO</button><button class="ib" id="copautob" title="Automatic mode">⚡</button><button class="ib" id="copmemb" title="Memory: what the copilot remembers about you and your projects">◉</button><button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
     <div class="copmem hidden" id="copmem"></div>
     <div class="copmem hidden" id="copauto"></div>
-    <div id="coptop">${PF_B.map(([k, t, id, cls]) => `<div class="cblk" data-blk="${k}"><button class="cbh" data-pf="${k}" aria-expanded="false"><b>▸ ${t}</b><span class="cbx"></span></button><div class="coptasks${cls}" id="${id}"></div></div>`).join("")}</div>
+    <div id="coptop">${PF_B.map(([k, t, id, cls]) => `<div class="cblk" data-blk="${k}"><div class="coptasks${cls}" id="${id}"></div></div>`).join("")}</div>
     <div class="coplog" id="coplog"></div>
+    <div class="copbar" id="copbar"></div>
     <div class="copf"><div class="copctx" id="copctx"></div><div class="att" data-att="copilot"></div>
       <div class="cq" id="copq"></div>
       <div class="cmp"><button class="attbtn" data-attach title="Attach a screenshot, photo or file: the copilot sees images">${ICON.clip}</button><button class="attbtn micb" data-mic title="Dictate (hold Right Ctrl · Alt+Shift+V)">${ICON.mic}</button><textarea id="copin" rows="1" placeholder="Ask the copilot…" title="↵ send · ⇧↵ new line"></textarea>
@@ -3053,7 +3101,7 @@ function copInit() {
     <div class="copgrip" id="copgrip" title="Drag to resize"></div>`;
   $("#copx").onclick = () => copToggle(false);
   $("#copdecb").onclick = () => decSheet(true);
-  $("#coptop").addEventListener("click", e => { const h = e.target.closest("[data-pf]"); if (h) foldToggle(h.dataset.pf); });
+  $("#copmenu").onclick = () => bsOpen("menu");
   $("#copnew").onclick = async () => { if (COP.busy) return; await api("/api/copilot/reset", {}); COP.items = []; copDraw(); toast("New copilot conversation"); };
   $("#copgo").onclick = () => copSend($("#copin").value);
   $("#copq").addEventListener("input", e => { const t = e.target.closest("[data-qi]"); if (t && COP.queue[+t.dataset.qi]) COP.queue[+t.dataset.qi].text = t.value; });

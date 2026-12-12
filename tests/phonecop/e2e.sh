@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The copilot panel on a phone (390x844, touch): with a full top area (8+ decisions, 5 trackers, goals, questions, tasks,
-# a watch) the conversation and the input box stay in view, the top area is at most ~40% of the screen, and every block
-# folds and unfolds from its header (44 px), its state kept across a reload. A test instance of its own (unit
+# The copilot on a phone (390x844 and 360x780, touch), chat first: with an empty tray and with a full one (20+ decisions,
+# 10 trackers, goals, questions, tasks, a watch) the conversation gets at least 70% of the screen under a 44 px bar; the
+# blocks are badges over the input box, each opening a bottom sheet; the views and filters are in a menu (page.mjs). A test instance of its own (unit
 # tokenbaton-board-test-phonecop, port 7537), seeded by tests/tray/seed.py, tests/trackers-seed and seed-extra.py.
 # Then ux.mjs: one-thumb cards and options, the on-screen keyboard, the Decisions sheet, nothing sideways, 15 px text,
 # full-screen sketches and web tiles, and the first load on Slow 4G (ONLY=ux runs just that).
@@ -25,13 +25,18 @@ BASE="${URL%%/?t=*}"
 for i in $(seq 1 60); do curl -sf -o /dev/null "$BASE/" && break; sleep 0.5; done
 TOK="$(cat "$H/board-web.token")"
 for i in $(seq 1 30); do curl -sf -o /dev/null -H "Cookie: bt=$TOK" "$BASE/api/sessions" && break; sleep 0.5; done
-CFG="$(nice -n19 python3 "$HERE/tests/tray/seed.py" "$H" "$S" "$BASE" "$TOK" "$O" 4)" || { echo "seeding failed"; exit 1; }
+if [[ "$MODE" != probe && " ${ONLY:-page ux} " == *" page "* ]]; then        # the chat-first layout with nothing in the tray, before seeding
+  echo "   empty tray against $BASE ($MODE)"
+  if [[ "${LOCAL:-0}" == 1 ]]; then (cd "$HERE" && nice -n19 ionice -c3 env STAGE=empty MODE="$MODE" BATON_TEST_TOKEN="$TOK" node tests/phonecop/page.mjs "$BASE") >> "$O/page.log" 2>&1 || EMPTY_RC=1
+  else (cd "$HERE" && timeout 400 legion-run env STAGE=empty MODE="$MODE" BATON_TEST_TOKEN="$TOK" node tests/phonecop/page.mjs "$BASE") >> "$O/page.log" 2>&1 || EMPTY_RC=1; fi
+fi
+CFG="$(nice -n19 python3 "$HERE/tests/tray/seed.py" "$H" "$S" "$BASE" "$TOK" "$O" 8)" || { echo "seeding failed"; exit 1; }
 TOKENBATON_HOME="$H" nice -n19 python3 "$HERE/tests/trackers-seed" >/dev/null || { echo "tracker seeding failed"; exit 1; }
 nice -n19 python3 "$HERE/tests/phonecop/seed-extra.py" "$H" $(python3 -c 'import json,sys; print(" ".join(json.loads(sys.argv[1])["I"]))' "$CFG") >/dev/null
 echo "   page against $BASE ($MODE)"
 for i in $(seq 1 40); do n="$(curl -s -H "Cookie: bt=$TOK" "$BASE/api/sessions" | python3 -c 'import json,sys; print(json.load(sys.stdin)["decisions"]["n"])' 2>/dev/null)"; [[ "${n:-0}" -ge 8 ]] && break; sleep 0.5; done
 cd "$HERE"
-rc=0
+rc=${EMPTY_RC:-0}
 for pg in ${ONLY:-page ux}; do
   if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env MODE="$MODE" DBG="${DBG:-}" CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/phonecop/$pg.mjs "$BASE" >> "$O/page.log" 2>&1 || rc=1
   else timeout 500 legion-run env MODE="$MODE" DBG="${DBG:-}" CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/phonecop/$pg.mjs "$BASE" >> "$O/page.log" 2>&1 || rc=1; fi
