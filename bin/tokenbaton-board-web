@@ -2881,7 +2881,7 @@ def batch_run(cards, emit):
         seen, books = None, []
         for c in cs:
             bid = str(c.get("bid") or "")[:40]
-            cid = card_cid(c.get("card"), c.get("wake"), c.get("wi")) or card_cid(c) or (f"b{bid}" if re.fullmatch(r"\w+", bid) else "")
+            cid = card_cid(c.get("card"), c.get("wake"), c.get("wi")) or card_cid(c) or (f"b{bid}" if re.fullmatch(r"[\w.-]+", bid) else "")
             after = None
             try:
                 out, dup = card_run_once(cid, lambda c=c: batch_card(c, seen))
@@ -5948,7 +5948,9 @@ AUTO_T = {"goal_debounce": 60, "goal_gap": 120, "debounce": 20, "debounce_ask": 
           "idle_move": 180, "idle_job": 1800, "idle_repeat": 600, "idle_max": 3, "idle_scan": 30, "card_stale": 300,
           "card_wait": 3600}
 # never automatic, whatever the settings say: checked in code on the card and on what the session is doing
-AUTO_RISKY = re.compile(r"\bmerg(e|ed|es|ing)\b|\bmain\b|\bmaster\b|deploy|\brelease|force[- ]?push|push\s+(-f|--force)|"
+# (a merge to main is the 'merge to main' hard rule's call, aa_merge_main: until 2026-12-12 this list held any card
+# saying 'merge', 'merged', 'main' or 'master', which held nearly every learned 'send instruction' card)
+AUTO_RISKY = re.compile(r"deploy|\brelease|force[- ]?push|push\s+(-f|--force)|"
                         r"\bprod\b|production|\bdelet|\bremov|\bdrop\b|\brm\s+-|truncate|secret|credential|password|"
                         r"\btokens?\b|api[ _-]?key|\.env\b|migrat|reset\s+--hard|rollback|kubectl|terraform|\bssh\b|"
                         r"\bwipe\b|\bpurge\b|billing|payment|refund", re.I)
@@ -6390,7 +6392,7 @@ def auto_block(c, st):
     if c.get("invalid"):
         return c["invalid"]
     txt = " ".join(str(c.get(k, "")) for k in ("text", "label", "group", "why"))
-    m = AUTO_RISKY.search(txt)
+    m = AUTO_RISKY.search(txt) or aa_merge_main(txt)
     if m:
         return f"mentions “{m.group(0)}”"
     s = find(c.get("to", ""))
@@ -6505,6 +6507,9 @@ def auto_execute():
             res, state = str(ex)[:200], "failed"
         if why and isaa:
             aa_audit(ev="held", card=aa_fields(c), to=c.get("to", ""), wake=wid, result=why, by="server")
+        if isaa:                                       # the journal's record of an automatic run (learned or classifier)
+            print(f"auto-approve: {(c.get('aa') or {}).get('rule') or 'classifier'} {c.get('do')} {c.get('to') or c.get('id') or ''} "
+                  f"(w{wid}.{i}{', ' + str(c['dec']) if c.get('dec') else ''}): {state}: {str(res)[:120]}", flush=True)
         if state != "done" and c.get("dec"):
             learn_unretire(c)
 
@@ -7057,6 +7062,13 @@ AA_RULES = [                                                 # (category, patter
                                  r"\bwipe|\bpurge|\bdestroy|reset\s+--hard|\bgit\s+clean\b|\bprune\b|\bshred\b|\bdd\s+if=", re.I)),
     ("force-push", re.compile(r"force[- ]?push|push\s+.*(-f\b|--force)|--force-with-lease", re.I)),
 ]
+
+
+def aa_merge_main(txt):
+    """a merge or push to main in this text (the 'merge to main' hard rule's own test), else None"""
+    return AA_RULES[0][1].search(txt)
+
+
 AA_PERM_RE = re.compile(r"Do you want to (proceed|make this edit|create|allow|run|use|fetch|overwrite|delete)|"
                         r"don'?t ask again|Allow (once|always)|Yes, and (always|don'?t)|Yes, allow|"
                         r"Yes, I trust this folder|requires? (your )?(approval|permission)|wants to (run|edit|write|read)", re.I)
@@ -7462,7 +7474,7 @@ def learn_block(c, s=None, meta=None, pid=""):
     if hard:
         return f"always asks: {hard[0]} ({hard[1]})"
     txt = "\n".join(aa_strings(c))
-    m = AUTO_RISKY.search(txt) or LEARN_RISK.search(txt)
+    m = AUTO_RISKY.search(txt) or LEARN_RISK.search(txt) or aa_merge_main(txt)
     if m:
         return f"flagged risky: mentions “{m.group(0)}”"
     if pid and meta.get("archived"):
@@ -7721,41 +7733,67 @@ def learn_page_claim(c):
 
 def learn_sweep(now=None):
     """tray cards of a learned class (proposed in the last LEARN_FRESH s, not already on a page's countdown) leave the
-       tray with a note and run after the undo window, as automatic-update cards (Undo in the copilot panel)"""
+       tray with a note and run after the undo window, as automatic-update cards (Undo in the copilot panel).
+       Every tick logs one line (learn_tick_log): the cards it considered, each held one with its reason, each run."""
     now = now or time.time()
-    if not _learn["promoted"]:
-        return 0
     st, ast = aa_settings(), auto_settings()
-    if not st["on"] or ast["paused"] or auto_quiet(ast):
+    why = ("no learned classes" if not _learn["promoted"] else "auto mode is off" if not st["on"] else
+           "automatic mode is paused" if ast["paused"] else
+           f"quiet hours ({ast.get('quiet_from')}-{ast.get('quiet_to')})" if auto_quiet(ast) else "")
+    if why:
+        learn_tick_log(now, f"learner sweep: off ({why})")
         return 0
     dec = decisions_public()
-    n = 0
+    n, seen, held, ran = 0, 0, [], []
     for it in dec.get("items", []):
-        if n >= AUTO_T["acts_per_turn"]:
-            break
-        if it.get("kind") != "approval" or it.get("retired") or it.get("edited") or now - it.get("turn", 0) > LEARN_FRESH:
-            continue
-        if now - it.get("turn", 0) < learn_wait() * 1.5:   # a page may be counting it down (its claim lands just after)
+        if it.get("kind") != "approval" or it.get("retired") or now - it.get("turn", 0) > LEARN_FRESH:
             continue
         c = dict(it["card"])
+        seen += 1
+        tag = f"{it.get('id', '')} {c.get('do')} {c.get('to') or c.get('id') or ''}".strip()
+        hold = lambda r: held.append(f"{tag}: {r}")
+        if n >= AUTO_T["acts_per_turn"]:
+            hold("this tick's run limit"); continue
+        if it.get("edited"):
+            hold("edited by the owner"); continue
+        if now - it.get("turn", 0) < learn_wait() * 1.5:   # a page may be counting it down (its claim lands just after)
+            hold(f"a page's window ({int(learn_wait() * 1.5 - (now - it.get('turn', 0)))} s left)"); continue
         cid = _card_id(c)
         with _learn_lock:
             pg = _learn["page"].get(cid)
             if cid in _learn["taken"] or pg == "claimed" or (pg and now < pg + learn_wait() / 2):
-                continue
+                hold("taken" if cid in _learn["taken"] else "a page is running it"); continue
         pid, s, meta = aa_session(c)
         cls, x = learn_is(c, meta.get("group") if pid else None)
-        if not x or learn_block(c, s, meta, pid) or (TEST_MODE and pid and pid not in test_own()):
-            continue
-        if goal_tag(c) and goal_block(c, ast):
-            continue
+        if not x:
+            hold(f"{cls}: not learned"); continue
+        b = learn_block(c, s, meta, pid) or ("test instance: not a test session" if TEST_MODE and pid and pid not in test_own() else "")
+        if not b and goal_tag(c) and goal_block(c, ast):
+            b = "its goal holds it"
+        if b:
+            hold(f"{cls}: {b}"); continue
         with _learn_lock:
             if cid in _learn["taken"] or _learn["page"].get(cid) == "claimed":
-                continue
+                hold("taken"); continue
             _learn["taken"].add(cid)
         learn_queue(it, c, cls, x, now)
+        ran.append(f"{tag} ({cls}, runs in {int(learn_wait())} s)")
         n += 1
+    learn_tick_log(now, f"learner sweep: {seen} considered, {len(held)} held, {len(ran)} run" +
+                   "".join(f"; run {r}" for r in ran) + "".join(f"; held {h}" for h in held))
     return n
+
+
+_tick_log = {"line": "", "t": 0.0}
+
+
+def learn_tick_log(now, line):
+    """one journal line per sweep tick; a tick identical to the last one is folded until a minute has passed"""
+    line = line[:2000]
+    if line == _tick_log["line"] and now - _tick_log["t"] < 60:
+        return
+    _tick_log.update(line=line, t=now)
+    print(line, flush=True)
 
 
 def learn_wait():
