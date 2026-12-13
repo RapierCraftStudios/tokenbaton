@@ -187,7 +187,7 @@ JOB_NOUN_RE = re.compile(r"\b(?:CI|checks?|background|jobs?|monitor|watcher|buil
 JOB_ASK_RE = re.compile(r"\?\s*$|\b(?:your (?:call|go|approval|decision|OK)|let me know|should I|do you want|want me to|"
                         r"shall I|which (?:one|option)|approve|confirm|(?:waiting|wait) (?:on|for) (?:you|your)|from you|needs? (?:you|your)|"
                         r"pending (?:from|on) you|over to you)\b", re.I)
-JOB_FOOT_RE = re.compile(r"\b\d+ (?:shells?|background|monitors?|bash)\b|← \d+ agents?|\bmonitor\b", re.I)
+JOB_FOOT_RE = re.compile(r"\b\d+ (?:shells?|background|monitors?|bash)\b|\bmonitor\b", re.I)   # not '← 1 agent': see BG_FOOT_RE
 
 
 JOB_DONE_RE = re.compile(r"^\s*[✻✳✶✽✢·*]\s+\w+ for \d")
@@ -230,6 +230,8 @@ BG_START_RE = re.compile(r"running in background with ID: (\w+)|moved to the bac
 BG_END_RE = re.compile(r"<task-id>(\w+)</task-id>(?:(?!</task-notification>).)*?<status>(\w+)</status>", re.S)
 BG_STOP_RE = re.compile(r"Successfully (?:stopped|killed) (?:task|shell):? (\w+)")
 BG_STUCK_S = float(os.environ.get("TOKENBATON_BG_STUCK_S") or 7200)   # alive but silent this long: possibly stuck
+BG_QUIET_S = float(os.environ.get("TOKENBATON_BG_QUIET_S") or 900)   # no transcript movement and no live tool shell this
+                                          # long: a sub-agent, or work only the screen claims, is not running any more
 BG_GRACE_S = 120                          # a task that just ended may not have its notice in the transcript yet
 BG_HEAD = 4 << 20                         # first read of a transcript: its last 4 MB
 _bgt = {}                                 # transcript path -> {off, uses, tasks}
@@ -248,7 +250,15 @@ def bg_feed(st, line):
         r = json.loads(line)
     except ValueError:
         return
-    t, uses, tasks = _ts(r), st["uses"], st["tasks"]
+    typ = r.get("type")
+    if typ not in ("user", "assistant", "queue-operation", "attachment"):
+        return                    # api-request-blob etc. replay old tool results (an agentId long finished) with no time
+    t, uses, tasks, done = _ts(r), st["uses"], st["tasks"], st.setdefault("done", set())
+    a = r.get("attachment") if typ == "attachment" else None
+    if isinstance(a, dict) and a.get("type") == "task_status" and a.get("status") in ("completed", "failed", "killed", "stopped"):
+        tasks.pop(a.get("taskId"), None)
+        done.add(a.get("taskId"))
+        return
     c = (r.get("message") or {}).get("content")
     text = r.get("content") if r.get("type") == "queue-operation" and isinstance(r.get("content"), str) else ""
     if isinstance(c, str):
@@ -282,15 +292,21 @@ def bg_feed(st, line):
                 if kind == "agent" and nm not in ("Agent", "Task"):
                     continue
                 tid = next(g for g in m.groups() if g)
+                if tid in done:
+                    continue                            # its end was already read: a re-quoted start can't revive it
                 tasks[tid] = {"kind": kind, "t": t, "desc": desc or kind, "last": t,
                               "until": t + min(float(tmo or 300000), 3600000) / 1000 + 60 if kind == "monitor" else None}
             for m in BG_STOP_RE.finditer(cc[:400]):
                 tasks.pop(m.group(1), None)
+                done.add(m.group(1))
         elif b.get("type") == "text" and r.get("type") == "user":
             text += b.get("text", "")
     if "<task-notification>" in text:
         for m in BG_END_RE.finditer(text):
             tasks.pop(m.group(1), None)
+            done.add(m.group(1))
+        if len(done) > 2000:
+            done.clear()
         for m in re.finditer(r"<task-id>(\w+)</task-id>", text):
             if m.group(1) in tasks:
                 tasks[m.group(1)]["last"] = t           # a Monitor event: it is alive and saying things
@@ -315,7 +331,7 @@ def _bg_where(pane, cpid, now):
 
 
 BG_MARKS = re.compile(rb'"(?:Bash|Monitor|Agent|Task|ScheduleWakeup)"|task-notification|in background with ID|'
-                      rb"to the background \(ID|Monitor started \(task|agentId:|Successfully (?:stopped|killed)")
+                      rb"to the background \(ID|Monitor started \(task|agentId:|Successfully (?:stopped|killed)|\"task_status\"")
 
 
 def bg_tasks(path):
@@ -395,6 +411,32 @@ def tool_shells(cpid):
     return held, bare
 
 
+def _mtime(path, default=0.0):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return default
+
+
+def bg_quiet(s, now=None):
+    """True when nothing of this session's can still be running: its claude process has no live tool shell and neither
+       its transcript nor any sub-agent transcript moved for BG_QUIET_S. The
+       safety net under what the screen says ('1 shell', a stale agent list): a footer can outlive the work. With no
+       claude process or transcript to judge by, the screen stands."""
+    now = now or time.time()
+    cpid, _ = claude_proc(getattr(s, "ppid", "") or "")
+    if not cpid:
+        return False
+    held, bare = tool_shells(cpid)
+    if held or bare:
+        return False
+    path = _bg_where(s.id, cpid, now)[1]
+    if not path:
+        return False                                     # nothing to judge by: trust the screen
+    newest = max([_mtime(path)] + [_mtime(f) for f in glob.glob(f"{path[:-6]}/subagents/agent-*.jsonl")])
+    return now - newest > BG_QUIET_S
+
+
 def _dur(sec):
     m = int(sec // 60)
     return f"{m // 60}h {m % 60:02d}m" if m >= 60 else f"{m}m"
@@ -426,8 +468,9 @@ def bg_state(s, now=None):
             alive = tid in held
         elif k == "monitor":
             alive = bare > 0
-        else:
-            alive = True                                 # an agent runs inside claude; it ends with a notice
+        else:                                            # an agent runs inside claude; it ends with a notice, but a
+            alive = (held or bare or                     # notice can be missed: alive while a tool shell runs or its
+                     now - _mtime(f"{path[:-6]}/subagents/agent-{tid}.jsonl", v["t"]) < BG_QUIET_S)   # transcript moves
         if alive:
             if "out" not in v:
                 v["out"] = next(iter(glob.glob(f"/tmp/claude-{os.getuid()}/*/{sid}/tasks/{tid}.output")), "")
@@ -595,7 +638,7 @@ def _with_job(s_, now=None):
         s_.job = job_reason(s_)
         if s_.job and s_.since and (now or time.time()) - s_.since.timestamp() > BG_STUCK_S and _has_transcript(s_, now):
             s_.job, s_.stuck = "", f"said it was waiting ({s_.job[:120]}) but nothing has run for {_dur((now or time.time()) - s_.since.timestamp())}"
-    if not s_.job and not s_.stuck and getattr(s_, "bg", ""):
+    if not s_.job and not s_.stuck and getattr(s_, "bg", "") and not bg_quiet(s_, now):
         s_.job = s_.bg            # its main turn is over but its sub-agents or background tasks still run: not your move
     if s_.job:
         s_.state = "job"

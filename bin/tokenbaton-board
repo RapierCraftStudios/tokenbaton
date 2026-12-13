@@ -50,7 +50,10 @@ SPIN_RE = re.compile(r"^[^\w\s●⎿❯│|─•>#\-]\s+[A-Z][\w' -]{1,40}…(?
 BUSY_FOOT_RE = re.compile(r"esc to interrupt|esc to i…|esc to in…|esc to int…")
 # below the box: running sub-agents ("◯ general-purpose  waiting on 12 shells · …") or background tasks ("· 3 background tasks")
 AGENT_ROW_RE = re.compile(r"^\s*[◯◐◑◒◓○◌]\s+\S")
-BG_FOOT_RE = re.compile(r"\b(\d+) background tasks?\b|\b(\d+) (?:shells?|monitors?)\b|← \d+ agents?")
+# Not the mode line's "← 1 agent": that is Claude Code's hint that ← shows the session's agents, finished ones included,
+# and it stays for the rest of the session (2026-12-13: sessions read as 'waiting on its own job' for hours after it).
+# A running sub-agent shows as a row below the box; one only the transcript knows of comes from bg_state.
+BG_FOOT_RE = re.compile(r"\b(\d+) background tasks?\b|\b(\d+) (?:shells?|monitors?)\b")
 # a selection prompt on screen (permission prompt, question, menu): the highlighted option "❯ 1. Yes" with no input
 # box below it, and either its footer ("esc to cancel", "enter to select") under it or its question above. A prompt
 # raised by a background sub-agent looks the same with a header "Bash command · from the general-purpose agent";
