@@ -2,7 +2,7 @@
 """Seeds a TEST baton (never the real one) with N stand-in sessions for the speed test: a realistic mix of
    'needs you' (with on-screen options), 'your move' and working, across groups, each with a few paragraphs.
    seed.py <test home> <test tmux socket name> <base url> <token> [n=40]     prints {label: pane id} as JSON"""
-import json, os, subprocess, sys, tempfile, time, urllib.request
+import json, os, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
 home, sock, base, tok = sys.argv[1:5]
 N = int(sys.argv[5]) if len(sys.argv) > 5 else 40
@@ -31,6 +31,8 @@ for i in range(N):
     f = os.path.join(specs, f"s{i}.json")
     json.dump(sp, open(f, "w"))
     pid = T("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "test", f"python3 {FAKE} {f}")
+    if not pid.startswith("%"):
+        sys.exit(f"tmux -L {sock} new-window gave no pane for {label}")
     ids[label] = pid
     own.add(pid)
     os.makedirs(os.path.join(home, "panes"), exist_ok=True)
@@ -38,9 +40,19 @@ for i in range(N):
         fh.write(f"{state} {int(now - (i + 1) * 90)} fake-{i} {sockpath}\n")
     S.append((label, group))
 json.dump(sorted(own), open(own_f, "w"))
-time.sleep(1.5)
+# the instance sees new panes on its next scan: on a loaded machine that can take well over a second, so a label is retried
+# while the reply is 400 "that session is gone" (for up to 60 s), instead of a fixed wait
+deadline = time.time() + 60
 for label, group in S:
-    req = urllib.request.Request(base + "/api/meta", data=json.dumps({"id": ids[label], "label": label, "group": group}).encode(),
-                                 headers={"Content-Type": "application/json", "X-Board": "1", "Cookie": f"bt={tok}", "Origin": base})
-    urllib.request.urlopen(req, timeout=10).read()
+    while True:
+        req = urllib.request.Request(base + "/api/meta", data=json.dumps({"id": ids[label], "label": label, "group": group}).encode(),
+                                     headers={"Content-Type": "application/json", "X-Board": "1", "Cookie": f"bt={tok}", "Origin": base})
+        try:
+            urllib.request.urlopen(req, timeout=10).read()
+            break
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")
+            if e.code != 400 or "gone" not in body or time.time() > deadline:
+                sys.exit(f"labelling {label} ({ids[label]}) failed: {e.code} {body[:200]}")
+            time.sleep(0.5)
 print(json.dumps(ids))
