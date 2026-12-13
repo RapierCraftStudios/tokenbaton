@@ -12,6 +12,9 @@
 #   tokenbaton --pick                  print the account with the most room right now
 #   tokenbaton status | keepalive|prime [--dry-run|--install|--uninstall] | login <N>|--new
 #   tokenbaton board [--popup]         the Claude panes in tmux that are waiting for you
+#   tokenbaton rewatch [pid...]        give windows started on older code the current watcher
+# Each window's watcher costs nothing at the [Enter] prompt and reads only its own
+# Claude's session record (every 2 s, TOKENBATON_WATCH_EVERY) while Claude runs.
 # In tmux, each window reports working/waiting through tokenbaton-hook, and prefix+B
 # (or a tap on the status bar's left end) opens the board; TOKENBATON_BOARD=0: off.
 set -uo pipefail
@@ -19,6 +22,10 @@ COUNT="${TOKENBATON_PROFILES:-5}"
 SWITCH_AT="${TOKENBATON_SWITCH_AT:-99}"
 POLL=60
 CHECK="${TOKENBATON_CHECK_EVERY:-5}"   # seconds between the watcher's usage checks
+TICK="${TOKENBATON_WATCH_EVERY:-2}"    # seconds between the watcher's reads of its Claude's session record
+# --watch-for <pid>: run only the watcher, for an already-running window <pid> (see `tokenbaton rewatch`).
+WPID=$$ WATCH_ONLY=""
+if [[ "${1:-}" == --watch-for && "${2:-}" =~ ^[0-9]+$ ]]; then WPID="$2" WATCH_ONLY=1; set --; fi
 BACKOFF=300   # after a failed usage check (e.g. HTTP 429), wait this long
 ACC="${TOKENBATON_HOME:-$HOME/.tokenbaton}"
 PROFILE_CMD="$(dirname "$(readlink -f "$0")")/tokenbaton-profile"
@@ -26,11 +33,12 @@ PROFILE_CMD="$(dirname "$(readlink -f "$0")")/tokenbaton-profile"
 # command saves them for usage() below (see tokenbaton-statusline).
 STATUSLINE="$(dirname "$(readlink -f "$0")")/tokenbaton-statusline"
 STATE="$ACC/current"
-TRACK="$ACC/go.$$.session"
-CUR="$ACC/go.$$.profile"
-AUTO="$ACC/go.$$.auto"
-STARTED_F="$ACC/go.$$.started"   # epoch ms of the newest claude process the watcher saw
-SINCE_F="$ACC/go.$$.since"       # mtime marker for resolve_session's search bound
+TRACK="$ACC/go.$WPID.session"
+CUR="$ACC/go.$WPID.profile"
+AUTO="$ACC/go.$WPID.auto"
+STARTED_F="$ACC/go.$WPID.started"   # epoch ms of the newest claude process the watcher saw
+SINCE_F="$ACC/go.$WPID.since"       # mtime marker for resolve_session's search bound
+WATCHER_F="$ACC/go.$WPID.watcher"   # pid of the window's current watcher (a fork-free one; see watch)
 T0=${EPOCHSECONDS:-$(date +%s)}               # no transcript this window wrote can be older than this
 TASKS_MSG="tokenbaton moved this conversation to another account because the last one \
 reached its usage limit. Background tasks that were still running were stopped. \
@@ -41,10 +49,11 @@ mkdir -p "$ACC"
 case "${1:-}" in
   keepalive|prime|login|status) exec "$(dirname "$(readlink -f "$0")")/tokenbaton-ctl" "$@" ;;
   board) shift; exec "$(dirname "$(readlink -f "$0")")/tokenbaton-board" "$@" ;;
+  rewatch) REWATCH=1 ;;
 esac
 BOARD="$(dirname "$(readlink -f "$0")")/tokenbaton-board"
 HOOK="$(dirname "$(readlink -f "$0")")/tokenbaton-hook"
-if [[ -n "${TMUX:-}" && "${TOKENBATON_BOARD:-1}" != 0 ]]; then
+if [[ -n "${TMUX:-}" && "${TOKENBATON_BOARD:-1}" != 0 && -z "$WATCH_ONLY" && -z "${REWATCH:-}" ]]; then
   "$BOARD" --install-tmux >/dev/null 2>&1 &
 fi
 
@@ -63,7 +72,7 @@ for f in "$ACC"/go.*.*; do
   [[ "$pid" =~ ^[0-9]+$ ]] || continue
   kill -0 "$pid" 2>/dev/null || [[ -d "/proc/$pid" ]] || rm -f "$f"
 done
-rm -f "$ACC"/go.$$.*
+[[ -n "$WATCH_ONLY" ]] || rm -f "$ACC"/go.$$.*
 find "$ACC" -maxdepth 1 -name 'live.*.tmp' -mmin +10 -exec rm -f {} + 2>/dev/null
 unset f pid
 
@@ -94,9 +103,31 @@ PY
 # the next fetch. A failed fetch (e.g. HTTP 429) keeps the last value and waits
 # $BACKOFF seconds, so windows sharing a rate-limited account don't keep hitting
 # the endpoint. A value over 10 minutes old counts as unknown.
-polled_usage() {
-  local cache="$ACC/used.$1" lock="$ACC/used.$1.lock" v at
-  if [[ -z "$(find "$cache" -maxdepth 0 -newermt "-$POLL seconds" 2>/dev/null)" ]] \
+# Fork-free in the common case (the cache is fresh): polled_usage_v leaves the answer in
+# $PU_V $PU_AT (empty if unknown); polled_usage prints it.
+now_s() { now="${EPOCHSECONDS:-}"; [[ -n "$now" ]] || printf -v now '%(%s)T' -1; }
+# mtime of $1 in $MT (empty if missing). Uses the stat builtin when the watcher loaded it.
+mtime_of() {
+  MT=""
+  if [[ -n "$HAVE_STAT" ]]; then
+    local -A ST=(); stat -L -A ST "$1" 2>/dev/null && MT="${ST[mtime]}"
+  else
+    MT="$(date -r "$1" +%s 2>/dev/null)"
+  fi
+}
+HAVE_STAT=""
+cache_fresh() {
+  if [[ -n "$HAVE_STAT" ]]; then
+    local now; now_s; mtime_of "$1"; [[ -n "$MT" ]] && (( MT > now - POLL ))
+  else
+    [[ -n "$(find "$1" -maxdepth 0 -newermt "-$POLL seconds" 2>/dev/null)" ]]
+  fi
+}
+polled_usage() { polled_usage_v "$1"; [[ -n "$PU_V" ]] && echo "$PU_V $PU_AT"; }
+polled_usage_v() {
+  local cache="$ACC/used.$1" lock="$ACC/used.$1.lock" v at now
+  PU_V="" PU_AT=""
+  if ! cache_fresh "$cache" \
      && { mkdir "$lock" 2>/dev/null \
           || { [[ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]] \
                && rm -rf "$lock" && mkdir "$lock" 2>/dev/null; }; }; then
@@ -127,22 +158,27 @@ PY
     rmdir "$lock" 2>/dev/null
   fi
   read -r v at 2>/dev/null < "$cache" || return 0
-  [[ "$v" =~ ^[0-9]+$ && "$at" =~ ^[0-9]+$ ]] && (( $(date +%s) - at < 600 )) && echo "$v $at"
+  now_s
+  [[ "$v" =~ ^[0-9]+$ && "$at" =~ ^[0-9]+$ ]] && (( now - at < 600 )) && PU_V="$v" PU_AT="$at"
+  return 0
 }
 
 # Print a profile's usage percent, when it was saved, and when its latest
 # already-passed reset was (0 if none), from what the status line last saw on
 # that account. A window whose reset time has passed counts as 0.
-live_usage() {
+# live_usage_v leaves it in $LU_U $LU_AT $LU_RESET (fork-free); live_usage prints it.
+live_usage() { live_usage_v "$1" && echo "$LU_U $LU_AT $LU_RESET"; }
+live_usage_v() {
   local p5 r5 p7 r7 at now u=0 reset=0
+  LU_U="" LU_AT="" LU_RESET=""
   read -r p5 r5 p7 r7 at 2>/dev/null < "$ACC/live.$1" || return 1
   [[ "$p5$r5$p7$r7$at" =~ ^[0-9]+$ ]] || return 1
-  now="$(date +%s)"
+  now_s
   (( r5 > now && p5 > u )) && u=$p5
   (( r7 > now && p7 > u )) && u=$p7
   (( r5 <= now && r5 > reset )) && reset=$r5
   (( r7 <= now && r7 > reset )) && reset=$r7
-  echo "$u $at $reset"
+  LU_U="$u" LU_AT="$at" LU_RESET="$reset"
 }
 
 # Print a profile's usage percent: the higher of the status line's figure and
@@ -151,12 +187,14 @@ live_usage() {
 # full; other machines and `claude -p` runs also use the account without a
 # status line. An endpoint figure fetched before a reset the status line has
 # since seen pass is out of date, and is ignored until the next fetch.
-usage() {
-  local live at reset u pat
-  read -r live at reset < <(live_usage "$1")
-  read -r u pat < <(polled_usage "$1")
+# usage_v leaves it in $USAGE without forking (the watcher's 5 s check); usage prints it.
+usage() { usage_v "$1"; echo "$USAGE"; }
+usage_v() {
+  local live reset u pat
+  live_usage_v "$1"; live="$LU_U" reset="$LU_RESET"
+  polled_usage_v "$1"; u="$PU_V" pat="$PU_AT"
   [[ -n "$u" && -n "$reset" ]] && (( pat < reset )) && u=""
-  if [[ -n "$live" && ( -z "$u" || "$live" -gt "$u" ) ]]; then echo "$live"; else echo "$u"; fi
+  if [[ -n "$live" && ( -z "$u" || "$live" -gt "$u" ) ]]; then USAGE="$live"; else USAGE="$u"; fi
 }
 
 has_room() {
@@ -240,7 +278,9 @@ launch() {
   # In tmux, draw in the normal screen so tmux keeps real scrollback (and baton's web terminals can scroll it).
   # TOKENBATON_ALTSCREEN=1 keeps Claude's fullscreen alternate-screen mode.
   if [[ -n "${TMUX_PANE:-}" && "${TOKENBATON_ALTSCREEN:-0}" != 1 ]]; then export CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1; fi
-  "$PROFILE_CMD" "$1" --settings "{\"statusLine\":{\"type\":\"command\",\"command\":\"TOKENBATON_HOME='$ACC' '$STATUSLINE'\"}$hooks}" "${@:2}"
+  # Tell the watcher a Claude is starting (in a subshell: a gone watcher's pipe must not SIGPIPE the window).
+  [[ -n "${WAKE:-}" ]] && ( trap '' PIPE; echo go >&"$WAKE" ) 2>/dev/null
+  "$PROFILE_CMD" "$1" --settings "{\"statusLine\":{\"type\":\"command\",\"command\":\"TOKENBATON_HOME='$ACC' '$STATUSLINE'\"}$hooks}" "${@:2}" {WAKE}>&-
   rc=$?
   [[ -n "${TMUX_PANE:-}" ]] && rm -f "$ACC/panes/${TMUX_PANE#%}"   # Claude has exited
   return $rc
@@ -367,38 +407,99 @@ pid_profile() {
   fi
 }
 
+# Read file $1 into $rec without forking ($(< f) forks a subshell). False if empty or unreadable.
+slurp() { rec=""; { IFS= read -r -d '' rec < "$1"; } 2>/dev/null; [[ -n "$rec" ]]; }
+
+# Take session record $rec (path $2) of claude process $1 into the globals.
+take_record() {
+  local sid=""
+  [[ "$rec" =~ \"sessionId\":\"([^\"]*)\" ]] && sid="${BASH_REMATCH[1]}"
+  if [[ -n "$sid" && ( "$sid" != "$last_sid" || ! -s "$TRACK" ) ]]; then
+    put "$TRACK" "$sid"; last_sid="$sid"
+  fi
+  child="$1"
+  child_profile="${2%/sessions/*}"; child_profile="${child_profile##*/.claude-}"
+  [[ "$child_profile" =~ ^[0-9]+$ ]] || { pid_profile "$1"; child_profile="$pp_val"; }
+  started=""; [[ "$rec" =~ \"startedAt\":([0-9]*) ]] && started="${BASH_REMATCH[1]}"
+  status=""; [[ "$rec" =~ \"status\":\"([^\"]*)\" ]] && status="${BASH_REMATCH[1]}"
+}
+
+# Find this window's claude process and read its record: only the window's own children
+# (/proc/<pid>/task/<pid>/children) and only their records, never the whole registry, and
+# without forking. Leaves $kids = how many children the window has besides this watcher.
 snapshot() {
-  local f pid sid st c d
-  child=""; status=""; started=""; child_profile=""
-  # The shared registry, plus any profile still on a folder of its own.
+  local k f rec ks=()
+  child=""; status=""; started=""; child_profile=""; kids=0
+  if [[ -r "/proc/$WPID/task/$WPID/children" ]]; then
+    read -r -a ks 2>/dev/null < "/proc/$WPID/task/$WPID/children"
+    for k in "${ks[@]}"; do
+      [[ "$k" == "$BASHPID" ]] && continue
+      kids=$((kids + 1))
+      f="$HOME/.claude/sessions/$k.json"
+      if [[ ! -e "$f" ]]; then   # a profile still on a sessions/ folder of its own
+        for f in "$HOME"/.claude-[0-9]*/sessions/"$k".json; do [[ -e "$f" && ! -L "${f%/*}" ]] && break; f=""; done
+      fi
+      [[ -n "$f" ]] && slurp "$f" && take_record "$k" "$f"
+    done
+  else
+    snapshot_scan; [[ -n "$child" ]] && kids=1
+  fi
+  if [[ -n "$started" && ( "$started" != "$last_started" || ! -s "$STARTED_F" ) ]]; then
+    put "$STARTED_F" "$started"; last_started="$started"
+  fi
+}
+
+# Where there is no /proc children file (macOS): every record in the registry, matched by parent pid.
+snapshot_scan() {
+  local f pid st d rec
   for f in "$HOME"/.claude/sessions/*.json "$HOME"/.claude-[0-9]*/sessions/*.json; do
     [[ -e "$f" ]] || continue
     d="${f%/*}"; [[ "$d" == "$HOME/.claude/sessions" || ! -L "$d" ]] || continue
     pid="${f##*/}"; pid="${pid%.json}"
-    # Parent pid from /proc without forking (the 4th stat field, after "(comm) state");
-    # ps where there is no /proc (macOS).
     if [[ -d /proc/self ]]; then
       read -r st 2>/dev/null < "/proc/$pid/stat" || continue
       st="${st##*) }"; st="${st#* }"; st="${st%% *}"
     else
       st="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
     fi
-    [[ "$st" == "$$" ]] || continue
-    { c="$(< "$f")"; } 2>/dev/null || continue
-    sid=""
-    [[ "$c" =~ \"sessionId\":\"([^\"]*)\" ]] && sid="${BASH_REMATCH[1]}"
-    if [[ -n "$sid" && ( "$sid" != "$last_sid" || ! -s "$TRACK" ) ]]; then
-      put "$TRACK" "$sid"; last_sid="$sid"
-    fi
-    child="$pid"
-    child_profile="${f%/sessions/*}"; child_profile="${child_profile##*/.claude-}"
-    [[ "$child_profile" =~ ^[0-9]+$ ]] || { pid_profile "$pid"; child_profile="$pp_val"; }
-    started=""; [[ "$c" =~ \"startedAt\":([0-9]*) ]] && started="${BASH_REMATCH[1]}"
-    status=""; [[ "$c" =~ \"status\":\"([^\"]*)\" ]] && status="${BASH_REMATCH[1]}"
+    [[ "$st" == "$WPID" ]] || continue
+    slurp "$f" && take_record "$pid" "$f"
   done
-  if [[ -n "$started" && ( "$started" != "$last_started" || ! -s "$STARTED_F" ) ]]; then
-    put "$STARTED_F" "$started"; last_started="$started"
+}
+
+# Conversation $1's transcript and whether its last reply was a usage-limit error, re-read only
+# when the file changed (mtime and size), so an idle window's 5 s check doesn't fork: sets $tx_id
+# (the resolved conversation), $tx_path and $tx_lim (1 or empty). False if there is no transcript.
+# resolve_session's search of the whole projects tree runs at most once a minute.
+tx_check() {
+  local f best=""
+  if [[ "$1" != "$tx_sid" || -z "$tx_path" || ! -e "$tx_path" ]]; then
+    [[ "$1" == "$tx_sid" && -z "$tx_path" ]] && (( SECONDS - tx_try < 60 )) && return 1
+    tx_sid="$1" tx_path="" tx_key="" tx_lim="" tx_id="$1" tx_try=$SECONDS
+    for f in "$HOME"/.claude/projects/*/"$1".jsonl; do
+      [[ -e "$f" ]] || continue
+      mtime_of "$f"; [[ -z "$tx_path" || "${MT:-0}" -gt "$best" ]] && tx_path="$f" best="${MT:-0}"
+    done
+    if [[ -z "$tx_path" ]]; then
+      tx_id="$(resolve_session "$1" "$started")" || { tx_id=""; return 1; }
+      for f in "$HOME"/.claude/projects/*/"$tx_id".jsonl; do
+        [[ -e "$f" ]] || continue
+        mtime_of "$f"; [[ -z "$tx_path" || "${MT:-0}" -gt "$best" ]] && tx_path="$f" best="${MT:-0}"
+      done
+      [[ -n "$tx_path" ]] || return 1
+    fi
   fi
+  local k
+  if [[ -n "$HAVE_STAT" ]]; then
+    local -A ST=(); stat -L -A ST "$tx_path" 2>/dev/null || return 1; k="${ST[mtime]} ${ST[size]}"
+  else
+    k="$(date +%s%N)"   # no cheap stat: read it every time, as before
+  fi
+  if [[ "$k" != "$tx_key" ]]; then
+    tx_key="$k" tx_lim=""
+    tail -n 300 "$tx_path" | grep -a '"type":"assistant"' | tail -1 | grep -q '"error":"rate_limit"' && tx_lim=1
+  fi
+  return 0
 }
 
 # Close an idle Claude whose account is at the threshold, if another account
@@ -416,25 +517,25 @@ snapshot() {
 # $CUR / $TRACK are gone, and the main window is told by signal (USR1 idle,
 # USR2 shell) as well as through $AUTO, so a failed write still switches.
 maybe_switch() {
-  local p u sid
+  local p="" u sid=""
   (( SWITCH_AT > 0 )) && [[ -n "$child" && ! -e "$AUTO" ]] || return 0
+  [[ "$status" == waiting || "$status" == idle || "$status" == shell ]] || return 0
+  read -r sid 2>/dev/null < "$TRACK"; sid="${sid:-$last_sid}"
   if [[ "$status" == waiting ]]; then
-    sid="$(cat "$TRACK" 2>/dev/null)"; sid="${sid:-$last_sid}"
-    [[ -n "$sid" ]] && hit_limit "$(resolve_session "$sid" "$started")" || return 0
-  elif [[ "$status" != idle && "$status" != shell ]]; then
-    return 0
+    [[ -n "$sid" ]] && tx_check "$sid" && [[ -n "$tx_lim" ]] || return 0
   fi
-  p="$child_profile"; [[ -n "$p" ]] || p="$(cat "$CUR" 2>/dev/null)"
+  p="$child_profile"; [[ -n "$p" ]] || read -r p 2>/dev/null < "$CUR"
   [[ "$p" =~ ^[0-9]+$ ]] || return 0
-  u="$(usage "$p")"
+  usage_v "$p"; u="$USAGE"
   # Getting close: refresh the other accounts' figures in the background, so
   # the switch itself finds them cached and doesn't wait on the endpoint.
   if [[ -n "$u" ]] && (( u >= SWITCH_AT - 10 && SECONDS - warmed >= POLL )); then
     warmed=$SECONDS; ( ranked "$p" > /dev/null ) &
   fi
   if [[ -z "$u" ]] || (( u < SWITCH_AT )); then
-    sid="$(cat "$TRACK" 2>/dev/null)"; sid="${sid:-$last_sid}"
-    limited_since "$(resolve_session "$sid" "$started")" "$started" || return 0
+    # The usage endpoint may be rate-limited: was this conversation itself refused?
+    [[ -n "$sid" ]] && tx_check "$sid" && [[ -n "$tx_lim" ]] || return 0
+    limited_since "$tx_id" "$started" || return 0
     u=100
   fi
   next_profile "$p" > /dev/null || return 0
@@ -442,7 +543,7 @@ maybe_switch() {
   local c="$child" s="$status"; snapshot
   [[ "$child" == "$c" && "$status" == "$s" ]] || return 0
   put "$AUTO" "$p $u $status" || echo "tokenbaton: could not write $AUTO; signalling instead" >&2
-  if [[ "$status" == shell ]]; then kill -USR2 "$$"; else kill -USR1 "$$"; fi
+  if [[ "$status" == shell ]]; then kill -USR2 "$WPID"; else kill -USR1 "$WPID"; fi
   stop_tree "$child"
 }
 
@@ -468,20 +569,90 @@ stop_tree() {
   kill -KILL $tree 2>/dev/null
 }
 
+# The watcher: follows the window's Claude (its session for $TRACK, auto-switch).
+# Costs nothing while the window has no Claude (at its [Enter] prompt): it blocks on
+# the wake pipe (its stdin) until launch writes to it, and ends when the window does
+# (end of file). While Claude runs it reads that one Claude's record every $TICK s
+# (the record is deleted when Claude exits, so this bounds how late a /resume or /clear
+# just before /exit can be missed) and checks usage every $CHECK s; none of it forks.
+# --watch-for (no wake pipe: a window started before this code) looks every 10 s instead.
 watch() {
-  local t=0 last_sid="" last_started="" child_profile="" warmed=-100000 pp_pid="" pp_val=""
-  while kill -0 "$$" 2>/dev/null; do
+  local last_sid="" last_started="" child_profile="" warmed=-100000 pp_pid="" pp_val=""
+  local next=0 kids=0 expect=0 slow=0 seen="" line rc tx_sid="" tx_path="" tx_key="" tx_lim="" tx_id="" tx_try=-100000
+  enable -f /usr/lib/bash/stat stat 2>/dev/null && HAVE_STAT=1
+  put "$WATCHER_F" "$BASHPID"
+  while kill -0 "$WPID" 2>/dev/null; do
     snapshot
-    (( t++ % CHECK == 0 )) && maybe_switch
-    sleep 1
+    if [[ -n "$child" ]]; then
+      # Found it: drop wake lines it no longer needs (a launch's, read late), so that
+      # the next [Enter] prompt blocks at once instead of taking them for a new launch.
+      if [[ "$child" != "$seen" && -z "$WATCH_ONLY" ]]; then
+        while read -r -t 0; do read -r line || break; done
+      fi
+      seen="$child" expect=0 slow=0
+      if (( SECONDS >= next )); then next=$(( SECONDS + CHECK )); maybe_switch; fi
+      sleep "$TICK"
+    elif (( kids > 0 || expect > 0 )); then
+      # Claude is starting (launched, record not written yet): look every second for
+      # a minute, then every 10 s while the window still has a child.
+      (( expect > 0 )) && expect=$((expect - 1))
+      if (( slow++ < 60 )); then sleep 1; else sleep 10; fi
+    elif [[ -n "$WATCH_ONLY" ]]; then
+      sleep 10
+    else
+      slow=0 seen=""
+      read -r -t 600 line; rc=$?
+      (( rc == 0 )) && expect=30
+      (( rc == 0 || rc > 128 )) || break   # end of file: the window is gone
+    fi
   done
+  { read -r line < "$WATCHER_F"; } 2>/dev/null && [[ "$line" == "$BASHPID" ]] && rm -f "$WATCHER_F"
 }
 
+# Start watchers for windows that run older code (a window keeps the code it started
+# with): each one's old watcher polled every second. Stops that watcher and starts a
+# --watch-for one in its place with the window's own settings.
+#   tokenbaton rewatch [pid...]   (default: every window on this machine)
+rewatch() {
+  local p w a args env e acc n=0 k self only=" $* "
+  self="$(readlink -f "$0")"
+  for p in /proc/[0-9]*/cmdline; do
+    w="${p#/proc/}"; w="${w%/cmdline}"
+    [[ "$w" == "$$" || "$w" == "$PPID" ]] && continue
+    [[ "$only" == "  " || "$only" == *" $w "* ]] || continue
+    args=(); while IFS= read -r -d '' a; do args+=("$a"); done 2>/dev/null < "$p"
+    [[ "${args[0]##*/}" == bash && "${args[1]:-}" =~ (^|/)(tokenbaton|claude-go)$ ]] || continue
+    case "${args[2]:-}" in --watch-for|--pick|rewatch|status|keepalive|prime|login|board) continue ;; esac
+    read -r a 2>/dev/null < "/proc/$w/stat" || continue
+    a="${a##*) }"; a="${a#* }"; a="${a%% *}"                     # parent pid
+    cmp -s "/proc/$a/cmdline" "$p" && continue                    # a subshell of a window, not a window
+    env=(); acc="$HOME/.tokenbaton"
+    while IFS= read -r -d '' e; do
+      case "$e" in
+        TOKENBATON_HOME=*) acc="${e#*=}"; env+=("$e") ;;
+        TOKENBATON_*|HOME=*) env+=("$e") ;;
+      esac
+    done 2>/dev/null < "/proc/$w/environ"
+    if { read -r a < "$acc/go.$w.watcher"; } 2>/dev/null && [[ "$a" =~ ^[0-9]+$ ]] && kill -0 "$a" 2>/dev/null; then
+      continue                                                    # already has a new watcher
+    fi
+    for k in $(< "/proc/$w/task/$w/children"); do
+      cmp -s "/proc/$k/cmdline" "$p" && kill -TERM "$k" 2>/dev/null   # the old watcher
+    done
+    env -i PATH="$PATH" "${env[@]}" setsid "$self" --watch-for "$w" < /dev/null > /dev/null 2>> "$acc/go.log" &
+    n=$((n + 1))
+  done
+  echo "tokenbaton: started new watchers for $n window(s)"
+}
+[[ -n "${REWATCH:-}" ]] && { shift; rewatch "$@"; exit 0; }
+[[ -n "$WATCH_ONLY" ]] && { watch < /dev/null > /dev/null 2>> "$ACC/go.log"; exit 0; }
+
 # The watcher shares the terminal with Claude Code's full-screen UI, so it
-# must never print there; anything it says goes to a log instead.
-watch > /dev/null 2>> "$ACC/go.log" &
+# must never print there; anything it says goes to a log instead. Its stdin is
+# the wake pipe ($WAKE).
+exec {WAKE}> >(watch > /dev/null 2>> "$ACC/go.log")
 watcher=$!
-trap 'kill "$watcher" 2>/dev/null; rm -f "$TRACK" "$CUR" "$AUTO" "$STARTED_F" "$SINCE_F"' EXIT
+trap 'kill "$watcher" 2>/dev/null; rm -f "$TRACK" "$CUR" "$AUTO" "$STARTED_F" "$SINCE_F" "$WATCHER_F"' EXIT
 # The watcher's auto-switch notice, for when it couldn't write $AUTO.
 signalled=""
 trap 'signalled=idle' USR1
