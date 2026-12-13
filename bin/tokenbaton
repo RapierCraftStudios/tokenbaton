@@ -612,16 +612,18 @@ watch() {
 # Start watchers for windows that run older code (a window keeps the code it started
 # with): each one's old watcher polled every second. Stops that watcher and starts a
 # --watch-for one in its place with the window's own settings.
-#   tokenbaton rewatch [pid...]   (default: every window on this machine)
+#   tokenbaton rewatch [--dry-run] [pid...]   (default: every window on this machine)
 rewatch() {
-  local p w a args env e acc n=0 k self only=" $* "
+  local p w a args env e acc n=0 k self dry=""
+  [[ "${1:-}" == --dry-run ]] && { dry=1; shift; }
+  local only=" $* "
   self="$(readlink -f "$0")"
   for p in /proc/[0-9]*/cmdline; do
     w="${p#/proc/}"; w="${w%/cmdline}"
     [[ "$w" == "$$" || "$w" == "$PPID" ]] && continue
     [[ "$only" == "  " || "$only" == *" $w "* ]] || continue
     args=(); while IFS= read -r -d '' a; do args+=("$a"); done 2>/dev/null < "$p"
-    [[ "${args[0]##*/}" == bash && "${args[1]:-}" =~ (^|/)(tokenbaton|claude-go)$ ]] || continue
+    [[ "${args[0]:-}" == *bash && "${args[1]:-}" =~ (^|/)(tokenbaton|claude-go)$ ]] || continue
     case "${args[2]:-}" in --watch-for|--pick|rewatch|status|keepalive|prime|login|board) continue ;; esac
     read -r a 2>/dev/null < "/proc/$w/stat" || continue
     a="${a##*) }"; a="${a#* }"; a="${a%% *}"                     # parent pid
@@ -630,19 +632,21 @@ rewatch() {
     while IFS= read -r -d '' e; do
       case "$e" in
         TOKENBATON_HOME=*) acc="${e#*=}"; env+=("$e") ;;
-        TOKENBATON_*|HOME=*) env+=("$e") ;;
+        TOKENBATON_*|HOME=*|PATH=*) env+=("$e") ;;
       esac
     done 2>/dev/null < "/proc/$w/environ"
     if { read -r a < "$acc/go.$w.watcher"; } 2>/dev/null && [[ "$a" =~ ^[0-9]+$ ]] && kill -0 "$a" 2>/dev/null; then
       continue                                                    # already has a new watcher
     fi
+    [[ -n "$dry" ]] && { echo "would rewatch $w (${args[1]})"; n=$((n + 1)); continue; }
     for k in $(< "/proc/$w/task/$w/children"); do
       cmp -s "/proc/$k/cmdline" "$p" && kill -TERM "$k" 2>/dev/null   # the old watcher
     done
     env -i PATH="$PATH" "${env[@]}" setsid "$self" --watch-for "$w" < /dev/null > /dev/null 2>> "$acc/go.log" &
     n=$((n + 1))
   done
-  echo "tokenbaton: started new watchers for $n window(s)"
+  if [[ -n "$dry" ]]; then echo "tokenbaton: would start new watchers for $n window(s)"
+  else echo "tokenbaton: started new watchers for $n window(s)"; fi
 }
 [[ -n "${REWATCH:-}" ]] && { shift; rewatch "$@"; exit 0; }
 [[ -n "$WATCH_ONLY" ]] && { watch < /dev/null > /dev/null 2>> "$ACC/go.log"; exit 0; }
