@@ -29,7 +29,7 @@ const ev = async expr => { const r = await cdp("Runtime.evaluate", {expression: 
 async function until(expr, ms, every = 150) { const end = Date.now() + ms; while (Date.now() < end) { const v = await ev(expr).catch(() => null); if (v) return v; await sleep(every); } throw new Error("timed out: " + expr); }
 let ok = true;
 const check = (name, cond, info) => { if (!cond) ok = false; console.log(`${cond ? "PASS" : "FAIL"}  ${name}${info !== undefined && !cond ? "  · " + JSON.stringify(info).slice(0, 500) : ""}`); };
-// what the header shows: state of each count's dot → its number, and the labels
+// what More shows: state of each count's dot → its number, and the labels
 const HEAD = `Object.fromEntries([...document.querySelectorAll("#counts .cnt")].map(e => [e.querySelector(".d").classList[1], +e.querySelector("b").textContent]))`;
 const LABELS = `[...document.querySelectorAll("#counts .cnt .cl")].map(e => e.textContent.trim())`;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -44,11 +44,12 @@ try {
   await cdp("Page.enable"); await cdp("Runtime.enable");
   await cdp("Page.navigate", {url: base});
   await until(`typeof D === "object" && !!D.sessions && booted`, 20000, 250); await sleep(300);
+  await ev(`hmOpen(true), 1`); await sleep(100);       // the counts live under the header's More menu (2026-12-13), drawn while it is open
 
   // 1. against the instance's own sessions
   const real = await ev(`fetch("/api/sessions", {cache: "no-cache"}).then(r => r.json()).then(j => j.sessions)`);
-  check("the header shows four counts: need you, your move, working, running jobs", same(await ev(LABELS), ["need you", "your move", "working", "running jobs"]), await ev(LABELS));
-  check(`the header matches this instance's /api/sessions (${real.length} sessions, archived left out)`, same(await ev(HEAD), want(real)), {head: await ev(HEAD), want: want(real)});
+  check("More shows four counts: need you, your move, working, running jobs", same(await ev(LABELS), ["need you", "your move", "working", "running jobs"]), await ev(LABELS));
+  check(`More matches this instance's /api/sessions (${real.length} sessions, archived left out)`, same(await ev(HEAD), want(real)), {head: await ev(HEAD), want: want(real)});
 
   // 2. polls answer the fixture: the real reply with its sessions swapped, so everything else on the page is as served
   await ev(`(() => { window.__fix = ${JSON.stringify(FIX)}; window.__req = []; const real = window.fetch;

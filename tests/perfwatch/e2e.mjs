@@ -34,11 +34,15 @@ try {
   await cdp("Page.enable"); await cdp("Runtime.enable");
   await cdp("Page.navigate", {url: base});
   const txt = await until(`(() => { const t = document.querySelector("#perfro")?.textContent || ""; return /^sessions .+ · p95 .+ · load \\d+$/.test(t) && t; })()`, 20000);
-  check("the top bar shows the readout", !!txt, txt);
-  const vis = await ev(`(() => { const r = document.querySelector("#perfro").getBoundingClientRect(); return r.width > 40 && r.height > 10 && r.top < 60; })()`);
-  check("the readout is visible in the top bar", vis);
+  check("the readout is drawn", !!txt, txt);
+  const hid = await ev(`(() => { const r = document.querySelector("#perfro").getBoundingClientRect(); return r.width === 0; })()`);
+  check("while fine, the readout stays out of the top bar (it is under More)", hid);
   const cls0 = await ev(`document.querySelector("#perfro").className`);
   check("not amber or red on a quiet test instance", !/amber|red/.test(cls0), cls0);
+  await ev(`hmOpen(true), 1`); await sleep(100);
+  const mtxt = await ev(`document.querySelector("#hmspeed").textContent`);
+  check("More shows the same readout", mtxt === txt, {mtxt, txt});
+  await ev(`hmOpen(false), 1`);
   await shot("readout-ok", {x: 0, y: 0, width: 1500, height: 60});
 
   // a slow /api/sessions: 450 ms each, a few polls' worth
@@ -52,6 +56,7 @@ try {
   check("the server's 1-min p95 is over the 200 ms budget", p95 > 200, p95);
   check("the readout says so", /p95 [\d.]+ (ms|s)/.test(amber) && !/p95 [0-9]{1,2} ms/.test(amber), amber);
   check("the title explains it", /budget 200 ms/.test(await ev(`document.querySelector("#perfro").title`)));
+  check("when slow, the readout is visible in the top bar", await ev(`(() => { const r = document.querySelector("#perfro").getBoundingClientRect(); return r.width > 40 && r.height > 10 && r.top < 60; })()`));
   await shot("readout-amber", {x: 0, y: 0, width: 1500, height: 60});
 
   // the panel: sparklines per endpoint, the phases of /api/sessions, the page's own numbers

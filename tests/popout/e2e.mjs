@@ -177,8 +177,8 @@ try {
   ok(three <= lim, `/api/sessions in 20 s: ${one} with 1 window, ${three} with 3 (<= ${lim.toFixed(1)})`);
   console.log(`     (${(await list()).length} windows were open for the 3-window count)`);
   // idle cost with pop-outs open: main-thread ms a second in each window, the main window showing a running job (its
-  // header ring turns: a smoothly turning ring cost ~37 ms a second by itself). Same budget as tests/perf: 15 ms/s
-  if (!process.env.NOJOB) await main.ev(`(() => { const s = D.sessions[0]; if (s) s.state = "job"; renderTop(); return !!document.querySelector(".cnt .d.job:not(.none)"); })()`);
+  // ring, under the header's More menu, turns: a smoothly turning ring cost ~37 ms a second by itself). Same budget as tests/perf: 15 ms/s
+  if (!process.env.NOJOB) await main.ev(`(() => { const s = D.sessions[0]; if (s) s.state = "job"; hmOpen(true); renderTop(); return !!document.querySelector(".cnt .d.job:not(.none)"); })()`);
   const idleCost = async t => { await t.cdp("Performance.enable"); const g = (m, k) => (m.metrics || []).find(x => x.name === k)?.value || 0;
     const m0 = await t.cdp("Performance.getMetrics"); await sleep(10000); const m1 = await t.cdp("Performance.getMetrics");
     return (g(m1, "TaskDuration") - g(m0, "TaskDuration")) * 100; };
