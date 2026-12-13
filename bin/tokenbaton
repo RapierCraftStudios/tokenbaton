@@ -614,10 +614,12 @@ watch() {
 # --watch-for one in its place with the window's own settings.
 #   tokenbaton rewatch [--dry-run] [pid...]   (default: every window on this machine)
 rewatch() {
-  local p w a args env e acc n=0 k self dry=""
+  local p w a args env e acc n=0 k self dry="" todo=()
   [[ "${1:-}" == --dry-run ]] && { dry=1; shift; }
   local only=" $* "
   self="$(readlink -f "$0")"
+  # First find every window, then act: stopping a watcher mid-scan orphans its
+  # short-lived subshells, which would then pass for windows.
   for p in /proc/[0-9]*/cmdline; do
     w="${p#/proc/}"; w="${w%/cmdline}"
     [[ "$w" == "$$" || "$w" == "$PPID" ]] && continue
@@ -627,7 +629,11 @@ rewatch() {
     case "${args[2]:-}" in --watch-for|--pick|rewatch|status|keepalive|prime|login|board) continue ;; esac
     read -r a 2>/dev/null < "/proc/$w/stat" || continue
     a="${a##*) }"; a="${a#* }"; a="${a%% *}"                     # parent pid
-    cmp -s "/proc/$a/cmdline" "$p" && continue                    # a subshell of a window, not a window
+    cmp -s "/proc/$a/cmdline" "$p" 2>/dev/null && continue        # a subshell of a window, not a window
+    todo+=("$w")
+  done
+  for w in "${todo[@]}"; do
+    p="/proc/$w/cmdline"
     env=(); acc="$HOME/.tokenbaton"
     while IFS= read -r -d '' e; do
       case "$e" in
@@ -638,9 +644,11 @@ rewatch() {
     if { read -r a < "$acc/go.$w.watcher"; } 2>/dev/null && [[ "$a" =~ ^[0-9]+$ ]] && kill -0 "$a" 2>/dev/null; then
       continue                                                    # already has a new watcher
     fi
-    [[ -n "$dry" ]] && { echo "would rewatch $w (${args[1]})"; n=$((n + 1)); continue; }
-    for k in $(< "/proc/$w/task/$w/children"); do
-      cmp -s "/proc/$k/cmdline" "$p" && kill -TERM "$k" 2>/dev/null   # the old watcher
+    [[ -r "/proc/$w/task/$w/children" ]] || continue              # gone meanwhile
+    k=(); read -r -a k 2>/dev/null < "/proc/$w/task/$w/children"   # (no newline at its end: read says false)
+    [[ -n "$dry" ]] && { echo "would rewatch $w"; n=$((n + 1)); continue; }
+    for k in "${k[@]}"; do
+      cmp -s "/proc/$k/cmdline" "$p" 2>/dev/null && kill -TERM "$k" 2>/dev/null   # the old watcher
     done
     env -i PATH="$PATH" "${env[@]}" setsid "$self" --watch-for "$w" < /dev/null > /dev/null 2>> "$acc/go.log" &
     n=$((n + 1))

@@ -128,7 +128,7 @@ if [[ -n "${OLD_REV:-}" ]] && git -C "$REPO" show "$OLD_REV:bin/tokenbaton" > "$
   OWT="$(watcher_of "$OW")"
   check "old window: its 1 s watcher is running" '[[ -n "$OWT" ]] && kill -0 "$OWT"'
   dry="$(cd "$T/bin" && HOME="$T/home" ./tokenbaton rewatch --dry-run 2>&1)"
-  check "rewatch --dry-run scans every process without error and finds the old window" '[[ "$dry" == *"would rewatch $OW "* && "$dry" != *"unbound"* && "$dry" == *"would start new watchers"* ]]'
+  check "rewatch --dry-run scans every process without error and finds the old window" 'grep -qx "would rewatch $OW" <<< "$dry" && [[ "$dry" != *"unbound"* && "$dry" == *"would start new watchers"* ]]'
   check "  ...and changes nothing" 'kill -0 "$OWT"'
   out="$(cd "$T/bin" && HOME="$T/home" ./tokenbaton rewatch "$OW")"
   check "rewatch reports one window" '[[ "$out" == *"1 window"* ]]'
