@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>Copilot mode A: one stream</title>
+<link rel="stylesheet" href="cm.css">
+<style>
+/* A: one stream. Everything the copilot says or proposes stays where it was said; the only things pinned are a
+   "waiting on you" bar (a queue of the same cards) and one status line. Desktop: baton's rail + a centred column. */
+#app{display:grid;grid-template-rows:40px 1fr;height:100dvh}
+.top{display:flex;align-items:center;gap:16px;padding:0 12px;border-bottom:1px solid var(--line);font-size:var(--s);color:var(--dim)}
+.top .logo{color:var(--text);font-weight:600}
+.top .m{padding:0 10px;height:26px;display:inline-flex;align-items:center}
+.top .m.on{background:var(--surf2);color:var(--text)}
+.main{display:grid;grid-template-columns:260px minmax(0,1fr);min-height:0}
+.rail{border-right:1px solid var(--line);overflow-y:auto;padding:6px 0}
+.rail .row{border-top:0;padding:6px 12px;min-height:0}
+.col{display:flex;flex-direction:column;min-height:0;min-width:0;width:100%;max-width:780px;margin:0 auto;border-left:1px solid var(--line);border-right:1px solid var(--line)}
+.ch2{display:flex;align-items:center;gap:6px;height:44px;padding:0 6px 0 var(--pad);border-bottom:1px solid var(--line)}
+.ch2 b{font-size:var(--m)}
+.auto{display:inline-flex;align-items:center;gap:6px;font-size:var(--s);color:var(--dim);height:var(--tap);padding:0 8px}
+.pin{border-bottom:1px solid var(--line);background:var(--bg)}
+.pin .bar{cursor:pointer}
+.pin .next{color:var(--body);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.pin .qd{max-height:0;overflow:hidden;transition:max-height var(--ease)}
+.pin.open .qd{max-height:62vh;overflow-y:auto;border-top:1px solid var(--line)}
+.pin .chev{transition:transform var(--ease)} .pin.open>.bar .chev{transform:rotate(180deg)}
+.stat{display:flex;gap:14px;align-items:center;font-size:var(--s);color:var(--dim);padding:0 var(--pad);min-height:32px;border-bottom:1px solid var(--line);cursor:pointer;white-space:nowrap;overflow:hidden}
+.stat span b{font-weight:400;color:var(--text)}
+.statp{max-height:0;overflow:hidden;transition:max-height var(--ease)} .statp.open{max-height:50vh;overflow-y:auto;border-bottom:1px solid var(--line)}
+.log{flex:1;overflow-y:auto;padding:16px var(--pad) 20px;min-height:0;overscroll-behavior:contain}
+/* phone: chat first (c8ff1b6), and the six badges become two: waiting on you, status */
+.dock{display:none}
+@media (max-width:699px){
+  #app{grid-template-rows:1fr}.top,.rail,.pin,.stat,.statp{display:none}.main{grid-template-columns:minmax(0,1fr)}.col{border:0}
+  .dock{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;padding:6px 8px 0;border-top:1px solid var(--line)}
+  .dock button{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 12px;border:1px solid var(--line2);background:var(--surf);font-size:var(--s);text-align:left;min-width:0}
+  .dock .need{border-color:var(--acc)}
+  .dock .need b{color:var(--acc)} .dock .x{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--body);min-width:0}
+  .comp{border-top:0}
+}
+</style></head>
+<body><div id="app"></div>
+<script src="cm.js"></script>
+<script>
+(async () => {
+  CM.theme(); const F = await CM.load(); CM.init(F);
+  const d = CM.decisions(), c = CM.statusCounts(), S = F.sessions.sessions;
+  const order = {session: 0, question: 1, approval: 2}, first = d.items.slice().sort((a, b) => order[a.kind] - order[b.kind] || b.t - a.t)[0];
+  const nextTxt = first.kind === "session" ? `${CM.name(first.to)}: ${first.question.replace(/^Bash command: (.*?)\.? Do you want to proceed\?$/, "run $1?")}` : first.title;
+  const stream = F.conv.map(it => it.k === "you" ? CM.you(it) : it.k === "wake" ? CM.wake(it) : CM.reply(it)).join("");
+  const statLine = `<span><b>${c.trk}</b> tracking${c.bad ? ` · <span class="acc">${c.bad} need you</span>` : ""}</span><span><b>${c.tasks}</b> tasks${c.tasksNew ? ` · <span class="acc">${c.tasksNew} new</span>` : ""}</span><span><b>${c.goals}</b> goals</span><span><b>${c.watches}</b> watches</span><span class="sp"></span>${CM.ico("down")}`;
+  document.querySelector("#app").innerHTML = `
+    <div class="top"><span class="logo">TokenBaton</span><span><span class="m">Terminals</span><span class="m">Waiting</span><span class="m">Overview</span><span class="m">Work</span><span class="m on">Copilot</span></span><span class="sp"></span><span>8 sessions · 1 needs you</span></div>
+    <div class="main">
+      <div class="rail">${S.map(s => `<div class="row"><i class="dot${s.state === "ask" ? " acc" : s.state === "idle" ? " on" : ""}"></i><span class="t">${CM.esc(s.label)}</span><span class="r">${CM.age(s.since)}</span><span class="sub">${CM.esc(STATE_W(s.state))} · ${CM.esc(s.group)}</span></div>`).join("")}</div>
+      <div class="col">
+        <div class="ch2"><button class="b q i" aria-label="Menu">${CM.ico("menu")}</button><b>Copilot</b><span class="sp"></span><button class="auto"><i class="dot on"></i>auto</button><button class="b q i" aria-label="More: memory, automatic updates, new conversation">${CM.ico("more")}</button></div>
+        <div class="pin" id="pin"><div class="bar" data-pin><b>Waiting on you</b><span class="n acc">${d.items.length}</span><span class="next">· ${CM.esc(nextTxt)}</span><span class="sp"></span>${CM.ico("down", "chev")}</div><div class="qd">${CM.decHTML({bar: false})}</div></div>
+        <div class="stat" data-stat>${statLine}</div><div class="statp" id="statp">${CM.statusHTML()}</div>
+        <div class="log" id="log">${stream}</div>
+        <div class="dock"><button class="need" data-sheet="dec"><b>${d.items.length}</b><span class="x">waiting on you · ${CM.esc(nextTxt)}</span></button><button data-sheet="status"><span>Status</span>${c.bad + c.tasksNew ? `<b class="acc">${c.bad + c.tasksNew}</b>` : ""}</button></div>
+        ${CM.composer()}
+      </div>
+    </div>`;
+  function STATE_W(s) { return {ask: "needs you", idle: "your move", busy: "working"}[s]; }
+  const log = document.querySelector("#log"); log.scrollTop = log.scrollHeight;
+  document.addEventListener("click", e => {
+    if (e.target.closest("[data-pin]")) document.querySelector("#pin").classList.toggle("open");
+    if (e.target.closest("[data-stat]")) document.querySelector("#statp").classList.toggle("open");
+    const s = e.target.closest("[data-sheet]");
+    if (s) s.dataset.sheet === "dec" ? CM.sheet(`Waiting on you <span class="n acc">${d.items.length}</span>`, CM.decHTML({bar: false}).replace('<div style="padding:0 var(--pad)">', `<div style="padding:0 var(--pad)"><div class="groupbar" style="justify-content:flex-start;margin:0 0 4px"><button class="b">Approve 4 recommended</button></div>`)) : CM.sheet("Status", CM.statusHTML());
+  });
+  CM.wire(document);
+  window.CM_SHOTS = [
+    {name: "decisions", phone: true, run: () => document.querySelector('[data-sheet="dec"]').click()},
+    {name: "status", phone: true, run: () => { CM.unsheet(); setTimeout(() => document.querySelector('[data-sheet="status"]').click(), 200); }},
+    {name: "top", phone: true, run: () => { CM.unsheet(); log.scrollTop = 0; }},
+    {name: "queue", phone: false, run: () => document.querySelector("[data-pin]").click()},
+    {name: "status", phone: false, run: () => { document.querySelector("#pin").classList.remove("open"); document.querySelector("[data-stat]").click(); }},
+  ];
+  window.CM_READY = true;
+})();
+</script></body></html>

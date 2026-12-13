@@ -1,0 +1,118 @@
+{
+ "auto": {
+  "settings": {
+   "wake": true,
+   "paused": false,
+   "quiet_from": "23:00",
+   "quiet_to": "08:00",
+   "stall_min": 20,
+   "classes": {
+    "status": false,
+    "continue": false,
+    "steer": false,
+    "label": false,
+    "archive": false,
+    "tempclean": true
+   }
+  },
+  "classes": {
+   "status": "status questions to a session",
+   "continue": "short go-aheads to a session whose plan you approved (8 h, until it next needs you)",
+   "steer": "steering: any message to a session idle in 'your move' (not if it touches merges, deploys, production, deletion or secrets, or you typed into it in the last 2 min)",
+   "label": "renaming / regrouping a session",
+   "archive": "archiving a session",
+   "tempclean": "safe temp cleanup: press 1 on Claude Code's \u201cruns rm and could not be checked\u201d when every rm only clears /tmp or the session's own scratchpad and nothing else is risky (20 s to undo)"
+  },
+  "limits": {
+   "goal_debounce": 60,
+   "goal_gap": 120,
+   "debounce": 20,
+   "debounce_ask": 15,
+   "gap": 40,
+   "gap_ask": 40,
+   "per_hour": 90,
+   "per_day": 400,
+   "acts_per_turn": 3,
+   "acts_per_hour": 10,
+   "acts_per_session_hour": 3,
+   "undo": 60,
+   "touch": 120,
+   "stall_alone": 1800,
+   "status_repeat": 1800,
+   "grant": 28800,
+   "idle_move": 180,
+   "idle_job": 1800,
+   "idle_repeat": 600,
+   "idle_max": 3,
+   "idle_scan": 30,
+   "card_stale": 300,
+   "card_wait": 3600
+  },
+  "wakes": [],
+  "seq": 0,
+  "v": 4,
+  "waiting": 0
+ },
+ "aa": {
+  "settings": {
+   "on": true,
+   "types": {}
+  },
+  "types": [
+   {
+    "type": "label",
+    "n": 1,
+    "as-is": 0,
+    "edited": 0,
+    "dismissed": 0,
+    "ignored": 1,
+    "pct": 0.0,
+    "default": false,
+    "on": false,
+    "set": false
+   }
+  ],
+  "model": "claude-haiku-5-5",
+  "undo": 10,
+  "min_conf": 0.8,
+  "default_pct": 0.9,
+  "min_n": 5,
+  "learned": {
+   "min_n": 8,
+   "min_pct": 0.95,
+   "last": 8,
+   "undo": 60,
+   "classes": [],
+   "notes": [
+    {
+     "t": 1797156425.3,
+     "kind": "backfill",
+     "cls": "",
+     "text": "learned from 0 past answers: no class qualifies yet"
+    }
+   ],
+   "backfill": {
+    "t": 1797156425,
+    "events": 0,
+    "promoted": {}
+   },
+   "ready": true
+  },
+  "rules": [
+   "merge to main",
+   "deploy",
+   "release",
+   "production",
+   "live baton switch",
+   "secrets",
+   "deleting data",
+   "force-push",
+   "question",
+   "permission prompt",
+   "unpushed work",
+   "flagged risky",
+   "always yours"
+  ],
+  "recent": []
+ }
+}

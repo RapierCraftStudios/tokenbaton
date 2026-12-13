@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>Copilot mode B: chat + inbox</title>
+<link rel="stylesheet" href="cm.css">
+<style>
+/* B: chat + inbox. The chat is only the conversation: a proposal leaves a one-line pointer where it was made, and the
+   card itself lives in the inbox rail (Decisions | Status). Phone: the rail becomes two more tabs under the 44 px bar. */
+#app{display:grid;grid-template-rows:40px 1fr;height:100dvh}
+.top{display:flex;align-items:center;gap:16px;padding:0 12px;border-bottom:1px solid var(--line);font-size:var(--s);color:var(--dim)}
+.top .logo{color:var(--text);font-weight:600}
+.top .m{padding:0 10px;height:26px;display:inline-flex;align-items:center} .top .m.on{background:var(--surf2);color:var(--text)}
+.main{display:grid;grid-template-columns:minmax(0,1fr) 460px;min-height:0}
+.chat{display:flex;flex-direction:column;min-height:0;min-width:0}
+.chat .inner{width:100%;max-width:760px;margin:0 auto}
+.hd{display:flex;align-items:center;gap:6px;height:44px;padding:0 6px 0 var(--pad);border-bottom:1px solid var(--line);flex:none}
+.hd b{font-size:var(--m)}
+.auto{display:inline-flex;align-items:center;gap:6px;font-size:var(--s);color:var(--dim);height:var(--tap);padding:0 8px}
+.log{flex:1;overflow-y:auto;min-height:0;padding:16px var(--pad) 20px;overscroll-behavior:contain}
+.chat .comp .box,.chat .comp{max-width:none}
+.rail{border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0;background:var(--bg)}
+.tabs{display:flex;border-bottom:1px solid var(--line);flex:none}
+.tabs button{flex:1;height:44px;display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:var(--s);color:var(--dim);border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs button.on{color:var(--text);border-bottom-color:var(--text)}
+.pane{flex:1;overflow-y:auto;min-height:0;overscroll-behavior:contain;padding-bottom:16px}
+.ref{display:flex;align-items:center;gap:8px;margin-top:8px;padding:6px var(--pad);border:1px solid var(--line);border-left:2px solid var(--acc);font-size:var(--s);color:var(--body);width:100%;text-align:left;min-height:var(--tap)}
+.ref .x{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+.ref:hover{background:var(--hover)}
+.ptabs{display:none}
+@media (max-width:699px){
+  #app{grid-template-rows:1fr}.top{display:none}
+  .main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+  .main:not([data-tab=chat]){grid-template-rows:auto auto minmax(0,1fr)}
+  .main:not([data-tab=chat]) .chat>.inner{display:none}
+  .ptabs{display:flex}
+  .main>.rail{border-left:0}.main>.rail .tabs{display:none}
+  .main[data-tab=chat] .rail,.main:not([data-tab=chat]) .chat .log,.main:not([data-tab=chat]) .chat .comp{display:none}
+  .main:not([data-tab=chat]) .chat{display:contents}
+}
+</style></head>
+<body><div id="app"></div>
+<script src="cm.js"></script>
+<script>
+(async () => {
+  CM.theme(); const F = await CM.load(); CM.init(F);
+  const d = CM.decisions(), c = CM.statusCounts();
+  // a proposal in the chat: a pointer to its card in Decisions (spent cards still fold to a line where they were made)
+  const refs = it => { const L = (it.acts || []).filter(x => x.do !== "ask" && !x.q), pend = L.filter(x => ["pending", "queued"].includes(CM.cardState(x))), spent = L.filter(x => !pend.includes(x));
+    const asks = (it.acts || []).filter(x => x.do === "ask" && !x.answered);
+    return (pend.length ? `<button class="ref" data-go="dec">${CM.ico("right")}<span class="x">${pend.length} proposal${pend.length > 1 ? "s" : ""} in Decisions: ${CM.esc(pend.map(x => `${CM.kind(x).toLowerCase()} ${CM.target(x)}`).join(", "))}</span></button>` : "")
+      + spent.map(x => CM.card(x)).join(""); };
+  const reply = it => { if (it.live) return CM.reply(it);
+    const asks = (it.acts || []).filter(x => x.do === "ask");
+    if (!asks.length) return CM.reply(it, {cards: false}) + refs(it);
+    const {t, chips} = CM.split(it.t), paras = t.split(/\n\s*\n/);
+    return `<div class="ai msg">${CM.md(paras.shift())}</div>${asks.map(q => q.answered ? CM.ask(q) : `<button class="ref" data-go="dec">${CM.ico("right")}<span class="x">Decision in Decisions: ${CM.esc(q.title)}</span></button>`).join("")}${CM.chips(chips)}${CM.meta(it)}${refs(it)}`; };
+  const stream = F.conv.map(it => it.k === "you" ? CM.you(it) : it.k === "wake" ? CM.wake(it) : reply(it)).join("");
+  // Decisions: the chat's asks join the tray's items, each once (the open ask q7 is both a reply's ask and a tray question)
+  const tabs = cur => `<button data-tab="dec" class="${cur === "dec" ? "on" : ""}">Decisions <span class="n acc">${d.items.length}</span></button><button data-tab="status" class="${cur === "status" ? "on" : ""}">Status ${c.bad + c.tasksNew ? `<span class="n acc">${c.bad + c.tasksNew}</span>` : ""}</button>`;
+  document.querySelector("#app").innerHTML = `
+    <div class="top"><span class="logo">TokenBaton</span><span><span class="m">Terminals</span><span class="m">Waiting</span><span class="m">Overview</span><span class="m">Work</span><span class="m on">Copilot</span></span><span class="sp"></span><span>8 sessions · 1 needs you</span></div>
+    <div class="main" data-tab="chat" id="main">
+      <div class="chat">
+        <div class="hd"><button class="b q i" aria-label="Menu">${CM.ico("menu")}</button><b>Copilot</b><span class="sp"></span><button class="auto"><i class="dot on"></i>auto</button><button class="b q i" aria-label="More">${CM.ico("more")}</button></div>
+        <div class="tabs ptabs" id="ptabs"><button data-tab="chat" class="on">Chat</button>${tabs("")}</div>
+        <div class="log" id="log"><div class="inner">${stream}</div></div>
+        <div class="inner" style="max-width:none">${CM.composer()}</div>
+      </div>
+      <div class="rail"><div class="tabs" id="rtabs">${tabs("dec")}</div><div class="pane" id="pane"></div></div>
+    </div>`;
+  const pane = document.querySelector("#pane"), main = document.querySelector("#main");
+  const show = k => { pane.innerHTML = k === "status" ? CM.statusHTML() : CM.decHTML({title: false}); pane.scrollTop = 0;
+    document.querySelectorAll("#rtabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === k)); };
+  const tab = k => { if (CM.phone()) { main.dataset.tab = k; document.querySelectorAll("#ptabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === k)); } if (k !== "chat") show(k); };
+  show("dec");
+  const log = document.querySelector("#log"); log.scrollTop = log.scrollHeight;
+  document.addEventListener("click", e => { const t = e.target.closest("[data-tab]"); if (t) tab(t.dataset.tab); const g = e.target.closest("[data-go]"); if (g) tab(g.dataset.go); });
+  CM.wire(document);
+  window.CM_SHOTS = [
+    {name: "decisions", phone: true, run: () => tab("dec")},
+    {name: "status", phone: true, run: () => tab("status")},
+    {name: "top", phone: true, run: () => { tab("chat"); log.scrollTop = 0; }},
+    {name: "status", phone: false, run: () => tab("status")},
+  ];
+  window.CM_READY = true;
+})();
+</script></body></html>
