@@ -117,6 +117,24 @@ for hook in (None, "idle"):
 c = bw.cop_card({"do": "key", "to": "%1", "key": "1"}, {"%1": look(multi, "idle")})
 check("…so a key card on it is refused", c.get("invalid") == "that session isn't waiting on a prompt", c)
 
+# (3b) a stale 'ask' hook: a background sub-agent's permission prompt wrote 'ask' after the main turn ended; once it
+# is answered nothing writes again. Live 2026-12-13, pane %197 'needs you' for 20+ min: its turn over ('✻ Waiting
+# for 1 background agent to finish'), an empty input box, sub-agents listed under it. That is its own job.
+bgw = open(os.path.join(FIX, "bg-wait-stale-ask.ansi")).read()
+s = look(bgw, "ask")
+check("bg agents running, empty box, stale 'ask' hook: waiting on its own job", s.state == "job" and "sub-agent" in s.job, (s.state, s.job))
+check("…no prompt on it", bw.options(s) == [] and s.ask_from == "", bw.options(s))
+for hook in (None, "idle"):
+    s = look(bgw, hook)
+    check(f"…the same pane with hook {hook}: waiting on its own job", s.state == "job", (s.state, s.job))
+SCREENS.clear(); HOOKS.clear(); SCREENS["%1"] = bgw; HOOKS["%1"] = ("ask", datetime.datetime.now())
+check("…a just-written 'ask' (its dialog not drawn yet) still needs you", board.scan()[0].state == "ask")
+for f in ("subagent", "main", "question"):
+    s = look(fx[f], "ask")
+    check(f"a real {f} prompt under an old 'ask' hook still needs you", s.state == "ask", (s.state, getattr(s, "job", "")))
+s = look(bgw.replace("❯ ", "") + "\n" + fx["subagent"], "ask")
+check("a sub-agent's prompt over that same footer still needs you", s.state == "ask" and s.ask_from == "general-purpose", (s.state, s.ask_from))
+
 # (4) key cards: accepted for a sub-agent's prompt, and the key goes to that pane
 s = look(fx["subagent"], "idle")
 live = {"%1": s}

@@ -279,6 +279,11 @@ def scan(only=None):
             hook = calm_hook(pid, hook, plain)
         else:
             _calm.pop(pid, None)
+        if hook and hook[0] == "ask" and not pr and time.time() - hook[1].timestamp() >= CALM_S and input_box(plain):
+            # a prompt replaces the input box, so the box back on screen (and no prompt) means nothing asks any more.
+            # A background sub-agent's permission prompt writes 'ask', and once it is answered nothing writes again
+            # (the main turn is long over, so no Stop comes): the hook is stale, the session waits on its own job.
+            hook = ("idle", hook[1])
         if not pr:
             _asked.pop(pid, None)
         elif busy or (hook and hook[0] == "busy"):

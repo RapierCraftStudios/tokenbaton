@@ -1,0 +1,32 @@
+    - The v46 backup-contract file, where both
+      sides added tables.
+    - The two test conftest files.
+  - [1mAgent's[0m [1mjob:[0m resolve those conflicts, run the
+    full test suites on Legion at low priority,
+    and open the PR to staging marked "do not
+    merge until the current release is cut". It
+    then watches the Shadow-DB migration dry run
+    low priority, and open the PR to staging marked "do not merge until the
+    current release is cut". It then watches the Shadow-DB migration dry run and
+    the other guard checks, and fixes anything red.
+  - [1mMigration[0m [1mrisks[0m [1m(0800–0813):[0m not checked yet. The agent is checking for
+    clashes with staging's migrations, locks on big tables, backfills, new
+    constraints on existing data, and old code running against the new schema
+    during the switchover.
+  - [1mNext:[0m once the PR is open I'll run the full staging review and fix what it
+    finds. Nothing will be merged into staging, so the release being cut now is
+    unaffected.
+
+[38;5;246m✻[39m [38;5;246mWaiting[39m [38;5;246mfor[39m [1m[38;5;246m1[0m[38;5;246m background[39m [38;5;246magent[39m [38;5;246mto[39m [38;5;246mfinish[39m
+
+[38;5;244m────────────────────────────────────────────────────────────────────────────────
+[39m❯ 
+[38;5;244m────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;246maccount[39m [38;5;246m2[39m [38;5;246m·[39m [38;5;246m5h[39m [38;5;246m13%[39m [38;5;246m·[39m [38;5;246m7d[39m [38;5;246m82%[39m
+  [38;5;211m⏵⏵[39m [38;5;211mbypass[39m [38;5;211mpermissions[39m [38;5;211mon[38;5;246m ·[39m [38;5;44m4[39m [38;5;44mbackground[39m [38;5;44mtasks[38;5;246m ·[39m [38;5;246m↓[39m [38;5;246mto[39m [38;5;246mmanage[39m
+                                        [38;5;114m✔[39m [38;5;114mUpdate[39m [38;5;114minstalled[39m [38;5;114m·[39m [38;5;114mRestart[39m [38;5;114mto[39m [38;5;114mupdate[39m
+
+  [1m●[0m [1mmain[0m
+  [38;5;246m◯[39m [38;5;246mgeneral-purpose[39m  [38;5;246mwaiting[39m [38;5;246mon[39m [38;5;246m1[39m [38;5;246mshell[39m [38;5;246m·[39m [38;5;246mPhase[39m [38;5;246m3b:[39m [38;5;246mStripe[39m [38;5;246mUsage[39m [38;5;246mplans[39m [38;5;246m·[39m [38;5;246msin…[39m
+  [38;5;246m◯[39m [38;5;246mgeneral-purpose[39m  [38;5;246mInspecting[39m [38;5;246mmigration-shadow-dr…[39m [38;5;246m22m 14s[39m [38;5;246m·[39m [38;5;246m↓[39m [38;5;246m236.1k[39m [38;5;246mtokens[39m
+
