@@ -108,32 +108,36 @@ try {
   const m2 = await until(`__msgs.find(m => m.startsWith("ANSWER [q2]")) || ""`, 8000);
   check("q2: own words tell the copilot plainly that nothing was sent", /^ANSWER \[q2\] Show the PR counts\?: Round them to hundreds \(my own words, not one of the options: none of the option cards ran, nothing was sent to the session\)$/.test(m2), m2);
 
-  // q3: in a reply on this page written 30 minutes ago, double-clicked: the card runs in the page, once
+  // q3: in a reply on this page written 30 minutes ago, double-clicked in the tray (its options live there since the chat
+  // labels, 2026-12-13): the reply's own card runs in the page, once, and the reply's label reads the answer
   await ev(`(() => { const at = Date.now() / 1000 - 1800;
     COP.items.push({k: "you", t: "ep001 review"}, {k: "ai", at, doneAt: (at + 60) * 1000, t: "One decision.", acts: [
       {do: "ask", q: "q3", title: "Keep the failing-check admission?", options: ["Go", "Cut it"], to: ${JSON.stringify(T)}, why: ""},
       {do: "send", to: ${JSON.stringify(T)}, q: "q3", for: "Go", text: "PICK-E2E q3 keep the admission", state: "idle", why: ""},
       {do: "send", to: ${JSON.stringify(T)}, q: "q3", for: "Cut it", text: "PICK-E2E q3 cut the admission", state: "idle", why: ""}]});
     copDraw(); return 1; })()`);
-  const B3 = '#coplog .dq[data-qid="q3"]';
-  await until(`!!document.querySelector('${B3} [data-qo]')`, 5000);
-  check("q3: an option card has no Approve of its own", await ev(`!document.querySelector('${B3} [data-cx="ok"]')`));
+  await ev(`DEC.v++, decDraw(), 1`);
+  const B3 = `#copdec .deci[data-id="${await until(`decItems().find(x => x.kind === "question" && x.q === "q3")?.id`, 5000)}"]`;
+  await until(`!!document.querySelector('${B3} [data-dec="answer"]')`, 5000);
+  check("q3: the chat shows a label, no ask and no option card", await ev(`!document.querySelector('#coplog .dq, #coplog [data-cx]') && /^ask: Keep the failing-check admission\\? · open$/.test(document.querySelector('#coplog .clab[title^="ask: Keep"]')?.title || "")`),
+    await ev(`({dq: document.querySelectorAll('#coplog .dq, #coplog [data-cx]').length, labels: [...document.querySelectorAll('#coplog .clab')].map(e => e.title)})`));
   check("q3: double-clicked 'Go'", await clicks(B3, "Go", 2, 40));
   await sleep(60);
-  const fb3 = await ev(`__fb.filter(r => r.qid === "q3")`);
+  const fb3 = await ev(`__fb.filter(r => r.id === ${JSON.stringify(B3.match(/data-id="([^"]+)"/)[1])})`);
   check("q3: feedback within 50 ms in a reply too", fb3[0]?.dom !== undefined && fb3[0].dom < 50, fb3);
   const m3 = await until(`__msgs.find(m => m.startsWith("ANSWER [q3]")) || ""`, 8000);
   await sleep(1500);
   check("q3: one ANSWER, and it says the card ran", await ans("q3") === 1 && /: Go \(I approved the card for it\)$/.test(m3), [m3, await ans("q3")]);
   check("q3: the picked card reads sent, the other is dropped", await ev(`(() => { const a = COP.items[COP.items.length - 1].acts; return a[1].done === "sent" && a[2].dismissed && !a[2].done; })()`));
+  check("q3: the reply's label reads the answer", await until(`/· answered: Go$/.test(document.querySelector('#coplog .clab[title^="ask: Keep"]')?.title || "")`, 3000).catch(() => false));
   console.log("FB " + JSON.stringify(await ev(`__fb`)));
 
   // after a reload: q1 isn't offered again; a reply carrying it (as a reloaded or automatic turn) shows it answered
   await cdp("Page.reload"); await sleep(2500); await setup(); await sleep(800);
   check("reload: q1 is no longer offered from its record", await ev(`!decItems().some(x => x.q === "q1") && !document.querySelector('#coplog .dq[data-qid="q1"]')`));
   await ev(`COP.items.push({k: "ai", t: "earlier", acts: [{do: "ask", q: "q1", title: "Say '~18' or 'around twenty' sessions?", options: ["Around twenty", "About 18"], to: ${JSON.stringify(T)}}]}); copDraw(); 1`);
-  check("reload: a reply carrying q1 shows it locked with the first answer", await ev(`(() => { const d = document.querySelector('#coplog .dq[data-qid="q1"]'); return !!d && !d.querySelector("[data-qo]") && /You chose About 18/.test(d.textContent); })()`),
-    await ev(`document.querySelector('#coplog .dq[data-qid="q1"]')?.textContent.replace(/\\s+/g, " ").slice(0, 160)`));
+  check("reload: a reply carrying q1 shows it answered with the first answer (its label), offered nowhere", await until(`(l => !!l && l.title === "ask: Say '~18' or 'around twenty' sessions? · answered: About 18")(document.querySelector('#coplog .clab[title^="ask: Say"]')) && !decItems().some(x => x.q === "q1")`, 5000).catch(() => false),
+    await ev(`document.querySelector('#coplog .clab[title^="ask: Say"]')?.title`));
 } catch (e) { ok = false; console.log("FAIL  " + e.message); }
 finally { try { ws?.close(); } catch (e) {} proc.kill(); await sleep(300); rmSync(prof, {recursive: true, force: true, maxRetries: 10, retryDelay: 200}); }
 console.log(ok ? "\npage: all passed" : "\npage: FAILED"); process.exit(ok ? 0 : 1);

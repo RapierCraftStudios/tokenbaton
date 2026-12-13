@@ -3,6 +3,8 @@
 // A headless Chrome (CHROME=...) opens baton, puts a copilot reply with one ask (four options, each with a send card)
 // into the copilot panel, and checks that the option cards never run on their own (their own buttons, keyboard,
 // approve-all, auto mode), and that picking one option sends exactly that option's card and drops the others.
+// Since the chat labels (2026-12-13) the ask renders in the Decisions tray (this page's own item; the sheet on a phone
+// width) and the chat shows a label "ask: <title> · open" that turns into "answered: <pick>".
 // Nothing reaches a session: the page's api() is replaced by a recorder, and copSend (a real copilot turn) too.
 import {spawn} from "node:child_process";
 import {existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync} from "node:fs";
@@ -59,7 +61,7 @@ const SETUP = `(() => {
   copToggle(true); COP.busy = false;
   COP.items = [{k: "you", t: "which concept?"}, ${JSON.stringify(REPLY)}];
   COP.qs = [{id: "q1", title: "Which ad concept?", options: ${JSON.stringify(REPLY.acts[0].options)}}, {id: "q2", title: "Keep the 85% coverage gate?", options: ["Keep", "Raise to 88%"]}]; COP.qsT = 0;
-  AA.on = true; copDraw(); return true; })()`;
+  AA.on = true; WAIT.open = true; copDraw(); if (narrow()) decSheet(true); DEC.v++; decDraw(); return true; })()`;
 const sends = () => ev(`__rec.filter(r => r[0] === "/api/send").map(r => r[1].text)`);
 
 try {
@@ -75,6 +77,9 @@ try {
   await sleep(800);
   await ev(SETUP);
   const mi = 1;
+  check("the chat shows labels for the two questions, no ask", await ev(`(L => L.length === 2 && L[0].title === "ask: Which ad concept? · open" && !document.querySelector("#coplog .dq"))([...document.querySelectorAll("#coplog .clab")])`),
+    await ev(`[...document.querySelectorAll("#coplog .clab")].map(e => e.title)`));
+  check("the asks are in the tray as this page's items", await ev(`document.querySelectorAll('.deci.local .dq').length === 2`));
 
   // 1. no Approve/Dismiss of their own, and the keyboard never selects them
   check("option cards have no Approve button", await ev(`document.querySelectorAll('.dq [data-cx="ok"]').length === 0`));
@@ -115,20 +120,20 @@ try {
   check("picking C sends exactly C's card", s.length === 1 && s[0] === "pick C", s);
   check("the other options' cards are dropped", await ev(`COP.items[${mi}].acts.slice(2, 5).every(c => c.dismissed && !c.done)`));
   check("C's card is done", await ev(`COP.items[${mi}].acts[5].done === "sent"`));
-  check("the card collapses to what was chosen", await ev(`(() => { const d = document.querySelector('.dq[data-qid="q1"]'); return d.classList.contains("done") && /You chose C/.test(d.textContent) && !d.querySelector("[data-qo]"); })()`));
+  check("the label reads what was chosen; the ask leaves the tray", await until(`document.querySelector('#coplog .clab[data-lab="1:0"]').title === "ask: Which ad concept? · answered: C" && !document.querySelector('.deci.local .dq[data-qid="q1"]')`, 3000));
   check("the ask is answered on the server", await ev(`__rec.some(r => r[0] === "/api/copilot/question" && r[1].op === "answer" && r[1].text === "C")`));
   const msg = await ev(`(__rec.find(r => r[0] === "copSend" || r[0] === "copQueue") || [])[1]`);
   check("the copilot is told the answer", /^ANSWER \[q1\] Which ad concept\?: C \(I approved the card for it\)/.test(msg || ""), msg);
   check("dropped options are logged as dismissed", (await ev(`__rec.filter(r => r[0] === "/api/copilot/log" && r[1].ev === "dismiss").length`)) === 3);
-  await shot("2-ask-answered", '.dq[data-qid="q1"]');
+  await shot("2-ask-answered", '#coplog .clabs');
   // the other question gets a free-text answer
   await ev(`(() => { const t = document.querySelector('.dq[data-qid="q2"] [data-qtxt]'); t.value = "Keep it, but raise it next sprint"; document.querySelector('.dq[data-qid="q2"] [data-qsend]').click(); })()`);
   await sleep(300);
   const m2 = await ev(`__rec.filter(r => r[0] === "copSend" || r[0] === "copQueue").map(r => r[1]).find(m => m.includes("[q2]"))`);
   check("a free-text answer goes to the copilot", /^ANSWER \[q2\] Keep the 85% coverage gate\?: Keep it, but raise it next sprint \(my own words, not one of the options: none of the option cards ran, nothing was sent to the session\)$/.test(m2 || ""), m2);
-  check("and collapses the card to it", await ev(`/You chose “Keep it, but raise it next sprint”/.test(document.querySelector('.dq[data-qid="q2"]').textContent)`));
+  check("and its label reads it", await until(`document.querySelector('#coplog .clab[data-lab="1:1"]').title === "ask: Keep the 85% coverage gate? · answered: Keep it, but raise it next sprint"`, 3000));
   check("a free-text answer sends no option card", (await sends()).length === 1);
-  await shot("2b-other-answered", '.dq[data-qid="q2"]');
+  await shot("2b-other-answered", '#coplog .clabs');
   await shot("3-panel");
 } catch (e) { ok = false; console.log("FAIL  " + e.message); }
 finally { try { ws?.close(); } catch (e) {} proc.kill(); await sleep(300); rmSync(prof, {recursive: true, force: true}); }

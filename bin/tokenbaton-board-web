@@ -5912,7 +5912,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         cop_last_turn(rec["t"])                   # answers that come in after this point are new to the next turn
     except OSError as ex:
         print("last turn:", ex, file=sys.stderr, flush=True)
-    emit({"t": "done", "actions": acts, "memory": mem_notes, "trackers": track_notes, "text": full, "goals": goal_notes, "sketches": rec["sketches"],
+    emit({"t": "done", "actions": acts, "memory": mem_notes, "trackers": track_notes, "retired": rec.get("retired") or [], "text": full, "goals": goal_notes, "sketches": rec["sketches"],
           "activity": cop_act_public(rec, log_tail=[])})
     if acts and not wk:                            # auto mode: the page runs approved cards after a 10 s undo window
         try:

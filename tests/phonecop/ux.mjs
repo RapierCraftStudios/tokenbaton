@@ -1,6 +1,7 @@
 // The copilot panel on a phone, one thumb, real touch events, against a TEST instance only (started by tests/phonecop/e2e.sh).
 //   CFG='{"I":[panes],"ask":pane}' MODE=after|before BATON_TEST_TOKEN=.. node tests/phonecop/ux.mjs http://<host>:<test port>
-// 1 cards and ask options: 44 px targets, instant feedback, one send per card however often it is tapped
+// 1 cards and ask options (in the Decisions sheet since the chat labels of 2026-12-13; the chat has a 44 px label each):
+//   44 px targets, instant feedback, one send per card however often it is tapped
 // 2 the on-screen keyboard (visualViewport): the input box, send and mic stay on screen
 // 3 the Decisions tray: a bottom sheet with a count, closed by a tap outside or a swipe down; approving keeps every scroll
 // 4 nothing sideways at 390 and 360; code, URLs and JSON stay in their own box; text at least 15 px
@@ -45,41 +46,50 @@ try {
      options: [{label: "Merge now", desc: "squash into main"}, {label: "Wait for review", desc: "hold until the comment is resolved"}, {label: "Split the cookie change", desc: "merge the redirect fix first"}],
      recommend: "Split the cookie change", cards: []}]));
   await sleep(600); await hideToast();
-  const LAST = `[...document.querySelectorAll("#coplog .cm.ai")].filter(x => x.querySelector(".card")).at(-1)`;
-  const ASK = `document.querySelector('#coplog .dq[data-qid="qphone"]')`;
+  const LAST = `[...document.querySelectorAll("#coplog .cm.ai")].filter(x => x.querySelector(".clab")).at(-1)`;
+  // the ask and the cards are in the Decisions sheet: the server's items, or this page's own until it holds them
+  // (the seed has another "Merge the login…" question: this one by its id)
+  const ASK = `[...document.querySelectorAll('#decsheetb .deci')].find(e => e.querySelector('.dq[data-qid="qphone"]') || decFind(e.dataset.id)?.q === "qphone")`;
+  const OPTS = `${ASK}?.querySelectorAll(".decb, .dqb")`;
   await ev(`${LAST}?.scrollIntoView({block: "start"}), 1`); await sleep(300);
   await shot("ux-reply-390");
 
   // ── text size (while the ask is still open) ──
   const fs = await ev(`(() => { const px = s => { const e = document.querySelector(s); return e ? parseFloat(getComputedStyle(e).fontSize) : null; };
-    return {msg: px("#coplog .cm.ai .ctext") ?? px("#coplog .cm.ai p"), you: px("#coplog .cm.you"), card: px("#coplog .card .cline") ?? px("#coplog .card .cbody"), why: px("#coplog .card .cwhy"),
-      opt: px("#coplog .dq .dqb"), q: px("#coplog .dq .dqti, #coplog .dq .dqh b"), input: px("#copin"), dec: px("#copdec .decw, #copdec .decb"), hdr: px("#coptop .cbh")}; })()`);
+    return {msg: px("#coplog .cm.ai .ctext") ?? px("#coplog .cm.ai p"), you: px("#coplog .cm.you"), label: px("#coplog .clab"), input: px("#copin"), hdr: px("#coptop .cbh")}; })()`);
+  await ev(`decSheet(true), 1`); await until(`!!(${ASK})`, 15000); await sleep(300);
+  Object.assign(fs, await ev(`(() => { const px = s => { const e = document.querySelector(s); return e ? parseFloat(getComputedStyle(e).fontSize) : null; };
+    return {opt: px("#decsheetb .decb, #decsheetb .dqb"), dec: px("#decsheetb .decw, #decsheetb .decx")}; })()`));
   const lowFs = Object.entries(fs).filter(([k, v]) => v !== null && v < 15);
-  check("reading text, cards, options, the input box and the fold headers are at least 15 px", !lowFs.length, fs);
+  check("reading text, labels, options, the input box and the fold headers are at least 15 px", !lowFs.length, fs);
   facts.font = fs;
   // ── 1. one thumb ──
-  const T = await ev(`[...document.querySelectorAll("#coplog .card .cacts button, #coplog .cacts.all button, #coplog .dq .dqb, #coplog .dq .dqt button, #copdec .deca button, #copdec .decb, #copdec .dech button")]
+  const T = await ev(`[...document.querySelectorAll("#coplog .clab, #decsheetb .card .cacts button, #decsheetb .dq .dqb, #decsheetb .dq .dqt button, #decsheetb .deca button, #decsheetb .decb, #decsheetb .dech button")]
     .filter(e => e.getClientRects().length).map(e => { const r = e.getBoundingClientRect(); return {t: (e.textContent || "").trim().slice(0, 24), w: Math.round(r.width), h: Math.round(r.height)}; })`);
   const small = T.filter(t => t.h < 44 || t.w < 44);
-  check(`every card button and ask option is at least 44x44 px (${T.length} measured)`, T.length >= 5 && !small.length, small.slice(0, 8));
+  check(`every chat label, card button and ask option is at least 44x44 px (${T.length} measured)`, T.length >= 5 && !small.length, small.slice(0, 8));
   facts.targets = {n: T.length, small: small.length};
-  // an option's tap shows at once and sends once
-  await ev(`window.__fb = null; (() => { const d = ${ASK}; const mo = new MutationObserver(() => { if (__fb == null && d.querySelector(".dqb.sel, .dqb.tap") ) __fb = performance.now(); });
-    mo.observe(d, {subtree: true, attributes: true, childList: true}); document.addEventListener("touchend", () => { window.__t0 = performance.now(); }, {once: true, capture: true}); })(), 1`);
+  // an option's tap shows at once and sends once: from the touch's end to the ask marked (this page's item: the option
+  // selected, locked) or gone from the sheet (the server's item leaves in the frame of the tap), checked every frame
+  await ev(`window.__fb = null; window.__t0 = null; document.addEventListener("touchend", () => { window.__t0 = performance.now();
+    const chk = () => { const d = ${ASK}; if (!d || d.querySelector(".dqb.sel, .dqb.tap, .decb.tap") || d.querySelector(".dq.locked")) window.__fb = performance.now(); else if (performance.now() - __t0 < 1000) requestAnimationFrame(chk); };
+    setTimeout(chk); }, {once: true, capture: true}), 1`);
   const nq0 = nreq(/POST \/api\/copilot\/question/);
-  const opt = `${ASK}?.querySelectorAll(".dqb")[2]`;
-  await tap(opt);
-  const fb = await ev(`(() => { const d = ${ASK} || document.querySelector('.dq[data-qid="qphone"]'); return {ms: window.__fb != null && window.__t0 != null ? Math.round(__fb - __t0) : null, sel: !!d?.querySelector(".dqb.sel, .dqb.tap"), locked: !!d?.classList.contains("locked")}; })()`);
-  check("an option's tap shows at once (the option marked within 100 ms)", fb.sel && fb.ms !== null && fb.ms < 100, fb);
-  await tap(`document.querySelector('#coplog .dq[data-qid="qphone"]')?.querySelectorAll(".dqb")[2]`); await tap(`document.querySelector('#coplog .dq[data-qid="qphone"]')?.querySelectorAll(".dqb")[0]`);
+  await ev(`(() => { const a0 = window.api; window.__qcalls = []; window.api = (p, b) => { if (p === "/api/copilot/question") __qcalls.push({t: b && b.text, srv: !!(b && b.server), id: b && b.id}); return a0(p, b); }; return 1; })()`);
+  await tap(`${OPTS}?.[2]`);
+  const fb = await ev(`(() => { const d = ${ASK}; return {ms: window.__fb != null && window.__t0 != null ? Math.round(__fb - __t0) : null, gone: !d, sel: !!d?.querySelector(".dqb.sel, .dqb.tap, .decb.tap, .dq.locked")}; })()`);
+  check("an option's tap shows at once (marked or answered within 100 ms)", (fb.sel || fb.gone) && fb.ms !== null && fb.ms < 100, fb);
+  await tap(`${OPTS}?.[2]`); await tap(`${OPTS}?.[0]`);
   await sleep(2500);
-  check("tapping the option again, and another one, sends one answer", nreq(/POST \/api\/copilot\/question/) - nq0 === 1, requests.filter(r => /question/.test(r)));
+  check("tapping the option again, and another one, sends one answer", nreq(/POST \/api\/copilot\/question/) - nq0 === 1, await ev(`__qcalls`));
   const ns0 = nreq(/POST \/api\/send/);
-  const cid = await ev(`${LAST}?.querySelector('.card [data-cx="ok"]')?.closest(".card")?.dataset.card`);
-  const CARD = `document.querySelector('#coplog .card[data-card="${cid}"]')`;
-  for (let k = 0; k < 3; k++) await tap(`${CARD}?.querySelector('[data-cx="ok"]') || ${CARD}`);
+  const nb0 = nreq(/POST \/api\/copilot\/batch/);
+  const CARD = `[...document.querySelectorAll('#decsheetb .deci')].find(e => /migration dry-run/.test(e.textContent))`;
+  for (let k = 0; k < 3; k++) await tap(`${CARD}?.querySelector('[data-dec="approve"], [data-cx="ok"]')`);
   await sleep(2500);
-  check("tapping a card's Approve three times sends once", nreq(/POST \/api\/send/) - ns0 === 1, requests.filter(r => /send/.test(r)));
+  check("tapping a card's Approve three times sends once", nreq(/POST \/api\/send/) - ns0 + nreq(/POST \/api\/copilot\/batch/) - nb0 === 1, requests.filter(r => /send|batch/.test(r)));
+  check("…and its chat label reads 'sent'", await until(`[...document.querySelectorAll("#coplog .clab")].some(e => e.title.startsWith("send → ") && / · sent$/.test(e.title))`, 8000));
+  await ev(`decSheet(false), 1`); await sleep(300);
   await hideToast();
   let v = await ev(VIEW);
   check("after answering and approving: the input box and the conversation are still on screen", v.inTop >= 0 && v.inBottom <= v.H && v.inHit && v.logVis >= 150, v);

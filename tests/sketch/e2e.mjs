@@ -108,7 +108,9 @@ try {
   await until(`__streamDone`, 15000);
   await sleep(300);
   check("the reply links the sketch", await ev(`!!document.querySelector('#coplog .skchip[data-sketch="concepts"]')`));
-  check("the decision card links it too", await ev(`!!document.querySelector('#coplog .dq [data-sketch="concepts"]')`));
+  await ev(`WAIT.open = true, (narrow() ? decSheet(true) : 0), DEC.v++, decDraw(), 1`);      // the decision lives in the tray since the chat labels (2026-12-13)
+  check("the decision (in the tray) links it too", await until(`!!document.querySelector('.deci .dq [data-sketch="concepts"], .deci [data-dec="sketch"]')`, 5000).catch(() => false));
+  await ev(`DEC.sheet && decSheet(false), 1`);
   check("the block's JSON isn't shown as text", await ev(`!/"elements"/.test(document.querySelector("#coplog").textContent)`));
 
   // 2. read-only by default; Edit turns editing on, and off again
@@ -130,7 +132,7 @@ try {
   await ev(`(() => { const s = document.querySelector("#sksel"); s.value = "concepts:1"; s.dispatchEvent(new Event("change", {bubbles: true})); })()`);
   await until(`SK.shown && SK.shown.v === 1`, 8000);
   check("an older version is drawn on request (3 labelled boxes = 6 elements)", (await ev(`SK.shown.n`)) === 6, await ev(`SK.shown`));
-  await ev(`document.querySelector('#coplog .dq [data-sketch="concepts"]').click()`);
+  await ev(`(narrow() && decSheet(true), WAIT.open = true, DEC.v++, decDraw(), document.querySelector('.deci .dq [data-sketch="concepts"], .deci [data-dec="sketch"]').click()), 1`);
   await until(`SK.shown && SK.shown.v === 2`, 8000);
   check("the decision card's button opens the latest", true);
 

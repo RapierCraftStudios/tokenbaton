@@ -2,8 +2,9 @@
 //   BATON_TEST_TOKEN=<token> node tests/decisions/batch-page.mjs http://<host>:<test port> <pane>,<pane>,...
 // Started by tests/decisions/batch-e2e.sh: the instance answers every POST 2 s late (TOKENBATON_TEST_POST_DELAY) and
 // runs stand-in sessions that record what they're sent. A reply with 8 send cards (2 per session) goes into the
-// copilot panel; a real mouse click on "Approve all" must show all 8 approved within 100 ms and see all 8 sent
-// within about 3 s (one batch request, sessions in parallel), not 8 x 2 s one after another.
+// copilot panel; a real mouse click on the Decisions tray's "Approve all recommended" (the reply's own approve-all left
+// the chat with the chat labels, 2026-12-13) must show all 8 labels approved within 100 ms and see all 8 sent within
+// about 3 s (one batch request, sessions in parallel), not 8 x 2 s one after another.
 import {spawn} from "node:child_process";
 import {existsSync, mkdtempSync, readdirSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -39,29 +40,31 @@ try {
   await cdp("Page.enable"); await cdp("Runtime.enable");
   await cdp("Page.navigate", {url: base.replace(/\/$/, "") + "/" + (token ? "?t=" + token : "")});
   await until(`typeof D === "object" && typeof COP === "object" && !!D.sessions && ${JSON.stringify(P)}.every(p => D.sessions.some(s => s.id === p))`, 60000, 300);
-  await ev(`COP.open || copToggle(true); 1`);
+  await ev(`COP.open || copToggle(true); WAIT.open = true; 1`);
   await until(`Array.isArray(COP.items) && !COP.loading`, 10000);
   // the reply: 8 send cards, 2 per session, written a minute ago (not outdated)
   const cards = []; for (let k = 0; k < 8; k++) { const p = P[k % P.length]; cards.push({do: "send", to: p, text: `BATCH-E2E card ${k} to ${p}`, why: "", state: "idle"}); }
   await ev(`(() => { const s = ${JSON.stringify(P)}.map(p => byId(p)); const cs = ${JSON.stringify(cards)}.map(c => Object.assign(c, {state: byId(c.to).state, since: byId(c.to).since}));
-    COP.items.push({k: "you", t: "send the round"}, {k: "ai", at: Date.now() / 1000 - 60, doneAt: Date.now() - 60000, t: "Eight sends.", acts: cs}); copDraw(); return 1; })()`);
+    COP.items.push({k: "you", t: "send the round"}, {k: "ai", at: Date.now() / 1000 - 60, doneAt: Date.now(), t: "Eight sends.", acts: cs}); copDraw(); return 1; })()`);
   const mi = await ev(`COP.items.length - 1`);
-  await until(`!!document.querySelector('[data-all="ok"][data-m="${mi}"]')`, 5000);
-  check("an 'Approve all 8' button", await ev(`/Approve all 8/.test(document.querySelector('[data-all="ok"][data-m="${mi}"]').textContent)`));
+  const ALL = `document.querySelector('#copdec [data-dec="all"]')`, OK = n => `[...document.querySelectorAll('#coplog .clab[data-lab^="${n}:"]')].filter(e => /· (approved|sending…|sent)$/.test(e.title)).length`;
+  await ev(`DEC.v++, decDraw(), 1`);
+  await until(`!!${ALL}`, 5000);
+  check("the tray offers 'Approve all recommended · 8'", await ev(`/Approve all recommended · 8/.test(${ALL}.textContent)`), await ev(`${ALL}?.textContent`));
   // click-to-feedback: from the click (capture, before baton) to all 8 cards reading approved (after baton's handlers)
-  await ev(`(() => { window.__fb = {}; document.addEventListener("click", e => { if (e.target.closest('[data-all="ok"]')) { __fb.t0 = performance.now(); requestAnimationFrame(() => { __fb.frame = performance.now() - __fb.t0; }); } }, true);
+  await ev(`(() => { window.__fb = {}; document.addEventListener("click", e => { if (e.target.closest('#copdec [data-dec="all"]')) { __fb.t0 = performance.now(); requestAnimationFrame(() => { __fb.frame = performance.now() - __fb.t0; }); } }, true);
     window.addEventListener("click", () => { if (__fb.t0 === undefined || __fb.dom !== undefined) return;
-      const n = [...document.querySelectorAll('.card[data-card^="${mi}:"]')].filter(e => /approved/.test(e.textContent)).length; __fb.n = n; __fb.dom = performance.now() - __fb.t0; }); return 1; })()`);
-  const r = await ev(`(() => { const b = document.querySelector('[data-all="ok"][data-m="${mi}"]'); b.scrollIntoView({block: "center"}); const x = b.getBoundingClientRect(); return {x: x.x + x.width / 2, y: x.y + x.height / 2}; })()`);
+      const n = ${OK(mi)}; __fb.n = n; __fb.dom = performance.now() - __fb.t0; }); return 1; })()`);
+  const r = await ev(`(() => { const b = ${ALL}; b.scrollIntoView({block: "center"}); const x = b.getBoundingClientRect(); return {x: x.x + x.width / 2, y: x.y + x.height / 2}; })()`);
   const t0 = Date.now();
   await cdp("Input.dispatchMouseEvent", {type: "mousePressed", x: r.x, y: r.y, button: "left", clickCount: 1});
   await cdp("Input.dispatchMouseEvent", {type: "mouseReleased", x: r.x, y: r.y, button: "left", clickCount: 1});
   await sleep(150);
   const fb = await ev(`__fb`);
   console.log(`   click-to-feedback: all ${fb.n} cards approved in the DOM ${fb.dom?.toFixed(1)} ms after the click, first frame ${fb.frame?.toFixed(1)} ms`);
-  check("all 8 cards show approved within 100 ms of the click", fb.n === 8 && fb.dom < 100, fb);
+  check("all 8 labels read approved within 100 ms of the click", fb.n === 8 && fb.dom < 100, fb);
   check("and painted within 100 ms", fb.frame < 100, fb);
-  check("no card offers Approve any more", await ev(`!document.querySelector('[data-cx="ok"][data-m="${mi}"]')`));
+  check("nothing offers Approve any more (the tray's items left in the click's frame)", await ev(`!document.querySelector('#copdec [data-cx="ok"], #copdec [data-dec="approve"]')`));
   await until(`COP.items[${mi}].acts.every(c => c.done === "sent" || c.stale)`, 20000, 50);
   const ran = Date.now() - t0;
   const st = await ev(`COP.items[${mi}].acts.map(c => c.done || "✕ " + c.stale)`);
@@ -74,13 +77,13 @@ try {
   // impatient owner): each card runs once, no per-card "click again to approve", the whole batch in about 3 s
   const P3 = P.slice(0, 3), cards2 = []; for (let k = 0; k < 6; k++) { const p = P3[k % 3]; cards2.push({do: "send", to: p, text: `DBL-E2E card ${k} to ${p}`, why: "", state: "idle"}); }
   await ev(`(() => { const at = Date.now() / 1000 - 1800; const cs = ${JSON.stringify(cards2)}.map(c => Object.assign(c, {state: byId(c.to).state, since: byId(c.to).since}));
-    COP.items.push({k: "you", t: "another round"}, {k: "ai", at, doneAt: (at + 60) * 1000, t: "Six sends.", acts: cs}); copDraw(); return 1; })()`);
+    COP.items.push({k: "you", t: "another round"}, {k: "ai", at, doneAt: Date.now(), t: "Six sends.", acts: cs}); copDraw(); DEC.v++; decDraw(); return 1; })()`);
   const mi2 = await ev(`COP.items.length - 1`);
-  await until(`!!document.querySelector('[data-all="ok"][data-m="${mi2}"]')`, 5000);
+  await until(`!!${ALL} && /· 6/.test(${ALL}.textContent)`, 5000);
   check("round 2: the reply is outdated", await ev(`!!cardOutdated(${mi2})`));
-  await ev(`window.__fb2 = {}; document.addEventListener("click", e => { if (e.target.closest('[data-all="ok"][data-m="${mi2}"]') && __fb2.t0 === undefined) __fb2.t0 = performance.now(); }, true);
-    window.addEventListener("click", () => { if (__fb2.t0 === undefined || __fb2.dom !== undefined) return; __fb2.n = [...document.querySelectorAll('.card[data-card^="${mi2}:"]')].filter(e => /approved/.test(e.textContent)).length; __fb2.dom = performance.now() - __fb2.t0; }); 1`);
-  const r2 = await ev(`(() => { const b = document.querySelector('[data-all="ok"][data-m="${mi2}"]'); b.scrollIntoView({block: "center"}); const x = b.getBoundingClientRect(); return {x: x.x + x.width / 2, y: x.y + x.height / 2}; })()`);
+  await ev(`window.__fb2 = {}; document.addEventListener("click", e => { if (e.target.closest('#copdec [data-dec="all"]') && __fb2.t0 === undefined) __fb2.t0 = performance.now(); }, true);
+    window.addEventListener("click", () => { if (__fb2.t0 === undefined || __fb2.dom !== undefined) return; __fb2.n = ${OK(mi2)}; __fb2.dom = performance.now() - __fb2.t0; }); 1`);
+  const r2 = await ev(`(() => { const b = ${ALL}; b.scrollIntoView({block: "center"}); const x = b.getBoundingClientRect(); return {x: x.x + x.width / 2, y: x.y + x.height / 2}; })()`);
   const t1 = Date.now();
   for (const n of [1, 2]) {                                         // a real double click
     await cdp("Input.dispatchMouseEvent", {type: "mousePressed", x: r2.x, y: r2.y, button: "left", clickCount: n});
