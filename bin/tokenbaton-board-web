@@ -5976,8 +5976,21 @@ class _Intent:
     VERBPOS = re.compile(r"(?:^\W*|\b(?:to|then|and|please|now|can|could|should|must|will|you|we|just|also|go|first|finally|"
                          r"immediately|ok|okay|yes|so|or|safely|carefully|actually|before|after|once|when|until)\s*|,\s*)$", re.I)
     NOUN = re.compile(r"(?:\b(?:the|a|an|your|my|our|its|their|his|her|this|that|these|those|next|last|any|each|every|no|"
-                      r"some|whose|which)|\w's|['\"“‘])\s*$", re.I)
+                      r"some|whose|which)|\w's|['\"“‘(])\s*$", re.I)
     CLAUSE = re.compile(r"[.!?:](?=\s|$)|[;\n]|\(\d+\)|\bthen\b|\band then\b|\bafter that\b", re.I)
+    # 2026-12-13: a noun that only describes another one ("the release's web bug hunter", "this release's fix round",
+    # "the release PR", "release notes"), and a past-tense report ("pushed", "deployed", "was released") ask for nothing
+    POSS = re.compile(r"['’]s\b", re.I)
+    MOD = re.compile(r"\s+(?:notes?|PRs?|pull requests?|checklists?|bundles?|window|train|fix round|rounds?|bug hunters?|hunters?|"
+                     r"cadence|process|docs?|plans?|summary|status|schedule|tracker|readiness|review|reviewers?|owner|team|"
+                     r"day|week|date|calendar|retro|freeze|gate)\b", re.I)
+    PAST = re.compile(r"[a-z]{2,}(?<!e)ed$", re.I)          # deployed, released, deleted, pushed; not seed / need / shred
+    REQ = re.compile(r"\b(?:get|gets|getting|make sure|makes sure|ensure\w*|want\w*|need|needs|should|must|be|"
+                     r"have\s+(?:it|them|this|that)|let'?s)\b", re.I)   # 'get it deployed', 'make sure X is deleted', 'to be released'
+
+    def report(self, word, clause):
+        """a past-tense verb nothing asks for: 'pushed to main', 'merged and deployed', 'was released'"""
+        return bool(self.PAST.match(word)) and word.lower() not in ("shred",) and not self.REQ.search(clause)
 
     def __init__(self, rx, strict=None):
         self.rx, self.strict = rx, strict
@@ -5987,19 +6000,30 @@ class _Intent:
         s0 = m.start()
         while s0 > 0 and (t[s0 - 1].isalnum() or t[s0 - 1] in "-_"):
             s0 -= 1                                     # the whole word: 'redeploy', 're-release'
-        word = t[s0:m.end()]
+        e = m.end()
+        while e < len(t) and (t[e].isalnum() or t[e] in "-_"):
+            e += 1                                      # ... and its ending: 'released', "deploy's"
+        word = t[s0:e]
         pre = t[max(0, s0 - 160):s0]
         cut = [x.end() for x in self.CLAUSE.finditer(pre)]
         clause = pre[cut[-1]:] if cut else pre
         if self.NEG.search(clause[-40:]):
             return False
+        if self.PAST.match(word):                       # a report ('pushed and deployed', 'was released') unless asked
+            return not self.report(word, clause)        # for: 'get it deployed', 'make sure the branches are deleted'
+        if self.POSS.match(t, e):
+            return False                                # a possessive: "the release's web bug hunter", "this release's fix round"
         if self.NEGLIST.search(clause[-60:]) and (re.search(r"\b(?:or|nor)\s+$", clause, re.I) or self.OR_AFTER.match(t, m.end())):
             return False                                # one of a ruled-out list
-        if self.ACT.match(word) and self.VERBPOS.search(clause):
+        if self.ACT.match(word) and self.VERBPOS.search(clause) and not (
+                re.search(r"\b(?:and|or)\s*$", clause, re.I) and re.match(r"\s*[,)]", t[e:])):   # '(auth or billing, ...)': a listed noun
             return True                                 # the risky word is the verb: 'deploy it', 'then delete the logs'
+        if self.MOD.match(t, e):
+            return False                                # it names another noun: 'the release PR', 'release notes'
         reads = [(v.start(), v.end()) for v in self.READ.finditer(clause)]
         acts = [v for v in self.ACT.finditer(clause) if not any(a <= v.start() < b for a, b in reads)
-                and not self.NOUN.search(clause[:v.start()])]   # 'your fixes', "the 'Deploy to Production' run": nouns
+                and not self.NOUN.search(clause[:v.start()]) and not self.report(v.group(0), clause[:v.start()])
+                and not re.match(r"\s*[,)]", clause[v.end():])]     # nouns: "your fixes", "the 'Deploy to Production' run", "(backup and restore, auth or billing)"
         last_read = max((a for a, b in reads), default=-1)
         last_act = max((v.start() for v in acts), default=-1)
         if last_act > last_read:                        # the nearest verb acts on it, unless that verb is ruled out
@@ -6465,7 +6489,7 @@ def auto_block(c, st):
         return "standing approval off"
     if c.get("invalid"):
         return c["invalid"]
-    txt = " ".join(str(c.get(k, "")) for k in ("text", "label", "group", "why"))
+    txt = " ".join(str(c.get(k, "")) for k in ("text", "label", "group") + (() if c.get("do") == "exit" else ("why",)))
     m = AUTO_RISKY.search(txt, literal=c.get("do") == "key") or aa_merge_main(txt)
     if m:
         return f"mentions “{m.group(0)}”"
@@ -7116,10 +7140,24 @@ class _MergeToMain:
     NOUN = re.compile(r"\s+(?:decision|queue|chain|conflicts?|request|window|order|commit|base|status|button|checks?|train|plan|gate)\b", re.I)
     ELSE = re.compile(r"[^.\n;]{0,80}?\b(?:in)?to\s+(?!(?:the\s+)?(?:origin/)?(?:main|master)\b)[\w/#.-]+", re.I)
 
+    PAST = re.compile(r"(?:merg|push|land|shipp|committ|upstream|backport|fast-forward)ed\b", re.I)
+    PRON = re.compile(r"\b(?:push|land|ship|commit|upstream)\s+(?:it|them|that|this|those)\b", re.I)
+    REQ = re.compile(r"\b(?:get|gets|getting|make sure|makes sure|ensure\w*|want\w*|need|needs|should|must|be|"
+                     r"have\s+(?:it|them|this|that)|let'?s)\b[^.\n;]*$", re.I)
+
     def search(self, t, literal=False):
-        m = self.EXPLICIT.search(t)
-        if m:
-            return m
+        pos = 0
+        while True:
+            m = self.EXPLICIT.search(t, pos)
+            if not m:
+                break
+            pre = t[max(0, m.start() - 80):m.start()]
+            if literal or not self.PAST.match(m.group(0)) or self.REQ.search(pre):
+                return m
+            pos = m.start() + 1                        # a report: 'pushed to main', 'merged to main'; look on after it
+            p = self.PRON.search(t, m.end())           # ... but 'has it landed on main? If not, push it now' asks for it
+            if p and not self.NEG.search(t[max(0, p.start() - 30):p.start()]) and not self.ELSE.match(t, p.end()):
+                return p
         for m in self.VERB.finditer(t):
             pre = t[max(0, m.start() - 60):m.start()]
             if self.NEG.search(pre[-30:]) or self.NOUN.match(t, m.end()) or self.ELSE.match(t, m.end()):
@@ -7171,6 +7209,13 @@ def aa_strings(x, out=None):
     return out
 
 
+def aa_text(c):
+    """the card's text the risky-word rules read: an exit card's why only says why it is done (it asks for nothing)"""
+    if c.get("do") == "exit":
+        c = {k: v for k, v in c.items() if k != "why"}
+    return "\n".join(aa_strings(c))
+
+
 def aa_session(c):
     pid = c.get("to") or (c.get("id") if c.get("do") in ("tab", "close", "stop", "answer") else "") or ""
     s = find(pid) if re.fullmatch(r"%\d+", str(pid)) else None
@@ -7186,7 +7231,7 @@ def aa_hard(c, s=None, meta=None, pid=""):
         return "question", f"an option of question {c.get('q') or '?'}: only your pick runs it"
     if do in AA_NEVER or do not in COP_ACTIONS:
         return "always yours", f"{do} cards always ask"
-    txt = "\n".join(aa_strings(c))
+    txt = aa_text(c)
     for cat, rx in AA_RULES:                       # a key card's text says what pressing it does: words count as asked for
         m = rx.search(txt, literal=c.get("do") == "key")
         if m:
@@ -7554,7 +7599,7 @@ def learn_block(c, s=None, meta=None, pid=""):
     hard = aa_hard(c, s, meta, pid)
     if hard:
         return f"always asks: {hard[0]} ({hard[1]})"
-    txt = "\n".join(aa_strings(c))
+    txt = aa_text(c)
     lit = c.get("do") == "key"
     m = AUTO_RISKY.search(txt, literal=lit) or LEARN_RISK.search(txt, literal=lit) or aa_merge_main(txt)
     if m:

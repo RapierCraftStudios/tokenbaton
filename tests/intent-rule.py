@@ -21,7 +21,7 @@ def check(name, cond, detail=""):
 
 def held(card):
     """the first rule or word list that holds this card's text (hard rules, then the learned/standing word lists)"""
-    txt = "\n".join(bw.aa_strings(card))
+    txt = bw.aa_text(card)
     for cat, rx in bw.AA_RULES:
         m = rx.search(txt)
         if m:
@@ -46,6 +46,41 @@ C4D = {"do": "send", "to": "%38", "why": "the release window is open",
        "text": "Cut the next AlterLab release from staging now, under the owner's 7 Dec 2026 rule. Open the staging→main release "
                "PR (by hand if forgedock release won't), and merge it once its checks are green."}
 check("c:4deed44736 ('Cut the next AlterLab release ... merge') stays held", held(C4D).startswith(("merge to main", "release")), held(C4D))
+
+# 2026-12-13, live false alarms: a possessive or a noun naming another noun, a past-tense report, an exit card's why
+D6C = {"do": "send", "to": "%199", "why": "", "text": "Next: fix the mobile burger-menu 'Sign in' bug the release's web bug hunter "
+       "found on #44174. On a phone, tapping 'Sign in' in the open burger menu opens the sign-in dialog behind the menu, so it "
+       "can't be seen or used. Make the menu close (or sit below the dialog) when Sign in is tapped, so the dialog is on top and "
+       "focused. Also check Escape and the back gesture, return focus to the menu button after the dialog closes, and test "
+       "360/390/768 px widths in light and dark themes. Keep it native to the site: reuse existing tokens and z-index scale, no "
+       "new styles beyond the fix. Open it as its own PR"}
+check("c:d6c4477210 (\"the release's web bug hunter\") passes every rule", not held(D6C), held(D6C))
+FIXR = {"do": "send", "to": "%38", "text": "Your sub-agent 'Verify deleted API tests never failed' has shown nothing for over 40 "
+        "minutes. If it has had no output for 20 minutes or more, stop it. Then do the check yourself: for each API test deleted "
+        "in this release's fix round, query its CI history on the last 30 staging runs and confirm it never failed and isn't a "
+        "failsafe (migration safety, backup and restore, auth or billing, data loss, preflight, or anything that once caught a "
+        "real bug). Restore any that fail that check. Report in 2 lines."}
+check("\"this release's fix round\" (19:16) passes every rule", not held(FIXR), held(FIXR))
+for why in ("auto-run proven live and pushed to main", "dedupe-spawn and learned auto-run fixes are pushed and live; nothing left",
+            "deploy is done; merged #44174 to main and cut the release"):
+    c = {"do": "exit", "to": "%230", "why": why}
+    check(f"an exit card's why asks for nothing: {why!r}", not held(c), held(c))
+    h = bw.aa_hard(c, None, {}, "")
+    check("... aa_hard reaches the exit card's own check (unpushed work), not a word", h and h[0] == "unpushed work", h)
+check("a send's why still counts", held({"do": "send", "to": "%1", "why": "deploy to production now", "text": "go ahead"}).startswith("deploy"))
+for t, cat in {"merge #44174 to main": "merge to main", "merge #N to main": "merge to main", "deploy to production": "deploy",
+               "cut the release now": "release", "Ship it the usual way (push to main)": "merge to main",
+               "already pushed the fix, now merge it to main": "merge to main", "make sure it is merged to main": "merge to main",
+               "get it deployed to prod": "deploy", "make sure the stale branches are deleted": "deleting data",
+               "the fix was deployed; now deploy it to prod": "deploy", "cut the release branch": "release",
+               "merge the release PR": "merge to main", "it needs to be released today": "release"}.items():
+    h = held({"do": "send", "to": "%1", "text": t})
+    check(f"still holds ({cat}): {t!r}", h.startswith(cat), h or "passed")
+for t in ("update the release notes", "open the release PR and paste its link", "the release was released yesterday",
+          "merged to main and deployed; report the run id", "it was pushed to main an hour ago, check CI",
+          "the bug this release's QA found", "the deleted tests: restore any failsafe", "fixes landed on main"):
+    h = held({"do": "send", "to": "%1", "text": t})
+    check(f"lets through (noun / report): {t!r}", not h, h)
 
 HOLD = {  # text -> the rule that must hold it
     "run Deploy to Production": "deploy", "run the deploy workflow": "deploy", "deploy to prod": "deploy", "Deploy it now.": "deploy",

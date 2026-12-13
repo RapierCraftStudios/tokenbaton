@@ -22,15 +22,18 @@ def check(name, cond, detail=""):
 
 HOLD = ["merge it to main", "Merge #44112 into main once CI is green", "gh pr merge 44037 --squash --delete-branch",
         "git push origin main", "git push origin HEAD:main", "push it to origin/main", "land the PR on main? no: land it to main",
-        "merge the PR", "go ahead and merge", "merge when green", "Merged to main as 4f2a1c", "fast-forward main to staging, i.e. fast-forward to main",
+        "merge the PR", "go ahead and merge", "merge when green", "fast-forward main to staging, i.e. fast-forward to main",
         "git merge origin/staging", "Merge it.", "then merge it to main", "main <- staging", "merging to master now",
         # real cards that ship code to main without the word 'merge' to main (owner's log)
         "Keep shipping baton changes straight to main (live runs from the pinned copy)", "Ship to main; don't switch live (I'll approve that)",
         "Commit to main and report in 3 lines", "commit to SpectraCut main with tests", "upstream it to main", "then push main to origin (plain fast-forward, no force)",
         "backport hotfixes to main before cutting it", "get #6724 through precheck to merged (fix forward if it fails)",
         "get it reviewed and merged per the repo flow", "Don't wait, merge it", "don't push yet; merge it when green",
-        "No more waiting: merge the PR"]
+        "No more waiting: merge the PR",
+        # a report followed by a request for the same push (owner's log, 2026-12-13 review)
+        "has the #494 port landed on SpectraCut main on top of 354231a? If not, finish and push it now"]
 PASS = [  # real cards held from 2026-12-11 19:28 on (copilot log), and close variants
+    "Merged to main as 4f2a1c", "auto-run proven live and pushed to main",   # past-tense reports (owner, 2026-12-13)
     "Work in your own git worktree off a fresh origin/main; never stash, reset or check out in ~/Projects/tokenbaton",
     "While the merge decision is pending, make Test API the next target, read-only analysis first",
     "fix the three layout bugs from your report as one PR to staging (don't merge it yet), in its own worktree off origin/staging",
