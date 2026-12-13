@@ -40,7 +40,7 @@ try {
   const btn = `document.querySelector('#copdec .deci[data-id=${JSON.stringify(item)}] [data-dec="approve"]')`;
   for (const [n, p] of [["A", A], ["B", B]]) {
     await p.until(`typeof copToggle === "function" && typeof DEC === "object"`, 20000);
-    await p.ev(`COP.open || copToggle(true), 1`);
+    await p.ev(`WAIT.open = true, COP.open || copToggle(true), DEC.v++, decDraw(), 1`);
     check(`page ${n}: the tray shows the card's Approve`, !!(await p.until(`!!${btn}`, 20000)));
   }
   // what each page asks the server and what it answers (printed when a check fails)

@@ -18,7 +18,7 @@ const apiDec = () => ev(`fetch("/api/decisions").then(r => r.json())`);
 const ids = {};   // filled from the tray itself
 try {
   await b.goto();
-  await ev(`localStorage.setItem("baton.decopen", "1"), copToggle(true), 1`);
+  await ev(`(WAIT.open = true), localStorage.setItem("baton.waitopen", "true"), copToggle(true), 1`);
   await until(`document.querySelectorAll(${Q(SEL.item)}).length >= 8`, 20000, 100);
   const d0 = await apiDec();
   for (const i of d0.items) { if (i.kind === "question") ids[i.q] = i.id; else if (i.kind === "approval") ids[i.card.do + ":" + (i.card.to || "")] = i.id; else ids.session = i.id; }
@@ -37,7 +37,7 @@ try {
   // 2. opening the tray: click to rendered, under 50 ms
   const times = [];
   for (let k = 0; k < 5; k++) {
-    await ev(`localStorage.setItem("baton.decopen", "0")`);
+    await ev(`localStorage.setItem("baton.waitopen", "false")`);
     if (await visible(ITEM(ids.q1))) await click(SEL.fold);
     await until(`!(${`(() => { const e = document.querySelector(${Q(ITEM(ids.q1))}); if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })()`})`, 3000, 30);
     await sleep(150);
@@ -75,7 +75,7 @@ try {
 
   // 5. back to the desktop: actions
   await b.viewport(1440, 900, false); await b.goto();
-  await ev(`localStorage.setItem("baton.decopen", "1"), copToggle(true), 1`);
+  await ev(`(WAIT.open = true), localStorage.setItem("baton.waitopen", "true"), copToggle(true), 1`);
   await until(`document.querySelectorAll(${Q(SEL.item)}).length >= 8`, 15000, 100);
   requests.length = 0;
 

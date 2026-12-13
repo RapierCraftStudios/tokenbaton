@@ -5,7 +5,8 @@ Dev only. No tmux, no sessions, no copilot: every POST is a no-op, and nothing t
   tests/copmode/mock.py [port]              default 7547, bound to 127.0.0.1
     /?theme=black|light                     the current panel, every item type seeded (fixture.js fills the chat)
     /__copmode/a.html  /__copmode/b.html    the two copilot-mode directions over the same data (tests/copmode/directions)
-    /__copmode/data.json                    the fixture itself"""
+    /__copmode/data.json                    the fixture itself
+  COPMODE_HTML=<file> serves another copy of the page (an older tree's, for before/after numbers: tests/copmode/perf.mjs)"""
 import json, os, sys, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
@@ -54,7 +55,7 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p = u.path
         if p in ("/", "/index.html"):
-            html = open(os.path.join(REPO, "bin", "tokenbaton-board-web.html"), encoding="utf-8").read()
+            html = open(os.environ.get("COPMODE_HTML") or os.path.join(REPO, "bin", "tokenbaton-board-web.html"), encoding="utf-8").read()
             html = html.replace("<head>", "<head>" + HEAD, 1)
             html = html.replace("</body>", '<script src="/__copmode/fixture.js"></script></body>', 1)
             return self.send(200, html, MIME[".html"])
@@ -68,6 +69,9 @@ class H(BaseHTTPRequestHandler):
         if p.startswith("/sketch/"):
             rel = os.path.normpath(p[len("/sketch/"):]).lstrip("/")
             return self.send(404, {}) if rel.startswith("..") else self.file(os.path.join(REPO, "bin", "sketch", rel))
+        if p.startswith("/voice/"):
+            rel = os.path.normpath(p[len("/voice/"):]).lstrip("/")
+            return self.send(404, {}) if rel.startswith("..") else self.file(os.path.join(REPO, "bin", "voice", rel))
         if p == "/icon.svg":
             return self.file(os.path.join(REPO, "app", "icon.svg"))
         if p in ("/api/copilot/live", "/api/term"):                       # streams that never say anything

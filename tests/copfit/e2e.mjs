@@ -3,7 +3,8 @@
 // A reply with a 5-column table, a long URL, a long word, a code block and a send card (the fake's [fake:wide]), the
 // same with an ask card of long options, which folds the text into FYI (opened to measure; [fake:wideask]), and the
 // tracker strip (a tracker the reply itself starts). At panel widths 320, 420 and 700 px, and on a
-// 390 px phone: nothing in the panel is wider than the panel; tables scroll sideways when wide and stack as cards
+// 390 px phone: nothing in the panel is wider than the panel; tables stay tables at every width (copilot mode, 2026-12-13:
+// a table as a stack of cards read as more cards) and scroll sideways in their own box when wide
 // below 520 px of panel width; code blocks scroll inside themselves.
 import {spawn} from "node:child_process";
 import {existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync} from "node:fs";
@@ -65,13 +66,13 @@ try {
   ok(await ev(`${LAST}.querySelectorAll(".mdt tbody tr").length === 5 && ${LAST}.querySelectorAll(".mdt thead th").length === 5`), "5 columns × 5 rows");
   ok(await ev(`!${LAST}.textContent.includes("|---|")`), "no raw markdown table left");
   await ev(`${LAST}.querySelector(".ctext")?.scrollIntoView({block: "start"}), 1`);
+  await ev(`WAIT.stat = true, statDraw(), copWaitSync(), 1`);   // the tracker strip lives behind the status line: open it
   for (const w of [320, 420, 700]) {
     await ev(`COP.w = ${w}; document.documentElement.style.setProperty("--copw", "${w}px"), 1`); await sleep(400);
     const m = await ev(MEASURE);
     ok(m.w === w, `${w}px: the panel is ${m.w}px`);
     ok(m.nbad === 0 && m.copOver <= 0 && m.logOver <= 0, `${w}px: nothing overflows the panel (${m.nbad} elements out, panel +${m.copOver}, log +${m.logOver})` + (m.bad.length ? "\n       " + m.bad.join("\n       ") : ""));
-    if (w < 520) ok(m.stacked && m.labels.join("|") === "Branch|CI|Deploy window|Owner note", `${w}px: each table row is a card of header: value lines (${m.labels})`);
-    else ok(!m.stacked && m.tableScrolls === "auto", `${w}px: a real table in a box that scrolls sideways (wider than the box: ${m.tableWider})`);
+    ok(!m.stacked && m.tableScrolls === "auto", `${w}px: a real table in a box that scrolls sideways (wider than the box: ${m.tableWider})`);
     ok(m.preScrolls, `${w}px: the code block scrolls inside itself`);
     ok(m.cards >= 2 && m.track && m.fyiTable, `${w}px: the ask card, the send card, the tracker strip and an opened FYI with its table are all measured (cards ${m.cards}, tracker ${m.track}, FYI table ${m.fyiTable})`);
     if (shots) {        // the pictures: the reply itself, without the strips above the log (they were measured above)
@@ -85,7 +86,7 @@ try {
   // a tall, narrow window: the phone, where the panel is the whole screen
   await cdp("Emulation.setDeviceMetricsOverride", {width: 390, height: 844, deviceScaleFactor: 2, mobile: true}); await sleep(600);
   const m = await ev(MEASURE);
-  ok(m.nbad === 0 && m.copOver <= 0 && m.logOver <= 0 && m.stacked, `phone 390×844: nothing overflows (${m.nbad} out), table stacked` + (m.bad.length ? "\n       " + m.bad.join("\n       ") : ""));
+  ok(m.nbad === 0 && m.copOver <= 0 && m.logOver <= 0 && !m.stacked, `phone 390×844: nothing overflows (${m.nbad} out), the table a table` + (m.bad.length ? "\n       " + m.bad.join("\n       ") : ""));
   ok(await ev(`document.documentElement.scrollWidth <= innerWidth`), "phone: the page itself is not wider than the screen");
   await shot("phone");
 } catch (e) { console.log("FAIL " + e.message); fails++; }

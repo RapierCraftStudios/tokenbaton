@@ -37,26 +37,32 @@ const METRICS = `(() => {
   return S;
 })()`;
 
+const PRE = process.env.PREFIX || "current";      // "after": the shipped panel, beside the before shots
 if (!only || only === "current") {
   for (const theme of ["black", "light"]) {
     await view(1440, 900, false);
     await go(`/?theme=${theme}`, "window.COPMODE_READY === true");
-    await save(`current-desktop-${theme}`);
+    await save(`${PRE}-desktop-${theme}`);
     if (theme === "black") console.log("METRICS " + JSON.stringify(await B.ev(METRICS)));
+    if (await B.ev(`typeof WAIT === "object"`)) {   // copilot mode: the queue, then the status, opened
+      await B.ev(`WAIT.open = true, DEC.v++, decDraw(), 1`); await sleep(400); await save(`${PRE}-desktop-${theme}-queue`);
+      await B.ev(`WAIT.open = false, WAIT.stat = true, DEC.v++, decDraw(), statDraw(), copWaitSync(), 1`); await sleep(400); await save(`${PRE}-desktop-${theme}-status`);
+      await B.ev(`WAIT.stat = false, statDraw(), copWaitSync(), 1`); await sleep(200);
+    }
     // the whole copilot column at once: a tall window, the panel's own scroller laid flat
     await view(1440, 4200, false); await sleep(500);
     await B.ev(`(() => { const l = document.querySelector("#coplog"); l.style.flex = "none"; l.style.height = "auto"; l.style.overflow = "visible"; return 1; })()`); await sleep(300);
     const h = await B.ev(`Math.ceil(document.querySelector("#cop").scrollHeight)`), x = await B.ev(`Math.floor(document.querySelector("#cop").getBoundingClientRect().left)`);
     await view(1440, Math.min(h + 60, 8000), false); await sleep(400);
-    await save(`current-desktop-${theme}-full`, {x, y: 0, width: 1440 - x, height: Math.min(h + 50, 8000)});
+    await save(`${PRE}-desktop-${theme}-full`, {x, y: 0, width: 1440 - x, height: Math.min(h + 50, 8000)});
     await view(390, 844, true);
     await go(`/?theme=${theme}`, "window.COPMODE_READY === true");
-    await save(`current-phone-${theme}`);
+    await save(`${PRE}-phone-${theme}`);
     if (theme === "black") {
       console.log("METRICS_PHONE " + JSON.stringify(await B.ev(METRICS)));
-      await B.ev(`document.querySelector("#coplog").scrollTop = 0`); await sleep(200); await save(`current-phone-${theme}-top`);
-      await B.ev(`document.querySelector('[data-sheet="dec"]')?.click()`); await sleep(500); await save(`current-phone-${theme}-decisions`);
-      await B.ev(`decSheet(false); document.querySelector('[data-sheet="track"]')?.click()`); await sleep(500); await save(`current-phone-${theme}-trackers`);
+      await B.ev(`document.querySelector("#coplog").scrollTop = 0`); await sleep(200); await save(`${PRE}-phone-${theme}-top`);
+      await B.ev(`document.querySelector('[data-sheet="dec"]')?.click()`); await sleep(500); await save(`${PRE}-phone-${theme}-decisions`);
+      await B.ev(`decSheet(false); (document.querySelector('[data-sheet="track"]') || document.querySelector('[data-sheet="status"]'))?.click()`); await sleep(500); await save(`${PRE}-phone-${theme}-trackers`);
     }
   }
 }

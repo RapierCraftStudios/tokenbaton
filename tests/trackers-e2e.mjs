@@ -40,13 +40,13 @@ try {
   await cdp("Page.navigate", {url: base.replace(/\/$/, "") + "/" + (token ? "?t=" + token : "")});
   await until(`typeof D === "object" && Array.isArray(D.trackers)`, 20000);
   await ev(`window.confirm = () => true; localStorage.setItem("baton.tkopen", "true"); 1`);
-  await ev(`COP.open || document.querySelector("#copbtn").click(); 1`);
+  await ev(`WAIT.stat = true; COP.open || document.querySelector("#copbtn").click(); statDraw(); copWaitSync(); 1`);   // copilot mode: the status line, open
   await until(`document.querySelectorAll("#coptrack .tk").length > 0`, 10000);
 
   // ── desktop ──
   const rows = await ev(`[...document.querySelectorAll("#coptrack .trlist > .tk")].map(r => r.dataset.tk)`);
   check("one row per open or recently done tracker, blocked first", JSON.stringify(rows) === JSON.stringify(["k2", "k3", "k1", "k4"]), rows.join(","));
-  check("strip sits above Task results and goals", await ev(`(() => { const c = [...document.querySelector("#cop").children].map(e => e.id).filter(Boolean); return c.indexOf("coptrack") < c.indexOf("copgoals") && c.indexOf("coptrack") < c.indexOf("coptasks"); })()`));
+  check("strip sits above Task results and goals", await ev(`(() => { const c = [...document.querySelectorAll("#cop [id]")].map(e => e.id); return c.indexOf("coptrack") < c.indexOf("copgoals") && c.indexOf("coptrack") < c.indexOf("coptasks"); })()`));
   const k1 = await ev(`(() => { const r = document.querySelector('[data-tk="k1"]'); return {cur: r.querySelector(".tks i.cur")?.textContent, past: r.querySelectorAll(".tks i.past").length,
       st: r.querySelector(".tkst").textContent, eta: r.querySelector(".tkh small")?.textContent || "", upd: r.querySelector(".tkn").textContent,
       color: getComputedStyle(r).borderLeftColor, curColor: getComputedStyle(r.querySelector(".tks i.cur")).borderTopColor}; })()`);
@@ -71,7 +71,7 @@ try {
 
   // ── phone, 360 px ──
   await size(360, 780, true);
-  await sleep(600);
+  await sleep(600); await ev(`bsOpen("status"), 1`); await sleep(300);   // a phone: the status sheet
   const ov = await ev(`(() => { const el = document.querySelector("#coptrack"); const bad = [...el.querySelectorAll("*")].filter(e => e.getBoundingClientRect().right > innerWidth + 0.5).map(e => e.className); return {w: el.getBoundingClientRect().width, sw: el.scrollWidth, cw: el.clientWidth, bad: bad.slice(0, 5)}; })()`);
   check("360 px: no horizontal overflow", ov.sw <= ov.cw + 1 && !ov.bad.length && ov.w <= 360, JSON.stringify(ov));
   const cur360 = await ev(`(() => { const i = document.querySelector('[data-tk="k1"] .tks i.cur'); return i.scrollWidth <= i.clientWidth + 1; })()`);

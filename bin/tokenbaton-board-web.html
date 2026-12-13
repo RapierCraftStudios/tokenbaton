@@ -1097,6 +1097,166 @@ body.popwin .body,body.popwin .body.norail,body.popwin .body.norail.copon{grid-t
 #popbar .popk{font:600 10px var(--mono,ui-monospace);text-transform:uppercase;color:var(--faint);letter-spacing:.06em}
 #popbar b{color:var(--text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis} #popbar .sp{flex:1}
 #popbar .btn{padding:3px 10px;font-size:12px}
+/* ══ copilot mode (2026-12-13, direction A): one stream, one card system ══
+   Everything the copilot proposes stays where it said it; one "waiting on you" bar (the same items, from the same state) and
+   one status line are all that is pinned. Body text in the UI font, mono only for ids, code and numbers. Three sizes, two
+   weights, square corners, 1 px lines, no shadows; amber (--idle, baton's "your move") marks only what waits on you. */
+.cop,.decsheet,.decbox{--cu:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--cs:11.5px;--cm:13px;--cl:15px;--acc:var(--idle);--ctap:28px}
+@media (max-width:820px){.cop,.decsheet,.decbox{--cs:12.5px;--cm:15px;--cl:17px;--ctap:44px}}
+:is(.cop,.decsheet,.decbox),:is(.cop,.decsheet,.decbox) :is(*:not(svg):not(path)){font-family:var(--cu)!important;letter-spacing:0!important;text-transform:none!important;box-shadow:none!important}
+:is(.cop,.decsheet,.decbox) :is(code,pre,kbd,.cage,.cn,.cbadge b,.cact,.cact *,.cactr,.decn,#copin.mono){font-family:var(--mono)!important}
+:is(.cop,.decsheet,.decbox){font-size:var(--cm);font-weight:400}
+:is(.cop,.decsheet,.decbox) :is(*:not(svg):not(path)){font-size:inherit!important;font-weight:400!important}
+:is(.cop,.decsheet,.decbox) :is(b,strong,th,h1,h2,h3,h4,.dqti,.dqbl,.deck,.ch>b,.cwbar>b,.coph>b,.dst,.tkh>b,.glh>b,.trh>b,.cbadge b,.cfl>b){font-weight:600!important}
+:is(.cop,.decsheet,.decbox) :is(.small,small,.cst,.cauto,.cage,.decm,.decc,.dqbd,.dqbn,.dqh,.dqh *,.dqf,.dqr,.cact,.cact *,.cmemn,.cmemn *,.cline.small,.cwarn,.ch,.ch *,.lnk,.cwbar,.cwbar *,.copctx,.cm.wake,.cm.wake *,.tkn,.tkn *,.tks,.tks *,.tkst,.trq,.trg,.tr small,.tkh small,.gmeta,.gmeta *,.gs,.gchip,.gchip *,.glh small,.cth,.cth *,.decret,.decupd,.decedit,.decrb,.dqrb,.declater,.skchip,.cbadge span,.ctag,.dqpv summary,.dqmore summary,.cfyi summary,.tkl,.tkl *,.tkhist,.tkhist *,.tkh2,.gtasks,.glog,.cacts .btn,.deca .btn,.dech .btn,.copmorem button,.cq,.cprep,.cstat,.ctool,.decmore summary,.memds,.memty,.trnew,.trn,.cfl,.cfl *){font-size:var(--cs)!important}
+:is(.cop,.decsheet,.decbox) :is(.dqti,.dsh .dst){font-size:var(--cl)!important}
+.cop .cic,.decsheet .cic{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.5;stroke-linecap:square;stroke-linejoin:miter;vertical-align:-3px}
+/* header: title, AUTO, automatic updates, more, close */
+.coph{background:var(--bg);border-bottom:1px solid var(--line2);gap:2px}
+.coph>b{color:var(--text)!important;font-size:var(--cm)!important}
+.coph .ib{color:var(--dim);background:none!important}
+.coph .ib:hover{color:var(--text)}
+.coph .ib.on{color:var(--text)!important;background:none!important}
+.coph .ib.off{color:var(--faint)!important}
+.copaab{width:auto!important;padding:0 6px;font-family:var(--mono)!important;font-size:var(--cs)!important}
+#copautob{width:auto;min-width:28px;padding:0 4px;gap:2px;display:inline-flex;align-items:center;justify-content:center}
+#copautob>b{font-family:var(--mono)!important;font-size:var(--cs)!important;color:var(--acc)}
+.coph .copdecb{display:none!important}
+.copmorem{display:flex;flex-direction:column;border-bottom:1px solid var(--line2);background:var(--bg)}
+.copmorem button{text-align:left;padding:0 12px;min-height:var(--ctap);color:var(--body)} .copmorem button:hover{background:var(--hover)}
+/* the two pinned bars */
+.copwait,.copstat{flex:none;border-bottom:1px solid var(--line2);background:var(--bg)}
+.cwbar{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:0 10px 0 12px;text-align:left;color:var(--dim);white-space:nowrap;overflow:hidden}
+.cwbar:hover{background:var(--hover)}
+.cwbar>b{color:var(--text)}
+.cwbar .cn{color:var(--dim)} .cwbar .cn.need{color:var(--acc)}
+.cwbar .cwn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--body)}
+.cwbar .cic{margin-left:auto;transition:transform 140ms ease-out}
+.open>.cwbar .cic{transform:rotate(180deg)}
+.csbar{gap:14px}.csbar>span{flex:none}.csbar em{font-style:normal;color:var(--acc)}.csbar .cn{color:var(--text)}
+.copwait .cwq{display:none}
+.copwait.open .cwq{display:block;max-height:58vh;overflow-y:auto;overscroll-behavior:contain;border-top:1px solid var(--line)}
+.cwq .coptasks{max-height:none;border-bottom:0}
+.copstat #coptop{display:none}
+.copstat.open #coptop{display:block;max-height:46vh;overflow-y:auto;overscroll-behavior:contain;border-top:1px solid var(--line)}
+#coptop .coptasks{max-height:none}
+.bsheet #coptop{display:block!important}
+/* the stream */
+.coplog{gap:14px;padding:14px 12px}
+.cm{color:var(--body);line-height:1.5}
+.cop .cm.you::before{content:none}
+.cm.you{background:var(--panel2);border:0!important;padding:7px 10px;color:var(--text)}
+.cm .ctag,.cm.you .ctag{background:none!important;color:var(--acc)!important;padding:0;margin-right:6px}
+.cm.ai code{background:var(--panel2);padding:0 4px;color:var(--text)}
+.cm.wake{border-left:1px solid var(--line2)!important;color:var(--dim);padding:2px 10px;margin:6px 0 0}
+.cm.wake b{color:var(--dim)}
+.cmemn{color:var(--faint)}.cmemn b{color:var(--text2)!important}.cmemn.bad,.cmemn.bad b{color:var(--acc)!important}
+.cact{border-top:0!important;color:var(--faint)}.cacth{color:var(--faint)}
+.skchip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line2)!important;background:var(--panel)!important;color:var(--text)!important;padding:3px 10px;min-height:var(--ctap)}
+.skchip .cic{width:14px;height:14px;color:var(--dim)}.skchip.bad{color:var(--acc)!important}
+/* the card: kind · target · state · age / what / why / status + actions. Pending ones carry the amber edge */
+.card{border:1px solid var(--line2)!important;border-left:2px solid var(--acc)!important;background:var(--panel)!important;margin:8px 0 0}
+.card.spent,.dq .card,.card.k-dec{border-left-color:var(--line2)!important}
+.card .ch{border-bottom:0!important;padding:8px 10px 0;gap:8px;color:var(--dim)}
+.card .ch b{background:none!important;color:var(--text)!important;padding:0!important;border:0!important}
+.card .ch .cage,.deci .cage{margin-left:auto;color:var(--faint)}
+.card .cbody{border:1px solid var(--line)!important;margin:6px 10px 0;width:calc(100% - 20px);background:var(--field)}
+.card .cline{border-bottom:0!important;padding:6px 10px 0}
+.card .cwhy,.card .cauto,.card .cwarn{padding:5px 10px 0;color:var(--dim)}
+.card .cwarn{color:var(--acc)}
+.card .cacts{padding:8px 10px;gap:8px}
+.cst{color:var(--dim)}.cst.bad{color:var(--acc)}.cst.cold{color:var(--faint);margin-right:auto}.cst.ok,.cst.auto{color:var(--dim)}
+.cacts .btn,.deca .btn,.dech .btn,.dqt .btn{height:var(--ctap);min-height:var(--ctap);padding:0 12px;background:none;border:1px solid var(--line2);color:var(--text)}
+.cacts .btn.pri,.deca .btn.pri,.dech .btn.pri{background:var(--text);color:var(--ink);border-color:var(--text)}
+.card.hl{outline:1px solid var(--text)!important;outline-offset:1px}
+/* spent: one line, a tap opens it */
+.card.fold{display:flex;align-items:center;gap:8px;border:1px solid transparent!important;background:none!important;padding:3px 10px;min-height:var(--ctap);color:var(--dim);cursor:pointer;margin:2px 0 0;opacity:1}
+.card.fold:hover{border-color:var(--line)!important}
+.card.fold .cic{width:14px;height:14px}
+.card.fold .cfl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.card.fold .cfl b{color:var(--body)}
+.card.fold.bad,.card.fold.bad b{color:var(--acc)}
+.card.spent:not(.fold){opacity:1}.card.spent:not(.fold) .ch{cursor:pointer}
+.cacts.all{padding:8px 0 0}
+/* a decision: options as rows, one recommended */
+.dq{border:1px solid var(--line2)!important;border-left:2px solid var(--acc)!important;background:var(--panel)!important;padding:10px 12px!important}
+.dq.done{border-left-color:var(--line2)!important;opacity:1}
+.dqh .ctag{background:none!important;color:var(--faint)!important;padding:0}.dqk{color:var(--text)!important}
+.dqti{color:var(--text)!important;line-height:1.35}
+.dqb{border:1px solid var(--line2)!important;background:var(--bg)!important}
+.dqb:hover{background:var(--hover)!important}
+.dqb.rec{border-color:var(--acc)!important}
+.dqb.sel{border-color:var(--text)!important}
+.dqrb,.decrb{background:none!important;color:var(--acc)!important;padding:0!important;margin-left:6px}
+.dqbd,.dqbn{color:var(--dim)}
+.dqchosen{color:var(--text2)!important}.dqchosen b{color:var(--text)}
+.dqt textarea,.dect textarea{border:1px solid var(--line)!important;background:var(--bg)!important;resize:none!important}
+/* the queue's items: the same card and decision shapes */
+.decbox .cth.dech{padding:8px 12px 0;border:0}
+.deci{border:1px solid var(--line2)!important;border-left:2px solid var(--acc)!important;background:var(--panel)!important;margin:8px 12px 0!important;padding:8px 10px!important;border-radius:0}
+.deci.retired,.deci.later{border-left-color:var(--line2)!important;background:none!important;color:var(--dim)}
+.decti{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.deck{color:var(--text)}
+.dectt{color:var(--body)!important;text-decoration:none!important}
+.decm{color:var(--faint);margin-left:auto}
+.decupd,.decedit{color:var(--dim)!important}
+.decb{border:1px solid var(--line2)!important;background:var(--bg)!important}
+.decb.rec{border-color:var(--acc)!important;box-shadow:none!important}
+.decx{border:1px solid var(--line);background:var(--field);padding:6px 8px;margin-top:6px;color:var(--text);white-space:pre-wrap}
+.decc{color:var(--dim)}.decret{color:var(--dim)}
+.deca{gap:6px;margin-top:8px}
+.decg>.cth{display:none}
+.declater{padding:8px 12px}
+/* rows: trackers, tasks, goals, watches: amber only for blocked, failed, new results, paused */
+.tk{border-left:2px solid transparent!important}.tk.s-blk,.tk.s-fail{border-left-color:var(--acc)!important}
+.tkst{color:var(--dim)!important;background:none!important}.tk.s-blk .tkst,.tk.s-fail .tkst{color:var(--acc)!important}
+.tks i{color:var(--faint)!important}.tks i.cur{color:var(--text)!important}.tks i.past{color:var(--dim)!important}
+.tks i::before,.tks i::after{background:var(--line2)!important}
+.tr.s-answered .trh b::before{color:var(--acc)}
+.gs{background:none!important;border:0!important;color:var(--dim)!important}.gs.s-paused{color:var(--acc)!important}
+.gbar i{background:var(--dim)!important}.gbar i.warn{background:var(--acc)!important}
+.gchip{border:1px solid var(--line2)!important;color:var(--body)!important;background:none!important}
+.gwhy{color:var(--acc)!important}
+.cth b{color:var(--text)}
+.cth em,.trbar em{font-style:normal;color:var(--acc)!important;background:none!important}
+.trbar em.ok,.trbar em.wait{color:var(--dim)!important}
+.copf{border-top:1px solid var(--line2);background:var(--bg)}
+.copf .cmp::before{content:none}
+.copf .send{background:var(--text);color:var(--ink)}
+.copf .send .cic{stroke:currentColor}
+/* tables are tables (not boxes that look like cards) */
+@container cop (max-width:520px){
+  .cop .mdt{overflow-x:auto}
+  .cop .mdt table{display:table}.cop .mdt thead{display:table-header-group}.cop .mdt tbody{display:table-row-group}
+  .cop .mdt tr{display:table-row;border:0;padding:0;margin:0;background:none}
+  .cop .mdt td{display:table-cell;padding:3px 8px 3px 0}
+  .cop .mdth,.cop .mdt td:first-child .mdth{display:none}
+}
+.cop .mdt th,.cop .mdt td{border:0!important;border-bottom:1px solid var(--line)!important;background:none!important;padding:3px 10px 3px 0}
+.cop .mdt th{color:var(--dim)}
+/* phone: chat first (c8ff1b6); the six badges are now two: waiting on you (with the next item), status */
+@media (max-width:699px){
+  .copwait,.copstat{display:none!important}
+  .copbar{grid-auto-flow:row;grid-template-columns:minmax(0,1fr) auto;gap:6px;padding:6px 8px 0;border-top:1px solid var(--line2)}
+  .cbadge{display:flex!important;align-items:center;gap:8px;height:44px;padding:0 12px;border:1px solid var(--line2)!important;background:var(--panel)!important;color:var(--body);text-align:left;min-width:0}
+  .cbadge.cstat{justify-content:center}
+  .cbadge b{color:var(--text)}.cbadge span{color:var(--body);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:none}
+  .cbadge.cwait{border-color:var(--acc)!important}.cbadge.cwait b,.cbadge.cstat b{color:var(--acc)}
+  .cbadge.hot{border-color:var(--acc)!important;background:var(--panel)!important}
+  .copbar+.copf{border-top:0}
+}
+.dspanel{transition:transform 140ms ease-out!important;box-shadow:none!important;border-top:1px solid var(--line2)}
+.dsgrip{border-radius:0;height:3px;width:36px}
+.decsheet .dsh .ib{color:var(--dim)}
+.tap{background:var(--hover)!important;border-color:var(--text)!important;box-shadow:none!important}
+.deci[data-kind=question]:not(.retired):not(.later) .dectt,.deci[data-kind=session]:not(.retired):not(.later) .dectt{flex-basis:100%;order:3;font-size:var(--cl)!important;font-weight:600!important;color:var(--text)!important;text-align:left;line-height:1.35}
+.decbox .lnk{color:var(--dim);text-decoration:none}.decbox .lnk:hover{color:var(--text)}
+.card .cbody{resize:none}
+.cstale{background:none!important;color:var(--acc)!important;border:0!important}
+#coptop .tk{--tc:var(--text)}#coptop .tk.s-wait{--tc:var(--dim)}#coptop .tk.s-blk,#coptop .tk.s-fail{--tc:var(--acc)}#coptop .tk.s-done{--tc:var(--faint)}
+.deci .dectt{display:block;text-align:left!important}
+#coptop .tkn{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}#coptop .tk.open .tkn{display:block;-webkit-line-clamp:none}
+@media (prefers-reduced-motion:reduce){:is(.cop,.decsheet) *{transition:none!important;animation:none!important}}
 </style></head>
 <body>
 <div id="app">
@@ -1388,7 +1548,13 @@ addEventListener("resize", () => AC.close()); addEventListener("blur", () => AC.
 
 
 // ── copilot: side panel. It reads your sessions; anything it wants done becomes a card you approve ──
-const COP = {open: matchMedia("(max-width:699px)").matches || LS("baton.cop", false), busy: false, items: null, w: LS("baton.copw", 420)};
+const COP = {open: matchMedia("(max-width:699px)").matches || LS("baton.cop", false), busy: false, items: null, w: LS("baton.copw", 420), exp: new Set(), v: 0};
+// copilot mode: one icon set, 16 px, 1.5 stroke, square caps
+const CI = Object.fromEntries(Object.entries({menu: "M2 4h12M2 8h12M2 12h12", x: "M4 4l8 8M12 4l-8 8", check: "M3 8.5l3 3 7-7", up: "M8 13V3M4 7l4-4 4 4",
+  chev: "M4 6l4 4 4-4", bolt: "M9 2L4 9h4l-1 5 5-7H8z", pen: "M10.5 2.5l3 3L6 13H3v-3z", ext: "M9 3h4v4M13 3L7 9M11 9.5V13H3V5h3.5", more: "M3 8h.01M8 8h.01M13 8h.01"})
+  .map(([k, d]) => [k, `<svg class="cic" viewBox="0 0 16 16" aria-hidden="true"><path d="${d}"/></svg>`]));
+// the "waiting on you" bar and the status line: open or folded (desktop; a phone opens sheets)
+const WAIT = {open: LS("baton.waitopen", false), stat: LS("baton.statopen", false)};
 // "what the copilot did": baton's own record of the turn (snapshot sent, reads it ran, cards and their fate)
 const ACT = {open: new Set(), full: {}};
 const ktok = n => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
@@ -1408,7 +1574,7 @@ function actLine(it) {
     outs.length ? `${outs.length} card${outs.length > 1 ? "s" : ""}: ${Object.entries(cnt).map(([k, v]) => `${v} ${k}`).join(", ")}` : "",
     mem.length ? mem.map(n => `${n.op} ${n.name}`).join(", ") : ""].filter(Boolean);
   const open = ACT.open.has(a.id), f = ACT.full[a.id];
-  return `<div class="cact"><div class="cacth" data-act="${esc(a.id)}">${open ? "▾" : "▸"} baton: ${esc(bits.join(" · "))}</div>${open ? `<div class="cactb">
+  return `<div class="cact"><div class="cacth" data-act="${esc(a.id)}">baton: ${esc(bits.join(" · "))}</div>${open ? `<div class="cactb">
     <div><b>Snapshot sent</b> ~${ktok(a.snap_tok)} tokens: ${(a.sections || []).map(([k, v]) => `${esc(k)} ${ktok(v)}`).join(" · ")}</div>
     ${(f ? f.tools || [] : tools).map(t => `<div><b>${esc(t.name)}</b> <code>${esc(t.what)}</code> → <i>${t.denied ? "denied by the guard" : t.ok === false ? "error" : t.ok ? "ran" : "…"}</i></div>${f && t.out ? `<pre class="cactr">${esc(t.out)}</pre>` : ""}`).join("")}
     ${wts.map(w => `<div><b>Watch</b> ${esc(w.op)} ${esc(w.id || "")} ${esc(w.script ? w.script.split("/").pop() + " every " + w.every + " s" : w.error || "")}</div>`).join("")}
@@ -1424,7 +1590,7 @@ const GOAL_DO = new Set(["spawn", "spawn_many", "stop", "close", "retry", "reass
 const goalName = id => (D.goals || []).find(g => g.id === id)?.title || id;
 const money = v => "$" + (+v || 0).toFixed(2);
 function goalBody(c, s) {
-  const sess = i => `<div class="gsp"><b>${esc(i.name || "session")}</b> <span class="small">${esc(i.dir)}${i.account ? " · account " + esc(i.account) : ""}${i.task ? " · task " + esc(i.task) : ""}${i.group ? " · group " + esc(i.group) : ""}${i.track ? " · " + tkName(i.track) : ""}${i.worktree ? " · ⎇ new worktree" : ""}</span><div class="gpr">${esc(i.prompt)}</div></div>`;
+  const sess = i => `<div class="gsp"><b>${esc(i.name || "session")}</b> <span class="small">${esc(i.dir)}${i.account ? " · account " + esc(i.account) : ""}${i.task ? " · task " + esc(i.task) : ""}${i.group ? " · group " + esc(i.group) : ""}${i.track ? " · " + tkName(i.track) : ""}${i.worktree ? " · new worktree" : ""}</span><div class="gpr">${esc(i.prompt)}</div></div>`;
   if (c.do === "goal") { const L = c.limits || {}, d = D.goaldef || {};
     return `<div class="cline"><b>${esc(c.title)}</b></div><div class="gpr">${esc(c.text)}</div>${(c.tasks || []).map(t => `<div class="gst">${esc(t.id)} · ${esc(t.text)}</div>`).join("")}
       <div class="cline small">limits: ${L.max_live ?? d.max_live ?? 3} live sessions · ${L.max_total ?? d.max_total ?? 8} in total · ${money(L.budget ?? d.budget ?? 15)} · ${L.hours ?? d.hours ?? 8} h${(L.overnight ?? d.overnight) ? " · runs overnight" : ""}</div>`; }
@@ -1550,7 +1716,8 @@ function autoBtn() {
   const b = $("#copautob"), st = AUTO.stamp; if (!b || !st) return;
   b.classList.toggle("on", st.on && !st.quiet); b.classList.toggle("off", !st.on);
   b.title = !st.on ? "Automatic mode: paused or off" : st.quiet ? "Automatic mode: quiet hours, updates wait" : `Automatic mode: on${st.waiting ? ` · ${st.waiting} event(s) waiting for the next update${autoDue(st)}` : ""}${st.queued ? ` · ${st.queued} card(s) about to run` : ""}`;
-  b.textContent = st.on && st.waiting ? `⚡${st.waiting}` : "⚡";
+  const bh = CI.bolt + (st.on && st.waiting ? `<b>${st.waiting}</b>` : "");
+  if (b._h !== bh) { b._h = bh; b.innerHTML = bh; }
   // copilot cards from automatic updates nobody has clicked for 5+ min: steering is waiting on the owner
   // ⚡ (the copilot panel's button) also says how long the oldest has waited; idle steering holds their sessions
   const n5 = st.stale || 0, old = n5 && st.stale_t ? staleAge(now - st.stale_t) : "";
@@ -1630,8 +1797,8 @@ function skBlocks(t) {                    // [{id, title}] of the sketch blocks 
 }
 function skChips(it) {
   const L = [...skBlocks(it.t), ...(it.sk || []).filter(s => s.error).map(s => ({err: s.error}))];
-  return L.length ? `<div class="skchips">${L.map(s => s.err ? `<span class="skchip bad" title="${esc(s.err)}">✎ sketch not drawn: ${esc(s.err)}</span>`
-    : `<button class="skchip" data-sketch="${esc(s.id)}" title="Open the sketch">✎ ${esc(s.title)}</button>`).join("")}</div>` : "";
+  return L.length ? `<div class="skchips">${L.map(s => s.err ? `<span class="skchip bad" title="${esc(s.err)}">${CI.pen}sketch not drawn: ${esc(s.err)}</span>`
+    : `<button class="skchip" data-sketch="${esc(s.id)}" title="Open the sketch">${CI.pen}${esc(s.title)}</button>`).join("")}</div>` : "";
 }
 // sketches are kept in the page ("id:v", and "id:0" for the latest known): opening one already seen or prefetched at idle
 // costs no round trip. "id:0" is dropped when a poll's stamp or the list says that sketch has a newer version.
@@ -2053,7 +2220,7 @@ function askHTML(q, mi, ci, it) {
   const sends = o => { const L = cards.filter(x => x.c.for === o); if (!L.length) return "";
     const ss = [...new Set(L.map(x => x.c.to).filter(Boolean))].map(id => byId(id)).filter(Boolean);
     return `${L.length === 1 ? DO_LABEL[L[0].c.do]?.toLowerCase() || L[0].c.do : L.length + " actions"}${ss.length === 1 ? " → " + esc(nm(ss[0])) : ""}`; };
-  const head = `<div class="dqh"><span class="ctag">${esc(q.q)}</span><span class="dqk">decision</span>${s ? `<span class="dqs">${esc(nm(s))}</span>` : ""}${q.sketch ? `<button class="btn dqsk" data-sketch="${esc(q.sketch)}" title="Open the sketch for this decision">✎ sketch</button>` : ""}</div>
+  const head = `<div class="dqh"><span class="ctag">${esc(q.q)}</span><span class="dqk">decision</span>${s ? `<span class="dqs">${esc(nm(s))}</span>` : ""}${q.sketch ? `<button class="btn dqsk" data-sketch="${esc(q.sketch)}" title="Open the sketch for this decision">${CI.pen}sketch</button>` : ""}</div>
     <div class="dqti">${esc(named(q.title))}</div>`;
   const T = ` data-t="${esc(String(q.t ?? ""))}"`;
   if (qst && qst.st !== "done") return `<div class="dq locked" data-qid="${esc(q.q)}" data-m="${mi}" data-c="${ci}"${T}>${head}
@@ -2065,7 +2232,7 @@ function askHTML(q, mi, ci, it) {
     const ran = cards.filter(x => x.c.done);
     const res = ran.length ? ran.map(x => esc(x.c.done)).join(", ") : qst?.res ? esc(qst.res) : "";
     return `<div class="dq done" data-qid="${esc(q.q)}" data-m="${mi}" data-c="${ci}"${T}>${head}
-      <div class="dqchosen">${q.answered ? `✓ You chose ${how}${res ? ` <span class="dqcd">· ${res}</span>` : ""}` : q.qdismissed ? "Dismissed" : "Answered or dismissed"}</div>
+      <div class="dqchosen">${q.answered ? `You chose ${how}${res ? ` <span class="dqcd">· ${res}</span>` : ""}` : q.qdismissed ? "Dismissed" : "Answered or dismissed"}</div>
       ${cards.length || q.context ? `<details class="dqmore"><summary>details</summary>${q.context ? `<div class="dqc">${esc(named(q.context))}</div>` : ""}${cards.map(x => cardHTML(x.c, mi, x.i, true)).join("")}</details>` : ""}</div>`;
   }
   const loose = cards.filter(x => !opts.includes(x.c.for));
@@ -2136,7 +2303,7 @@ async function copQsLoad(quiet) {       // quiet (the poll): redraw only when th
 }
 COP.qsT = 0; COP.qtxt = {}; COP.pv = new Set(); COP.qst = {}; COP.qclosed = [];   // qst: answers given from this page ("id@t"); qclosed: closed questions   // pv: option previews the user opened (kept across redraws)               // what the user typed into a question's reply box survives redraws
 function copQsDraw() {                    // open questions not shown in a reply on this page (after a reload, older turns)
-  const el = $("#copqs"); if (!el) return; foldSoon();
+  const el = $("#copqs"); if (!el) return decDraw(); foldSoon();
   const inline = new Set(COP.items?.flatMap(it => (it.acts || []).filter(c => c.do === "ask").map(c => c.q)) || []);
   const mine = Object.values(COP.qst).filter(S => S.rec && (S.st !== "done" || Date.now() - S.t0 < 600000)).map(S => S.rec);
   const L = [...COP.qs.filter(q => !inline.has(q.id) && !COP.qst[q.id + "@" + q.t]), ...mine].sort((a, b) => a.t - b.t);
@@ -2162,7 +2329,7 @@ function copQClick(e) {
     const S = {qid, title: q.title, pick, oi, cards, st: "sending", tries: 1, t0: Date.now(), mi, q: it ? q : null, rec};
     if (it) q.qst = S; else COP.qst[qid + "@" + q.t] = S;
     askLockNow(box, o, S);                                // within the frame of the click
-    requestAnimationFrame(() => setTimeout(() => copAnswer(S)));   // the network starts after the feedback is painted
+    requestAnimationFrame(() => setTimeout(() => { COP.v++; decDraw(); copAnswer(S); }));   // the network starts after the feedback is painted; the queue drops it then
   };
   const o = e.target.closest("[data-qo]");
   if (o) { start(q.options[+o.dataset.qo], +o.dataset.qo, o); return true; }
@@ -2186,32 +2353,40 @@ function cardOutdated(mi) {
   if (it.at && Date.now() / 1000 - it.at > CARD_OLD) return `written ${age(it.at)} ago`;
   return "";
 }
+function cardFold(c, mi, ci, s) {         // a spent card as one line (done, auto-run, dismissed, couldn't run, undone)
+  const who = c.do === "new" ? c.dir : c.do === "tab" || c.do === "layout" || c.do === "watch" ? "" : s ? nm(s) : c.goal && !c.to ? goalName(c.goal) : c.to || "";
+  const st = c.invalid ? "couldn't run: " + c.invalid : c.auto === "undone" ? "undone" : c.dismissed ? "dismissed" : (c.done || "done") + (c.auto === "done" || c.aauto === "ran" ? " · automatically" : "");
+  return `<div class="card spent fold${c.invalid ? " bad" : ""} k-${c.do}" data-card="${mi}:${ci}" data-fold="${mi}:${ci}" title="Show the card">${c.invalid || c.dismissed || c.auto === "undone" ? CI.x : CI.check}<span class="cfl"><b>${DO_LABEL[c.do] || c.do}</b>${who ? ` · ${esc(who)}` : ""} · ${esc(named(st))}</span></div>`;
+}
 function cardHTML(c, mi, ci, opt) {      // opt: a question's option card: no buttons of its own, it runs with the pick
+  const spent = c.done || c.dismissed || c.invalid || c.auto === "undone";
+  if (!opt && spent && mi >= 0 && !COP.exp.has(`${mi}:${ci}`)) return cardFold(c, mi, ci, c.to ? byId(c.to) : null);
   const s = c.to ? byId(c.to) : null, who = c.do === "goal" ? "" : c.goal && !c.to ? `goal “${esc(goalName(c.goal))}”` : c.do === "tab" || c.do === "layout" || c.do === "watch" || c.do === "unwatch" ? "" : c.do === "new" ? esc(c.dir) : s ? `${esc(nm(s))} <span class="small">${TAG[s.state] || s.state}</span>` : esc(c.to || "");
   const od = !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" ? cardOutdated(mi) : "";
   const left = (c.do === "send" || c.do === "draft") && s && s.draft && !c.done ? `<div class="cwarn">its input box has “${esc(s.draft.slice(0, 80))}”: this replaces it</div>` : "";
   const body = left + (c.do === "goal" || GOAL_DO.has(c.do) ? `<div class="gbody">${goalBody(c, s)}</div>` : c.do === "send" || c.do === "draft" ? `<textarea class="cbody" rows="${Math.min(8, 1 + (c.text.match(/\n/g) || []).length + Math.ceil(c.text.length / 60))}">${esc(c.text)}</textarea>`
-    : c.do === "new" ? `<textarea class="cbody" rows="3">${esc(c.prompt)}</textarea>${[c.name && "name " + esc(c.name), c.group && "group " + esc(c.group), c.worktree && "⎇ new worktree off origin/main", c.track && tkName(c.track)].filter(Boolean).join(" · ").replace(/^(.+)$/, '<div class="cline small">$1</div>')}`
-    : c.do === "exit" ? `<div class="cline">sends /exit once it is idle, its worktree clean and every commit pushed</div>${s && s.cwd ? `<div class="cline small">${esc(s.cwd)}${s.branch ? " · ⎇ " + esc(s.branch) : ""}</div>` : ""}`
+    : c.do === "new" ? `<textarea class="cbody" rows="3">${esc(c.prompt)}</textarea>${[c.name && "name " + esc(c.name), c.group && "group " + esc(c.group), c.worktree && "new worktree off origin/main", c.track && tkName(c.track)].filter(Boolean).join(" · ").replace(/^(.+)$/, '<div class="cline small">$1</div>')}`
+    : c.do === "exit" ? `<div class="cline">sends /exit once it is idle, its worktree clean and every commit pushed</div>${s && s.cwd ? `<div class="cline small">${esc(s.cwd)}${s.branch ? " · " + esc(s.branch) : ""}</div>` : ""}`
     : c.do === "watch" ? `<div class="cline">${esc(c.shown || [c.kind, c.target, c.until].filter(Boolean).join(" "))}</div>`
     : c.do === "unwatch" ? `<div class="cline">${esc(c.id)} ${esc(watchSum((D.watches || []).find(w => w.id === c.id)))}</div>`
     : c.do === "label" ? `<div class="cline">${esc(c.label || "(keep name)")} · group ${esc(c.group || "(keep)")}</div>`
     : c.do === "tab" || c.do === "layout" ? `<div class="cline">${tabCardText(c)}</div>`
-    : c.do === "open" && c.kind ? `<div class="cline">${c.kind === "sketch" ? "✎ sketch" : "◫ page"} <b>${esc(c.title || c.target)}</b>${c.src && c.src !== c.title ? ` <span class="small">${esc(c.src)}</span>` : ""}${c.tab ? ` · in tab <b>${esc(c.tab)}</b>` : " · in this tab"}</div>`
+    : c.do === "open" && c.kind ? `<div class="cline">${c.kind === "sketch" ? CI.pen + "sketch" : CI.ext + "page"} <b>${esc(c.title || c.target)}</b>${c.src && c.src !== c.title ? ` <span class="small">${esc(c.src)}</span>` : ""}${c.tab ? ` · in tab <b>${esc(c.tab)}</b>` : " · in this tab"}</div>`
     : c.do === "key" ? `<div class="cline">press <kbd>${esc(c.key)}</kbd>${s ? " → " + esc((s.options.find(o => o[0] === c.key) || [])[1] || "") : ""}</div>`
     : "");
   const st = opt && !c.done && !c.dismissed && !c.invalid ? `<span class="cst">${c.for ? `runs when you pick “${esc(c.for)}”` : "not tied to an option: never runs"}${c.stale ? " · " + esc(c.stale) : ""}</span>`
     : opt && c.dismissed ? `<span class="cst">not picked</span>`
-    : c.aauto === "queued" && !c.done && !c.dismissed ? `<span class="cst auto" title="${esc(aaWhy(c.aa))}">✓ auto-approved · runs in <b data-due="${c.adue}">${Math.max(0, Math.round(c.adue - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="aundo" data-m="${mi}" data-c="${ci}">Undo</button>`
-    : c.aauto === "checking" || c.aauto === "running" ? `<span class="cst auto">✓ auto-approved · running…</span>`
-    : (c.auto === "queued" || c.auto === "page") && !c.dismissed ? `<span class="cst auto">⚡ runs by itself in <b data-due="${c.due}">${Math.max(0, Math.round(c.due - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="undo" data-m="${mi}" data-c="${ci}">Undo</button>`
-    : c.auto === "done" ? `<span class="cst ok">⚡ ✓ ${esc(c.done || "done")} automatically</span>`
+    : c.aauto === "queued" && !c.done && !c.dismissed ? `<span class="cst auto" title="${esc(aaWhy(c.aa))}">auto-approved · runs in <b data-due="${c.adue}">${Math.max(0, Math.round(c.adue - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="aundo" data-m="${mi}" data-c="${ci}">Undo</button>`
+    : c.aauto === "checking" || c.aauto === "running" ? `<span class="cst auto">auto-approved · running…</span>`
+    : (c.auto === "queued" || c.auto === "page") && !c.dismissed ? `<span class="cst auto">runs by itself in <b data-due="${c.due}">${Math.max(0, Math.round(c.due - Date.now() / 1000))}</b> s</span><button class="btn" data-cx="undo" data-m="${mi}" data-c="${ci}">Undo</button>`
+    : c.auto === "done" ? `<span class="cst ok">${esc(c.done || "done")} automatically</span>`
     : c.auto === "undone" ? `<span class="cst">undone</span>`
-    : c.done ? `<span class="cst ok">✓ ${esc(c.done)}</span>` : c.dismissed ? `<span class="cst">dismissed</span>` : c.invalid ? `<span class="cst bad">✕ ${esc(c.invalid)}</span>`
-    : `${c.stale ? `<span class="cst bad">${esc(c.stale)}</span>` : ""}${od ? `<span class="cst bad" title="${esc(od)}">may be outdated${c.confirm ? ": click again to approve" : ""}</span>` : ""}<button class="btn" data-cx="dismiss" data-m="${mi}" data-c="${ci}">Dismiss</button><button class="btn pri" data-cx="ok" data-m="${mi}" data-c="${ci}">${c.stale ? "Try again" : od && c.confirm ? "Approve anyway" : "Approve"}</button>`;
+    : c.done ? `<span class="cst ok">${esc(c.done)}</span>` : c.dismissed ? `<span class="cst">dismissed</span>` : c.invalid ? `<span class="cst bad">couldn't run: ${esc(c.invalid)}</span>`
+    : `${c.stale ? `<span class="cst bad">${esc(c.stale)}</span>` : ""}${od ? `<span class="cst cold" title="${esc(od)}">${c.confirm ? "written a while ago: approve again to run it" : esc(od)}</span>` : ""}<button class="btn" data-cx="dismiss" data-m="${mi}" data-c="${ci}">Dismiss</button><button class="btn pri" data-cx="ok" data-m="${mi}" data-c="${ci}">${c.stale ? "Try again" : od && c.confirm ? "Approve anyway" : "Approve"}</button>`;
   const hl = !opt && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && copSel === `${mi}:${ci}`;
   const whyNot = (!opt && c.wake && c.why_not && !c.done && !c.dismissed && c.auto !== "queued" ? `<div class="cauto">not automatic: ${esc(named(c.why_not))}</div>` : "") + (opt ? "" : aaLine(c));
-  return `<div class="card ${c.done || c.dismissed || c.invalid ? "spent" : ""} ${hl ? "hl" : ""} k-${c.do}" data-card="${mi}:${ci}"${hl ? ` title="Enter approve · Esc dismiss · ↑↓"` : ""}><div class="ch"><b>${DO_LABEL[c.do] || c.do}</b><span>${who}</span>${c.goal && c.to ? `<span class="gtag">${esc(goalName(c.goal))}</span>` : ""}</div>${body}
+  const at = !opt && !spent && COP.items?.[mi]?.at, fold = !opt && spent && mi >= 0 ? ` data-fold="${mi}:${ci}" title="Fold it"` : "";
+  return `<div class="card ${spent ? "spent" : ""} ${hl ? "hl" : ""} k-${c.do}" data-card="${mi}:${ci}"${hl ? ` title="Enter approve · Esc dismiss · ↑↓"` : ""}><div class="ch"${fold}><b>${DO_LABEL[c.do] || c.do}</b><span>${who}</span>${c.goal && c.to ? `<span class="gtag">${esc(goalName(c.goal))}</span>` : ""}${at ? `<span class="cage">${esc(age(at))}</span>` : ""}</div>${body}
     ${c.why ? `<div class="cwhy">${esc(named(c.why))}</div>` : ""}${whyNot}<div class="cacts">${st}</div></div>`;
 }
 function copCtx() {
@@ -2353,13 +2528,14 @@ function copDraw(live) {
     if (!same) { el.innerHTML = hs.join(""); if (kids.length === hs.length) hs.forEach((h, i) => kids[i]._h = h); }
   }
   if (COP.stick) el.scrollTop = el.scrollHeight;
+  COP.v++; decDraw();
 }
 function copItemHTML(it, mi, live) {
   return it.k === "dec" ? `<div class="hidden"></div>`          // a tray approval's card with no chat copy: it runs through copApprove from here
       : it.k === "you" ? `<div class="cm you${it.corr ? " corr" : ""}">${it.corr ? `<span class="ctag">correction</span>` : ""}${esc(it.t)}</div>`
-      : it.k === "wake" ? `<div class="cm wake"><b>${it.kind === "tempclean" ? "🧹 safe temp cleanup" : it.kind === "learned" ? "✓ learned approval" : "⚡ automatic update"}</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, "")).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
+      : it.k === "wake" ? `<div class="cm wake"><b>${it.kind === "tempclean" ? "safe temp cleanup" : it.kind === "learned" ? "learned approval" : "automatic update"}</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, "")).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
       : `<div class="cm ai">${aiBody(it, mi, live)}${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
-          ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${it.activity ? actLine(it) : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">◉ ${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.trk || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">⌖ ${n.op === "failed" ? "couldn't update tracker" : n.op} <b>${esc(named(n.title || n.id))}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => c.do === "ask" || c.q ? "" : cardHTML(c, mi, ci)).join("")}
+          ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${it.activity ? actLine(it) : ""}${(it.mem || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">${n.op === "failed" ? "couldn't remember" : n.op} <b data-memgo="${esc(n.name)}">${esc(n.name)}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.trk || []).map(n => `<div class="cmemn ${n.op === "failed" ? "bad" : ""}">${n.op === "failed" ? "couldn't update tracker" : n.op + " tracker"} <b>${esc(named(n.title || n.id))}</b>${n.error ? " · " + esc(n.error) : ""}</div>`).join("")}${(it.acts || []).map((c, ci) => c.do === "ask" || c.q ? "" : cardHTML(c, mi, ci)).join("")}
           ${(it.acts || []).filter(c => !c.q && c.do !== "ask" && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length > 1 ? `<div class="cacts all"><button class="btn" data-all="dismiss" data-m="${mi}">Dismiss all</button><button class="btn pri" data-all="ok" data-m="${mi}">Approve all ${(it.acts || []).filter(c => !c.q && c.do !== "ask" && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && !aaBusy(c)).length}</button></div>` : ""}</div>`;
 }
 // one message's cards changed (a click on one): redraw that message, and those the card highlight left and moved to
@@ -2373,6 +2549,7 @@ function copRedraw(mi) {
     if (t.content.children.length !== 1) return copDraw();
     const n = t.content.firstElementChild; n._h = h; node.replaceWith(n);
   }
+  COP.v++; decDraw();
 }
 // the last n items are new: add just them (a full copDraw rebuilds every message's markup to compare it)
 function copAppend(n) {
@@ -2621,7 +2798,28 @@ async function copApprove(mi, ci, btn, pick) {
 // (#decsheet). A click hides the item in the same frame (DEC.gone) and the server confirms on the next poll ──
 const DEC = {gone: new Map(), ung: new Set(), x: new Set(), txt: {}, edit: new Set(), ed: {}, v: 0, later: false, open: LS("baton.decopen", true), sheet: false};
 const decD = () => D.decisions || {items: [], later: [], n: 0};
-const decItems = () => decD().items.filter(x => !DEC.gone.has(x.id)).sort((a, b) => b.t - a.t);
+const decItems = () => decD().items.filter(x => !DEC.gone.has(x.id) && !decChatDone(x)).sort((a, b) => b.t - a.t);
+const decSame = (c, a) => c.wake ? a.wake === c.wake && a.wi === c.wi : a.do === c.do && (a.to || "") === (c.to || "") && (a.why || "") === (c.why || "") && (a.text || a.prompt || "") === (c.text || c.prompt || "");
+// answered, approved or dismissed in the chat on this page: it leaves the queue at once, not at the next poll
+function decChatDone(x) {
+  const I = COP.items; if (!I || (x.kind !== "approval" && x.kind !== "question")) return false;
+  for (const it of I) for (const a of it.acts || []) {
+    if (x.kind === "approval" ? a.do !== "ask" && !a.q && decSame(x.card || {}, a) && (a.done || a.dismissed || a.invalid)
+      : a.do === "ask" && a.q === x.q && (a.answered || a.qdismissed || askState(a))) return true;
+  }
+  return x.kind === "question" && !!COP.qst[x.q + "@" + x.t];
+}
+const decLive = () => decItems().filter(x => !x.retired);
+// a session's prompt as what it would do: "Bash command: X. Do you want to proceed?" reads "Run X?"
+const decAsk = x => { const q = String(x.question || x.title || ""), m = q.match(/^Bash command: (.*?)\.? Do you want to proceed\?$/); return named(m ? `Run ${m[1]}?` : x.title || q); };
+// the next thing waiting on you, in one line: a session's prompt first, then questions, then approvals
+function decNext(L = decLive()) {
+  const o = {session: 0, question: 1, approval: 2}, x = L.slice().sort((a, b) => o[a.kind] - o[b.kind] || b.t - a.t)[0];
+  if (!x) return "";
+  if (x.kind === "session") return `${named(x.src || x.to)}: ${decAsk(x).replace(/^Run /, "run ")}`;
+  if (x.kind === "question") return named(x.title);
+  return `${(DO_LABEL[x.card?.do] || "").toLowerCase()} ${named(x.target || "")}: ${named(x.what || "")}`.trim();
+}
 const decFind = id => decD().items.find(x => x.id === id) || decD().later.find(x => x.id === id);
 const decTr = (s, n) => { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
 const decUntil = u => { const d = new Date(u * 1000); return (d.toDateString() === new Date().toDateString() ? "" : d.toLocaleDateString([], {weekday: "short"}) + " ") + ghm(u); };
@@ -2629,9 +2827,12 @@ function decGone(id) { DEC.gone.set(id, Date.now()); DEC.v++; }
 function decItemHTML(x, snoozed) {
   const src = x.src === "copilot" ? "copilot" : named(x.src || ""), z = x.kind;
   const mk = (x.upd ? ` · <span class="decupd" title="${esc(x.diff || "the copilot revised it")}">updated ${esc(ghm(x.upd))}</span>` : "") + (x.edited ? ` · <span class="decedit" title="${esc(x.edited.diff || "")}">edited by you</span>` : "");
-  const head = `<div class="decti">${x.retired ? `<span class="dectt">${esc(named(x.title))}</span>` : `<button class="lnk dectt" data-dec="go" title="Show where this came from">${esc(named(x.title))}</button>`}<span class="decm">${esc(src)} · ${esc(age(x.t))}${mk}${snoozed ? ` · back ${esc(decUntil(x.until))}` : ""}</span></div>`;
+  const kind = z === "approval" ? DO_LABEL[x.card?.do] || x.card?.do || "Approve" : z === "question" ? "Decision" : "Prompt" + (x.src ? " · " + named(x.src) : "");
+  const tgt = z === "approval" ? named(x.target || x.card?.dir || "") : z === "session" ? named(x.src || "") : "";
+  const ttl = z === "approval" ? tgt || named(x.title) : z === "session" ? decAsk(x) : named(x.title);
+  const head = `<div class="decti"><b class="deck">${esc(kind)}</b>${x.retired ? `<span class="dectt">${esc(ttl)}</span>` : `<button class="lnk dectt" data-dec="go" title="Show where this came from">${esc(ttl)}</button>`}<span class="decm">${z === "session" || z === "approval" ? "" : esc(src) + " · "}<span class="cage">${esc(age(x.t))}</span>${mk}${snoozed ? ` · back ${esc(decUntil(x.until))}` : ""}</span></div>`;
   const tail = `<button class="lnk" data-dec="dismiss" title="Drop it for good">Dismiss</button>`;
-  if (x.retired) return `<div class="deci retired" data-id="${esc(x.id)}" data-kind="${z}">${head}${x.what ? `<div class="decw">${esc(named(x.what))}</div>` : ""}<div class="decret">${esc(x.retired.reason || "retired by the copilot")}</div></div>`;
+  if (x.retired) return `<div class="deci retired" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="decret">${esc(x.retired.reason || "retired by the copilot")}</div></div>`;
   if (snoozed) return `<div class="deci later" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="deca"><button class="btn" data-dec="unsnooze" title="Bring it back now">Unsnooze</button><span class="sp"></span>${tail}</div></div>`;
   let body = "", main = "";
   const ed = DEC.edit.has(x.id), E = DEC.ed[x.id] ||= {};
@@ -2646,50 +2847,50 @@ function decItemHTML(x, snoozed) {
       + `<div class="decol">${(x.options || []).map((o, i) => `<button class="decb${i === rec ? " rec" : ""}" data-dec="answer" data-o="${i}" title="${i === rec ? "Recommended: " : ""}${esc(o)}"><span class="dbl">${esc(o)}${i === rec ? `<span class="decrb">Recommended</span>` : ""}</span>${descs[i] ? `<span class="dbd">${esc(named(descs[i]))}</span>` : ""}</button>`).join("")}</div>`
       + (rec < 0 && x.recommend ? `<div class="decc">Recommended: ${esc(named(x.recommend))}</div>` : "")
       + `<div class="dect"><textarea rows="1" data-dec-txt placeholder="Something else? Answer in your own words…" title="Enter sends · Shift+Enter new line">${esc(DEC.txt[x.id] || "")}</textarea><button class="btn" data-dec="send" title="Send this answer instead of an option">Send</button></div>`;
-    main = x.sketch ? `<button class="btn" data-dec="sketch" title="Open the sketch for this decision">✎ sketch</button>` : "";
+    main = x.sketch ? `<button class="btn" data-dec="sketch" title="Open the sketch for this decision">${CI.pen}sketch</button>` : "";
   } else if (z === "approval") {
     const c = x.card || {}, tx = c.do === "send" || c.do === "draft" ? c.text : c.do === "new" ? c.prompt : "";
-    body = `<div class="decw">${esc(named(x.what || c.do))}</div>` + (c.why ? `<div class="decc" title="${esc(named(c.why))}">${esc(named(c.why))}</div>` : "")
-      + (!tx ? "" : String(tx).length <= 140 ? `<div class="decx">${esc(named(tx))}</div>`
-        : `<details class="decmore"${DEC.x.has(x.id) ? " open" : ""}><summary data-dec="x" title="Show all of it">${esc(decTr(named(tx), 140))}</summary><div class="decx">${esc(named(tx))}</div></details>`);
+    body = (!tx ? `<div class="decw">${esc(named(x.what || c.do))}</div>` : String(tx).length <= 140 ? `<div class="decx">${esc(named(tx))}</div>`
+        : `<details class="decmore"${DEC.x.has(x.id) ? " open" : ""}><summary data-dec="x" title="Show all of it">${esc(decTr(named(tx), 140))}</summary><div class="decx">${esc(named(tx))}</div></details>`)
+      + (c.why ? `<div class="decc" title="${esc(named(c.why))}">${esc(named(c.why))}</div>` : "");
     main = `<button class="btn pri" data-dec="approve" title="Approve the copilot's proposal: ${esc(named(x.what || c.do))}">Approve</button>`;
   } else {
     const rec = x.rec || "";
-    body = (x.question ? `<div class="decc" title="${esc(x.question)}">${esc(x.question)}</div>` : "")
+    body = (x.question && decAsk(x) !== named(x.question) && !/^Bash command: /.test(x.question) ? `<div class="decc" title="${esc(x.question)}">${esc(x.question)}</div>` : "")
       + `<div class="decol">${(x.options || []).map(([k, l]) => `<button class="decb${k === rec ? " rec" : ""}" data-dec="key" data-k="${esc(k)}" title="Press ${esc(k)} in that session${k === rec ? " (recommended)" : ""}"><span class="dbl">${esc(l || k)}${k === rec ? `<span class="decrb">Recommended</span>` : ""}</span></button>`).join("")}</div>`;
     main = x.to ? `<button class="btn" data-dec="go" title="Open that session">Open</button>` : "";
   }
-  return `<div class="deci" data-id="${esc(x.id)}" data-kind="${z}">${head}${body}<div class="deca">${main}<span class="sp"></span>${elnk}<button class="lnk" data-dec="snooze" data-until="1h" title="Hide it for an hour">Snooze 1 h</button><button class="lnk" data-dec="snooze" data-until="tomorrow" title="Hide it until 08:00 tomorrow">Until tomorrow</button>${tail}</div></div>`;
+  return `<div class="deci${z === "approval" ? " card" : ""}" data-id="${esc(x.id)}" data-kind="${z}">${head}${body}<div class="deca">${main}<span class="sp"></span>${elnk}<button class="lnk" data-dec="snooze" data-until="1h" title="Hide it for an hour">Snooze 1 h</button><button class="lnk" data-dec="snooze" data-until="tomorrow" title="Hide it until 08:00 tomorrow">Until tomorrow</button>${tail}</div></div>`;
 }
-const DEC_G = [["question", "Questions"], ["approval", "Approvals"], ["session", "Sessions needing you"]];
+const DEC_G = [["session", "Sessions needing you"], ["question", "Questions"], ["approval", "Approvals"]];
 const decRecN = items => items.filter(x => !x.retired && !DEC.edit.has(x.id) && (x.kind === "approval" && x.batch) || (x.kind === "question" && askRec(x) >= 0)).length;
 function decHTML(mode) {
   const items = decItems(), later = (decD().later || []).filter(x => !DEC.ung.has(x.id)), cop = mode === "cop", nr = decRecN(items);
   if (cop && !items.length && !later.length) return "";
   const all = nr ? `<button class="btn pri" data-dec="all" title="Approve every proposal that can run in one go and answer every question with its recommended option">Approve all recommended · ${nr}</button>` : "";
-  let h = `<div class="cth trbar dech">${cop ? `<b data-dec="fold" title="Fold or unfold">${DEC.open ? "▾" : "▸"} decisions</b>` : `<b>decisions</b>`}<span class="small">${items.length ? items.length + " waiting" : "none waiting"}</span><span class="sp"></span>${all}</div>`;
-  if (cop && !DEC.open && !narrow()) return h;
+  const live = items.filter(x => !x.retired).length;
+  let h = `<div class="cth trbar dech">${cop ? "" : `<b>Decisions</b><span class="small">${live ? live + " waiting" : "none waiting"}</span>`}<span class="sp"></span>${all}</div>`;
   h += !items.length ? `<div class="decempty">Nothing is waiting on you.</div>`
-    : DEC_G.map(([k, t]) => { const L = items.filter(x => x.kind === k); return L.length ? `<div class="decg" data-kind="${k}"><div class="cth"><b>${t}</b><span class="small">${L.length}</span></div>${L.map(x => decItemHTML(x)).join("")}</div>` : ""; }).join("");
-  if (later.length) h += `<div class="declater"><button class="lnk" data-dec="later" title="Snoozed items come back by themselves">${DEC.later ? "▾" : "▸"} later · ${later.length}</button></div>` + (DEC.later ? later.map(x => decItemHTML(x, true)).join("") : "");
+    : DEC_G.map(([k, t]) => { const L = items.filter(x => x.kind === k); return L.length ? `<div class="decg" data-kind="${k}">${L.map(x => decItemHTML(x)).join("")}</div>` : ""; }).join("");
+  if (later.length) h += `<div class="declater"><button class="lnk" data-dec="later" title="Snoozed items come back by themselves">${DEC.later ? "hide" : "show"} snoozed · ${later.length}</button></div>` + (DEC.later ? later.map(x => decItemHTML(x, true)).join("") : "");
   return h;
 }
 function decDraw() {
   const d = D.decisions, b = $("#decbtn");
   if (d) for (const [id, t] of DEC.gone) if (!d.items.some(x => x.id === id) || Date.now() - t > 20000) DEC.gone.delete(id);
   if (d) for (const id of DEC.ung) if (!d.later.some(x => x.id === id)) DEC.ung.delete(id);
-  const n = d ? decItems().length : 0;
+  const n = d ? decLive().length : 0;
   for (const bb of [b, $("#copdecb")]) if (bb) {
     bb.classList.toggle("hidden", bb === b ? !d : !n);
     const k = $(".decn", bb); if (k && k.textContent !== (n ? String(n) : "")) { k.textContent = n || ""; bb.title = n ? `${n} decision${n === 1 ? "" : "s"} waiting on you` : "Decisions: nothing waiting"; }
   }
   const st = $("#decsheet .dst"); if (st && st.textContent !== `Decisions · ${n}`) st.textContent = `Decisions · ${n}`;
   const T = [];
-  if (COP.open) { const e = $("#copdec"); if (e) { T.push([e, "cop"]); foldSoon(); } }
+  if (COP.open) { foldSoon(); const e = $("#copdec"); if (e && WAIT.open && !narrow()) T.push([e, "cop"]); else if (e && e.innerHTML) { e.innerHTML = ""; e._k = ""; } }
   for (const e of $$("#ws .decbox[data-dectile]")) T.push([e, "tile"]);
   if (DEC.sheet) { const e = $("#decsheetb"); if (e) T.push([e, "tile"]); }
   if (!T.length) return;
-  const key = JSON.stringify(d || 0) + "|" + DEC.v + "|" + (now / 60 | 0) + "|" + narrow(), H = {};     // ages move once a minute
+  const key = JSON.stringify(d || 0) + "|" + DEC.v + "|" + COP.v + "|" + (now / 60 | 0) + "|" + narrow(), H = {};     // ages move once a minute; COP.v: a chat card changed
   for (const [el, mode] of T) {
     if (el._k === key + mode) continue; el._k = key + mode;
     const ae = document.activeElement, keep = ae && el.contains(ae) && ae.matches?.("[data-dec-txt],[data-dec-ed]") ? {id: ae.closest(".deci")?.dataset.id, sel: ae.matches("[data-dec-ed]") ? `[data-dec-ed="${ae.dataset.decEd}"]` : "[data-dec-txt]", s: ae.selectionStart, e: ae.selectionEnd} : null;
@@ -2713,7 +2914,7 @@ function decGo(x) {
   if (x.kind === "session") { if (!x.to || !byId(x.to)) return toast("that session is gone", true); decSheet(false); if (phone() && COP.open) copToggle(false); wlOpen(x.to); return; }
   decSheet(false); if (!COP.open) copToggle(true);
   const L = () => $("#coplog"), find = x.kind === "question"
-    ? () => $(`#coplog .dq[data-qid="${CSS.escape(x.q)}"], #copqs .dq[data-qid="${CSS.escape(x.q)}"]`) || ($("#copqs")?.children.length ? $("#copqs") : null)
+    ? () => $(`#coplog .dq[data-qid="${CSS.escape(x.q)}"]`)
     : () => { const l = decFindCard(x); return !l ? null : l.ci !== undefined ? $(`#coplog .card[data-card="${l.mi}:${l.ci}"]`) || L()?.children[l.mi] : L()?.children[l.mi]; };
   const go = n => { const el = find(); if (el) { el.scrollIntoView({block: "center"}); el.classList.add("dechl"); setTimeout(() => el.classList.remove("dechl"), 1800); }
     else if (n > 0) setTimeout(() => go(n - 1), 150); };           // the chat may still be loading
@@ -2823,19 +3024,24 @@ function decSheet(on = !DEC.sheet) {                 // the phone's entry: a ful
 }
 function decOpen() {                                   // the header button
   if (phone()) return decSheet(true);
-  DEC.open = true; localStorage.setItem("baton.decopen", "true"); DEC.v++;
+  WAIT.open = true; localStorage.setItem("baton.waitopen", "true"); DEC.v++;
   if (!COP.open) copToggle(true);
-  decDraw(); $("#copdec")?.scrollIntoView({block: "nearest"});
+  decDraw(); $("#copwait")?.scrollIntoView({block: "nearest"});
 }
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-dec]"); if (!b || !b.closest(".decbox,.decsheet")) return;
   const act = b.dataset.dec, row = b.closest(".deci"), x = row && decFind(row.dataset.id);
   if (act === "close") return decSheet(false);
-  if (act === "fold") { if (narrow()) return; DEC.open = !DEC.open; localStorage.setItem("baton.decopen", JSON.stringify(DEC.open)); DEC.v++; return decDraw(); }
+  if (act === "fold") { if (narrow()) return; WAIT.open = !WAIT.open; localStorage.setItem("baton.waitopen", JSON.stringify(WAIT.open)); DEC.v++; return decDraw(); }
   if (act === "later") { DEC.later = !DEC.later; DEC.v++; return decDraw(); }
   if (act === "all") return decApproveAll();
   if (act === "x" && x) { DEC.x.has(x.id) ? DEC.x.delete(x.id) : DEC.x.add(x.id); return; }        // the <details> toggles itself
   if (!x || DEC.gone.has(x.id) || x.retired) return;
+  // an item that answers leaves the queue and the next one slides under the pointer: the rest of a double or triple click
+  // (or an impatient second tap) must not answer that one too
+  const ACT = act === "approve" || act === "answer" || act === "send" || act === "key" || act === "dismiss";
+  if (ACT && Date.now() < (DEC.hold || 0)) return;
+  if (ACT) DEC.hold = Date.now() + 500;
   if (act === "edit") { DEC.edit.add(x.id); DEC.v++; decDraw(); const f = $(`.deci[data-id="${CSS.escape(x.id)}"] [data-dec-ed]`, b.closest(".decbox,.decsheet")); f?.focus(); return; }
   if (act === "cancel") { DEC.edit.delete(x.id); delete DEC.ed[x.id]; DEC.v++; return decDraw(); }
   if (act === "save") return decSave(x, row);
@@ -2905,35 +3111,53 @@ async function memAct(b) {
 // closes), closed by a tap above it, a swipe down or ✕. The Decisions badge stands out when something needs the owner (a
 // session asking, an open question); nothing opens by itself. The views and session filters are in a menu (☰). ──
 const NARROW_MQ = matchMedia("(max-width:699px)"), narrow = () => NARROW_MQ.matches;
-const PF_B = [["dec", "Decisions", "copdec", " decbox"], ["track", "Trackers", "coptrack", ""], ["goals", "Goals", "copgoals", ""],
-  ["qs", "Questions", "copqs", " cqs"], ["tasks", "Tasks", "coptasks", ""], ["watches", "Watches", "copwatches", ""]];
-const BADGES = ["dec", "qs", "track", "goals", "tasks", "watches"], BADGE_L = {dec: "Decide", qs: "Asks", track: "Track", goals: "Goals", tasks: "Tasks", watches: "Watch"};
+const PF_B = [["track", "Trackers", "coptrack", ""], ["goals", "Goals", "copgoals", ""], ["tasks", "Tasks", "coptasks", ""], ["watches", "Watches", "copwatches", ""]];
 const ctList = () => (D.coptasks || []).filter(t => t.state === "asked" || t.state === "answered" || (t.state === "reported" && now - (t.tc || t.t) < 1800));
 const goalList = () => (D.goals || []).filter(g => g.status === "active" || g.status === "paused" || now - (g.ended || 0) < 86400);
-function foldMeta() {          // per block: count, and what needs the owner now ("" when nothing)
-  const it = decItems(), ks = (D.trackers || []).filter(k => !tkClosed(k)), qs = $$("#copqs > .dq").map(x => x.dataset.qid);
-  return {dec: {n: it.length, hot: it.filter(x => x.kind === "session" || x.kind === "question").map(x => x.id).join()},
-    track: {n: ks.length, hot: ""}, goals: {n: goalList().length, hot: ""}, qs: {n: qs.length, hot: qs.join()},
-    tasks: {n: ctList().length, hot: ""}, watches: {n: (D.watches || []).filter(w => w.state === "active").length, hot: ""}};
+// status (trackers, tasks, goals, watches) behind one line; drawn only while it is open (the line itself is counts)
+const statOpen = () => COP.open && (narrow() ? BS.k === "status" : WAIT.stat);
+function statMeta() {
+  const ks = (D.trackers || []).filter(k => !tkClosed(k)), T = ctList();
+  return {trk: ks.length, bad: ks.filter(k => k.status === "blocked").length + (D.trackers || []).filter(k => k.status === "failed" && now - (k.ended || 0) < 3600).length,
+    tasks: T.length, tnew: T.filter(t => t.state === "answered").length, goals: goalList().length, watches: (D.watches || []).filter(w => w.state === "active").length};
 }
-function copFoldSync() {       // the badge bar and an open sheet's title; writes only what changed (runs after every redraw of a block)
+function statDraw() { if (!statOpen()) return; trackDraw(); goalsDraw(); watchesDraw(); copTasks(); }
+function foldMeta() {          // what the phone's two targets and the desktop's two bars count
+  const it = decLive();
+  return {dec: {n: it.length, hot: it.some(x => x.kind === "session" || x.kind === "question")}, stat: statMeta()};
+}
+function copWaitSync() {       // desktop: the "waiting on you" bar and the status line (writes only what changed)
+  const w = $("#copwait"), s = $("#copstat"); if (!w || !COP.open) return;
+  const M = foldMeta(), n = M.dec.n, later = (decD().later || []).length, retired = decItems().length - n, S = M.stat;
+  w.classList.toggle("hidden", !n && !later && !retired); w.classList.toggle("open", WAIT.open);
+  const wh = `<b>Waiting on you</b><span class="cn${n ? " need" : ""}">${n}</span><span class="cwn">${esc(n ? decNext() : "nothing right now" + (later ? `, ${later} snoozed` : ""))}</span>${CI.chev}`;
+  const wb = $(".cwbar", w); if (wb._h !== wh) { wb._h = wh; wb.innerHTML = wh; }
+  const any = S.trk || S.tasks || S.goals || S.watches;
+  s.classList.toggle("hidden", !any); s.classList.toggle("open", WAIT.stat);
+  const it = (k, l, x) => k ? `<span><span class="cn">${k}</span> ${l}${x || ""}</span>` : "";
+  const sh = it(S.trk, "tracking", S.bad ? ` · <em>${S.bad} need you</em>` : "") + it(S.tasks, S.tasks === 1 ? "task" : "tasks", S.tnew ? ` · <em>${S.tnew} new</em>` : "")
+    + it(S.goals, S.goals === 1 ? "goal" : "goals") + it(S.watches, S.watches === 1 ? "watch" : "watches") + CI.chev;
+  const sb = $(".csbar", s); if (sb._h !== sh) { sb._h = sh; sb.innerHTML = sh; }
+}
+function copFoldSync() {       // phone: two targets over the input (waiting on you, status); an open sheet's title
+  copWaitSync();
   if (!narrow() || !COP.open) return;
   const bar = $("#copbar"); if (!bar) return;
-  const M = foldMeta(), T = Object.fromEntries(PF_B.map(([k, t]) => [k, t]));
-  const h = BADGES.filter(k => M[k].n > 0 || (k !== "dec" && k !== "qs" && $("#" + PF_B.find(b => b[0] === k)[2])?.childElementCount))
-    .map(k => `<button class="cbadge${k === "dec" && (M.dec.hot || M.qs.hot) ? " hot" : ""}" data-sheet="${k}" title="${T[k]}" aria-label="${T[k]}: ${M[k].n}"><b>${M[k].n}</b><span>${BADGE_L[k]}</span></button>`).join("");
+  const M = foldMeta(), S = M.stat, sn = S.trk + S.tasks + S.goals + S.watches, need = S.bad + S.tnew;
+  const h = (M.dec.n ? `<button class="cbadge cwait${M.dec.hot ? " hot" : ""}" data-sheet="dec" title="Waiting on you" aria-label="Waiting on you: ${M.dec.n}"><b>${M.dec.n}</b><span>${esc(decNext())}</span></button>` : "")
+    + (sn ? `<button class="cbadge cstat" data-sheet="status" title="Status" aria-label="Status${need ? ": " + need + " need you" : ""}"><span>Status</span>${need ? `<b>${need}</b>` : ""}</button>` : "");
   if (bar._h !== h) { bar._h = h; bar.innerHTML = h; }
-  if (BS.k && T[BS.k]) { const st = $("#bsheet .dst"), t = `${T[BS.k]} · ${M[BS.k].n}`; if (st && st.textContent !== t) st.textContent = t; }
+  if (BS.k === "status") { const st = $("#bsheet .dst"); if (st && st.textContent !== "Status") st.textContent = "Status"; }
 }
 let foldQ = false;
 const foldSoon = () => { if (!foldQ) { foldQ = true; queueMicrotask(() => { foldQ = false; copFoldSync(); }); } };
-NARROW_MQ.addEventListener("change", () => { if (!narrow()) bsClose(); if (!COP.open) return; decDraw(); trackDraw(); goalsDraw(); watchesDraw(); copTasks(); copQsDraw(); copFoldSync(); });
-// bottom sheets (a block, or the menu): one at a time
+NARROW_MQ.addEventListener("change", () => { if (!narrow()) bsClose(); if (!COP.open) return; decDraw(); statDraw(); copQsDraw(); copFoldSync(); });
+// bottom sheets (status, or the menu): one at a time; Decisions has its own sheet (decSheet)
 const BS = {k: null};
 function bsEl() {
   let el = $("#bsheet"); if (el) return el;
   el = document.createElement("div"); el.id = "bsheet"; el.className = "decsheet bsheet hidden";
-  el.innerHTML = `<div class="dspanel" role="dialog"><div class="dsgrip" aria-hidden="true"></div><div class="dsh"><b class="dst"></b><span class="sp"></span><button class="ib" data-bsx title="Close (Esc)" aria-label="Close">✕</button></div><div class="bsb"></div></div>`;
+  el.innerHTML = `<div class="dspanel" role="dialog"><div class="dsgrip" aria-hidden="true"></div><div class="dsh"><b class="dst"></b><span class="sp"></span><button class="ib" data-bsx title="Close (Esc)" aria-label="Close">${CI.x}</button></div><div class="bsb"></div></div>`;
   document.body.appendChild(el);
   const p = el.firstElementChild; let y0 = null, dy = 0;
   el.addEventListener("click", e => { if (e.target === el || e.target.closest("[data-bsx]")) return bsClose(); const m = e.target.closest("[data-menu]"); if (m) menuGo(m.dataset.menu, m.dataset.v); });
@@ -2943,16 +3167,16 @@ function bsEl() {
   return el;
 }
 function bsOpen(k) {
-  if (k === "dec") return decSheet(true);
-  bsClose(); const el = bsEl(), body = $(".bsb", el); BS.k = k;
-  if (k === "menu") { $(".dst", el).textContent = "Menu"; body.innerHTML = menuHTML(); }
-  else { const b = $("#" + PF_B.find(x => x[0] === k)[2]); body.innerHTML = ""; if (b) body.appendChild(b);
+  if (k === "dec" || k === "qs") return decSheet(true);
+  bsClose(); const el = bsEl(), body = $(".bsb", el);
+  if (k === "menu") { BS.k = k; $(".dst", el).textContent = "Menu"; body.innerHTML = menuHTML(); }
+  else { BS.k = "status"; $(".dst", el).textContent = "Status"; body.innerHTML = ""; const t = $("#coptop"); if (t) body.appendChild(t); statDraw();
     body.insertAdjacentHTML("beforeend", `<div class="bsempty">Nothing here right now.</div>`); }
   el.classList.remove("hidden"); copFoldSync();
 }
 function bsClose() {
   const el = $("#bsheet"); if (!el || !BS.k) return;
-  if (BS.k !== "menu") { const id = PF_B.find(x => x[0] === BS.k)[2], b = $("#" + id, el), w = $(`#coptop .cblk[data-blk="${BS.k}"]`); if (b && w) w.appendChild(b); }
+  if (BS.k === "status") { const t = $("#coptop", el), w = $("#copstat"); if (t && w) w.appendChild(t); }
   BS.k = null; el.classList.add("hidden"); $(".bsb", el).innerHTML = "";
 }
 document.addEventListener("keydown", e => { if (e.key === "Escape" && BS.k) { e.preventDefault(); bsClose(); } });
@@ -2980,7 +3204,7 @@ function copTasks() {
   const ts_ = ctList(); foldSoon();
   const ans = ts_.filter(t => t.state === "answered"), asked = ts_.filter(t => t.state === "asked"), done = ts_.filter(t => t.state === "reported");
   const b = $("#copbtn"); if (b) { b.classList.toggle("ctnew", ans.length > 0); b.dataset.n = ans.length || ""; }
-  const el = $("#coptasks"); if (!el || !COP.open) return;
+  const el = $("#coptasks"); if (!el || !statOpen()) return;
   const CT_X = CT_XX || narrow();        // on a phone the block's own header folds it
   const line = t => t.state === "asked" ? (t.waiting ? esc(t.waiting) + " · " : "working on it · ") + esc(named(t.why || t.q).slice(0, 120)) : esc(named(gist(t.answer)));
   const who = t => esc(byId(t.to) ? nm(byId(t.to)) : t.label || "a session");
@@ -3007,7 +3231,7 @@ const ago2 = t => !t ? "" : now - t < 60 ? "just now" : dur(now - t) + " ago";
 const tkLink = u => { const m = /github\.com\/([\w.-]+\/[\w.-]+)\/(pull|actions\/runs)\/(\d+)/.exec(u);
   return m ? (m[2] === "pull" ? "PR " : "run ") + m[1].split("/")[1] + "#" + m[3] : u.replace(/^https?:\/\//, "").slice(0, 40); };
 function trackDraw() {
-  const el = $("#coptrack"); if (!el || !COP.open) return; foldSoon();
+  const el = $("#coptrack"); foldSoon(); if (!el || !statOpen()) return;
   const tko = TK.open || narrow();
   const ks = D.trackers || [], act = ks.filter(k => !tkClosed(k)), recent = ks.filter(k => tkClosed(k) && now - (k.ended || 0) < 3600),
     old = ks.filter(k => tkClosed(k) && now - (k.ended || 0) >= 3600);
@@ -3042,7 +3266,7 @@ const WB = {open: LS("baton.wbopen", false)};
 const watchSum = w => w ? `${w.kind} ${w.kind === "session" ? pidName(w.target) : w.target} until ${w.until}` : "";
 const untilT = t => { const s = t - Date.now() / 1000; return s <= 0 ? "now" : s < 3600 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(s < 36000 ? 1 : 0) + " h"; };
 function watchesDraw() {
-  const el = $("#copwatches"); if (!el || !COP.open) return; foldSoon();
+  const el = $("#copwatches"); foldSoon(); if (!el || !statOpen()) return;
   const wo = WB.open || narrow();
   const ws_ = D.watches || [], act = ws_.filter(w => w.state === "active"), ended = ws_.filter(w => w.state !== "active");
   const row = w => `<div class="tr wr s-${w.state}"><div class="trh"><b>${esc(w.id)}</b><span class="trg">${esc(watchSum(w))}${w.status ? ` · <span class="small">${esc(w.status)}</span>` : ""}</span>
@@ -3056,7 +3280,7 @@ function watchesDraw() {
 const GB = {open: LS("baton.gbopen", true), x: new Set()};
 const GST = {active: "active", paused: "paused", done: "done", stopped: "stopped"};
 function goalsDraw() {
-  const el = $("#copgoals"); if (!el || !COP.open) return; foldSoon();
+  const el = $("#copgoals"); foldSoon(); if (!el || !statOpen()) return;
   const gs = goalList(), go = GB.open || narrow();
   const card = g => { const u = g.usage, L = g.limits, open = GB.x.has(g.id), pct = Math.min(100, 100 * u.spent / L.budget);
     const done = g.tasks.filter(t => t.status === "done").length;
@@ -3087,21 +3311,29 @@ async function goalCtl(b) {
   poll();
 }
 function copInit() {
-  $("#cop").innerHTML = `<div class="coph"><button class="ib copmenu" id="copmenu" title="Menu: views and sessions" aria-label="Menu">☰</button><b>✦ copilot</b><span class="sp"></span><button class="ib copdecb hidden" id="copdecb" title="Decisions waiting on you">◧<b class="decn"></b></button>
-      <button class="ib" id="copaab" title="Auto mode">AUTO</button><button class="ib" id="copautob" title="Automatic mode">⚡</button><button class="ib" id="copmemb" title="Memory: what the copilot remembers about you and your projects">◉</button><button class="ib" id="copnew" title="New conversation">↺</button><button class="ib" id="copx" title="Close (Alt+C)">✕</button></div>
+  $("#cop").innerHTML = `<div class="coph"><button class="ib copmenu" id="copmenu" title="Menu: views and sessions" aria-label="Menu">${CI.menu}</button><b>Copilot</b><span class="sp"></span><button class="ib copdecb hidden" id="copdecb" title="Waiting on you"><b class="decn"></b></button>
+      <button class="ib copaab" id="copaab" title="Auto mode">AUTO</button><button class="ib" id="copautob" title="Automatic mode">${CI.bolt}</button><button class="ib" id="copmore" title="Memory, new conversation" aria-label="More">${CI.more}</button><button class="ib" id="copx" title="Close (Alt+C)" aria-label="Close">${CI.x}</button></div>
+    <div class="copmorem hidden" id="copmorem"><button id="copmemb" title="Memory: what the copilot remembers about you and your projects">Memory</button><button id="copnew" title="Start a new conversation">New conversation</button></div>
     <div class="copmem hidden" id="copmem"></div>
     <div class="copmem hidden" id="copauto"></div>
-    <div id="coptop">${PF_B.map(([k, t, id, cls]) => `<div class="cblk" data-blk="${k}"><div class="coptasks${cls}" id="${id}"></div></div>`).join("")}</div>
+    <div class="copwait hidden" id="copwait"><button class="cwbar" data-wait></button><div class="cwq"><div class="coptasks decbox" id="copdec"></div></div></div>
+    <div class="copstat hidden" id="copstat"><button class="cwbar csbar" data-stat></button><div id="coptop">${PF_B.map(([k, t, id, cls]) => `<div class="cblk" data-blk="${k}"><div class="coptasks${cls}" id="${id}"></div></div>`).join("")}</div></div>
     <div class="coplog" id="coplog"></div>
     <div class="copbar" id="copbar"></div>
     <div class="copf"><div class="copctx" id="copctx"></div><div class="att" data-att="copilot"></div>
       <div class="cq" id="copq"></div>
       <div class="cmp"><button class="attbtn" data-attach title="Attach a screenshot, photo or file: the copilot sees images">${ICON.clip}</button><button class="attbtn micb" data-mic title="Dictate (hold Right Ctrl · Alt+Shift+V)">${ICON.mic}</button><textarea id="copin" rows="1" placeholder="Ask the copilot…" title="↵ send · ⇧↵ new line"></textarea>
-      <button class="send" id="copgo" title="Send">↑</button></div></div>
+      <button class="send" id="copgo" title="Send" aria-label="Send">${CI.up}</button></div></div>
     <div class="copgrip" id="copgrip" title="Drag to resize"></div>`;
   $("#copx").onclick = () => copToggle(false);
   $("#copdecb").onclick = () => decSheet(true);
   $("#copmenu").onclick = () => bsOpen("menu");
+  $("#copmore").onclick = () => $("#copmorem").classList.toggle("hidden");
+  $("#copmorem").addEventListener("click", () => $("#copmorem").classList.add("hidden"));
+  $("#copwait").addEventListener("click", e => { if (!e.target.closest("[data-wait]")) return; if (narrow()) return decSheet(true);
+    WAIT.open = !WAIT.open; localStorage.setItem("baton.waitopen", JSON.stringify(WAIT.open)); DEC.v++; decDraw(); });
+  $("#copstat").addEventListener("click", e => { if (!e.target.closest("[data-stat]")) return; if (narrow()) return bsOpen("status");
+    WAIT.stat = !WAIT.stat; localStorage.setItem("baton.statopen", JSON.stringify(WAIT.stat)); statDraw(); copWaitSync(); });
   $("#copnew").onclick = async () => { if (COP.busy) return; await api("/api/copilot/reset", {}); COP.items = []; copDraw(); toast("New copilot conversation"); };
   $("#copgo").onclick = () => copSend($("#copin").value);
   $("#copq").addEventListener("input", e => { const t = e.target.closest("[data-qi]"); if (t && COP.queue[+t.dataset.qi]) COP.queue[+t.dataset.qi].text = t.value; });
@@ -3170,8 +3402,7 @@ function copInit() {
       if (CT_OPEN.has(id)) CT_OPEN.delete(id); else { CT_OPEN.add(id); if (t?.state === "answered") ctRead([id]); }   // opening it is reading it
       copTasks(); }
   });
-  $("#copqs").addEventListener("click", e => { copQClick(e); });
-  for (const id of ["#copqs", "#coplog"]) $(id).addEventListener("input", e => { const t = e.target.closest("[data-qtxt]"); if (t) COP.qtxt[t.closest(".dq").dataset.qid] = t.value; });
+  for (const id of ["#coplog"]) $(id).addEventListener("input", e => { const t = e.target.closest("[data-qtxt]"); if (t) COP.qtxt[t.closest(".dq").dataset.qid] = t.value; });
   $("#coplog").addEventListener("click", e => {
     if (copQClick(e)) return;
     const q = e.target.closest("[data-q]"); if (q) { copSend(q.dataset.q); return; }
@@ -3190,6 +3421,8 @@ function copInit() {
       copApproveAll(mi, al);
       return;
     }
+    const fd = e.target.closest("[data-fold]");            // a spent card: one line; a tap opens it, a tap on its head folds it again
+    if (fd && !e.target.closest("button:not([data-fold]),textarea,a,input")) { const k = fd.dataset.fold; COP.exp.has(k) ? COP.exp.delete(k) : COP.exp.add(k); copRedraw(+k.split(":")[0]); return; }
     const b = e.target.closest("[data-cx]"); if (!b) return;
     const c = COP.items[+b.dataset.m].acts[+b.dataset.c];
     if (b.dataset.cx === "aundo") { if (c.aauto === "queued") { c.aauto = "undone"; aaLog("undone", c); } copDraw(); return; }

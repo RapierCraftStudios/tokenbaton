@@ -1,7 +1,7 @@
 // DOM selectors of the page's Decisions tray, in one place (from the page agent's report).
 export const SEL = {
-  tray: "#copdec",                        // the tray section at the top of the copilot panel
-  fold: '#copdec [data-dec="fold"]',      // fold toggle (localStorage baton.decopen)
+  tray: "#copdec",                        // the queue ("Waiting on you") at the top of the copilot panel
+  fold: '#copwait [data-wait]',           // the "Waiting on you" bar: opens and folds the queue (localStorage baton.waitopen)
   badge: "#decbtn", badgeN: "#decbtn .decn",
   sheet: "#decsheet", sheetBody: "#decsheetb", sheetClose: '[data-dec="close"]',   // phone: #decbtn opens the sheet
   group: ".decg", item: ".deci",          // .deci[data-id][data-kind]; groups .decg[data-kind]

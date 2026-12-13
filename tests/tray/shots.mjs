@@ -45,7 +45,7 @@ try {
     await ev(`(() => { const l = document.getElementById("coplog"); if (l) l.scrollTop = l.scrollHeight; return 1; })()`);
     await shot("phone-copilot-panel");
   } else {
-    await ev(`localStorage.setItem("baton.decopen", "1"), copToggle(true), 1`);
+    await ev(`(WAIT.open = true), localStorage.setItem("baton.waitopen", "true"), copToggle(true), 1`);
     await until(`document.querySelectorAll(${JSON.stringify(SEL.item)}).length >= 5`, 15000); await sleep(800);
     await ev(`document.querySelector("#copdec")?.scrollIntoView(), 1`);
     check("tray shows items", await ev(`document.querySelectorAll(${JSON.stringify(SEL.item)}).length`) >= 5);

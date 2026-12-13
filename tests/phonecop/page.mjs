@@ -1,8 +1,9 @@
 // The copilot on a phone, chat first, against a TEST instance only. Started by tests/phonecop/e2e.sh.
 //   STAGE=empty|full MODE=after|before BATON_TEST_TOKEN=.. node tests/phonecop/page.mjs http://<host>:<test port>
 // At 390x844 and 360x780 with touch: the phone opens into the chat; a bar of at most 44 px on top, nothing above the
-// conversation, which gets at least 70% of the screen; the blocks are badges over the input box, each opening a bottom
-// sheet closed by a tap above it, a swipe down or ✕; the Decisions badge stands out when something needs the owner; the
+// conversation, which gets at least 70% of the screen; copilot mode (2026-12-13): two targets over the input box, "waiting
+// on you" (its count and the next item) and "Status" (trackers, goals, tasks, watches), each opening a bottom sheet closed by
+// a tap above it, a swipe down or ✕; "waiting on you" stands out when a session or a question needs the owner; the
 // views and session filters are in a menu, not tabs; a toast covers neither the input box nor the conversation's last
 // line. On a computer nothing of this shows.
 import {launch, checker, sleep} from "../tray/lib.mjs";
@@ -32,11 +33,11 @@ try {
   await b.goto(); await ev(`localStorage.clear(), 1`); await b.goto();
   if (before) { await ev(`COP.open || copToggle(true), 1`); await until(`!!document.getElementById("coplog") && !COP.loading`, 15000); }
   check("a phone opens into the chat", await until(`COP.open && !!document.getElementById("coplog") && !COP.loading`, 15000));
-  if (stage === "full") await until(`decItems().length >= 20 && (D.trackers || []).filter(k => !tkClosed(k)).length >= 10 && !!document.querySelector("#coptrack *") && !!document.querySelector("#copgoals *")`, 30000, 250);
+  if (stage === "full") await until(`decItems().length >= 20 && (D.trackers || []).filter(k => !tkClosed(k)).length >= 10 && goalList().length >= 1`, 30000, 250);
   for (const m of ["how is the release going", "and the invoices?"]) { const n0 = await ev(`COP.items.length`); await ev(`copSend(${Q(m)}), 1`);
     await until(`COP.items.length > ${n0} + 1 && !COP.busy && !COP.items.at(-1).live`, 30000, 200); }
   await ev(`(() => { document.getElementById("toast")?.classList.add("hidden"); const l = document.getElementById("coplog"); l.scrollTop = l.scrollHeight; return 1; })()`); await sleep(500);
-  if (stage === "full") console.log("tray: " + JSON.stringify(await ev(`({decisions: decItems().length, trackers: (D.trackers || []).filter(k => !tkClosed(k)).length, goals: goalList().length, questions: document.querySelectorAll("#copqs > .dq").length, tasks: ctList().length})`)));
+  if (stage === "full") console.log("tray: " + JSON.stringify(await ev(`({decisions: decItems().length, trackers: (D.trackers || []).filter(k => !tkClosed(k)).length, goals: goalList().length, questions: decLive().filter(x => x.kind === "question").length, tasks: ctList().length})`)));
   for (const [w, h] of [[390, 844], [360, 780]]) {
     await b.viewport(w, h, true); await sleep(600);
     const v = await ev(VIEW);
@@ -49,29 +50,29 @@ try {
   let v = await ev(VIEW);
   if (stage === "empty") check("an empty tray: no badges", v.badges.length === 0, v.badges);
   else {
-    check("a full tray: a badge each for decisions, questions, trackers, goals, tasks and watches, with counts", ["dec", "qs", "track", "goals", "tasks", "watches"].every(k => v.badges.some(x => x.startsWith(k))) && v.badges.every(x => /:\d+$/.test(x)), v.badges);
-    check("the Decisions badge stands out (a session asking, open questions)", v.badges.some(x => x.startsWith("dec*")), v.badges);
+    check("a full tray: two targets, waiting on you (with its count) and status", v.badges.length === 2 && /^dec\*?:\d+$/.test(v.badges[0]) && v.badges[1].startsWith("status"), v.badges);
+    check("waiting on you stands out (a session asking, open questions) and names the next item", v.badges[0].startsWith("dec*") && await ev(`document.querySelector('#copbar [data-sheet="dec"] span').textContent.length > 5`), v.badges);
     check("nothing opened by itself over the chat", await ev(closed));
     check("the chat's bar has no second Decisions button (the badge is it)", await ev(`!document.getElementById("copdecb").getClientRects().length`));
     for (const w of [390, 360]) { await b.viewport(w, w === 390 ? 844 : 780, true); await sleep(300);
-      check(`${w} px: all six badges fit in the bar, none cut off, none scrolled away`, await ev(`(() => { const b = document.getElementById("copbar"), R = b.getBoundingClientRect(); return b.scrollWidth <= b.clientWidth + 1 && [...b.children].every(c => { const r = c.getBoundingClientRect(); return r.left >= R.left - 1 && r.right <= R.right + 1 && r.width >= 44; }); })()`)); }
+      check(`${w} px: both targets fit in the bar, none cut off, none scrolled away`, await ev(`(() => { const b = document.getElementById("copbar"), R = b.getBoundingClientRect(); return b.scrollWidth <= b.clientWidth + 1 && [...b.children].every(c => { const r = c.getBoundingClientRect(); return r.left >= R.left - 1 && r.right <= R.right + 1 && r.width >= 44; }); })()`)); }
     await b.viewport(390, 844, true); await sleep(300);
     const sz = await ev(`[...document.querySelectorAll("#copbar [data-sheet]")].map(e => { const r = e.getBoundingClientRect(); return Math.min(r.width, r.height); })`);
     check("every badge is at least 44 px", sz.length && sz.every(x => x >= 44), sz);
     const ways = ["tap", "swipe", "x"]; let i = 0;
-    for (const k of ["dec", "qs", "track", "goals", "tasks", "watches"]) {
+    for (const k of ["dec", "status", "dec", "status"]) {
       await tap(`document.querySelector('#copbar [data-sheet="${k}"]')`); await sleep(300);
       const s = await ev(SHEET);
-      check(`${k}: its badge opens a bottom sheet with its title and its items`, s && Math.abs(s.bottom - s.H) <= 1 && s.top >= 40 && /\w+ · \d+/.test(s.title || "") && (s.items > 0 || s.text > 20), s);
-      if (k === "track") await shot("sheet-trackers");
+      check(`${k}: its target opens a bottom sheet with its title and its items`, s && Math.abs(s.bottom - s.H) <= 1 && s.top >= 40 && (k === "dec" ? /\w+ · \d+/.test(s.title || "") : s.title === "Status") && (s.items > 0 || s.text > 20), s);
+      if (k === "status" && i < 2) await shot("sheet-status");
       const how = ways[i++ % 3];
       if (how === "tap") await touch(195, 12);
       else if (how === "swipe") await swipe(`document.querySelector("#bsheet:not(.hidden) .dsh, #decsheet:not(.hidden) .dsh")`);
       else await tap(`document.querySelector("#bsheet:not(.hidden) [data-bsx], #decsheet:not(.hidden) [data-dec=close]")`);
       check(`${k}: the sheet closes with a ${how === "x" ? "tap on ✕" : how === "tap" ? "tap above it" : "swipe down"}`, await until(closed, 2000, 100));
     }
-    const back = await ev(`({blocks: ["copdec", "coptrack", "copgoals", "copqs", "coptasks", "copwatches"].every(id => document.getElementById(id)?.closest("#coptop")), bars: document.querySelectorAll("#copbar [data-sheet]").length})`);
-    check("every block went back to its place after its sheet closed", back.blocks && back.bars >= 6, back);
+    const back = await ev(`({blocks: ["coptrack", "copgoals", "coptasks", "copwatches"].every(id => document.getElementById(id)?.closest("#coptop")?.closest("#copstat")), bars: document.querySelectorAll("#copbar [data-sheet]").length})`);
+    check("the status blocks went back to their place after the sheet closed", back.blocks && back.bars === 2, back);
   }
   if (before) { await ev(`copToggle(false), 1`); await sleep(1200); await shot(`sessions-${stage}`); throw new Error("before: shots only"); }
   // a toast: not over the input box, nor over the conversation's last line
@@ -99,7 +100,7 @@ try {
   // a computer: none of this
   await b.viewport(1440, 900, false); await sleep(600);
   const d = await ev(`({bar: getComputedStyle(document.getElementById("copbar")).display, menu: getComputedStyle(document.getElementById("copmenu")).display, mb: getComputedStyle(document.getElementById("menubtn")).display, top: getComputedStyle(document.getElementById("coptop")).display})`);
-  check("a computer: no badge bar, no menu buttons, the blocks in the panel as before", d.bar === "none" && d.menu === "none" && d.mb === "none" && d.top === "contents", d);
+  check("a computer: no badge bar, no menu buttons; the status behind its line (folded)", d.bar === "none" && d.menu === "none" && d.mb === "none" && d.top === "none", d);
 } catch (e) { check("no error: " + e.message, false); }
 finally { b.close(); }
 console.log(before || ok() ? "all passed" : "FAILED");
