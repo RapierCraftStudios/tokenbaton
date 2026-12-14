@@ -7,6 +7,7 @@ Reached through `tokenbaton keepalive|prime|login|status`; never prints a token.
   tokenbaton keepalive [--dry-run] | --install | --uninstall
   tokenbaton prime [--dry-run] | --install | --uninstall
   tokenbaton login <N> | --new [claude auth login args...]
+  tokenbaton login codex|pi [N|--new]   (bin/tokenbaton-agent)
 """
 import glob
 import json
@@ -192,7 +193,20 @@ def cmd_status(args):
     for r in rows:
         print("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip())
     print("\n* = current account; 5H/7D '*' = sample is from before the window reset (stale)")
+    other_harnesses()
     return 0
+
+
+def other_harnesses():
+    """the accounts of the other harnesses (Codex, pi), from tokenbaton-agent; nothing when there are none"""
+    try:
+        r = subprocess.run([sys.executable, os.path.join(BIN, "tokenbaton-agent"), "status"],
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return
+    if r.stdout.strip():
+        print("\nOther harnesses (tokenbaton login codex|pi):")
+        print(r.stdout.rstrip())
 
 
 # --------------------------------------------------------------- keepalive
@@ -622,6 +636,8 @@ def restore_login(n, saved):
 
 
 def cmd_login(args):
+    if args and args[0] in ("codex", "pi"):     # another harness's login: tokenbaton-agent
+        return subprocess.call([sys.executable, os.path.join(BIN, "tokenbaton-agent"), "login", *args])
     if not args or args[0] in ("-h", "--help"):
         print("usage: tokenbaton login <N> | --new [--email ADDR] [--sso] [--console]")
         return 2

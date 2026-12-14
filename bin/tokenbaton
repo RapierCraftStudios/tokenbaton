@@ -10,7 +10,9 @@
 # Set TOKENBATON_SWITCH_AT=0 to turn this off. Manual switch: /exit, Enter.
 #   tokenbaton [N] [claude args...]   (N = starting profile; default: last used)
 #   tokenbaton --pick                  print the account with the most room right now
+#   tokenbaton --pick --harness codex|pi   the same among that harness's accounts (bin/tokenbaton-agent)
 #   tokenbaton status | keepalive|prime [--dry-run|--install|--uninstall] | login <N>|--new
+#   tokenbaton login codex|pi [N|--new]   another harness's login (bin/tokenbaton-agent)
 #   tokenbaton board [--popup]         the Claude panes in tmux that are waiting for you
 #   tokenbaton rewatch [pid...]        give windows started on older code the current watcher
 # Each window's watcher costs nothing at the [Enter] prompt and reads only its own
@@ -674,6 +676,10 @@ profile="$(cat "$STATE" 2>/dev/null || echo 1)"
 # --pick: print the best logged-in profile with room (see ranked) and exit.
 # Headless runs use it through tokenbaton-exec.
 # --pick --not 2,4: never those profiles (baton's limit backstop: the account a session is stopped on).
+# --pick --harness codex|pi [--not ID,...]: the same for another harness's accounts (tokenbaton-agent)
+if [[ "${1:-}" == "--pick" && "${2:-}" == --harness ]]; then
+  exec "$(dirname "$(readlink -f "$0")")/tokenbaton-agent" pick "${@:2}"
+fi
 if [[ "${1:-}" == "--pick" ]]; then
   skip=0; [[ "${2:-}" == --not && "${3:-}" =~ ^[0-9,]+$ ]] && skip="$3"
   best="$(ranked "$skip" | head -1)"

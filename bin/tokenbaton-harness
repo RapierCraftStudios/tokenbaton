@@ -54,7 +54,12 @@ class Harness:
 
 
 CLAUDE = Harness("claude", "Claude Code", ["claude"], caps=CAPS)
-HARNESSES = {"claude": CLAUDE}
+# Codex: approvals are answered by you or baton's rules; restarts and limit moves go through tokenbaton-agent
+CODEX = Harness("codex", "Codex", ["codex"], caps=("approvals", "limit_move", "restart"), exit_cmd="/quit")
+# pi runs on node; its command line names the package
+PI = Harness("pi", "pi", ["node", "pi"], caps=("approvals", "limit_move", "restart"), cmdline="pi-coding-agent",
+             binary="pi", exit_cmd="/quit")
+HARNESSES = {"claude": CLAUDE}          # Codex and pi are registered by the step that teaches baton to read them
 DEFAULT = CLAUDE
 
 
@@ -92,6 +97,224 @@ def find_proc(ppid, depth=4, only=None):
                 continue
         todo = nxt
     return None, None
+
+
+# ── accounts of the harnesses other than Claude (Claude keeps tokenbaton's ~/.claude-N profiles, live.N and used.N) ──
+# An account is one login of one harness: codex:1 (~/.codex, the login Codex already has), codex:N (~/.codex-N),
+# pi:<provider> (~/.pi/agent) and pi:N:<provider> (~/.pi-N). Accounts that resolve to the same provider login share
+# one usage pool (pi's openai-codex login is the ChatGPT account Codex uses): a pool has one meter, and moving within
+# a pool doesn't help, so ranking and limit moves work on pools. Tokens are read only to tell logins apart (a hash)
+# and to say whether a login exists; they are never printed or written anywhere.
+import hashlib, json, time
+
+HOME = os.path.expanduser("~")
+ACC = os.environ.get("TOKENBATON_HOME") or os.path.join(HOME, ".tokenbaton")
+SWITCH_AT = int(os.environ.get("TOKENBATON_SWITCH_AT") or 99)
+METERS = os.path.join(ACC, "meters")
+# pi providers that are never an account: Claude subscriptions stay in Claude Code (owner, 2026-12-14)
+PI_REFUSED = ("anthropic",)
+
+
+def _hash(v):
+    return hashlib.sha256(str(v).encode()).hexdigest()[:12]
+
+
+def _json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _jwt_email(tok):
+    """the email claim of an id token (its payload is not secret; the token itself is never kept)"""
+    try:
+        import base64
+        part = tok.split(".")[1]
+        d = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        return d.get("email") or (d.get("https://api.openai.com/profile") or {}).get("email") or ""
+    except Exception:
+        return ""
+
+
+class Account:
+    def __init__(self, harness, n, home, provider="", logged_in=False, ident="", who="", kind=""):
+        self.harness, self.n, self.home, self.provider = harness, n, home, provider
+        self.logged_in, self.ident, self.who, self.kind = logged_in, ident, who, kind
+        if harness == "codex":
+            self.id = f"codex:{n}"
+        else:
+            self.id = f"pi:{provider}" if n == 1 else f"pi:{n}:{provider}"
+        # the pool: ChatGPT logins by account, API keys by key
+        self.pool = (f"chatgpt-{ident}" if kind == "chatgpt" else f"{provider}-{ident}") if ident else f"none-{self.id}"
+
+    def env(self):
+        """what the harness needs to run on this account"""
+        if self.harness == "codex":
+            return {"CODEX_HOME": self.home}
+        return {"PI_CODING_AGENT_DIR": self.home}
+
+    def as_dict(self, now=None):
+        m = meter(self.pool, now)
+        return {"id": self.id, "harness": self.harness, "n": self.n, "provider": self.provider, "who": self.who,
+                "logged_in": self.logged_in, "pool": self.pool, "kind": self.kind, **m}
+
+    def __repr__(self):
+        return f"<account {self.id} pool={self.pool}>"
+
+
+def codex_home(n):
+    """codex:1 is the login Codex already has ($CODEX_HOME or ~/.codex); codex:N lives in ~/.codex-N"""
+    if n == 1:
+        return os.environ.get("TOKENBATON_CODEX_HOME1") or os.path.join(HOME, ".codex")
+    return os.path.join(HOME, f".codex-{n}")
+
+
+def pi_home(n):
+    if n == 1:
+        return os.environ.get("TOKENBATON_PI_HOME1") or os.path.join(HOME, ".pi", "agent")
+    return os.path.join(HOME, f".pi-{n}")
+
+
+def _numbered(prefix):
+    out = {1}
+    try:
+        for d in os.listdir(HOME):
+            if d.startswith(prefix) and d[len(prefix):].isdigit() and int(d[len(prefix):]) > 1:
+                out.add(int(d[len(prefix):]))
+    except OSError:
+        pass
+    return sorted(out)
+
+
+def codex_account(n):
+    home = codex_home(n)
+    a = _json(os.path.join(home, "auth.json")) or {}
+    t = a.get("tokens") or {}
+    if t.get("account_id") and t.get("refresh_token"):
+        return Account("codex", n, home, "openai", True, _hash(t["account_id"]), _jwt_email(t.get("id_token") or ""), "chatgpt")
+    if a.get("OPENAI_API_KEY"):
+        return Account("codex", n, home, "openai", True, _hash(a["OPENAI_API_KEY"]), "API key", "key")
+    return Account("codex", n, home, "openai", False)
+
+
+def pi_accounts(n):
+    home = pi_home(n)
+    out = []
+    for prov, c in sorted((_json(os.path.join(home, "auth.json")) or {}).items()):
+        if not isinstance(c, dict) or prov.startswith(PI_REFUSED):
+            continue
+        if c.get("type") == "oauth":
+            ident = c.get("accountId") or ""
+            ok = bool(c.get("refresh") or c.get("access"))
+            kind = "chatgpt" if prov == "openai-codex" else "oauth"
+            out.append(Account("pi", n, home, prov, ok, _hash(ident) if ident else "", "", kind))
+        elif c.get("type") == "api_key" and c.get("key"):
+            out.append(Account("pi", n, home, prov, True, _hash(c["key"]), "API key", "key"))
+    return out
+
+
+def accounts(harness=None):
+    """every account of every non-Claude harness (or of one), logged in or not, in a stable order"""
+    out = []
+    if harness in (None, "codex"):
+        out += [codex_account(n) for n in _numbered(".codex-")]
+        out = [a for a in out if a.logged_in or a.n == 1 or os.path.isdir(a.home)]
+    if harness in (None, "pi"):
+        for n in _numbered(".pi-"):
+            out += pi_accounts(n)
+    return out
+
+
+def account(aid):
+    """the account with this id (codex = codex:1), or None"""
+    aid = {"codex": "codex:1"}.get(aid, aid)
+    return next((a for a in accounts(aid.split(":")[0]) if a.id == aid), None)
+
+
+def duplicates(accs):
+    """{account id: the earlier account id on the same login}: within one harness, two accounts on one login are one"""
+    seen, out = {}, {}
+    for a in accs:
+        if not a.logged_in or not a.ident:
+            continue
+        k = (a.harness, a.pool)
+        if k in seen:
+            out[a.id] = seen[k]
+        else:
+            seen[k] = a.id
+    return out
+
+
+# ── meters: one per pool, the same five fields as Claude's live.N: 5h% 5h-reset 7d% 7d-reset saved-at ──
+def _meter_file(pool):
+    return os.path.join(METERS, pool + ".live")
+
+
+def meter_write(pool, p5, r5, p7, r7, at=None):
+    os.makedirs(METERS, exist_ok=True)
+    f = _meter_file(pool)
+    tmp = "%s.%d.tmp" % (f, os.getpid())
+    with open(tmp, "w") as fh:
+        fh.write("%d %d %d %d %d\n" % (round(p5), int(r5), round(p7), int(r7), int(at or time.time())))
+    os.replace(tmp, f)
+
+
+def mark_limited(pool, until):
+    """a pool with no meter (an API key) that answered with a limit or quota error: full until `until`"""
+    os.makedirs(METERS, exist_ok=True)
+    with open(os.path.join(METERS, pool + ".limited"), "w") as f:
+        f.write("%d\n" % int(until))
+
+
+def meter(pool, now=None):
+    """{p5, r5, p7, r7, at, used, limited_until}: a window that already reset counts as 0; used is the higher live one
+       (None when nothing is known)"""
+    now = now or time.time()
+    out = {"p5": None, "r5": 0, "p7": None, "r7": 0, "at": 0, "used": None, "limited_until": 0}
+    try:
+        p5, r5, p7, r7, at = (int(x) for x in open(_meter_file(pool)).read().split()[:5])
+        p5, p7 = (0 if r5 and r5 < now else p5), (0 if r7 and r7 < now else p7)
+        out.update(p5=p5, r5=r5, p7=p7, r7=r7, at=at, used=max(p5, p7))
+    except (OSError, ValueError):
+        pass
+    try:
+        until = int(open(os.path.join(METERS, pool + ".limited")).read().split()[0])
+        if until > now:
+            out.update(limited_until=until, used=100)
+    except (OSError, ValueError, IndexError):
+        pass
+    return out
+
+
+def urgency(m, now):
+    """weekly quota at risk, as tokenbaton's urgency(): unused weekly percent per hour left before the weekly reset
+       (x1000); a window that isn't running counts as 100% over a full week"""
+    if m["r7"] and m["r7"] > now and m["p7"] is not None:
+        left = max(900, m["r7"] - now)
+        return int((100 - min(100, m["p7"])) * 3600000 / left)
+    return 100 * 1000 // 168
+
+
+def ranked(harness, skip=(), now=None):
+    """logged-in accounts of this harness with room, best first, the way tokenbaton ranks Claude profiles (most weekly
+       quota at risk, then lowest usage, then lowest number). skip: account ids whose whole pools are left out. One
+       account per pool (the first), and never a duplicate login."""
+    now = now or time.time()
+    accs = accounts(harness)
+    dup = duplicates(accs)
+    bad_pools = {a.pool for a in accs if a.id in skip}
+    rows, pools = [], set()
+    for k, a in enumerate(accs):
+        if not a.logged_in or a.id in dup or a.pool in bad_pools or a.pool in pools:
+            continue
+        m = meter(a.pool, now)
+        if SWITCH_AT > 0 and m["used"] is not None and m["used"] >= SWITCH_AT:
+            continue
+        pools.add(a.pool)
+        rows.append((-urgency(m, now), m["used"] or 0, k, a))
+    return [r[3] for r in sorted(rows, key=lambda r: r[:3])]
 
 
 if __name__ == "__main__":

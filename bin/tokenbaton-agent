@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""tokenbaton for the harnesses other than Claude Code (Codex, pi): their accounts, logins and account choice.
+Claude Code keeps bin/tokenbaton and its ~/.claude-N profiles; `tokenbaton` hands these to this program.
+
+  tokenbaton status                        (Claude's table, then these rows)
+  tokenbaton-agent status [codex|pi]       every account: login, who, pool, 5-hour and weekly meters, usable
+  tokenbaton --pick --harness codex [--not codex:1,...]
+                                           the best account of that harness with room (one per usage pool)
+  tokenbaton login codex [N|--new]         sign in another ChatGPT account in ~/.codex-N (device code, works
+                                           over SSH); everything but its login is shared with ~/.codex
+  tokenbaton login pi [N]                  open pi on ~/.pi-N to /login a provider (never an Anthropic one)
+Never prints a token.
+"""
+import importlib.machinery, importlib.util, json, os, shutil, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+_hl = importlib.machinery.SourceFileLoader("harness", os.path.join(HERE, "tokenbaton-harness"))
+H = importlib.util.module_from_spec(importlib.util.spec_from_loader("harness", _hl))
+_hl.exec_module(H)
+
+# Codex files that belong to one login; everything else in a codex home is shared with ~/.codex
+CODEX_OWN = ("auth.json", ".credentials.json")
+PI_OWN = ("auth.json",)
+
+
+def rel(t, now):
+    if not t:
+        return "-"
+    d = int(t - now)
+    a = abs(d)
+    s = "%dd%dh" % (a // 86400, a % 86400 // 3600) if a >= 86400 else "%dh%02dm" % (a // 3600, a % 3600 // 60) if a >= 3600 else "%dm" % (a // 60)
+    return ("in " + s) if d > 0 else (s + " ago")
+
+
+def cell(p, r, now):
+    return "-" if p is None else "%d%% %s" % (p, rel(r, now)) if r and r > now else "%d%%" % p
+
+
+def rows(harness=None, now=None):
+    now = now or time.time()
+    accs = H.accounts(harness)
+    dup = H.duplicates(accs)
+    out = []
+    for a in accs:
+        m = H.meter(a.pool, now)
+        if not a.logged_in:
+            ok = f"no (not logged in: tokenbaton login {a.harness}" + (f" {a.n})" if a.n > 1 else ")")
+        elif a.id in dup:
+            ok = f"no (DUPLICATE of {dup[a.id]}, same login)"
+        elif m["limited_until"]:
+            ok = f"no (at its limit until {time.strftime('%H:%M', time.localtime(m['limited_until']))})"
+        elif m["used"] is not None and m["used"] >= H.SWITCH_AT:
+            ok = "no (at its limit)"
+        else:
+            ok = "yes"
+        shared = [b.id for b in accs if b is not a and b.pool == a.pool and a.ident]
+        out.append((a.id, a.who or a.kind or "-", a.pool.rsplit("-", 1)[0] + (" (shared with " + ", ".join(shared) + ")" if shared else ""),
+                    cell(m["p5"], m["r5"], now), cell(m["p7"], m["r7"], now), ok))
+    return out
+
+
+def cmd_status(args):
+    harness = args[0] if args and args[0] in ("codex", "pi") else None
+    if "--json" in args:
+        now = time.time()
+        print(json.dumps([a.as_dict(now) for a in H.accounts(harness)]))
+        return 0
+    rs = rows(harness)
+    if not rs:
+        return 0
+    rs = [("ID", "WHO", "POOL", "5H", "7D", "USABLE")] + rs
+    w = [max(len(r[i]) for r in rs) for i in range(len(rs[0]))]
+    for r in rs:
+        print("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip())
+    return 0
+
+
+def cmd_pick(args):
+    harness, skip = None, ()
+    i = 0
+    while i < len(args):
+        if args[i] == "--harness" and i + 1 < len(args):
+            harness = args[i + 1]; i += 2
+        elif args[i] == "--not" and i + 1 < len(args):
+            skip = tuple(x for x in args[i + 1].split(",") if x); i += 2
+        else:
+            i += 1
+    if harness not in ("codex", "pi"):
+        print("usage: tokenbaton --pick --harness codex|pi [--not ID,...]", file=sys.stderr)
+        return 2
+    best = H.ranked(harness, skip)
+    if not best:
+        print(f"tokenbaton: no logged-in {harness} account has room", file=sys.stderr)
+        return 1
+    print(best[0].id)
+    return 0
+
+
+def share_home(home, base, own):
+    """make `home` a login of its own that shares everything else with `base`: every entry of base but `own` is a
+    symlink into it (entries base gains later are linked on the next login or launch)"""
+    os.makedirs(home, exist_ok=True)
+    os.chmod(home, 0o700)
+    for e in os.listdir(base):
+        if e in own or e.startswith("."):
+            continue
+        dst = os.path.join(home, e)
+        if not os.path.lexists(dst):
+            os.symlink(os.path.join(base, e), dst)
+
+
+def _read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def _put_back(path, data):
+    if data is None:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return
+    tmp = path + ".tb.tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def next_free(harness):
+    n = 2
+    while True:
+        a = H.codex_account(n) if harness == "codex" else None
+        home = H.codex_home(n) if harness == "codex" else H.pi_home(n)
+        if harness == "codex" and not (a and a.logged_in):
+            return n
+        if harness == "pi" and not os.path.exists(os.path.join(home, "auth.json")):
+            return n
+        n += 1
+
+
+def cmd_login(args):
+    if not args or args[0] not in ("codex", "pi"):
+        print("usage: tokenbaton login codex|pi [N|--new]", file=sys.stderr)
+        return 2
+    harness, rest = args[0], args[1:]
+    if rest and rest[0].isdigit() and int(rest[0]) >= 1:
+        n = int(rest[0])
+    elif not rest or rest[0] == "--new":
+        n = next_free(harness) if (harness == "pi" or H.codex_account(1).logged_in) else 1
+    else:
+        print("usage: tokenbaton login codex|pi [N|--new]", file=sys.stderr)
+        return 2
+    if harness == "codex":
+        home, base, own, auth = H.codex_home(n), H.codex_home(1), CODEX_OWN, "auth.json"
+        cmd = [os.environ.get("TOKENBATON_CODEX_BIN") or "codex", "login", "--device-auth"]
+        env = dict(os.environ, CODEX_HOME=home)
+    else:
+        home, base, own, auth = H.pi_home(n), H.pi_home(1), PI_OWN, "auth.json"
+        cmd = [os.environ.get("TOKENBATON_PI_BIN") or "pi"]
+        env = dict(os.environ, PI_CODING_AGENT_DIR=home)
+        print("tokenbaton: pi opens on %s: type /login, pick a provider (not Anthropic: Claude accounts stay in "
+              "Claude Code), then /quit" % home)
+    if n > 1:
+        share_home(home, base, own)
+    print("tokenbaton: signing in %s account %d (%s)" % (harness, n, home))
+    path = os.path.join(home, auth)
+    saved = _read(path)
+    before = {a.id: a.ident for a in H.accounts(harness)}
+    rc = subprocess.call(cmd, env=env)
+    after = H.accounts(harness)
+    mine = [a for a in after if a.home == home and a.logged_in]
+    if rc != 0 or not mine:
+        print("tokenbaton: %s login for account %d did not complete (exit %d)" % (harness, n, rc), file=sys.stderr)
+        return 1
+    dup = H.duplicates(after)
+    clash = [a for a in mine if a.id in dup or any(b.home != home and b.pool == a.pool and b.harness == a.harness and b.logged_in
+                                                    for b in after)]
+    if clash:
+        _put_back(path, saved)
+        other = dup.get(clash[0].id) or next(b.id for b in after if b.home != home and b.pool == clash[0].pool)
+        print("tokenbaton: rejected: that login is already %s; each account must be a different login (they would "
+              "share one usage pool). Account %d was %s." % (other, n, "put back as it was" if saved else "left logged out"),
+              file=sys.stderr)
+        return 1
+    if harness == "pi":
+        ids = [a.id for a in mine]
+        refused = [p for p in (H._json(path) or {}) if p.startswith(H.PI_REFUSED)]
+        if refused:
+            print("tokenbaton: note: %s is not used as an account (Claude accounts stay in Claude Code)" % ", ".join(refused))
+        print("tokenbaton: pi accounts on %s: %s" % (home, ", ".join(ids)))
+    else:
+        print("tokenbaton: codex:%d logged in as %s" % (n, mine[0].who or "a ChatGPT account"))
+    if before.get(mine[0].id) == mine[0].ident:
+        print("tokenbaton: warning: the login is unchanged", file=sys.stderr)
+    return 0
+
+
+def main(argv):
+    cmd, args = (argv[1], argv[2:]) if len(argv) > 1 else ("", [])
+    fn = {"status": cmd_status, "pick": cmd_pick, "--pick": cmd_pick, "login": cmd_login}.get(cmd)
+    if not fn:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    return fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
