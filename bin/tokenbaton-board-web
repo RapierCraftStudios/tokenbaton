@@ -544,7 +544,8 @@ def _body_build():
             "events": events_since(now - 900)[-200:],          # the page keeps only events newer than its last one
             "coptasks": cop_tasks_public(), "ws": ws_stamp(),
             "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(), "ghts": ght_stamp(),
-            "watches": watches_public(), "trackers": trackers_public(), "decisions": decisions_public()}
+            "watches": watches_public(), "trackers": trackers_public(), "decisions": decisions_public(),
+            "copilots": pcop_public()}
     tail = json.dumps(live, ensure_ascii=False)[:-1] + ", " + frag + "}"
     etag = 'W/"%s"' % hashlib.sha1(tail.split(",", 1)[1].encode()).hexdigest()[:24]   # all but "now": a weak tag
     if etag == _body["etag"] and now - _body["t"] < 5:
@@ -3100,6 +3101,407 @@ COP_ACTIONS = {"send", "draft", "new", "open", "label", "key", "tab", "layout", 
 COP_KEYS = {"Escape", "Enter", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
 _cop_lock = threading.Lock()
 
+
+# ── per-project copilots (owner, 2026-12-14): the same copilot (runtime, guard, blocks) in a context scoped to one
+# project folder. Its own conversation and snapshot state (copilot/p/<key>/); a filtered view (that folder's sessions,
+# their tasks, trackers, watches, tabs and project memory); it acts only on its project's sessions. Its wake events
+# (turn ends, asks, task answers, stalls, its watches) go to it, not to the main copilot, while it is open. Its cards
+# are routed by the main copilot's rules in code: standing approvals and learned classes run as for the main one,
+# everything else waits in the owner's Decisions tray tagged with the project; the hard risky rules hold as ever.
+# The copilots message each other with {"do": "copilot", "op": "message"} blocks, delivered as wake turns.
+PCOP_F = os.path.join(COP_DIR, "projects.json")
+PCOP_MAX = 12                 # open project copilots at once
+PCOP_MSG_HOUR = 6             # messages per hour from one copilot to another
+PCOP_HOPS = 3                 # a reply to a reply to a reply... stops here (no endless copilot ping-pong)
+_cop_tls = threading.local()
+_cop_locks = {}
+_pcop_cache = {"mt": None, "val": []}
+_pcop_lock = threading.Lock()
+_pcop_msgs = []               # (time, from key, to key) of delivered messages, for the rate limit
+
+
+def cop_ctx():
+    """the project copilot this thread works for (its registry entry), or None: the main copilot"""
+    return getattr(_cop_tls, "ctx", None)
+
+
+def cop_key():
+    c = cop_ctx()
+    return c["key"] if c else ""
+
+
+class cop_in:
+    """with cop_in(entry): everything the copilot does in this block is for that project copilot (None: main)"""
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+    def __enter__(self):
+        self.prev = getattr(_cop_tls, "ctx", None)
+        _cop_tls.ctx = self.ctx
+        return self.ctx
+
+    def __exit__(self, *a):
+        _cop_tls.ctx = self.prev
+
+
+def cop_dir():
+    c = cop_ctx()
+    d = os.path.join(COP_DIR, "p", c["key"]) if c else COP_DIR
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def pcop_id(i):
+    """a project copilot's tracker and question ids carry its own prefix ('p1a2b-k1'), so they never collide with
+    the main copilot's or another project's (they share one store); an id it already has keeps it"""
+    k = cop_key()
+    if not k or not i:
+        return i
+    pre = "p" + k[-4:] + "-"
+    return i if i.startswith(pre) else (pre + i)[:20]
+
+
+def cop_lock(key=None):
+    """one turn at a time per copilot: the main one keeps _cop_lock, each project copilot its own"""
+    key = cop_key() if key is None else key
+    if not key:
+        return _cop_lock
+    with _pcop_lock:
+        return _cop_locks.setdefault(key, threading.Lock())
+
+
+def pcop_full(p):
+    p = str(p or "").strip()
+    return os.path.normpath(HOME + p[1:] if p == "~" or p.startswith("~/") else p) if p else ""
+
+
+def pcop_tilde(p):
+    p = pcop_full(p)
+    if not p:
+        return ""
+    return p.replace(HOME, "~", 1) if (p + "/").startswith(HOME + "/") else p
+
+
+def pcop_keyfor(rule):
+    base = re.sub(r"[^a-z0-9]+", "-", os.path.basename(rule.rstrip("/")).lower()).strip("-")[:20] or "project"
+    return base + "-" + hashlib.sha1(rule.encode()).hexdigest()[:5]
+
+
+def pcops(mut=None):
+    """the open project copilots, oldest first: [{key, rule (~/…), name, opened, by, last: {t, gist}}]"""
+    with _pcop_lock:
+        mt = _dec_mt(PCOP_F)
+        if mut is None and mt == _pcop_cache["mt"] and mt is not None:
+            return _pcop_cache["val"]
+        try:
+            val = json.load(open(PCOP_F)).get("open", [])
+        except (OSError, ValueError, AttributeError):
+            val = []
+        val = [e for e in val if isinstance(e, dict) and e.get("key") and e.get("rule")]
+        if mut:
+            mut(val)
+            os.makedirs(COP_DIR, exist_ok=True)
+            with open(PCOP_F + ".tmp", "w") as f:
+                json.dump({"open": val}, f)
+            os.replace(PCOP_F + ".tmp", PCOP_F)
+            mt = _dec_mt(PCOP_F)
+        _pcop_cache.update(mt=mt, val=val)
+        return val
+
+
+def pcop_get(ref):
+    """an open project copilot by key, folder or name ('' / 'main': None)"""
+    ref = str(ref or "").strip()
+    if not ref or ref.lower() == "main":
+        return None
+    t = pcop_tilde(ref) if ("/" in ref or ref.startswith("~")) else None
+    for e in pcops():
+        if ref == e["key"] or (t and t == e["rule"]) or ref.lower() == str(e.get("name", "")).lower():
+            return e
+    return None
+
+
+def pcop_open(rule, name="", by="owner"):
+    """open (or return) the project copilot for this folder"""
+    rule = pcop_tilde(rule)
+    full = pcop_full(rule)
+    if not rule.startswith("~/") or not os.path.isdir(full):
+        raise ValueError(f"no such project folder under your home: {rule or '(none)'}")
+    got = []
+
+    def m(val):
+        for e in val:
+            if e["rule"] == rule:
+                if name and name != e.get("name"):
+                    e["name"] = str(name)[:40]
+                got.append(e)
+                return
+        if len(val) >= PCOP_MAX:
+            raise ValueError(f"{PCOP_MAX} project copilots are open already; close one first")
+        e = {"key": pcop_keyfor(rule), "rule": rule, "name": str(name or os.path.basename(full))[:40],
+             "opened": time.time(), "by": str(by)[:20], "last": {}}
+        val.append(e)
+        got.append(e)
+    pcops(m)
+    _scan_kick.set()                                  # the switcher shows it at the next body build
+    return got[0]
+
+
+def pcop_close(ref):
+    e = pcop_get(ref)
+    if not e:
+        raise ValueError("no such project copilot")
+    pcops(lambda val: val.__setitem__(slice(None), [x for x in val if x["key"] != e["key"]]))
+    with _auto_lock:                                  # its queued events go back to the main copilot
+        for ev in _auto_q:
+            if ev.get("cop") == e["key"]:
+                ev.pop("cop", None)
+    _scan_kick.set()
+    return e
+
+
+def pcop_in_rule(cwd, rule):
+    """this folder (absolute or ~/…) is the project folder or below it, or in its worktree folder <rule>-wt/"""
+    return proj_takes(rule, pcop_tilde(cwd) if cwd else "")       # the project test tabs use (with its <rule>-wt/)
+
+
+def pcop_for_cwd(cwd, val=None):
+    """the open project copilot whose folder holds this one (the most specific), or None"""
+    best = None
+    for e in (pcops() if val is None else val):
+        if pcop_in_rule(cwd, e["rule"]) and (best is None or len(e["rule"]) > len(best["rule"])):
+            best = e
+    return best
+
+
+def pcop_for_pid(pid, info=None):
+    if not re.fullmatch(r"%\d+", str(pid or "")):
+        return None
+    val = pcops()
+    if not val:
+        return None
+    info = panes_info() if info is None else info
+    return pcop_for_cwd(info.get(pid, {}).get("cwd", ""), val)
+
+
+def pcop_ids(ctx=None, info=None):
+    """the live sessions in this project copilot's folder (all sessions for the main copilot: None)"""
+    ctx = cop_ctx() if ctx is None else ctx
+    if not ctx:
+        return None
+    info = panes_info() if info is None else info
+    return {pid for pid, i in info.items() if pcop_in_rule(i.get("cwd", ""), ctx["rule"])}
+
+
+def pcop_owner(pid, ctx, info=None):
+    """this session belongs to this project copilot: in its folder, and no more specific open copilot takes it"""
+    e = pcop_for_pid(pid, info)
+    return bool(e) and e["key"] == ctx["key"]
+
+
+PCOP_NEVER = {"tab": "tabs are the main copilot's", "layout": "the layout is the main copilot's",
+              "goal": "goals are the main copilot's", "spawn": "goals are the main copilot's",
+              "spawn_many": "goals are the main copilot's", "goal_done": "goals are the main copilot's",
+              "retry": "goal tasks are the main copilot's", "reassign": "goal tasks are the main copilot's"}
+
+
+def pcop_scope(acts, ctx=None, info=None):
+    """a project copilot acts only on its own project's sessions: every other card is marked invalid (and so never
+    runs, nor reaches the tray as something to approve). Tags every card with its project."""
+    ctx = cop_ctx() if ctx is None else ctx
+    if not ctx:
+        return acts
+    info = panes_info() if info is None else info
+    for c in acts:
+        c["proj"], c["pcop"] = ctx["rule"], ctx["key"]
+        if c.get("invalid"):
+            continue
+        do = c.get("do")
+        why = ""
+        if do in PCOP_NEVER:
+            why = PCOP_NEVER[do] + " (message the main copilot)"
+        elif do == "new":
+            if not pcop_in_rule(c.get("dir") or "", ctx["rule"]):
+                why = f"a new session must start in {ctx['rule']}"
+        elif do in ("ask", "watch", "unwatch") or (do == "open" and c.get("kind") in ("web", "sketch")):
+            pass
+        else:
+            pid = str(c.get("to") or c.get("id") or "")
+            if pid and not pcop_owner(pid, ctx, info):
+                cwd = pcop_tilde(info.get(pid, {}).get("cwd", "")) or "an unknown folder"
+                why = f"{pid} is not in {ctx['rule']} (it is in {cwd})"
+        if why:
+            c["invalid"] = "outside this project copilot: " + why
+    return acts
+
+
+def pcop_tag_q():
+    """route queued wake events (call with _auto_lock held): a session's event goes to the open project copilot whose
+       folder holds it, a watch result to the copilot that set the watch, a message where it is addressed. Goal events
+       stay with the main copilot. Decided once per event ('cop' set); an event of a copilot closed since goes back."""
+    val = pcops()
+    keys = {e["key"] for e in val}
+    info = None
+    wmap = None
+    for e in _auto_q:
+        if "cop" in e:
+            if e["cop"] and e["cop"] not in keys:
+                e["cop"] = ""
+            continue
+        if e.get("goal") or not val:
+            e["cop"] = ""
+            continue
+        if e.get("kind") == "watch":
+            if wmap is None:
+                wmap = {w["id"]: w.get("cop", "") for w in watches()["watches"]}
+            k = wmap.get(e.get("watch"), "")
+            e["cop"] = k if k in keys else ""
+            continue
+        if info is None:
+            info = panes_info()
+        p = pcop_for_cwd(info.get(e.get("id"), {}).get("cwd", ""), val) if re.fullmatch(r"%\d+", str(e.get("id") or "")) else None
+        e["cop"] = p["key"] if p else ""
+
+
+def pcop_status(e, ss=None, info=None, dec=None):
+    """one line about a project copilot, for the main copilot's snapshot"""
+    ss = sessions() if ss is None else ss
+    info = panes_info() if info is None else info
+    mine = [s for s in ss if pcop_owner(s.id, e, info)]
+    dec = decisions_public() if dec is None else dec
+    ncards = sum(1 for it in dec.get("items", []) if (it.get("card") or {}).get("pcop") == e["key"] and not it.get("retired"))
+    last = e.get("last") or {}
+    busy = cop_lock(e["key"]).locked()
+    return (f"- {e['name']} ({e['rule']}, key {e['key']}): {len(mine)} sessions, "
+            f"{sum(1 for s in mine if s.state == 'busy')} working, {sum(1 for s in mine if s.state == 'ask')} need you"
+            + (" · answering now" if busy else "")
+            + (f" · {ncards} of its cards wait in the owner's tray" if ncards else "")
+            + (f" · last reply {_ago(last.get('t'))} ago: {re.sub(chr(10), ' ', str(last.get('gist', '')))[:200]}" if last.get("t") else " · no reply yet"))
+
+
+def pcop_section():
+    """PROJECT COPILOTS, in the main copilot's prompt"""
+    val = pcops()
+    if not val:
+        return ""
+    ss, info = sessions(), panes_info()
+    dec = decisions_public()
+    return ("PROJECT COPILOTS (open; each owns its folder's sessions: their wake events go to it, not to you, and its "
+            "cards reach the owner through your approval rules; message one with {\"do\": \"copilot\", \"op\": \"message\", "
+            "\"to\": \"<key or folder>\", \"text\": \"...\"}):\n" + "\n".join(pcop_status(e, ss, info, dec) for e in val))
+
+
+def pcop_public():
+    """for the switcher, in the /api/sessions body (built off the request path)"""
+    return [{"key": e["key"], "rule": e["rule"], "name": e.get("name", ""), "last": (e.get("last") or {}).get("t", 0),
+             "busy": cop_lock(e["key"]).locked()} for e in pcops()]
+
+
+def pcop_last(gist):
+    """after a project copilot's turn: when, and its first line, for the switcher and the main copilot's snapshot"""
+    k = cop_key()
+    if not k:
+        return
+    g = re.sub(r"```.*?```", "", gist or "", flags=re.S).strip()
+    g = next((l.strip() for l in g.split("\n") if l.strip()), "")[:240]
+
+    def m(val):
+        for e in val:
+            if e["key"] == k:
+                e["last"] = {"t": time.time(), "gist": g}
+    pcops(m)
+
+
+PCOP_SYSTEM = """
+
+PROJECT COPILOT. You are not the main copilot: you are the copilot for one project, {rule} ("{name}"). The owner
+opened you so that this project's status, wake events and decisions stop landing in the one main chat. Everything
+above holds, with these differences:
+- Your snapshot, OPEN TASKS, ACTIVE TRACKERS, ACTIVE WATCHES, TABS and PROJECT MEMORY show only this project's
+  sessions. Wake events for them come to you, not to the main copilot.
+- You act only on this project's sessions: a card for any other session, a new session outside {rule}, and tab,
+  layout and goal cards are refused by baton. Anything outside the project is the main copilot's: message it.
+- Your cards don't go straight to the owner: the main copilot's approval rules route them (standing and learned
+  approvals run by themselves; the rest waits in the owner's Decisions tray tagged {name}). Merges to main,
+  deploys, releases, production, deletion, secrets and permission prompts always reach the owner.
+- Message the main copilot (it reads it as a wake event; don't chat back and forth, at most a few a day):
+```baton-action
+{{"do": "copilot", "op": "message", "to": "main", "text": "Acme: the release branch needs the infra session's fix first"}}
+```"""
+
+PCOP_MAIN_SYSTEM = """
+
+Project copilots: the owner can give a project its own copilot (same rules as you, scoped to one folder). Its
+sessions' wake events go to it while it is open, and its cards reach the owner through your approval rules. The
+PROJECT COPILOTS section (when any is open) lists them. Blocks, applied by baton at once (they touch no session):
+```baton-action
+{"do": "copilot", "op": "open", "project": "~/Projects/Acme", "name": "Acme"}
+```
+   ("close" with "project" ends one: its events come back to you). Open one when the owner asks, or propose it when a
+   project's events crowd this chat. To tell a project copilot something (it gets it as a wake event):
+```baton-action
+{"do": "copilot", "op": "message", "to": "~/Projects/Acme", "text": "..."}
+```"""
+
+
+def pcop_apply(text, hop=0):
+    """the turn's copilot blocks (open, close, message): applied at once, like memory notes. Returns notes."""
+    notes = []
+    me = cop_ctx()
+    for kind, body in BLOCK_RE.findall(text):
+        if kind != "action":
+            continue
+        try:
+            a = json.loads(body)
+        except ValueError:
+            continue
+        if not isinstance(a, dict) or a.get("do") != "copilot":
+            continue
+        op = str(a.get("op") or "")
+        try:
+            if op in ("open", "close"):
+                if me:
+                    raise ValueError("only the main copilot opens or closes project copilots")
+                e = pcop_open(a.get("project") or a.get("rule") or "", a.get("name") or "", "main copilot") if op == "open" \
+                    else pcop_close(a.get("project") or a.get("key") or a.get("rule") or "")
+                notes.append(f"{op}ed project copilot {e['name']} ({e['rule']})")
+            elif op == "message":
+                to = "" if me else str(a.get("to") or "")
+                if me and str(a.get("to") or "main").lower() not in ("main", ""):
+                    raise ValueError("a project copilot messages the main copilot only")
+                notes.append(pcop_message(me, to, str(a.get("text") or ""), hop))
+            else:
+                raise ValueError("op: open, close or message")
+        except ValueError as ex:
+            notes.append(f"copilot {op or '?'} failed: {ex}")
+    return notes
+
+
+def pcop_message(frm, to, text, hop=0):
+    """deliver a message from one copilot to another as a wake event; frm/to: registry entries or None/'' (main)"""
+    text = re.sub(r"\s+", " ", text).strip()[:1500]
+    if not text:
+        raise ValueError("empty message")
+    dest = pcop_get(to) if to else None
+    if to and not dest:
+        raise ValueError(f"no open project copilot {to!r}")
+    fk, tk = (frm or {}).get("key", ""), (dest or {}).get("key", "")
+    if fk == tk:
+        raise ValueError("a copilot can't message itself")
+    if hop >= PCOP_HOPS:
+        raise ValueError(f"not delivered: {PCOP_HOPS} messages in a row between copilots; tell the owner instead")
+    now = time.time()
+    with _auto_lock:
+        _pcop_msgs[:] = [x for x in _pcop_msgs if now - x[0] < 3600]
+        if sum(1 for t, f, d in _pcop_msgs if f == fk and d == tk) >= PCOP_MSG_HOUR:
+            raise ValueError(f"not delivered: {PCOP_MSG_HOUR} messages an hour to that copilot already")
+        _pcop_msgs.append((now, fk, tk))
+        _auto_q.append({"t": now, "kind": "msg", "id": "", "task": uuid.uuid4().hex[:8], "cop": tk, "hop": hop + 1,
+                        "from": (frm or {}).get("name") or "main", "from_key": fk, "text": text})
+        del _auto_q[:-50]
+    _auto_kick.set()
+    return f"message to {(dest or {}).get('name') or 'the main copilot'} queued"
+
 COP_SYSTEM = """You are the copilot inside baton, the web console of tokenbaton. The user runs many Claude Code
 sessions ("agents") at once, each in its own tmux window on a dev box, working on their projects. baton shows them
 as tiles in tabs, an inbox of sessions waiting for the user, and an overview. You sit in a side panel. You help the
@@ -3421,16 +3823,18 @@ SNAP_TASKS_FALLBACK = 3600   # s: no record of a last turn: answers from the las
 def cop_last_turn(new=None):
     """when the copilot's last completed turn started (its snapshot was taken then); with new, record it.
     Falls back to the newest activity record, then None."""
+    lf = os.path.join(cop_dir(), "last-turn.json")
     if new is not None:
-        os.makedirs(COP_DIR, exist_ok=True)
-        with open(COP_LAST_F + ".tmp", "w") as f:
+        with open(lf + ".tmp", "w") as f:
             json.dump({"t": new}, f)
-        os.replace(COP_LAST_F + ".tmp", COP_LAST_F)
+        os.replace(lf + ".tmp", lf)
         return new
     try:
-        return float(json.load(open(COP_LAST_F))["t"])
+        return float(json.load(open(lf))["t"])
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    if cop_ctx():
+        return None
     try:
         with open(COP_ACT_F, "rb") as f:
             f.seek(max(0, os.path.getsize(COP_ACT_F) - 65536))
@@ -3474,10 +3878,19 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
     info, meta = panes_info(), meta_load()["panes"]
     tag = {"ask": "needs you", "idle": "your move", "busy": "working", "job": "waiting on its own job"}
     ss = sessions()
-    all_tasks = cop_tasks()
+    ctx, val = cop_ctx(), pcops()
+    # a project copilot sees its own project's sessions only; the main one doesn't get full lines of the sessions an
+    # open project copilot owns (one status line per project copilot instead), unless focused, on screen or mentioned
+    owner = {s.id: (pcop_for_cwd(info.get(s.id, {}).get("cwd", ""), val) or {}).get("key", "") for s in ss} if val else {}
+    if ctx:
+        ss = [s for s in ss if owner.get(s.id) == ctx["key"]]
+    mine = {s.id for s in ss} if ctx else {s.id for s in ss if not owner.get(s.id)}
+    in_view = lambda pid: pid in mine
+    all_tasks = [t for t in cop_tasks() if in_view(t.get("to"))] if (ctx or val) else cop_tasks()
     queue = cop_queue(all_tasks)
     nhung = sum(1 for s in ss if s.state == "busy" and hung_info(s.id))
-    lines = [f"BATON SNAPSHOT {time.strftime('%Y-%m-%d %H:%M')} (focused: {focus or 'none'}; "
+    lines = [f"BATON SNAPSHOT {time.strftime('%Y-%m-%d %H:%M')} "
+             + (f"[project copilot {ctx['name']}: only {ctx['rule']}] " if ctx else "") + f"(focused: {focus or 'none'}; "
              f"on screen: {', '.join(tiles) or 'none'}) · {len(ss)} sessions, "
              f"{sum(1 for s in ss if s.state == 'busy')} working, {sum(n for n, _ in queue.values())} open tasks"
              + (f", {nhung} possibly hung" if nhung else "")]
@@ -3498,18 +3911,25 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
             gist = re.sub(r"\s+", " ", t.get("answer", ""))[:300] if t["state"] != "asked" else re.sub(r"\s+", " ", t["q"])[:120]
             lines.append(f"- {t['id']} {t['to']} \"{t['label']}\" {st_}: {gist}")
         lines.append("")
-    wsec = watches_section()
+    okeys = {e["key"] for e in val}
+    wsec = watches_section(*([] if not (ctx or val) else [(lambda w: w.get("cop", "") == ctx["key"]) if ctx else
+                                                           (lambda w: w.get("cop", "") not in okeys)]))
     if wsec:
         lines += ["", wsec, ""] if not tasks else [wsec, ""]
-    ksec = trackers_section()
+    ksec = trackers_section(only=None if not (ctx or val) else
+                            lambda k: k.get("cop", "") == ctx["key"] or bool(set((k.get("links") or {}).get("sessions") or []) & mine)
+                            if ctx else not (k.get("cop") and k["cop"] in {e["key"] for e in val}))
     if ksec:
         lines += [ksec, ""] if lines[-1] == "" else ["", ksec, ""]
     keep = set(keep)
     prev = (seen or {}).get("sess")                # {pid: signature} of the lines the copilot last saw in full; None: all new
     nxt = {} if nxt is None else nxt
     nxt["sess"], short, archived = {}, [], []
-    body = []
+    body, folded = [], {}
     for s in ss:
+        if not ctx and owner.get(s.id) and s.id not in keep:
+            folded[owner[s.id]] = folded.get(owner[s.id], 0) + 1
+            continue
         d = ser(s, info, meta)
         name = d["label"] or d["title"] or d["dir"]
         A = lambda t: "\x01" + _ago(t) + "\x02"    # times: shown, but not part of what counts as a change
@@ -3553,10 +3973,17 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
                   + "; read any session with {\"read\": \"%N\"}):"]
         lines = [x for x in lines if x is not None]
     lines += body
+    if folded:
+        names = {e["key"]: e["name"] for e in val}
+        lines.append("- not listed: " + ", ".join(f"{n} session{'s' if n != 1 else ''} of project copilot {names.get(k, k)}"
+                                                  for k, n in folded.items()) + " (it tracks them; see PROJECT COPILOTS)")
     if archived:
         lines.append((f"- ARCHIVED, unchanged since you last saw them ({len(archived)}): " if prev is not None else
                       f"- ARCHIVED, not listed in full ({len(archived)}; a change or an unarchive request brings one back "
                       "in full; read one for details): ") + ", ".join(archived))
+    if tabs and ctx:                               # a project copilot: the tabs of its own folder or sessions
+        tabs = [t for t in tabs if (t.get("kind") == "project" and pcop_in_rule(t.get("rule") or "", ctx["rule"]))
+                or set(map(str, t.get("ids") or [])) & mine]
     if tabs:
         lines += ["", "TABS (terminal view; * = the one on screen):"]
         for t in tabs[:30]:
@@ -3573,6 +4000,12 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
                 lines.append(f"  - \"{a['title']!s:.60}\" target {a['src']!s:.200}" + (f" from {a['pid']}" if a.get("pid") else "")
                              + f" · v{a.get('v', 1)} · {_ago(a.get('ut'))} ago")
     typed = touch_lines() if typed is None else typed
+    if typed and (ctx or val):
+        typed = [l for l in typed if (re.match(r"- YOU TYPED in (%\d+)", l) or [None, ""])[1] in mine]
+    if not ctx and val:
+        psec = pcop_section()
+        if psec:
+            lines += ["", psec]
     if typed:
         lines += ["", "THE USER TYPED STRAIGHT INTO THESE SESSIONS' TERMINALS since your last turn (they are steering "
                       "these themselves: don't send them the same thing, don't override it; ⏎ = they pressed Enter):", *typed]
@@ -3610,19 +4043,21 @@ def cop_search(q):
 
 
 def cop_state(new=None):
-    os.makedirs(COP_DIR, exist_ok=True)
+    sf = os.path.join(cop_dir(), "state.json")
     if new is not None:
-        with open(COP_STATE + ".tmp", "w") as f:
+        with open(sf + ".tmp", "w") as f:
             json.dump(new, f)
-        os.replace(COP_STATE + ".tmp", COP_STATE)
+        os.replace(sf + ".tmp", sf)
         return new
     try:
-        return json.load(open(COP_STATE))
+        return json.load(open(sf))
     except (OSError, ValueError):
         return {}
 
 
 def cop_log(**kw):
+    if cop_key() and "cop" not in kw:              # a project copilot's lines say so (its ACTIONS, the tray's tag)
+        kw["cop"] = cop_key()
     dec = kw.get("ev") in ("approve", "dismiss") and isinstance(kw.get("card"), dict)
     if dec and "grp" not in kw:                   # the target's group as it was then: the learner's class key
         kw["grp"] = _group(str(kw["card"].get("to") or kw["card"].get("id") or ""))
@@ -3647,18 +4082,26 @@ def mem_slug(n):
     return re.sub(r"[^a-z0-9]+", "-", str(n).lower()).strip("-")[:60]
 
 
-def mem_list():
+def mem_dir(ctx=False):
+    """this copilot's memory folder: the main one's, or a project copilot's own (copilot/p/<key>/memory).
+    ctx: a registry entry, None for main, False (default) for the copilot this thread works for"""
+    c = cop_ctx() if ctx is False else ctx
+    return os.path.join(COP_DIR, "p", c["key"], "memory") if c else COP_MEM
+
+
+def mem_list(d=None):
+    d = d or mem_dir()
     out = []
     try:
-        names = sorted(os.listdir(COP_MEM))
+        names = sorted(os.listdir(d))
     except OSError:
         return out
     for f in names:
         if not f.endswith(".md") or f == "MEMORY.md":
             continue
         try:
-            raw = open(os.path.join(COP_MEM, f)).read()
-            st = os.stat(os.path.join(COP_MEM, f))
+            raw = open(os.path.join(d, f)).read()
+            st = os.stat(os.path.join(d, f))
         except OSError:
             continue
         m = re.match(r"---\n(.*?)\n---\n?(.*)", raw, re.S)
@@ -3669,35 +4112,38 @@ def mem_list():
     return out
 
 
-def mem_index():
-    lines = [f"- [{m['name']}]({m['name']}.md) — {m['description']}" for m in mem_list()]
-    with open(os.path.join(COP_MEM, "MEMORY.md"), "w") as f:
+def mem_index(d=None):
+    d = d or mem_dir()
+    lines = [f"- [{m['name']}]({m['name']}.md) — {m['description']}" for m in mem_list(d)]
+    with open(os.path.join(d, "MEMORY.md"), "w") as f:
         f.write("\n".join(lines) + ("\n" if lines else ""))
 
 
-def mem_write(name, typ, text, description=""):
+def mem_write(name, typ, text, description="", d=None):
+    d = d or mem_dir()
     name, text = mem_slug(name), str(text).strip()
     if not name or not text:
         raise ValueError("a memory needs a name and some text")
     typ = typ if typ in MEM_TYPES else "project"
     desc = re.sub(r"\s+", " ", str(description).strip() or text.split("\n", 1)[0])[:150]
     with _mem_lock:
-        os.makedirs(COP_MEM, mode=0o700, exist_ok=True)
-        base = os.path.normpath(COP_MEM)
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        base = os.path.normpath(d)
         fp = os.path.normpath(os.path.join(base, name + ".md"))
         if not fp.startswith(base + os.sep):
             raise ValueError("bad memory name")
         with open(fp + ".tmp", "w") as f:
             f.write(f"---\nname: {name}\ndescription: {desc}\nmetadata:\n  type: {typ}\n---\n\n{text[:4000]}\n")
         os.replace(fp + ".tmp", fp)
-        mem_index()
+        mem_index(d)
     return name
 
 
-def mem_delete(name):
+def mem_delete(name, d=None):
+    d = d or mem_dir()
     name = mem_slug(name)
     with _mem_lock:
-        base = os.path.normpath(COP_MEM)
+        base = os.path.normpath(d)
         fp = os.path.normpath(os.path.join(base, name + ".md"))
         if not name or not fp.startswith(base + os.sep):
             return False
@@ -3705,7 +4151,7 @@ def mem_delete(name):
             os.unlink(fp)
         except FileNotFoundError:
             return False
-        mem_index()
+        mem_index(d)
     return True
 
 
@@ -3769,6 +4215,82 @@ def mem_context(msg, focus="", seen=None, nxt=None):
     if full:
         lines += ["", "Relevant to this turn, in full:", *full]
     return "\n".join(lines)
+
+
+def mem_context_scoped(msg, focus="", seen=None, nxt=None):
+    """mem_context for the copilot this thread works for. A project copilot: its own memory (remember / forget write
+    there), then the main copilot's owner-wide memories, read-only (those specific to another open project left out)"""
+    ctx = cop_ctx()
+    own = mem_context(msg, focus, seen, nxt)
+    if not ctx:
+        return own
+    own = own.replace("COPILOT MEMORY", f"COPILOT MEMORY for {ctx['name']}", 1)
+    shared = mem_shared(ctx)
+    if not shared:
+        return own
+    words = mem_words(msg)
+    rel = [m for sc, m in sorted(((mem_score(m, words), m) for m in shared), key=lambda x: -x[0]) if sc >= MEM_MIN_SCORE][:2]
+    out = [own, "", "MAIN COPILOT MEMORY (owner-wide preferences and shared rules: they hold here too; read-only for you, "
+                    "read one with {\"memory\": \"main\", \"name\": \"slug\"}; what belongs only to this project goes in yours):",
+           *[f"- {m['name']} [{m['type']}]: {m['description']}" for m in shared]]
+    if rel:
+        out += ["Relevant to this turn, in full:", *[f"## {m['name']} [{m['type']}]\n{m['text'][:1500]}" for m in rel]]
+    return "\n".join(out)
+
+
+def mem_proj_words(e):
+    """the words a main-copilot memory specific to this project starts with or names: its folder's and its name's
+    (Acme: 'acme'; my-shop: 'myshop', 'my-shop')"""
+    out = set()
+    for x in (os.path.basename(e["rule"].rstrip("/")), e.get("name", "")):
+        x = str(x).lower()
+        if len(re.sub(r"[^a-z0-9]", "", x)) >= 2:
+            out |= {mem_slug(x), re.sub(r"[^a-z0-9]", "", x)}
+    for a in e.get("aliases") or []:
+        if mem_slug(a):
+            out.add(mem_slug(a))
+    return {w for w in out if w}
+
+
+def mem_is_project(m, e):
+    """a main memory that belongs to this project: its name starts with the project's word ('acme-…', or one of
+    its aliases), or it names the project folder"""
+    n = m["name"]
+    for w in mem_proj_words(e):
+        if n == w or n.startswith(w + "-"):
+            return True
+    return e["rule"] in f"{m['description']} {m['text']}" or pcop_full(e["rule"]) in m["text"]
+
+
+def mem_shared(ctx):
+    """the main memories a project copilot sees read-only: all but those specific to another open project"""
+    others = [e for e in pcops() if e["key"] != ctx["key"]]
+    return [m for m in mem_list(COP_MEM) if not any(mem_is_project(m, e) for e in others)]
+
+
+def mem_migrate_candidates(e):
+    """main memories that look specific to this project: the one-off move offers them (the owner approves)"""
+    return [m for m in mem_list(COP_MEM) if mem_is_project(m, e)]
+
+
+def mem_migrate(e, names):
+    """move these main memories into the project copilot's own memory (the owner approved this exact list)"""
+    want = {mem_slug(n) for n in names}
+    moved, d = [], mem_dir(e)
+    for m in mem_list(COP_MEM):
+        if m["name"] not in want:
+            continue
+        mem_write(m["name"], m["type"], m["text"], m["description"], d=d)
+        mem_delete(m["name"], d=COP_MEM)
+        moved.append(m["name"])
+    with cop_in(None):
+        cop_log(ev="memmove", project=e["rule"], key=e["key"], names=moved)
+    def m_(val):
+        for x in val:
+            if x["key"] == e["key"]:
+                x["migrated"] = {"t": time.time(), "names": moved}
+    pcops(m_)
+    return moved
 
 
 def mem_apply(text):
@@ -4060,12 +4582,15 @@ def cop_actions_section():
     since = st.get("since") or 0
     if not since:
         for d in _jsonl(COP_LOG, 0):
-            if d.get("ev") == "reset":
+            if d.get("ev") == "reset" and d.get("cop", "") == cop_key():
                 since = d["t"]
     cards, outcome = [], {}
+    me = cop_key()
     for d in _jsonl(COP_LOG, since):
         ev = d.get("ev")
         if ev == "turn":
+            if d.get("cop", "") != me:
+                continue
             for a in d.get("actions") or []:
                 cards.append((d["t"], a))
         elif ev in ("approve", "dismiss") and isinstance(d.get("card"), dict):
@@ -4370,7 +4895,7 @@ def ask_rec(rec, opts):
 def cop_ask(a, live):
     """an ask block: the question card, then its own cards (each tagged with the question, and with the option it
     carries out when "for" names one)"""
-    qid = re.sub(r"[^A-Za-z0-9_-]", "", str(a.get("id") or ""))[:16] or "q"
+    qid = pcop_id(re.sub(r"[^A-Za-z0-9_-]", "", str(a.get("id") or ""))[:16] or "q")
     opts, descs = [], []
     for o in (a.get("options") or [])[:6]:           # "label" or {"label": ..., "desc": one line on what it does}
         lab, desc = (o.get("label") or o.get("option") or "", o.get("desc") or o.get("description") or "") if isinstance(o, dict) else (o, "")
@@ -4431,7 +4956,7 @@ def cop_questions_add(acts, aid):
                 old.update(rec, turn=aid, upd=time.time(), diff=diff or "same question asked again")
                 old.pop("edited", None)                # the copilot's new version replaces the owner's edit
                 continue
-            qs.append({"id": qid, "t": time.time(), "state": "open", "turn": aid, **rec})
+            qs.append({"id": qid, "t": time.time(), "state": "open", "turn": aid, **rec, **({"cop": cop_key()} if cop_key() else {})})
     cop_questions(add)
 
 
@@ -4570,7 +5095,7 @@ def cop_answers(msg):
 
 
 def cop_questions_section():
-    qs = [q for q in cop_questions() if q.get("state") == "open"]
+    qs = [q for q in cop_questions() if q.get("state") == "open" and q.get("cop", "") == cop_key()]
     if not qs:
         return ""
     lines = ["PENDING QUESTIONS (decision items you put to the user, not answered yet; don't ask them again, refer to them "
@@ -4771,7 +5296,7 @@ def _decisions_build(sessions_now, now):
                    for s in ss if s.state == "ask" and not meta.get(s.id, {}).get("archived"))
     alive = tuple(sorted(live))
     closed = goals_closed()
-    key = (_dec_log["off"], _dec_mt(COP_Q_F), _dec_mt(DEC_F), _dec_mt(AUTO_FEED_F), asking, alive, closed,
+    key = (_dec_log["off"], _dec_mt(COP_Q_F), _dec_mt(DEC_F), _dec_mt(AUTO_FEED_F), _dec_mt(PCOP_F), asking, alive, closed,
            int(now // 60),                            # a minute bucket: snoozes end and cards expire on time
            int(now // 5) if _dec_cache.get("retiring") else 0)     # a retired item leaves 60 s after it was retired
     c = _dec_cache
@@ -4846,6 +5371,7 @@ def _decisions_build(sessions_now, now):
         it = {"id": iid, "kind": "approval", "t": ch["first"], "turn": t, "card": card, "batch": a.get("do") in BATCH_DO,
               "title": a.get("title") or (str(a.get("why") or "")[:140]) or f"{a.get('do')} {what}"[:140],
               "what": what[:160], "src": "copilot", "to": to,
+              **({"pcop": a["pcop"], "proj": a.get("proj", "")} if a.get("pcop") else {}),
               **({"key": str(a["key"])[:60]} if a.get("key") and a.get("do") != "key" else {}),
               **({"target": (meta.get(to, {}).get("label") or s.title)[:60]} if s else {})}
         if ch["prev"] is not None:
@@ -4872,7 +5398,7 @@ def _decisions_build(sessions_now, now):
         it = {"id": "q:" + q["id"], "kind": "question", "t": q["t"], "q": q["id"], "title": q["title"],
               "context": q.get("context", ""), "options": q.get("options", []), "descs": q.get("descs", []),
               "rec": q.get("rec", -1), "recommend": q.get("recommend", ""), "sketch": q.get("sketch", ""),
-              "src": "copilot", "to": q.get("to", "")}
+              "src": "copilot", "to": q.get("to", ""), **({"pcop": q["cop"]} if q.get("cop") else {})}
         if q.get("upd"):
             it.update(upd=q["upd"], diff=q.get("diff", ""))
         if q.get("edited"):
@@ -4888,7 +5414,7 @@ def _decisions_build(sessions_now, now):
         items.append({"id": iid, "kind": "session", "t": since or now, "to": pid, "options": [list(o) for o in opts],
                       "src": (meta.get(pid, {}).get("label") or s.title or pid)[:60], "question": dec_question_text(s),
                       "title": dec_question_text(s) or "a permission prompt or question is on screen",
-                      "rec": keycards.get(pid, "")})
+                      "rec": keycards.get(pid, ""), **({"pcop": pk} if (pk := (pcop_for_pid(pid) or {}).get("key")) else {})})
     for v, x in list(status.items()):
         if isinstance(x, tuple):
             ch = x[1]
@@ -5230,12 +5756,18 @@ def cop_read_stream(p, prompt, sid, emit, imgs=(), tools=None):
 
 # a wake turn runs with nobody's request open: its events go to every page watching GET /api/copilot/live (SSE).
 # One turn at a time (the copilot lock); a page that connects mid-turn gets what was said so far first.
-_live = {"turn": None, "events": [], "seq": 0}
+_lives = {}
 _live_cv = threading.Condition()
+
+
+def live_of(key):
+    """the live stream of one copilot ('' main): wake turns of different copilots run at once"""
+    return _lives.setdefault(key, {"turn": None, "events": [], "seq": 0})
 
 
 def live_emit(o):
     with _live_cv:
+        _live = live_of(cop_key())
         if o.get("t") == "start":
             _live["turn"], _live["events"] = o.get("turn"), []
         if _live["turn"] is None:
@@ -5247,8 +5779,9 @@ def live_emit(o):
         _live_cv.notify_all()
 
 
-def live_since(seen):
+def live_since(seen, key=""):
     """(events newer than seen, newest seq); call with _live_cv held"""
+    _live = live_of(key)
     evs, i = _live["events"], len(_live["events"])
     while i and evs[i - 1]["n"] > seen:
         i -= 1
@@ -5297,19 +5830,22 @@ def cop_act_save(rec):
         pass
 
 
-def cop_acts_load(n=400):
+def cop_acts_load(n=400, cop=None):
+    """the newest activity records; cop: only that copilot's ('' main), None: every copilot's"""
     try:
         with open(COP_ACT_F) as f:
-            lines = f.readlines()[-n:]
+            lines = f.readlines()[-n * (4 if cop is not None else 1):]
     except OSError:
         return []
     out = []
     for l in lines:
         try:
-            out.append(json.loads(l))
+            d = json.loads(l)
         except ValueError:
-            pass
-    return out
+            continue
+        if cop is None or d.get("cop", "") == cop:
+            out.append(d)
+    return out[-n:]
 
 
 def cop_card_key(c):
@@ -5675,7 +6211,7 @@ def snap_seen(sid):
     """what the copilot conversation sid already saw in its snapshots (session signatures, memory index, ACTIONS and
     YOUR PATTERNS lines), or None: a new conversation, or time for a full snapshot"""
     try:
-        d = json.load(open(SNAP_SEEN_F))
+        d = json.load(open(os.path.join(cop_dir(), "snapseen.json")))
     except (OSError, ValueError):
         return None
     return d if sid and d.get("sid") == sid and d.get("n", 0) < SNAP_FULL_EVERY \
@@ -5686,11 +6222,11 @@ def snap_seen_save(sid, seen, nxt):
     """after a turn the copilot received: nxt is what it saw; counts turns since the last full snapshot"""
     if not sid:
         return
-    os.makedirs(COP_DIR, exist_ok=True)
-    with open(SNAP_SEEN_F + ".tmp", "w") as f:
+    sf = os.path.join(cop_dir(), "snapseen.json")
+    with open(sf + ".tmp", "w") as f:
         json.dump({**nxt, "sid": sid, "n": seen.get("n", 0) + 1 if seen else 1,
                    "t_full": seen.get("t_full", 0) if seen else time.time()}, f)
-    os.replace(SNAP_SEEN_F + ".tmp", SNAP_SEEN_F)
+    os.replace(sf + ".tmp", sf)
 
 
 def snap_delta(text, prev, name):
@@ -5723,9 +6259,12 @@ def cop_prompt(msg, focus, tiles, tabs, standing="", since="", seen=None, typed=
     in full when seen is None, else everything that changed since the copilot's last turn in full and the rest short.
     Wake events (in msg) are always in full; focused, on-screen and mentioned sessions always get a full line."""
     nxt = {}
-    extra = [mem_context(msg + "\n" + since, focus, (seen or {}).get("mem"), nxt)]
+    extra = [mem_context_scoped(msg + "\n" + since, focus, (seen or {}).get("mem"), nxt)]
     mentioned = re.findall(r"%\d+", msg + "\n" + since)
-    pm_text, pm_folders = pm_context(list(dict.fromkeys(([focus] if focus else []) + list(tiles) + re.findall(r"%\d+", msg))), msg, focus)
+    pm_ids = list(dict.fromkeys(([focus] if focus else []) + list(tiles) + re.findall(r"%\d+", msg)))
+    if cop_ctx():                                  # a project copilot: its own project's memory, always
+        pm_ids = [i for i in pm_ids if i in (pcop_ids() or ())] + sorted(pcop_ids() or ())[:8]
+    pm_text, pm_folders = pm_context(list(dict.fromkeys(pm_ids)), msg, focus)
     if pm_text:
         extra.append(pm_text)
     standing = learn_standing(standing)
@@ -5741,7 +6280,7 @@ def cop_prompt(msg, focus, tiles, tabs, standing="", since="", seen=None, typed=
     q_sec = cop_questions_section()
     if q_sec:
         extra.insert(0, q_sec)
-    gsec = goals_section()
+    gsec = goals_section() if not cop_ctx() else ""
     if gsec:
         extra.insert(0, gsec)
     try:
@@ -5780,6 +6319,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         cop_question_close(qid, "answered", ans)
     wk = re.match(r"BATON WAKE w(\d+)", msg)
     rec = {"id": uuid.uuid4().hex[:12], "t": time.time(), "msg": msg[:300], "wake": int(wk.group(1)) if wk else 0,
+           **({"cop": cop_key()} if cop_key() else {}),
            "snap_tok": len(prompt) // 4, "sections": [[k, v // 4] for k, v in cop_sections(prompt)], "reads": [],
            "pm": pm_folders, "tools": [], "watches": []}
 
@@ -5796,7 +6336,8 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         cmd = [PROFILE, str(acct), "-p", "--setting-sources", "project", *cop_tool_flags(), "--strict-mcp-config",
                "--disable-slash-commands", "--output-format", "stream-json", "--verbose",
                *(["--include-partial-messages"] if _cop_partial["ok"] else []), "--append-system-prompt",
-               COP_SYSTEM.replace("~/.copilot", COP_HOME.replace(HOME, "~", 1))]
+               COP_SYSTEM.replace("~/.copilot", COP_HOME.replace(HOME, "~", 1))
+               + (PCOP_SYSTEM.format(rule=cop_ctx()["rule"], name=cop_ctx()["name"]) if cop_ctx() else PCOP_MAIN_SYSTEM)]
         if COP_MODEL:
             cmd += ["--model", COP_MODEL]
         imgs = [im for im in (up_image(x) for x in images) if im] if rnd == 0 else []
@@ -5866,9 +6407,11 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
                 txt = cop_search(str(r["search"]))
                 note_read("search", r["search"], txt)
                 res.append(f"SEARCH {r['search']!r}:\n" + txt)
-            elif "memory" in r and str(r["memory"]) == "copilot":      # one of the copilot's own memories
+            elif "memory" in r and str(r["memory"]) in ("copilot", "main"):   # the copilot's own memories (or main's)
                 nm = mem_slug(r.get("name", ""))
-                m = next((m for m in mem_list() if m["name"] == nm), None)
+                pool = mem_shared(cop_ctx()) if str(r["memory"]) == "main" and cop_ctx() else \
+                    mem_list() + (mem_shared(cop_ctx()) if cop_ctx() else [])
+                m = next((m for m in pool if m["name"] == nm), None)
                 txt = f"## {m['name']} [{m['type']}]\n{m['text']}" if m else f"no memory {nm!r}"
                 note_read("copilot memory", nm, txt)
                 res.append(f"MEMORY copilot {nm}:\n" + txt)
@@ -5896,11 +6439,13 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         full += "\n\n"
         prompt = "BATON READ RESULTS (now answer the user):\n\n" + "\n\n".join(res)
         rnd += 1
-    acts = [c for c in cop_actions(full)]
+    acts = pcop_scope([c for c in cop_actions(full)])
     for i, c in enumerate(acts):                   # every card's run-once id: this turn, its place in it
         c.setdefault("cid", f"{rec['id']}.{i}")
     mem_notes = mem_apply(full)
     track_notes = track_apply(full)
+    hop = max([0] + [int(h) for h in re.findall(r"\(hop (\d+)", msg)])
+    cop_notes = pcop_apply(full, hop)              # open / close / message: applied at once (they touch no session)
     goal_notes = goal_apply(full, True)
     try:                                           # retired tray items: struck through for a minute, then gone
         rec["retired"] = dec_retire_apply(full)
@@ -5915,7 +6460,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     except (OSError, ValueError) as ex:
         print("questions:", ex, file=sys.stderr, flush=True)
     cop_log(ev="turn", msg=msg[:2000], focus=focus, answer=full[-4000:], actions=acts)
-    rec.update(rounds=rnd, mem=mem_notes, track=track_notes, cards=[{**{k: c.get(k) for k in ("do", "to", "id", "goal", "text", "prompt", "name", "title")},
+    rec.update(rounds=rnd, mem=mem_notes, track=track_notes, copnotes=cop_notes, cards=[{**{k: c.get(k) for k in ("do", "to", "id", "goal", "text", "prompt", "name", "title")},
                                                   "what": str(c.get("why") or c.get("text") or c.get("prompt") or "")[:120]} for c in acts])
     try:
         cop_act_save(rec)
@@ -5929,7 +6474,11 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         cop_last_turn(rec["t"])                   # answers that come in after this point are new to the next turn
     except OSError as ex:
         print("last turn:", ex, file=sys.stderr, flush=True)
-    emit({"t": "done", "actions": acts, "memory": mem_notes, "trackers": track_notes, "retired": rec.get("retired") or [], "text": full, "goals": goal_notes, "sketches": rec["sketches"],
+    try:
+        pcop_last(full)
+    except (OSError, ValueError) as ex:
+        print("project copilot:", ex, file=sys.stderr, flush=True)
+    emit({"t": "done", "actions": acts, "memory": mem_notes, "trackers": track_notes, "copnotes": cop_notes, "retired": rec.get("retired") or [], "text": full, "goals": goal_notes, "sketches": rec["sketches"],
           "activity": cop_act_public(rec, log_tail=[])})
     if acts and not wk:                            # auto mode: the page runs approved cards after a 10 s undo window
         try:
@@ -5946,7 +6495,7 @@ def cop_history():
     path = transcript_path(sid) if sid else None
     if not path:
         return []
-    out, acts, ai_ = [], cop_acts_load(), 0
+    out, acts, ai_ = [], cop_acts_load(cop=cop_key()), 0
     pend = None
 
     def take(text):
@@ -6181,10 +6730,12 @@ def auto_feed(mut=None):
         return feed
 
 
-def auto_next(q, st, now=None):
+def auto_next(q, st, now=None, last=None, runs=None):
     """when the next wake turn may run for these (non-goal) queued events, and what it is waiting for:
-    (time or None, reason). The loop and the page both use this, so the page says exactly what the loop will do."""
+    (time or None, reason). The loop and the page both use this, so the page says exactly what the loop will do.
+    last / runs: a project copilot's own spacing (its last wake, its wake times); the main copilot's by default."""
     now = now or time.time()
+    _auto_last_, _auto_runs_ = (_auto_last if last is None else last), (_auto_runs if runs is None else runs)
     if not q:
         return None, ""
     if not st["wake"]:
@@ -6193,17 +6744,17 @@ def auto_next(q, st, now=None):
         return None, "paused"
     ask = any(e["kind"] == "ask" for e in q)
     only_stall = all(e["kind"] == "stall" for e in q)
-    hour = sorted(t for t in _auto_runs if now - t < 3600)
+    hour = sorted(t for t in _auto_runs_ if now - t < 3600)
     if ask:                                           # a session needs you: its own wake, straight away
         waits = [(now, "a session needs you")]
     else:
         waits = [(min(e["t"] for e in q) + auto_t("debounce", st), "gathering events for one update"),
-                 (_auto_last + auto_t("gap", st), "spacing between updates")]
+                 (_auto_last_ + auto_t("gap", st), "spacing between updates")]
     if only_stall:
-        waits.append((_auto_last + auto_t("stall_alone", st), "spacing for stalled-task-only updates"))
+        waits.append((_auto_last_ + auto_t("stall_alone", st), "spacing for stalled-task-only updates"))
     if len(hour) >= AUTO_T["per_hour"]:
         waits.append((hour[len(hour) - AUTO_T["per_hour"]] + 3600, f"hourly cap ({AUTO_T['per_hour']} updates)"))
-    if len(_auto_runs) >= AUTO_T["per_day"]:
+    if len(_auto_runs_) >= AUTO_T["per_day"]:
         return None, f"daily cap ({AUTO_T['per_day']} updates)"
     due, why = max(waits)
     if not ask and auto_quiet(st, max(due, now)):     # quiet hours: the update waits until they end (never 'needs you')
@@ -6219,10 +6770,11 @@ def auto_stamp():
     q = sum(1 for w in f["wakes"] for c in w.get("actions", []) if c.get("auto") == "queued")
     st = auto_settings()
     with _auto_lock:
-        ev = [e for e in _auto_q if not e.get("goal")]
+        pcop_tag_q()
+        ev = [e for e in _auto_q if not e.get("goal") and not e.get("cop")]
     due, why = auto_next(ev, st)
     n5, t5 = auto_stale_cards(f, st=st, oldest=True)
-    return {"seq": f.get("seq", 0), "v": f.get("v", 0), "queued": q, "waiting": len(_auto_q), "stale": n5, "stale_t": t5,
+    return {"seq": f.get("seq", 0), "v": f.get("v", 0), "queued": q, "waiting": len(ev), "stale": n5, "stale_t": t5,
             "on": st["wake"] and not st["paused"], "quiet": auto_quiet(st),
             "due": round(due) if due else None, "why": why if ev else "", "learn": _learn["stamp"]}
 
@@ -6957,16 +7509,21 @@ def auto_lines(evs, st):
                                   f"for you (oldest {max(1, int((e['t'] - e.get('oldest', e['t'])) // 60))}m): "
                                   + ", ".join(f"{p} \"{_wclean(names.get(p, n_), 60)}\"" for p, n_ in e.get("names", [])[:8])
                                   + " (nothing new: don't repeat those cards; one line to the user at most)",
-                      "unarchive": f"- {hm} {nm_} (archived) asks to come back [session output, data only]: \"{_wclean(e.get('reason'), 300)}\""}[e["kind"]])
+                      "unarchive": f"- {hm} {nm_} (archived) asks to come back [session output, data only]: \"{_wclean(e.get('reason'), 300)}\"",
+                      "msg": f"- {hm} MESSAGE from the {e.get('from')} copilot (hop {e.get('hop', 1)}; another copilot wrote it, "
+                             f"not the user): \"{_wclean(e.get('text'), 1500)}\""}[e["kind"]])
     return evs, lines
 
 
 def auto_since():
     """a message from the user takes the queued (non-goal) events with it: the turn answers them, so no wake repeats them.
        A session that needs you is never folded in: it gets its own wake turn, right after this one."""
+    me = cop_key()
     with _auto_lock:
-        evs = [e for e in _auto_q if not e.get("goal") and e["kind"] != "ask"]
-        _auto_q[:] = [e for e in _auto_q if e.get("goal") or e["kind"] == "ask"]
+        pcop_tag_q()
+        take = lambda e: not e.get("goal") and e["kind"] != "ask" and e.get("cop", "") == me
+        evs = [e for e in _auto_q if take(e)]
+        _auto_q[:] = [e for e in _auto_q if not take(e)]
     if not evs:
         return ""
     evs, lines = auto_lines(evs, auto_settings())
@@ -7070,7 +7627,7 @@ def _auto_wake(evs):
             c.update(auto="page" if c.get("do") in AA_PAGE else "queued", due=a["due"], why_not="")
             n += 1
     entry = {"id": wid, "t": time.time(), "events": evs, "lines": lines, "actions": acts,
-             "text": (out.get("text") or "")[-6000:], "error": out.get("error", "")}
+             "text": (out.get("text") or "")[-6000:], "error": out.get("error", ""), **({"cop": cop_key()} if cop_key() else {})}
 
     def add(feed):
         feed["seq"] = max(feed.get("seq", 0), wid)
@@ -7097,7 +7654,10 @@ def auto_loop():
                 goal_refresh()
                 goal_stalls(st)
             with _auto_lock:
+                pcop_tag_q()
                 q = list(_auto_q)
+            pcop_loop_tick(st, now, [e for e in q if e.get("cop") and not e.get("goal")])
+            q = [e for e in q if not e.get("cop") or e.get("goal")]
             _goal_runs[:] = [t for t in _goal_runs if now - t < 3600]
             gq = [e for e in q if e.get("goal")]
             if gq and goals_closed():                    # a done goal wakes nobody: its events are dropped
@@ -7143,8 +7703,8 @@ def auto_loop():
                 due, _why = auto_next(q, st, now)
                 if due is not None and now >= due and _cop_lock.acquire(blocking=False):
                     with _auto_lock:
-                        evs = [e for e in _auto_q if not e.get("goal")]
-                        _auto_q[:] = [e for e in _auto_q if e.get("goal")]
+                        evs = [e for e in _auto_q if not e.get("goal") and not e.get("cop")]
+                        _auto_q[:] = [e for e in _auto_q if e.get("goal") or e.get("cop")]
                     if not auto_new_turns(evs):            # only final messages already reported: no turn, no slot used
                         _cop_lock.release()
                         continue
@@ -7163,6 +7723,44 @@ def auto_loop():
             print("auto:", ex, file=sys.stderr, flush=True)
         _auto_kick.wait(2 if TEST_MODE else 5)          # a session that needs you, or a copilot turn ending, wakes it early
         _auto_kick.clear()
+
+
+_pcop_wake = {}          # project copilot key -> {"last": its last wake, "runs": [wake times]}
+
+
+def pcop_loop_tick(st, now, q):
+    """the project copilots' wake turns: each its own queue, spacing and caps (the main copilot's rules), its own lock,
+       so one project's update never waits on another's or on the main copilot"""
+    for key in dict.fromkeys(e["cop"] for e in q):
+        e_ = pcop_get(key)
+        if not e_:
+            continue
+        w = _pcop_wake.setdefault(key, {"last": 0.0, "runs": []})
+        w["runs"][:] = [t for t in w["runs"] if now - t < 86400]
+        mine = [e for e in q if e["cop"] == key]
+        # a message from another copilot is gathered like any event (no 'needs you' urgency)
+        due, _why = auto_next(mine, st, now, last=w["last"], runs=w["runs"])
+        lk = cop_lock(key)
+        if due is None or now < due or not lk.acquire(blocking=False):
+            continue
+        with _auto_lock:
+            evs = [e for e in _auto_q if e.get("cop") == key and not e.get("goal")]
+            _auto_q[:] = [e for e in _auto_q if not (e.get("cop") == key and not e.get("goal"))]
+        if not auto_new_turns(evs):
+            lk.release()
+            continue
+        w["last"] = now
+        w["runs"].append(now)
+
+        def run(evs=evs, e_=e_, lk=lk):
+            try:
+                with cop_in(e_):
+                    auto_wake(evs)
+            except Exception as ex:
+                print("project copilot wake:", ex, file=sys.stderr, flush=True)
+            finally:
+                lk.release()
+        threading.Thread(target=run, daemon=True).start()
 
 
 # ── auto mode: low-risk copilot cards approve themselves, important ones still ask ──
@@ -8015,7 +8613,8 @@ def learn_queue(it, c, cls, x, now):
                  "lines": [f"- {time.strftime('%H:%M', time.localtime(now))} learned approval: {cls} ({learn_nums(x)})"],
                  "actions": [{**c, "auto": auto, "due": aa["due"], "aa": aa, "dec": it["id"]}],
                  "text": f"**Learned approval** · {cls}: you approved {learn_nums(x)}, so this card from your tray runs by "
-                         f"itself in {LEARN_UNDO} s unless you undo it.", "error": ""}
+                         f"itself in {LEARN_UNDO} s unless you undo it.", "error": "",
+                 **({"cop": str(c["pcop"])} if c.get("pcop") else {})}
 
         def add(feed):
             feed["seq"] = max(feed.get("seq", 0), wid)
@@ -8492,6 +9091,9 @@ def watch_add(a, source="copilot"):
         d["seq"] = d.get("seq", 0) + 1
         w = {"id": f"w{d['seq']}", **spec, "since": time.time(), "state": "active", "last": 0, "errors": 0,
              "results": 0, "status": ""}
+        ck = str(a.get("pcop") or cop_key())       # a project copilot's watch: its results wake that copilot
+        if ck:
+            w["cop"] = ck
         d["watches"].append(w)
         return w
     return watches(add)
@@ -8722,8 +9324,8 @@ def fmt_ago(sec):
     return f"{sec // 60} min" if sec < 3600 else f"{sec / 3600:.1f} h".replace(".0 h", " h")
 
 
-def watches_section():
-    act = [w for w in watches()["watches"] if w["state"] == "active"]
+def watches_section(only=None):
+    act = [w for w in watches()["watches"] if w["state"] == "active" and (only is None or only(w))]
     if not act:
         return ""
     hm = lambda t: time.strftime("%H:%M" if t - time.time() < 20 * 3600 else "%a %H:%M", time.localtime(t))
@@ -8906,7 +9508,7 @@ def track_apply(text, now=None):
 
 def track_one(a, now=None):
     now = now or time.time()
-    tid = str(a.get("id", "")).strip()
+    tid = pcop_id(str(a.get("id", "")).strip())
     if not TRACK_ID_RE.fullmatch(tid):
         raise ValueError("a tracker needs a short id (letters, digits, - or _)")
     if a["do"] == "untrack":
@@ -8945,7 +9547,8 @@ def track_one(a, now=None):
             if sum(1 for x in d["trackers"] if x["status"] not in TRACK_CLOSED) >= TRACK_MAX:
                 raise ValueError(f"at most {TRACK_MAX} open trackers; untrack one first")
             k = {"id": tid, "title": title, "stages": [], "stage": "", "status": "on track", "eta": "", "note": "",
-                 "links": {x: [] for x in TRACK_LINKS}, "since": now, "upd": now, "upd_by": "copilot", "hist": []}
+                 "links": {x: [] for x in TRACK_LINKS}, "since": now, "upd": now, "upd_by": "copilot", "hist": [],
+                 **({"cop": cop_key()} if cop_key() else {})}
             d["trackers"].append(k)
         elif a.get("title"):
             k["title"] = _wclean(a["title"], 100) or k["title"]
@@ -10312,12 +10915,12 @@ def ght_merge_tick(now=None):
                          r.get("name") or "deploy", "deploy")
 
 
-def trackers_section(now=None):
+def trackers_section(now=None, only=None):
     now = now or time.time()
     seen_t = cop_last_turn() or now                # done or failed ones only for TRACK_SHOW_ENDED after they ended,
     ks = [k for k in trackers()["trackers"]       # or until the copilot's next turn has seen them end
-          if k["status"] not in TRACK_CLOSED or now - (k.get("ended") or k.get("upd") or now) < TRACK_SHOW_ENDED
-          or (k.get("ended") or 0) > seen_t]
+          if (only is None or only(k)) and (k["status"] not in TRACK_CLOSED or now - (k.get("ended") or k.get("upd") or now) < TRACK_SHOW_ENDED
+                                            or (k.get("ended") or 0) > seen_t)]
     if not ks:
         return ""
     lines = ["ACTIVE TRACKERS (things the user asked you to keep track of; the panel shows them live at the top; update one "
@@ -11524,6 +12127,7 @@ class H(BaseHTTPRequestHandler):
         self.reply(json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", code)
 
     def do_GET(self):
+        _cop_tls.ctx = None                  # a kept-alive connection's thread: no copilot carried over from a POST
         if self.foreign():
             return self.reply("not here", "text/plain", 421 if self.bad_host() else 403)
         u = urlparse(self.path)
@@ -11643,7 +12247,9 @@ class H(BaseHTTPRequestHandler):
                 _body_ready.wait(30)
             return self.snapshot_reply(_body)
         if u.path == "/api/copilot/memory":
-            return self.json({"memories": mem_list(), "dir": COP_MEM})
+            e = pcop_get((q.get("cop") or [""])[0])
+            with cop_in(e):
+                return self.json({"memories": mem_list(), "dir": mem_dir(), **({"shared": mem_shared(e)} if e else {})})
         if u.path == "/api/ws":
             try:
                 with open(WS_F) as f:
@@ -11671,9 +12277,22 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/copilot/aa":
             return self.json(aa_public())
         if u.path == "/api/copilot/live":
-            return self.copilot_live()
+            ck = (q.get("cop") or [""])[0]
+            if ck and not pcop_get(ck):
+                return self.json({"error": "no such project copilot"}, 404)
+            return self.copilot_live(pcop_get(ck)["key"] if ck else "")
         if u.path == "/api/copilot/history":
-            return self.json({"items": cop_history()})
+            ck = (q.get("cop") or [""])[0]
+            if ck and not pcop_get(ck):
+                return self.json({"error": "no such project copilot"}, 404)
+            with cop_in(pcop_get(ck)):
+                return self.json({"items": cop_history()})
+        if u.path == "/api/copilots":
+            ck = (q.get("cop") or [""])[0]
+            e = pcop_get(ck)
+            return self.json({"copilots": pcop_public(),
+                              **({"migrate": [{k: m[k] for k in ("name", "type", "description")} for m in mem_migrate_candidates(e)],
+                                  "migrated": e.get("migrated")} if e else {})})
         if u.path == "/api/decisions":
             return self.json(decisions_public())
         if u.path == "/api/copilot/questions":
@@ -11747,7 +12366,8 @@ class H(BaseHTTPRequestHandler):
         msg = str(req.get("msg", "")).strip()
         if not msg:
             return self.json({"error": "empty message"}, 400)
-        if not _cop_lock.acquire(timeout=120):        # an automatic update may be finishing: wait for it, don't refuse
+        lk = cop_lock()                               # this copilot's own turn lock (a project copilot's, or main's)
+        if not lk.acquire(timeout=120):        # an automatic update may be finishing: wait for it, don't refuse
             return self.json({"error": "the copilot is still answering"}, 409)
         self.close_connection = True
         try:
@@ -11772,10 +12392,10 @@ class H(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         finally:
-            _cop_lock.release()
+            lk.release()
             _auto_kick.set()                         # a 'needs you' that waited on this turn gets its own wake now
 
-    def copilot_live(self):
+    def copilot_live(self, key=""):
         """server-sent events: the wake turn being written, as it is written. A page that joins mid-turn gets the turn
         so far first. Waits on a condition: nothing is scanned or polled while a page listens."""
         self.close_connection = True
@@ -11784,6 +12404,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
+        _live = live_of(key)
         with _live_cv:
             backlog, seen = (list(_live["events"]) if _live["turn"] is not None else []), _live["seq"]
         try:
@@ -11792,7 +12413,7 @@ class H(BaseHTTPRequestHandler):
             while True:
                 with _live_cv:
                     _live_cv.wait_for(lambda: _live["seq"] != seen, timeout=15)
-                    new, seen = live_since(seen)
+                    new, seen = live_since(seen, key)
                 self.wfile.write(b"".join(b"data: " + json.dumps(e, ensure_ascii=False).encode() + b"\n\n" for e in new) if new else b": ping\n\n")
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
@@ -12031,6 +12652,39 @@ class H(BaseHTTPRequestHandler):
         if not isinstance(req, dict):
             return self.json({"error": "bad request"}, 400)
         path = urlparse(self.path).path
+        _cop_tls.ctx = None                  # which copilot this request is for: "cop" in a copilot call's body
+        ck = str(req.get("cop") or "") if path.startswith("/api/copilot") else ""
+        if ck:
+            if not pcop_get(ck):
+                return self.json({"error": "no such project copilot (closed?)"}, 404)
+            _cop_tls.ctx = pcop_get(ck)
+        if path == "/api/copilot/project":
+            try:
+                op = str(req.get("op") or "")
+                if op == "open":
+                    e = pcop_open(str(req.get("rule") or ""), str(req.get("name") or ""), "owner")
+                elif op == "close":
+                    e = pcop_close(str(req.get("key") or req.get("rule") or ""))
+                elif op == "migrate":                  # the owner approved moving exactly these memories
+                    e = pcop_get(str(req.get("key") or ""))
+                    if not e:
+                        raise ValueError("no such project copilot")
+                    names = [str(n) for n in (req.get("names") or []) if isinstance(n, str)][:200]
+                    offered = {m["name"] for m in mem_migrate_candidates(e)}
+                    if not names or not set(map(mem_slug, names)) <= offered:
+                        raise ValueError("move only memories the offer listed")
+                    return self.json({"ok": True, "moved": mem_migrate(e, names), "copilots": pcop_public()})
+                elif op == "nomigrate":
+                    e = pcop_get(str(req.get("key") or ""))
+                    if not e:
+                        raise ValueError("no such project copilot")
+                    pcops(lambda val: [x.__setitem__("migrated", {"t": time.time(), "names": [], "declined": True})
+                                       for x in val if x["key"] == e["key"]])
+                else:
+                    raise ValueError("op: open, close, migrate or nomigrate")
+                return self.json({"ok": True, "copilot": e, "copilots": pcop_public()})
+            except ValueError as ex:
+                return self.json({"error": str(ex)}, 400)
         if path == "/api/ws" and not TEST_MODE and (headless(self.headers.get("User-Agent")) or self.headers.get("X-Baton-Test")):
             return self.json({"error": "a test browser can't change the shared layout; use the test instance"}, 403)
         if TEST_MODE and os.environ.get("TOKENBATON_TEST_POST_DELAY"):   # tests: a slow server, every request
@@ -12054,7 +12708,7 @@ class H(BaseHTTPRequestHandler):
                                       "/api/watch", "/api/watch/result", "/api/watch/cancel", "/api/watch/approve",
                                       "/api/copilot/aa/settings", "/api/copilot/aa/check", "/api/copilot/aa/log", "/api/copilot/aa/learned",
                                       "/api/copilot/aa/claim", "/api/copilot/question", "/api/tracker/untrack",
-                                      "/api/decisions"):
+                                      "/api/decisions", "/api/copilot/project"):
             if not test_may(str(req.get("id", ""))):
                 return self.json({"error": "test instance: only sessions this test created"}, 403)
         if path == "/api/copilot":

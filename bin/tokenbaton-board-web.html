@@ -1377,6 +1377,28 @@ header.top :focus-visible,#hmenu :focus-visible{outline:2px solid var(--text);ou
 @media (max-width:820px){.hmenu .hmlay{display:none!important} .hmi small:not(#hmspeed){display:none} .hmi{height:44px;font-size:15px} .hmenu .fsz button{width:44px;height:44px} .hmenu .fsz span{line-height:44px}}
 @media (prefers-reduced-motion:reduce){header.top *,.hmenu,.hmenu *{transition:none!important;animation:none!important}}
 
+/* per-project copilots: the switcher (Main + one entry per open project copilot) under the panel header. One row,
+   scrolls sideways; square, 1 px lines, the accent only on what waits on you (the needs-you count) */
+.copsw{display:flex;gap:0;overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--line2);background:var(--bg);flex:none}
+.copsw::-webkit-scrollbar{display:none}
+.csw{display:flex;align-items:center;gap:6px;flex:none;height:var(--ctap);padding:0 10px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--dim);font:400 var(--cs)/1 var(--cu);white-space:nowrap;cursor:pointer;transition:color 140ms ease-out,border-color 140ms ease-out}
+.csw:hover{color:var(--text)}.csw[aria-selected="true"]{color:var(--text);border-bottom-color:var(--text2)}
+.csw:focus-visible{outline:2px solid var(--text2);outline-offset:-2px}
+.csw .cswn{font:600 11.5px/1 var(--mono);color:var(--acc)}
+.csw .cswu{width:6px;height:6px;background:var(--text2);flex:none}
+.csw.add{color:var(--faint)}.csw.add:hover{color:var(--text)}
+#copttl.csws{display:flex;align-items:center;gap:6px;cursor:pointer;min-width:0}#copttl.csws>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#copttl .cswn{font:600 11.5px/1 var(--mono)!important;color:var(--acc)}#copttl .cswu{width:6px;height:6px;background:var(--text2);flex:none}#copttl .cic{flex:none;color:var(--dim)}
+#copttl:focus-visible{outline:2px solid var(--text2);outline-offset:2px}
+.copswm .cswr{display:flex;align-items:center;gap:8px;min-height:44px}.copswm .cswr[aria-current="true"]{font-weight:600}.copswm .cswrn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.copswm .cswn{font:600 11.5px/1 var(--mono);color:var(--acc)}.copswm .cswu{width:6px;height:6px;background:var(--text2);flex:none}
+.copmig{margin:8px 0;padding:8px 10px;border:1px solid var(--line2);font-size:var(--cs);color:var(--body)}
+.copmig b{font-weight:600}.copmig ul{margin:6px 0;padding:0;list-style:none;display:grid;gap:2px}
+.copmig label{display:flex;gap:6px;align-items:center;min-height:var(--ctap)}.copmig .cacts{display:flex;gap:6px;align-items:center;margin-top:6px}
+.decproj{font:400 var(--cs)/1 var(--cu);color:var(--dim);border:1px solid var(--line2);padding:1px 5px;margin-left:6px;white-space:nowrap}
+.mem.ro{opacity:.7;cursor:default}.memsh{margin-top:8px}
+@media (max-width:699px),(pointer:coarse){.csw{height:44px;font-size:15px;padding:0 14px}.copmig label{min-height:44px;font-size:15px}}
+@media (prefers-reduced-motion:reduce){.csw{transition:none}}
 /* chat labels (labsHTML): a reply's cards and questions as one line each; the items themselves are in the tray */
 .clabs{display:grid;gap:4px;margin-top:8px;min-width:0}
 .clab{display:flex;align-items:center;width:100%;min-width:0;height:26px;padding:0 8px;border:1px solid var(--line2);border-radius:0;background:none;color:var(--text);font-size:var(--cs);font-weight:400;text-align:left;cursor:pointer;transition:color 140ms ease-out,border-color 140ms ease-out,opacity 140ms ease-out}
@@ -1687,7 +1709,15 @@ addEventListener("resize", () => AC.close()); addEventListener("blur", () => AC.
 
 
 // ── copilot: side panel. It reads your sessions; anything it wants done becomes a card you approve ──
-const COP = {open: matchMedia("(max-width:699px)").matches || LS("baton.cop", false), busy: false, items: null, w: LS("baton.copw", 420), exp: new Set(), v: 0};
+const COP = {open: matchMedia("(max-width:699px)").matches || LS("baton.cop", false), busy: false, items: null, w: LS("baton.copw", 420), exp: new Set(), v: 0,
+  cur: LS("baton.copcur", "")};     // which copilot the panel shows: "" the main one, else a project copilot's key
+// per-project copilots: every copilot call names the one the panel shows
+const copQ = (pre = "?") => COP.cur ? `${pre}cop=${encodeURIComponent(COP.cur)}` : "";
+const copB = o => COP.cur ? Object.assign(o, {cop: COP.cur}) : o;
+const copOf = k => (D.copilots || []).find(c => c.key === k);
+const copName = k => k ? (copOf(k)?.name || "project") : "Main";
+// a project copilot's question ids carry its prefix ("p1a2b-q1"): whose question it is
+const copOfQ = qid => (D.copilots || []).find(c => String(qid || "").startsWith("p" + c.key.slice(-4) + "-"))?.key || "";
 // copilot mode: one icon set, 16 px, 1.5 stroke, square caps
 const CI = Object.fromEntries(Object.entries({menu: "M2 4h12M2 8h12M2 12h12", x: "M4 4l8 8M12 4l-8 8", check: "M3 8.5l3 3 7-7", up: "M8 13V3M4 7l4-4 4 4",
   chev: "M4 6l4 4 4-4", bolt: "M9 2L4 9h4l-1 5 5-7H8z", pen: "M10.5 2.5l3 3L6 13H3v-3z", ext: "M9 3h4v4M13 3L7 9M11 9.5V13H3V5h3.5", more: "M3 8h.01M8 8h.01M13 8h.01"})
@@ -1773,12 +1803,14 @@ function copToggle(on = !COP.open) {
   setTimeout(() => { render(true); redrawAll(); syncStream(); }, 60);
 }
 async function copLoad() {
-  COP.items = []; COP.loading = true;
-  try { COP.items = (await api("/api/copilot/history")).items.map(it => ({k: it.k, t: it.t, id: it.id, lines: it.k === "wake" ? wakeLines(it.t) : undefined, acts: [], activity: it.activity, at: it.at, corr: it.corr}));
+  COP.items = []; COP.loading = true; const k0 = COP.cur;
+  try { const h = (await api("/api/copilot/history" + copQ())).items; if (COP.cur !== k0) return;   // switched meanwhile: that load wins
+    COP.items = h.map(it => ({k: it.k, t: it.t, id: it.id, lines: it.k === "wake" ? wakeLines(it.t) : undefined, acts: [], activity: it.activity, at: it.at, corr: it.corr}));
     COP.items.forEach((it, i) => { if (it.k === "ai" && COP.items[i + 1]?.corr) it.corrected = true; }); } catch (e) {}
   copQsLoad();
   await Promise.all([copAutoSync(true, true), aaLoad()]);
   COP.loading = false; copDraw(); copLiveSync();
+  if (COP.cur) migLoad();
 }
 // ── automatic mode: wake turns arrive from the server; their cards keep their automatic state ──
 const AUTO = {seq: LS("baton.autoseen", 0), v: -1, feed: null, open: false};
@@ -1803,9 +1835,10 @@ function copAutoAttach(w) {
 const LIVE = {es: null, a: null};
 function copLiveSync() {                 // listen while the panel is open; a dropped stream just means the feed brings it whole
   const want = COP.open && COP.items && !COP.loading;      // after the history: it would replace what streamed in
-  if (!want) { if (LIVE.es) { LIVE.es.close(); LIVE.es = null; } return; }
-  if (LIVE.es) return;
-  const es = LIVE.es = new EventSource("/api/copilot/live");
+  if (LIVE.es && (!want || LIVE.cop !== COP.cur)) { LIVE.es.close(); LIVE.es = null; }
+  if (!want || LIVE.es) return;
+  LIVE.cop = COP.cur;                    // one stream: the copilot on show (a switch reconnects)
+  const es = LIVE.es = new EventSource("/api/copilot/live" + copQ());
   es.onmessage = m => { let ev; try { ev = JSON.parse(m.data); } catch (e) { return; } copWakeEvent(ev); };
 }
 function copWakeEvent(ev) {
@@ -1831,8 +1864,9 @@ async function copAutoSync(force, quiet) {
   // ids can land out of order (a cleanup entry while a wake turn runs): anything this page hasn't seen yet is new
   const unseen = w => w.id > AUTO.seq || (AUTO.known && !AUTO.known.has(w.id));
   const fresh = j.wakes.filter(unseen);
+  j = Object.assign({}, j, {wakes: j.wakes.filter(w => (w.cop || "") === COP.cur)});    // this copilot's updates only
   if (COP.items) j.wakes.forEach(w => { if (COP.items.some(it => it.k === "wake" && it.id === w.id) || (AUTO.seq && unseen(w)) || w.kind === "tempclean" || w.kind === "learned") copAutoAttach(w); });
-  AUTO.known = new Set(j.wakes.map(w => w.id));
+  AUTO.known = new Set(AUTO.feed.wakes.map(w => w.id));
   if (fresh.length && !quiet && AUTO.seq) {
     const w = fresh[fresh.length - 1], first = named((w.text || "").replace(/```[\s\S]*?```/g, "").replace(/\*\*/g, "").trim().split("\n").find(l => l.trim()) || "");
     const el = document.createElement("div"); el.className = "note cop";
@@ -2783,7 +2817,119 @@ async function copAnswer(S) {       // one answer per question, once: the server
     : ran ? ` (I approved ${ran > 1 ? "its " + ran + " cards" : "the card for it"})`
     : j.norec ? " (baton has no record of this question's cards: nothing was sent)" : " (no card was tied to this option: nothing was sent)";
   const msg = `ANSWER [${qid}] ${title}: ${text}${note}`;
+  const qc = copOfQ(qid);
+  if (qc !== COP.cur) return copSendTo(qc, msg);        // another copilot's question (answered from the tray): to it
   if (COP.busy) copQueue(msg, "answer " + qid); else copSend(msg);
+}
+// ── the switcher: Main + one entry per open project copilot, each with unread (a square dot) and needs-you (a count) ──
+const CSW = {seen: LS("baton.copseen", {})};
+function copNeeds(k) {          // tray items waiting on the owner from this copilot (Main: those from no project)
+  return (D.decisions?.items || []).filter(x => !x.retired && (x.pcop || "") === k).length;
+}
+function copLast(k) {           // when this copilot last said something (a reply or an update)
+  if (k) return copOf(k)?.last || 0;
+  return Math.max(0, ...((AUTO.feed?.wakes || []).filter(w => !w.cop).map(w => w.t || 0)));
+}
+function copUnread(k) {        // said something since you last had it on screen (a copilot never seen: anything at all)
+  if (k === COP.cur) return false;
+  const s = CSW.seen[k || "main"];
+  return s === undefined ? !!k && copLast(k) > 0 : copLast(k) > s;
+}
+// the switcher as a sheet (a phone's title, the ··· menu): Main, each project copilot, open another, close this one
+function copSwSheet() {
+  const cs = D.copilots || [], row = (k, name, sub) => { const n = copNeeds(k), un = copUnread(k);
+    return `<button class="cswr" data-csw="${esc(k)}" aria-current="${k === COP.cur}">${un ? `<span class="cswu" aria-label="unread"></span>` : ""}<span class="cswrn">${esc(name)} <small>${esc(sub)}</small></span>${n ? `<span class="cswn">${n}</span>` : ""}</button>`; };
+  overlay(`<div class="form" style="padding-bottom:4px"><h2>Copilots</h2></div><div class="menu copswm">
+    ${row("", "Main", "owner-wide, cross-project")}${cs.map(c => row(c.key, c.name, c.rule)).join("")}
+    <hr><button data-cswadd>+ Project copilot <small>its sessions' updates, cards and memory apart from the main chat</small></button></div>`, "", e => {
+    const b = e.target.closest("[data-csw],[data-cswadd]"); if (!b) return; closeOv();
+    if (b.dataset.cswadd !== undefined) copOpenPick(); else copSwitch(b.dataset.csw);
+  });
+}
+function copSwDraw() {
+  const el = $("#copsw"); if (!el) return;
+  const cs = D.copilots || [];
+  if (COP.cur && D.copilots && !copOf(COP.cur)) { copSwitch(""); return; }     // closed elsewhere: back to Main
+  if (COP.open && COP.items && !COP.loading) { const l = copLast(COP.cur); if (l > (CSW.seen[COP.cur || "main"] || 0)) { CSW.seen[COP.cur || "main"] = l; localStorage.setItem("baton.copseen", JSON.stringify(CSW.seen)); } }
+  const chip = (k, name, title) => { const n = copNeeds(k), un = copUnread(k);
+    return `<button class="csw" role="tab" data-csw="${esc(k)}" aria-selected="${k === COP.cur}" title="${esc(title)}${n ? ` · ${n} waiting on you` : ""}${un ? " · new since you looked" : ""}">${un ? `<span class="cswu" aria-label="unread"></span>` : ""}<span>${esc(name)}</span>${n ? `<span class="cswn">${n}</span>` : ""}</button>`; };
+  const h = chip("", "Main", "The main copilot: owner-wide, cross-project") + cs.map(c => chip(c.key, c.name, `${c.name} copilot · ${c.rule}${c.busy ? " · answering now" : ""}`)).join("")
+    + `<button class="csw add" data-cswadd title="Give a project its own copilot">+ project</button>`;
+  // a computer: the row, once a project copilot is open. A phone (chat first: nothing above the conversation): the
+  // title is the switch, with the others' needs-you count and an unread dot; it opens the list as a sheet
+  const row = !narrow() && cs.length > 0;
+  if (row && el._h !== h) { el._h = h; el.innerHTML = h; }
+  el.classList.toggle("hidden", !row);
+  const t = $("#copttl"); if (t) {
+    const others = ["", ...cs.map(c => c.key)].filter(k => k !== COP.cur), on = !row && (cs.length > 0 || narrow());
+    const n = on ? others.reduce((a, k) => a + copNeeds(k), 0) : 0, un = on && others.some(k => copUnread(k));
+    const tx = `<span>${esc(COP.cur ? `Copilot · ${copName(COP.cur)}` : "Copilot")}</span>${un ? `<span class="cswu" aria-label="unread in another copilot"></span>` : ""}${n ? `<span class="cswn" title="${n} waiting on you in other copilots">${n}</span>` : ""}${on ? CI.chev : ""}`;
+    if (t._h !== tx) { t._h = tx; t.innerHTML = tx; t.classList.toggle("csws", on); }
+  }
+  const ta = $("#copin"); if (ta) { const ph = COP.cur ? `Ask the ${copName(COP.cur)} copilot…` : "Ask the copilot…"; if (ta.placeholder !== ph) ta.placeholder = ph; }
+}
+function copSwitch(k) {
+  k = k || "";
+  if (k === COP.cur && COP.items) return;
+  if (COP.busy) { toast("Wait for this answer, or stop it, before switching copilots"); return; }
+  COP.cur = k; localStorage.setItem("baton.copcur", JSON.stringify(k));
+  COP.items = null; COP.queue = []; MEM.open = false; memDraw(); MIG.data = null;
+  copSwDraw(); copLiveSync();
+  if (COP.open) copLoad();
+  if (k) migLoad();
+}
+// open a project copilot: from a project tab's menu, or the switcher's "+ project" (project tabs first, then folders)
+async function copOpenProject(rule, name) {
+  try { const j = await api("/api/copilot/project", {op: "open", rule, name: name || ""}); D.copilots = j.copilots; copToggle(true); copSwitch(j.copilot.key); toast(`${j.copilot.name} copilot open: its sessions' updates go to it now`); }
+  catch (e) { toast(e.message, true); }
+}
+async function copCloseProject(k) {
+  if (!confirm(`Close the ${copName(k)} copilot? Its sessions' updates go back to the main copilot; its memory is kept.`)) return;
+  try { const j = await api("/api/copilot/project", {op: "close", key: k}); D.copilots = j.copilots; copSwitch(""); } catch (e) { toast(e.message, true); }
+}
+function copOpenPick() {
+  const have = new Set((D.copilots || []).map(c => c.rule));
+  const tabs = ws.tabs.filter(t => t.kind === "project" && t.rule && !have.has(t.rule)).map(t => [t.rule, t.name]);
+  const dirs = [...new Set((D.sessions || D.all || []).map(s => (String(s.cwd || "").match(/^~\/Projects\/[^/]+/) || [])[0]?.replace(/-wt$/, "")).filter(Boolean))]
+    .filter(r => !have.has(r) && !tabs.some(t => t[0] === r)).map(r => [r, r.split("/").pop()]);
+  const L = [...tabs, ...dirs].slice(0, 14);
+  overlay(`<div class="form" style="padding-bottom:4px"><h2>Project copilot</h2><div class="small">A copilot for one project folder: its sessions' updates, cards and memory go to it instead of the main chat.</div></div><div class="menu">
+    ${L.length ? L.map(([r, n]) => `<button data-op="${esc(r)}" data-on="${esc(n)}">${esc(n)} <small>${esc(r)}</small></button>`).join("") : `<div class="small" style="padding:10px">No project folders with sessions. Open one from a project tab's menu.</div>`}
+    ${COP.cur ? `<hr><button data-oclose class="danger">Close the ${esc(copName(COP.cur))} copilot</button>` : ""}</div>`, "", e => {
+    const b = e.target.closest("[data-op],[data-oclose]"); if (!b) return; closeOv();
+    if (b.dataset.oclose !== undefined) copCloseProject(COP.cur); else copOpenProject(b.dataset.op, b.dataset.on);
+  });
+}
+// the one-off move of main memories that belong to this project: listed, checked, moved only on the owner's click
+const MIG = {data: null, key: ""};
+async function migLoad() {
+  const k = COP.cur; if (!k) return;
+  try { const j = await api("/api/copilots" + copQ()); if (COP.cur === k) { MIG.data = j; MIG.key = k; copDraw(); } } catch (e) {}
+}
+function migHTML() {
+  const j = MIG.data; if (!COP.cur || MIG.key !== COP.cur || !j || j.migrated || !(j.migrate || []).length) return "";
+  return `<div class="copmig" id="copmig"><b>Move ${j.migrate.length} memor${j.migrate.length > 1 ? "ies" : "y"} from the main copilot into ${esc(copName(COP.cur))}'s?</b>
+    <div class="small">They look specific to this project. Nothing moves until you approve; shared rules stay in main and ${esc(copName(COP.cur))} still reads them.</div>
+    <ul>${j.migrate.map(m => `<li><label><input type="checkbox" data-mign="${esc(m.name)}" checked><span><b>${esc(m.name)}</b> <span class="small">${esc(m.description)}</span></span></label></li>`).join("")}</ul>
+    <div class="cacts"><button class="btn pri" data-mig="move">Move checked</button><button class="btn" data-mig="no">Not now</button></div></div>`;
+}
+async function migAct(op) {
+  const k = COP.cur; if (!k) return;
+  try {
+    if (op === "move") { const names = $$("#copmig [data-mign]").filter(x => x.checked).map(x => x.dataset.mign); if (!names.length) return toast("Nothing checked");
+      const j = await api("/api/copilot/project", {op: "migrate", key: k, names}); toast(`Moved ${j.moved.length}: ${j.moved.join(", ")}`); }
+    else await api("/api/copilot/project", {op: "nomigrate", key: k});
+  } catch (e) { toast(e.message, true); return; }
+  await migLoad(); if (MEM.open) memLoad();
+}
+// a message to a copilot the panel isn't showing (an answer from the tray): sent in the background, read in its chat
+async function copSendTo(cop, msg) {
+  try {
+    const r = await fetch("/api/copilot", {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify(Object.assign({msg}, cop ? {cop} : {}))});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    toast(`Answer sent to the ${copName(cop)} copilot`);
+    const rd = r.body.getReader(); for (;;) { const {done} = await rd.read(); if (done) break; }
+  } catch (e) { toast(`The ${copName(cop)} copilot didn't get the answer: ${e.message}`, true); }
 }
 async function copQsLoad(quiet) {       // quiet (the poll): redraw only when the open set changed
   let ch = false;
@@ -3005,7 +3151,9 @@ function copDraw(live) {
   copHl();
   copTasks(); trackDraw();
   copCtx();
-  if (!COP.items.length) el.innerHTML = `<div class="cempty"><div class="csug">${["What needs me right now, in order?", "Summarise what each working session is doing", "Split my sessions into tabs per project", "Draft a follow-up for the focused session"].map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`;
+  const mw = $("#copmigw"), mh = migHTML(); if (mw && mw._h !== mh) { mw._h = mh; mw.innerHTML = mh; }
+  if (!COP.items.length) el.innerHTML = `<div class="cempty"><div class="csug">${(COP.cur ? [`What's in flight in ${copName(COP.cur)}?`, "Which of these sessions need me, in order?", "What did this project decide this week?", "Draft a follow-up for the focused session"]
+    : ["What needs me right now, in order?", "Summarise what each working session is doing", "Split my sessions into tabs per project", "Draft a follow-up for the focused session"]).map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`;
   else {   // only the messages whose markup changed are replaced: a card's click redraws its card, not the whole log
     const hs = COP.items.map((it, mi) => copItemHTML(it, mi, live)), kids = el.children;
     let same = kids.length === hs.length;
@@ -3257,7 +3405,7 @@ async function copSend(msg, opt = {}) {
   COP.items.push({k: "you", t: opt.shown || msg, corr: !!opt.corr}); const a = {k: "ai", t: "", acts: [], status: "thinking…", at: Date.now() / 1000, live: true}; COP.items.push(a);
   COP.stick = true; copAppend(2);
   try {
-    const r = await fetch("/api/copilot", {method: "POST", signal: COP.ctrl.signal, headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({msg, focus, tiles, images,
+    const r = await fetch("/api/copilot", {method: "POST", signal: COP.ctrl.signal, headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({msg, focus, tiles, images, ...(COP.cur ? {cop: COP.cur} : {}),
       tabs: ws.tabs.map(t => ({name: t.name, kind: t.kind, rule: t.rule || "", on: t.id === curTab().id, ids: tabIds(t).filter(id => !isPt(id)), panels: ptOf(t), art: !!t.art}))})});
     if (!r.ok) { let j = {}; try { j = await r.json(); } catch (e) {} throw new Error(j.error || "HTTP " + r.status); }
     const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
@@ -3269,6 +3417,7 @@ async function copSend(msg, opt = {}) {
         const ev = JSON.parse(ln);
         copEvent(a, ev);
         if (ev.t === "sketch") { (a.sk = a.sk || []).push(ev); skArrived(ev); }
+        if (ev.t === "done" && ev.copnotes?.length) { toast(ev.copnotes.join(" · ")); poll(); }
         if (ev.t === "done") { a.live = false; a.doneAt = Date.now(); a.acts = ev.actions || []; a.mem = ev.memory || []; a.trk = ev.trackers || []; a.ret = ev.retired || []; if (a.trk.length || a.ret.length) poll(); a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
         else if (ev.t === "aa") { const c = (a.acts || [])[ev.i]; if (c) aaSet(c, ev.aa); }
       }
@@ -3474,7 +3623,8 @@ function decItemHTML(x, snoozed) {
   const kind = z === "approval" ? DO_LABEL[x.card?.do] || x.card?.do || "Approve" : z === "question" ? "Decision" : "Prompt" + (x.src ? " · " + named(x.src) : "");
   const tgt = z === "approval" ? named(x.target || x.card?.dir || "") : z === "session" ? named(x.src || "") : "";
   const ttl = z === "approval" ? tgt || named(x.title) : z === "session" ? decAsk(x) : named(x.title);
-  const head = `<div class="decti"><b class="deck">${esc(kind)}</b>${x.retired ? `<span class="dectt">${esc(ttl)}</span>` : `<button class="lnk dectt" data-dec="go" title="Show where this came from">${esc(ttl)}</button>`}<span class="decm">${z === "session" || z === "approval" ? "" : esc(src) + " · "}<span class="cage">${esc(age(x.t))}</span>${mk}${snoozed ? ` · back ${esc(decUntil(x.until))}` : ""}</span></div>`;
+  const ptag = x.pcop ? `<span class="decproj" title="From the ${esc(copName(x.pcop))} copilot${x.proj ? " · " + esc(x.proj) : ""}">${esc(copName(x.pcop))}</span>` : "";
+  const head = `<div class="decti"><b class="deck">${esc(kind)}</b>${ptag}${x.retired ? `<span class="dectt">${esc(ttl)}</span>` : `<button class="lnk dectt" data-dec="go" title="Show where this came from">${esc(ttl)}</button>`}<span class="decm">${z === "session" || z === "approval" ? "" : esc(src) + " · "}<span class="cage">${esc(age(x.t))}</span>${mk}${snoozed ? ` · back ${esc(decUntil(x.until))}` : ""}</span></div>`;
   const tail = `<button class="lnk" data-dec="dismiss" title="Drop it for good">Dismiss</button>`;
   if (x.retired) return `<div class="deci retired" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="decret">${esc(x.retired.reason || "retired by the copilot")}</div></div>`;
   if (snoozed) return `<div class="deci later" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="deca"><button class="btn" data-dec="unsnooze" title="Bring it back now">Unsnooze</button><span class="sp"></span>${tail}</div></div>`;
@@ -3521,6 +3671,7 @@ function decHTML(mode) {
   return h;
 }
 function decDraw() {
+  copSwDraw();
   const d = D.decisions, b = $("#decbtn");
   if (d) for (const [id, t] of DEC.gone) if (!d.items.some(x => x.id === id) || Date.now() - t > 20000) DEC.gone.delete(id);
   if (d) for (const id of DEC.ung) if (!d.later.some(x => x.id === id)) DEC.ung.delete(id);
@@ -3747,7 +3898,7 @@ ptRegister("decisions", {
 });
 // ── copilot memory: list, edit, add, delete ──
 const MEM = {open: false, list: [], edit: null};
-async function memLoad() { try { MEM.list = (await api("/api/copilot/memory")).memories || []; } catch (e) { MEM.list = []; } memDraw(); }
+async function memLoad() { try { const j = await api("/api/copilot/memory" + copQ()); MEM.list = j.memories || []; MEM.shared = j.shared || null; } catch (e) { MEM.list = []; MEM.shared = null; } memDraw(); }
 function memDraw() {
   const el = $("#copmem"); if (!el) return;
   el.classList.toggle("hidden", !MEM.open); $("#copmemb")?.classList.toggle("on", MEM.open);
@@ -3761,16 +3912,17 @@ function memDraw() {
   el.innerHTML = `<div class="cth"><b>memory</b><span>${MEM.list.length}</span><span class="sp"></span><button class="btn" data-mem="new">+ add</button></div>
     ${MEM.edit === "" ? form({}) : ""}
     ${MEM.list.length ? MEM.list.map(m => MEM.edit === m.name ? form(m) : `<div class="mem" data-memgo="${esc(m.name)}"><span class="memty t-${esc(m.type)}">${esc(m.type)}</span><b>${esc(m.name)}</b><span class="memds">${esc(m.description)}</span></div>`).join("")
-      : `<div class="memempty">Nothing yet. The copilot saves what it learns about you and your projects here; you can add, edit or delete any of it.</div>`}`;
+      : `<div class="memempty">${COP.cur ? `Nothing yet. The ${esc(copName(COP.cur))} copilot keeps this project's decisions, rules, references and what's in flight here.` : "Nothing yet. The copilot saves what it learns about you and your projects here; you can add, edit or delete any of it."}</div>`}
+    ${MEM.shared?.length ? `<div class="cth memsh"><b>from main memory</b><span>${MEM.shared.length} · read-only here</span></div>${MEM.shared.map(m => `<div class="mem ro" title="Owner-wide: edit it in the Main copilot's memory"><span class="memty t-${esc(m.type)}">${esc(m.type)}</span><b>${esc(m.name)}</b><span class="memds">${esc(m.description)}</span></div>`).join("")}` : ""}`;
 }
 async function memAct(b) {
   const op = b.dataset.mem, f = b.closest(".memf");
   try {
     if (op === "new") MEM.edit = "";
     else if (op === "cancel") MEM.edit = null;
-    else if (op === "del") { if (!confirm("Delete this memory?")) return; MEM.list = (await api("/api/copilot/memory/delete", {name: f.dataset.old})).memories; MEM.edit = null; }
+    else if (op === "del") { if (!confirm("Delete this memory?")) return; MEM.list = (await api("/api/copilot/memory/delete", copB({name: f.dataset.old}))).memories; MEM.edit = null; }
     else if (op === "save") {
-      const j = await api("/api/copilot/memory", {old: f.dataset.old, name: $(".memn", f).value, type: $(".memt", f).value, description: $(".memd", f).value, text: $(".memx", f).value});
+      const j = await api("/api/copilot/memory", copB({old: f.dataset.old, name: $(".memn", f).value, type: $(".memt", f).value, description: $(".memd", f).value, text: $(".memx", f).value}));
       MEM.list = j.memories; MEM.edit = null; toast("Saved " + j.name);
     }
   } catch (e) { toast(e.message, true); return; }
@@ -3983,13 +4135,15 @@ async function goalCtl(b) {
   poll();
 }
 function copInit() {
-  $("#cop").innerHTML = `<div class="coph"><button class="ib copmenu" id="copmenu" title="Menu: views and sessions" aria-label="Menu">${CI.menu}</button><b>Copilot</b><span class="sp"></span><button class="ib copdecb hidden" id="copdecb" title="Waiting on you"><b class="decn"></b></button>
+  $("#cop").innerHTML = `<div class="coph"><button class="ib copmenu" id="copmenu" title="Menu: views and sessions" aria-label="Menu">${CI.menu}</button><b id="copttl" role="button" tabindex="0" title="Switch copilots: Main or a project's" aria-haspopup="dialog">Copilot</b><span class="sp"></span><button class="ib copdecb hidden" id="copdecb" title="Waiting on you"><b class="decn"></b></button>
       <button class="ib copaab" id="copaab" title="Auto mode">AUTO</button><button class="ib" id="copautob" title="Automatic mode">${CI.bolt}</button><button class="ib" id="copmore" title="Memory, new conversation" aria-label="More">${CI.more}</button><button class="ib" id="copx" title="Close (Alt+C)" aria-label="Close">${CI.x}</button></div>
-    <div class="copmorem hidden" id="copmorem"><button id="copmemb" title="Memory: what the copilot remembers about you and your projects">Memory</button><button id="copnew" title="Start a new conversation">New conversation</button></div>
+    <div class="copsw hidden" id="copsw" role="tablist" aria-label="Copilots"></div>
+    <div class="copmorem hidden" id="copmorem"><button id="copprojb" title="Give a project its own copilot, or switch to one">Project copilots</button><button id="copmemb" title="Memory: what the copilot remembers about you and your projects">Memory</button><button id="copnew" title="Start a new conversation">New conversation</button></div>
     <div class="copmem hidden" id="copmem"></div>
     <div class="copmem hidden" id="copauto"></div>
     <div class="copwait hidden" id="copwait"><button class="cwbar" data-wait></button><div class="cwq"><div class="coptasks decbox" id="copdec"></div></div></div>
     <div class="copstat hidden" id="copstat"><button class="cwbar csbar" data-stat></button><div id="coptop">${PF_B.map(([k, t, id, cls]) => `<div class="cblk" data-blk="${k}"><div class="coptasks${cls}" id="${id}"></div></div>`).join("")}</div></div>
+    <div id="copmigw"></div>
     <div class="coplog" id="coplog"></div>
     <div class="copbar" id="copbar"></div>
     <div class="copf"><div class="copctx" id="copctx"></div><div class="att" data-att="copilot"></div>
@@ -4006,7 +4160,14 @@ function copInit() {
     WAIT.open = !WAIT.open; localStorage.setItem("baton.waitopen", JSON.stringify(WAIT.open)); DEC.v++; decDraw(); });
   $("#copstat").addEventListener("click", e => { if (!e.target.closest("[data-stat]")) return; if (narrow()) return bsOpen("status");
     WAIT.stat = !WAIT.stat; localStorage.setItem("baton.statopen", JSON.stringify(WAIT.stat)); statDraw(); copWaitSync(); });
-  $("#copnew").onclick = async () => { if (COP.busy) return; await api("/api/copilot/reset", {}); COP.items = []; copDraw(); toast("New copilot conversation"); };
+  $("#copnew").onclick = async () => { if (COP.busy) return; await api("/api/copilot/reset", copB({})); COP.items = []; copDraw(); toast(`New ${copName(COP.cur)} copilot conversation`); };
+  $("#copmigw").addEventListener("click", e => { const b = e.target.closest("[data-mig]"); if (b) migAct(b.dataset.mig); });
+  $("#copttl").onclick = () => copSwSheet();
+  $("#copttl").onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); copSwSheet(); } };
+  $("#copprojb").onclick = () => copSwSheet();
+  $("#copsw").addEventListener("click", e => { const b = e.target.closest("[data-csw]"); if (b) return copSwitch(b.dataset.csw);
+    if (e.target.closest("[data-cswadd]")) copOpenPick(); });
+  copSwDraw();
   $("#copgo").onclick = () => copSend($("#copin").value);
   $("#copq").addEventListener("input", e => { const t = e.target.closest("[data-qi]"); if (t && COP.queue[+t.dataset.qi]) COP.queue[+t.dataset.qi].text = t.value; });
   $("#copq").addEventListener("click", e => {
@@ -6944,9 +7105,11 @@ function tabCtx(id) {
   const v = "tab:" + id, out = POPLIVE.has(v);
   overlay(`<div class="form" style="padding-bottom:4px"><h2>${esc(t.name)}</h2></div><div class="menu">
       ${out ? `<button data-tc="focus">⧉ Show its window</button><button data-tc="dock">↩ Dock it back here</button>` : `<button data-tc="pop">⧉ Pop out into its own window <small>or drag the tab out of baton</small></button>`}
+      ${t.kind === "project" && t.rule ? `<hr><button data-tc="cop">${(D.copilots || []).some(c => c.rule === t.rule) ? "Show" : "Open"} its copilot <small>its sessions' updates, cards and memory, apart from the main chat</small></button>` : ""}
       <hr><button data-tc="rename">Rename…</button>${ws.tabs.length > 1 ? `<button data-tc="close" class="danger">Close tab</button>` : ""}</div>`, "", e => {
     const b = e.target.closest("[data-tc]"); if (!b) return; closeOv();
-    ({pop: () => popOut(v), focus: () => popFocus(v), dock: () => popDock(v), rename: () => renameTab(id), close: () => closeTab(id)})[b.dataset.tc]();
+    ({pop: () => popOut(v), focus: () => popFocus(v), dock: () => popDock(v), rename: () => renameTab(id), close: () => closeTab(id),
+      cop: () => { const c = (D.copilots || []).find(c => c.rule === t.rule); if (c) { copToggle(true); copSwitch(c.key); } else copOpenProject(t.rule, t.name); }})[b.dataset.tc]();
   });
 }
 function draftFromWindow(key, value) {      // a reply box typed into in another window
