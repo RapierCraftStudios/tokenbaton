@@ -10,7 +10,7 @@ setup() {
   T="$(mktemp -d)"
   mkdir -p "$T/bin" "$T/home" "$T/acc"
   cp "$REPO"/bin/tokenbaton "$REPO"/bin/tokenbaton-ctl "$REPO"/bin/tokenbaton-profile "$T/bin/"
-  # Stub claude: `auth status` refreshes an expired access token the way Claude
+  # Stub claude: `-p /usage` refreshes an expired access token the way Claude
   # Code does (new tokens, expiries moved forward) and, with STUB_LEAK_LOCK, exits
   # without releasing the refresh lock; `auth login` writes a fresh login.
   cat > "$T/bin/claude" <<'SH'
@@ -18,6 +18,8 @@ setup() {
 d="$CLAUDE_CONFIG_DIR"; echo "$d $*" >> "$TB_TEST/claude.calls"
 now=$(( $(date +%s) * 1000 ))
 if [[ "$1 $2" == "auth status" ]]; then
+  exit 0      # 2.1.341+: only reads the file, never renews (live 2026-12-14)
+elif [[ "$1 $2" == "-p /usage" ]]; then
   [[ -n "${STUB_FAIL:-}" ]] && exit 0
   exp=$(sed -E 's/.*"expiresAt":([0-9]+).*/\1/' "$d/.credentials.json")
   if (( exp <= now )); then
@@ -56,7 +58,7 @@ ok() {
   if eval "$2"; then pass=$((pass + 1)); echo "ok   $1"
   else fail=$((fail + 1)); echo "FAIL $1"; echo "$OUT" | sed 's/^/     | /'; fi
 }
-calls() { grep -c "auth status" "$T/claude.calls" 2>/dev/null || echo 0; }
+calls() { grep -c -- "-p /usage" "$T/claude.calls" 2>/dev/null || echo 0; }
 
 # --- status
 setup; now=$(date +%s)

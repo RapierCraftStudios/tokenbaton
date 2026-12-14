@@ -231,15 +231,21 @@ def renew(n, reason):
     env = dict(os.environ, CLAUDE_CONFIG_DIR=d)
     env.pop("ANTHROPIC_API_KEY", None)
     started = time.time()
+    # `claude -p /usage` runs Claude Code's local /usage command: no model call, but it needs a valid access
+    # token, so Claude Code renews an expired one through its own code path and file format first. `claude auth
+    # status` did that until late November 2026; since then (2.1.341+) it only reads the file (0.1 s, no
+    # network), so every renewal reported "FAILED: claude ran but the login was not renewed".
+    env["TOKENBATON_NO_STATE"] = "1"
     try:
-        subprocess.run([claude_bin(), "auth", "status", "--json"], env=env,
+        subprocess.run([claude_bin(), "-p", "/usage", "--no-session-persistence", "--strict-mcp-config",
+                        "--tools", ""], env=env,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=REFRESH_TIMEOUT, cwd=HOME)
+                       stderr=subprocess.DEVNULL, timeout=REFRESH_TIMEOUT, cwd=tempfile.gettempdir())
     except (OSError, subprocess.TimeoutExpired) as e:
         detail = "claude did not finish (%s)" % type(e).__name__
     else:
         detail = None
-    # `claude auth status` can exit without releasing the refresh lock. Its
+    # Claude Code can exit without releasing the refresh lock. Its
     # holder is gone, so once the lock has stopped being touched it is stale.
     deadline = time.time() + LOCK_SETTLE + 5
     while time.time() < deadline:

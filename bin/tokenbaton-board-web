@@ -4046,6 +4046,12 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
     except Exception as e:                          # a snapshot never fails for want of it
         lsec = ""
         print("limit section:", e, file=sys.stderr, flush=True)
+    try:
+        gsec = login_section()
+    except Exception as e:
+        gsec = ""
+        print("login section:", e, file=sys.stderr, flush=True)
+    lsec = "\n\n".join(x for x in (lsec, gsec) if x)
     if lsec:
         lines += [lsec, ""] if lines[-1] == "" else ["", lsec, ""]
     ksec = trackers_section(only=None if not (ctx or val) else
@@ -7185,6 +7191,138 @@ def _limit_log_rows(since):
                              f"{r.get('from') or '?'} to {r.get('to')}" + (" (automatic, usage limit)" if r.get("auto") else " (by hand)")))
     rows.sort()
     return [x for _, x in rows[-12:]]
+
+
+
+# ── account logins: warn before one ends, and once it has ────────────────────
+# A Claude Code login lasts a fixed ~30 days from sign-in; no refresh extends it, only an interactive
+# `tokenbaton login N`. keepalive warned about account 3 for days, but only in its log and a desktop notification on a
+# machine the owner reaches over SSH, so nobody saw it; on 2026-12-14 account 3 had been logged out for 4 days when
+# account 4 ran out, and sessions sat on the limit dialog. baton now raises a notice when a login has under 72 h left
+# and again when it has ended (once each, remembered across restarts), and the copilot snapshot lists them.
+LOGIN_WARN_S = float(os.environ.get("TOKENBATON_KEEPALIVE_HOURS") or 72) * 3600
+LOGIN_SEEN_F = os.path.join(ACC, "baton-login-warned.json")
+_logins = {"t": 0.0, "rows": []}
+
+
+def _span(sec):
+    sec = abs(sec)
+    d, h, m = int(sec // 86400), int(sec % 86400 // 3600), int(sec % 3600 // 60)
+    return f"{d}d {h}h" if d else f"{h}h {m:02d}m" if h else f"{m}m"
+
+
+def login_rows(now=None):
+    """every profile's login, never a token: [{"n", "email", "ends" (epoch or None), "state"}], state 'ok', 'ending'
+    (under 72 h left), 'dead' (ended) or 'none' (no login on that profile)"""
+    now = now or time.time()
+    ns = set(range(1, int(os.environ.get("TOKENBATON_PROFILES") or 5) + 1))
+    for p in glob.glob(os.path.join(HOME, ".claude-[0-9]*")):
+        m = re.fullmatch(r".*/\.claude-(\d+)", p)
+        if m and os.path.isdir(p):
+            ns.add(int(m.group(1)))
+    out = []
+    for n in sorted(ns):
+        d = os.path.join(HOME, f".claude-{n}")
+        try:
+            o = json.load(open(os.path.join(d, ".credentials.json"))).get("claudeAiOauth") or {}
+        except (OSError, ValueError, AttributeError):
+            o = {}
+        try:
+            em = (json.load(open(os.path.join(d, ".claude.json"))).get("oauthAccount") or {}).get("emailAddress") or "?"
+            cfg = True
+        except (OSError, ValueError, AttributeError):
+            em, cfg = "?", False
+        if not o and not cfg:
+            continue                                # a profile never set up
+        r = o.get("refreshTokenExpiresAt")
+        ends = r / 1000 if isinstance(r, (int, float)) and r > 0 else None
+        if ends is not None and ends <= now:
+            st = "dead"
+        elif not o.get("refreshToken"):
+            st = "none"
+        elif ends is not None and ends - now < LOGIN_WARN_S:
+            st = "ending"
+        else:
+            st = "ok"
+        out.append({"n": n, "email": em, "ends": ends, "state": st})
+    _logins.update(t=now, rows=out)
+    return out
+
+
+def _login_line(r, now):
+    if r["state"] == "dead":
+        return (f"account {r['n']} ({r['email']}): login ENDED {_span(now - r['ends'])} ago; windows skip it until "
+                f"`tokenbaton login {r['n']}` is run on the Arch box")
+    if r["state"] == "ending":
+        return (f"account {r['n']} ({r['email']}): login ends in {_span(r['ends'] - now)} "
+                f"({time.strftime('%a %d %b %H:%M', time.localtime(r['ends']))}); only `tokenbaton login {r['n']}` "
+                f"extends it (keepalive can't)")
+    return f"account {r['n']} ({r['email']}): not logged in (`tokenbaton login {r['n']}`)"
+
+
+def login_tick(now=None):
+    """notices for logins that newly have under 72 h left or newly ended; returns the lines noticed"""
+    now = now or time.time()
+    rows = login_rows(now)
+    try:
+        seen = json.load(open(LOGIN_SEEN_F))
+    except (OSError, ValueError):
+        seen = {}
+    new, keep = [], {}
+    for r in rows:
+        if r["state"] not in ("ending", "dead"):
+            continue
+        key = f"{r['state']}:{int(r['ends'] or 0)}"   # a new login (new end date) gets its own warnings
+        keep[str(r["n"])] = key
+        if seen.get(str(r["n"])) != key:
+            new.append(r)
+    if keep != seen:
+        try:
+            with open(LOGIN_SEEN_F + ".tmp", "w") as f:
+                json.dump(keep, f)
+            os.replace(LOGIN_SEEN_F + ".tmp", LOGIN_SEEN_F)
+        except OSError as e:
+            print("login warnings:", e, file=sys.stderr, flush=True)
+    if not new:
+        return []
+    lines = [_login_line(r, now) for r in new]
+    dead = any(r["state"] == "dead" for r in new)
+    head = "Account login ended" if dead else "Account login ending soon"
+    text = (f"**{head}.** " + " · ".join(lines) + ". A logged-out account is skipped when sessions switch accounts, "
+            "so they stop on usage limits sooner.")
+    print("login warnings:", " | ".join(lines), flush=True)
+
+    def add(feed):
+        feed["seq"] = feed.get("seq", 0) + 1
+        feed["wakes"].append({"id": feed["seq"], "t": time.time(), "events": [], "notice": True, "actions": [],
+                              "lines": [f"- {time.strftime('%H:%M')} {head.lower()}: " + "; ".join(
+                                  f"account {r['n']}" for r in new)],
+                              "text": text, "error": ""})
+    try:
+        auto_feed(add)
+    except Exception as e:                          # noqa: BLE001
+        print("login notice:", e, file=sys.stderr, flush=True)
+    return lines
+
+
+def login_section(now=None):
+    """the snapshot's lines on dead, ending or missing logins ('' when every login is fine)"""
+    now = now or time.time()
+    rows = _logins["rows"] if now - _logins["t"] < 300 else login_rows(now)
+    bad = [r for r in rows if r["state"] != "ok"]
+    if not bad:
+        return ""
+    return "\n".join(["ACCOUNT LOGINS (tell the user; only they can fix it, with `tokenbaton login N` on the Arch box):"]
+                     + ["- " + _login_line(r, now) for r in bad])
+
+
+def login_loop():
+    while True:
+        try:
+            login_tick()
+        except Exception as e:                      # noqa: BLE001
+            print("login loop:", e, file=sys.stderr, flush=True)
+        time.sleep(600)
 
 
 
@@ -14443,6 +14581,8 @@ def main():
         threading.Thread(target=track_gh_loop, name="tracker-gh", daemon=True).start()
     if COP_TOOLS:
         threading.Thread(target=monitor_loop, daemon=True).start()
+    if not TEST_MODE:
+        threading.Thread(target=login_loop, name="logins", daemon=True).start()  # logins ending or ended
     if not TEST_MODE and os.environ.get("TOKENBATON_LIMIT_MOVE", "1") != "0":
         threading.Thread(target=limit_loop, name="limit", daemon=True).start()   # sessions stopped on a usage limit
     threading.Thread(target=up_clean, daemon=True).start()

@@ -97,7 +97,7 @@ tokenbaton 2 --resume ID   # any other arguments go straight to claude
 
 ```sh
 tokenbaton status       # per profile: email, 5h/7d usage + reset, token expiry, usable?
-tokenbaton keepalive    # renew logins that are about to expire
+tokenbaton keepalive    # renew expired access tokens; warn before a login ends
 ```
 
 `status` never prints tokens. A `*` after a usage figure means the sample is from
@@ -114,16 +114,21 @@ token (about 8 hours) is renewed along the way.
 `tokenbaton keepalive` keeps every account ready and tells you in time:
 
 - An expired access token is renewed, so the account is ready the moment a window
-  switches to it. It runs the real `claude auth status` with `CLAUDE_CONFIG_DIR` set to
-  the profile; that makes no model call and refreshes through Claude Code's own code
-  path and file format. tokenbaton never calls the OAuth endpoint and never prints a token.
+  switches to it. It runs the real `claude -p /usage` with `CLAUDE_CONFIG_DIR` set to
+  the profile: Claude Code's local /usage command makes no model call but needs a valid
+  token, so Claude Code renews it through its own code path and file format. (Until late
+  November 2026 `claude auth status` did this; Claude Code 2.1.341 and later only read
+  the file there.) tokenbaton never calls the OAuth endpoint and never prints a token.
+- **keepalive can't extend a login.** No refresh moves the login's end date; only an
+  interactive `tokenbaton login N` does. keepalive and baton can only warn you in time.
 - A login that ends within `TOKENBATON_KEEPALIVE_HOURS` (default 72) is reported as
   `LOGIN ENDS in …` with the `tokenbaton login N` command, and a desktop notification
   (`notify-send`, or `osascript` on macOS) names it. A login that already ended is
-  reported as `DEAD` the same way.
+  reported as `DEAD` the same way. baton raises the same two warnings as notices
+  (under 72 hours left, then ended) and lists dead or ending logins in its copilot snapshot.
 - Claude Code's refresh lock (`~/.claude-N.lock`) is respected: a lock touched in the
-  last minute means someone is refreshing and the profile is skipped. Because `claude
-  auth status` can exit without releasing that lock, tokenbaton removes it afterwards
+  last minute means someone is refreshing and the profile is skipped. Because Claude
+  Code can exit without releasing that lock, tokenbaton removes it afterwards
   once it has stopped being touched.
 
 ```sh
