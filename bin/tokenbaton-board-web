@@ -3388,14 +3388,17 @@ def projects_dir():
     return t or os.path.join(HOME, "Projects")
 
 
+PCOP_WT_NAME = re.compile(r"(^wt$|^wt-|-wt$|-wt-)", re.I)   # worktree folders by the owner's naming: X-wt, X-wt-<lane>, wt-<lane>
+
+
 def pcop_folders():
     """every top-level project folder, for the project-copilot picker: one directory listing, no per-folder scan.
-    Leaves out hidden folders, <x>-wt worktree folders and folders with a copilot open already; newest first."""
+    Leaves out hidden folders, worktree folders by name (X-wt, X-wt-…, wt-…) and folders with a copilot open already; newest first."""
     root, have, out = projects_dir(), {e["rule"] for e in pcops()}, []
     try:
         with os.scandir(root) as it:
             for d in it:
-                if d.name.startswith(".") or d.name.endswith("-wt"):
+                if d.name.startswith(".") or PCOP_WT_NAME.search(d.name):
                     continue
                 try:
                     if not d.is_dir():
