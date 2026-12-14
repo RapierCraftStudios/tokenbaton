@@ -15,6 +15,9 @@ import os, shutil, sys
 CAPS = ("auto_approve", "bg_jobs", "limit_move", "owner_claim", "restart", "approvals")
 
 
+EXTRA_BIN = [os.path.expanduser(d) for d in ("~/.local/bin", "~/.local/node_modules/.bin", "~/.npm-global/bin", "~/.bun/bin")]
+
+
 class Harness:
     def __init__(self, name, label, procs, caps=(), cmdline=None, binary=None, exit_cmd="/exit", exe=()):
         self.name, self.label, self.procs = name, label, tuple(procs)
@@ -54,7 +57,8 @@ class Harness:
             return False
 
     def installed(self):
-        return bool(shutil.which(self.binary))
+        # baton runs as a service with a short PATH; your shells add ~/.local/node_modules/.bin (where npm puts pi)
+        return bool(shutil.which(self.binary) or shutil.which(self.binary, path=os.pathsep.join(EXTRA_BIN)))
 
     def __repr__(self):
         return f"<harness {self.name}>"

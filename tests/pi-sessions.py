@@ -204,6 +204,27 @@ console.log(JSON.stringify(R));"""
     check("rules: git status and 'echo git pushing' don't", R.get("status") == "" and R.get("pushy") == "", R)
     check("rules: rm inside the folder doesn't; outside it (~, ..) asks", R.get("rmIn") == "" and "outside" in R.get("rmOut", "") and "outside" in R.get("rmUp", ""), R)
     check("rules: write inside doesn't; edit outside asks", R.get("writeIn") == "" and "outside" in R.get("writeOut", ""), R)
+    # ── speed: a pi pane costs the scan about what a Claude pane does ──
+    claude = os.path.join(T, "claude")
+    open(claude, "w").write(f'#!/bin/sh\ncat {os.path.join(HERE, "fixtures", "panes", "pane148.txt")}\nwhile :; do sleep 60; done\n')
+    os.chmod(claude, 0o755)
+    for i in range(6):
+        tmux("new-window", "-d", "-t", "t:", "-c", APP, claude)
+        tmux("new-window", "-d", "-t", "t:", "-c", APP,
+             f"env TOKENBATON_PI_STATE={ACC}/pi TOKENBATON_PI_ACCOUNT=pi:openai-codex node {HERE}/pi/fake-pi.mjs -e {BIN}/tokenbaton-pi.mjs")
+    wait(lambda: len([x for x in board.scan() if getattr(x, "harness", "claude") == "pi"]) >= 7, 15)
+
+    def per_pane(kind):
+        ids = [x.id for x in board.scan() if getattr(x, "harness", "claude") == kind]
+        t0 = time.perf_counter()
+        for _ in range(3):
+            for i in ids:
+                board.scan(only=i)
+        return (time.perf_counter() - t0) / (3 * max(1, len(ids))) * 1000, len(ids)
+    board.scan()
+    pc, nc = per_pane("claude")
+    pp, npi = per_pane("pi")
+    check(f"scan cost per pane: pi {pp:.1f} ms vs Claude {pc:.1f} ms ({npi} and {nc} panes)", pp < max(2.5 * pc, pc + 15), (pp, pc))
 finally:
     tmux("kill-server")
     shutil.rmtree(T, ignore_errors=True)
