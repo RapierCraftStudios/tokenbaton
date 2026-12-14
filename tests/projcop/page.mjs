@@ -126,7 +126,7 @@ async function phone() {
   let R = await rows();
   check(pre + "the picker lists a project folder with no sessions", R.some(x => x.r === CL), R);
   check(pre + "... not the open one, its -wt folder or hidden folders", !R.some(x => x.r === RULE || /(-wt|\/\.hidden)$/.test(x.r)), R);
-  check(pre + "picker rows are 44 px for a thumb", R.every(x => x.H >= 44), R);
+  check(pre + "picker rows are 44 px for a thumb, one line each", R.every(x => x.H >= 44 && x.H < 56), R);
   check(pre + "a filter box, the keyboard not forced up on a phone", await ev(`!!document.querySelector("#cpkq") && document.activeElement !== document.querySelector("#cpkq")`));
   await ev(`(i => { i.value = "~/Projects/somewhere/else"; i.dispatchEvent(new Event("input")); })(document.querySelector("#cpkq")), 1`);
   R = await rows();

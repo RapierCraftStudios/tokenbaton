@@ -266,7 +266,7 @@ check(f"pcop_public is cheap ({dt:.3f} ms)", dt < 1.0)
 # ── 10. the picker lists every project folder, and a folder with no sessions opens cleanly ──
 os.makedirs(os.path.join(PROJ, "Closed", "src"), exist_ok=True)       # no session runs in it, no tab for it
 os.makedirs(os.path.join(PROJ, ".hidden"), exist_ok=True)
-for d in ("Closed-wt/lane", "Closed-wt-lane2", "wt-cutover", "Twitter"):
+for d in ("Closed-wt/lane", "Closed-wt-lane2", "wt-cutover", "Twitter", "worktrees", "Acme-worktrees"):
     os.makedirs(os.path.join(PROJ, d), exist_ok=True)
 open(os.path.join(PROJ, "notes.txt"), "w").close()
 for k, d in enumerate(("Twitter", "Other", "Acme-wt", "Closed")):       # Closed newest, then Other, Twitter
@@ -276,7 +276,7 @@ names = [f["name"] for f in pf["folders"]]
 check("picker list: the root is ~/Projects", pf["root"] == "~/Projects", pf["root"])
 check("picker list: a folder with no sessions is listed", "Closed" in names and pf["folders"][names.index("Closed")]["rule"] == "~/Projects/Closed", names)
 check("picker list: folders with an open copilot, -wt worktrees, hidden folders and files left out",
-      not {"Acme", "Studio", "Acme-wt", "Closed-wt", "Closed-wt-lane2", "wt-cutover", ".hidden", "notes.txt"} & set(names), names)
+      not {"Acme", "Studio", "Acme-wt", "Closed-wt", "Closed-wt-lane2", "wt-cutover", "worktrees", "Acme-worktrees", ".hidden", "notes.txt"} & set(names), names)
 check("picker list: newest first (a name merely containing wt kept)", names == ["Closed", "Other", "Twitter"], names)
 check("picker list: top level only", not any("/" in n for n in names), names)
 seen = []

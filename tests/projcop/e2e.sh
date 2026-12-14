@@ -22,7 +22,7 @@ BASE="${URL%%/?t=*}"
 for i in $(seq 1 60); do curl -sf -o /dev/null "$BASE/" && break; sleep 0.5; done
 TOK="$(cat "$H/board-web.token")"
 for i in $(seq 1 30); do curl -sf -o /dev/null -H "Cookie: bt=$TOK" "$BASE/api/sessions" && break; sleep 0.5; done
-mkdir -p "$O/Proj/app" "$O/other" "$O/Closed/src" "$O/Closed-wt/lane" "$O/.hidden"   # Closed: no session, no tab
+mkdir -p "$O/Proj/app" "$O/other" "$O/Closed/src" "$O/Closed-wt/lane" "$O/.hidden" "$O/alterlab-herald-crm-audit-very-long-folder-name"   # Closed: no session, no tab
 PANES=(); k=0
 for dir in Proj/app other; do
   k=$((k+1))

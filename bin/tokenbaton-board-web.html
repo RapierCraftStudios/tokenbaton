@@ -560,6 +560,7 @@ table.stbl tr.click:hover td{background:var(--text);color:var(--ink)}
 .tabs .sp{flex:1} .thint{color:var(--faint);font-size:11px;padding:0 10px;display:flex;align-items:center;white-space:nowrap;overflow:hidden}
 @media (max-width:1600px){.thint{display:none!important}}
 .menu button[disabled]{opacity:.45;cursor:default}
+.cpk .cpkn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .cpk small{flex:none;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (pointer:coarse){.cpk button{min-height:44px}}
 
 /* resizable tiling */
@@ -3068,7 +3069,9 @@ function copOpenPick() {
     // a typed path: ~/…, /…, or a bare name, read as <root>/<name>
     const typed = !q ? "" : /^[~/]/.test(q) ? q.replace(/\/+$/, "") : !M.length && /^[\w.@+-][\w.@+ /-]*$/.test(q) ? `${root()}/${q.replace(/\/+$/, "")}` : "";
     const extra = typed && !L.some(x => x[0] === typed) && !have.has(typed) ? `<button data-op="${esc(typed)}" data-on="" data-typed>Open ${esc(typed)} <small>typed path</small></button>` : "";
-    el.innerHTML = M.map(([r, n, w]) => `<button data-op="${esc(r)}" data-on="${esc(n)}">${esc(n)} <small>${w === "tab" ? "tab · " : w === "sessions" ? "sessions · " : ""}${esc(r)}</small></button>`).join("") + extra
+    // one line a row: the name (cut with …), and on the right only what it adds: tab / sessions, or a path that isn't <root>/<name>
+    el.innerHTML = M.map(([r, n, w]) => { const sub = [w === "tab" ? "tab" : w === "sessions" ? "sessions" : "", r === `${root()}/${n}` || r === `~/Projects/${n}` ? "" : r].filter(Boolean).join(" · ");
+      return `<button data-op="${esc(r)}" data-on="${esc(n)}" title="${esc(r)}"><span class="cpkn">${esc(n)}</span>${sub ? `<small>${esc(sub)}</small>` : ""}</button>`; }).join("") + extra
       + (!M.length && !extra ? `<div class="small" style="padding:10px">${PICK.f ? (q ? "No folder matches." : "No project folders.") : "Loading folders…"}</div>` : "");
   };
   overlay(`<div class="form" style="padding-bottom:4px"><h2>Project copilot</h2><div class="small">A copilot for one project folder: its sessions' updates, cards and memory go to it instead of the main chat.</div>
