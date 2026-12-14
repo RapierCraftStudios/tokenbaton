@@ -6903,6 +6903,18 @@ def cop_prompt(msg, focus, tiles, tabs, standing="", since="", seen=None, typed=
     return snap + "\n\n" + "\n\n".join(extra) + "\n\n---\nUSER: " + msg, pm_folders, nxt
 
 
+COP_LIMIT_RE = re.compile(r"hit your (?:weekly |session |opus |usage )?limit|usage limit|weekly limit|limit reached|rate_limit", re.I)
+
+
+def cop_pick():
+    """the account with the most room now (tokenbaton --pick), or '' if none has room"""
+    try:
+        return subprocess.run([TOKENBATON, "--pick"], capture_output=True, text=True,
+                              timeout=30).stdout.strip().split()[-1]
+    except (OSError, IndexError, subprocess.SubprocessError):
+        return ""
+
+
 def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since=""):
     """one user turn, maybe with a few read rounds; emit(dict) streams events to the page"""
     msg, answers = cop_answers_once(msg)
@@ -6910,13 +6922,10 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     st = cop_state()
     acct = "0" if COP_FAKE else st.get("acct", "")
     if not str(acct).isdigit():
-        try:
-            acct = subprocess.run([TOKENBATON, "--pick"], capture_output=True, text=True,
-                                  timeout=30).stdout.strip().split()[-1]
-        except (OSError, IndexError, subprocess.SubprocessError):
-            acct = ""
+        acct = cop_pick()
     if not str(acct).isdigit():
         raise ValueError("no tokenbaton account available")
+    switched = set()                              # accounts this turn left for a usage limit
     seen = snap_seen(st.get("sid"))
     typed = touch_lines()                         # taken once: a retry's rebuilt prompt carries them too
     prompt, pm_folders, snap_nxt = cop_prompt(msg, focus, tiles, tabs, standing, since, seen, typed)
@@ -6978,6 +6987,15 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
             _cop_partial["ok"] = False             # this CLI can't stream: answer whole, as before streaming
             print("copilot: streaming off for this run:", stderr.strip()[:200], file=sys.stderr, flush=True)
             continue
+        if (err or (p.returncode and not text)) and not COP_FAKE and COP_LIMIT_RE.search(err or stderr):
+            switched.add(str(acct))                # this account is out (5-hour or weekly): the turn moves to the best other one
+            nxt = cop_pick()
+            if nxt.isdigit() and nxt not in switched:
+                print(f"copilot: account {acct} hit its usage limit; moving to {nxt}", file=sys.stderr, flush=True)
+                acct = nxt
+                st = cop_state({**st, "acct": acct})   # conversations are shared between profiles: --resume works there
+                continue
+            raise ValueError(f"every account is at its usage limit ({(err or stderr).strip()[:200]})")
         if err or (p.returncode and not text):
             if sid and not retried:              # a conversation that can't be resumed: start a fresh one once
                 retried = True
