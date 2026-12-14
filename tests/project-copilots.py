@@ -263,5 +263,48 @@ dt = (time.perf_counter() - t0) / 200 * 1000
 check("pcop_public lists open copilots", [p["key"] for p in pub] == [A["key"], S["key"]] and all("busy" in p and "last" in p for p in pub), pub)
 check(f"pcop_public is cheap ({dt:.3f} ms)", dt < 1.0)
 
+# ── 10. the picker lists every project folder, and a folder with no sessions opens cleanly ──
+os.makedirs(os.path.join(PROJ, "Closed", "src"), exist_ok=True)       # no session runs in it, no tab for it
+os.makedirs(os.path.join(PROJ, ".hidden"), exist_ok=True)
+os.makedirs(os.path.join(PROJ, "Closed-wt", "lane"), exist_ok=True)
+open(os.path.join(PROJ, "notes.txt"), "w").close()
+for k, d in enumerate(("Other", "Acme-wt", "Closed")):                  # Closed newest, then Other
+    os.utime(os.path.join(PROJ, d), (NOW - 1000 + k * 100,) * 2)
+pf = bw.pcop_folders()
+names = [f["name"] for f in pf["folders"]]
+check("picker list: the root is ~/Projects", pf["root"] == "~/Projects", pf["root"])
+check("picker list: a folder with no sessions is listed", "Closed" in names and pf["folders"][names.index("Closed")]["rule"] == "~/Projects/Closed", names)
+check("picker list: folders with an open copilot, -wt worktrees, hidden folders and files left out",
+      not {"Acme", "Studio", "Acme-wt", "Closed-wt", ".hidden", "notes.txt"} & set(names), names)
+check("picker list: newest first", names == ["Closed", "Other"], names)
+check("picker list: top level only", not any("/" in n for n in names), names)
+seen = []
+_ls = bw.os.listdir
+bw.os.listdir = lambda *a: seen.append(a) or _ls(*a)
+bw.pcop_folders()
+bw.os.listdir = _ls
+check("picker list: one directory listing, nothing read inside the folders", not seen, seen)
+C = bw.pcop_open("~/Projects/Closed", "Closed")
+check("a folder with no sessions opens a copilot", C["rule"] == "~/Projects/Closed" and bw.pcop_get("closed")["key"] == C["key"], C)
+check("... and the picker list no longer offers it", "Closed" not in [f["name"] for f in bw.pcop_folders()["folders"]])
+check("its status: no sessions", ": 0 sessions, 0 working, 0 need you" in bw.pcop_status(C), bw.pcop_status(C))
+with bw.cop_in(C):
+    snap = bw.cop_snapshot("", [], tabs=[])
+check("its snapshot: no session lines, says whose it is", "[project copilot Closed: only ~/Projects/Closed]" in snap and not any(f"- %{i} " in snap for i in range(1, 6)), snap[:400])
+with bw.cop_in(C):
+    bw.mem_apply('```baton-action\n{"do": "remember", "name": "closed-ports", "type": "reference", "text": "Closed runs on 4000"}\n```')
+    ctxt = bw.mem_context_scoped("ports")
+check("its memory works: remember writes its own, the context reads it and main's shared rules",
+      os.path.exists(os.path.join(bw.COP_DIR, "p", C["key"], "memory", "closed-ports.md"))
+      and ctxt.startswith("COPILOT MEMORY for Closed") and "closed-ports" in ctxt and "MAIN COPILOT MEMORY" in ctxt, ctxt[:300])
+for k in range(300):
+    os.makedirs(os.path.join(PROJ, f"bulk{k:03d}"), exist_ok=True)
+t0 = time.perf_counter()
+for _ in range(20):
+    pf = bw.pcop_folders()
+dt = (time.perf_counter() - t0) / 20 * 1000
+check(f"picker list over 300 folders is fast ({dt:.2f} ms)", len(pf["folders"]) >= 300 and dt < 20)
+bw.pcop_close(C["key"])
+
 print(f"\n{nchecks} checks, {fails} failed" + (" · all passed" if not fails else ""))
 sys.exit(1 if fails else 0)

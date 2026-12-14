@@ -15,13 +15,14 @@ PORT="${PROJCOP_PORT:-7463}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 ss -ltn 2>/dev/null | grep -q ":$PORT " && { echo "port $PORT is taken (another test?); PROJCOP_PORT=<port> to use another" >&2; exit 2; }
 O="$(mktemp -d "$HOME/.cache/projcop-XXXXXX")"
 trap 'nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; tmux -L "$S" kill-server 2>/dev/null; rm -rf "$O"' EXIT
+export TOKENBATON_TEST_PROJECTS="$O"                 # the picker lists this folder's folders, not the real ~/Projects
 rm -rf "$H/copilot"                                   # a clean copilot state every run (test home only)
 URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start"; exit 1; }
 BASE="${URL%%/?t=*}"
 for i in $(seq 1 60); do curl -sf -o /dev/null "$BASE/" && break; sleep 0.5; done
 TOK="$(cat "$H/board-web.token")"
 for i in $(seq 1 30); do curl -sf -o /dev/null -H "Cookie: bt=$TOK" "$BASE/api/sessions" && break; sleep 0.5; done
-mkdir -p "$O/Proj/app" "$O/other"
+mkdir -p "$O/Proj/app" "$O/other" "$O/Closed/src" "$O/Closed-wt/lane" "$O/.hidden"   # Closed: no session, no tab
 PANES=(); k=0
 for dir in Proj/app other; do
   k=$((k+1))
@@ -39,7 +40,7 @@ for name in lanes other; do
   grep -q '"error"' <<<"$r" && { echo "FAIL labelling $p: $r"; exit 1; }
 done
 RULE="~${O#$HOME}/Proj"
-CFG="$(python3 -c 'import json,sys; print(json.dumps({"p": sys.argv[2:], "rule": sys.argv[1]}))' "$RULE" "${PANES[@]}")"
+CFG="$(python3 -c 'import json,sys; print(json.dumps({"p": sys.argv[2:], "rule": sys.argv[1], "closed": sys.argv[1].rsplit("/", 1)[0] + "/Closed"}))' "$RULE" "${PANES[@]}")"
 echo "   page against $BASE (panes ${PANES[*]}, project $RULE)"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node "${PAGE:-tests/projcop/page.mjs}" "$BASE" > "$O/page.log" 2>&1; rc=$?
 else timeout 500 legion-run env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node "${PAGE:-tests/projcop/page.mjs}" "$BASE" > "$O/page.log" 2>&1; rc=$?; fi

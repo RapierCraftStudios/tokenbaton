@@ -120,6 +120,29 @@ async function phone() {
   await tap(`.copswm [data-cswadd]`);
   check(pre + "+ Project copilot opens the picker (and closing this one)", await until(`/Project copilot/.test(document.querySelector(".ov, .overlay, #ov")?.textContent || document.body.textContent) && !!document.querySelector("[data-oclose]")`, 5000));
   await shot("phone-picker");
+  // every project folder is offered, a closed one (no session, no tab) too; a filter box; a typed path
+  const CL = cfg.closed, rows = () => ev(`[...document.querySelectorAll("#cpkl [data-op]")].map(b => ({r: b.dataset.op, typed: b.dataset.typed !== undefined, H: b.offsetHeight}))`);
+  await until(`[...document.querySelectorAll("#cpkl [data-op]")].some(b => b.dataset.op === ${Q(CL)})`, 8000);
+  let R = await rows();
+  check(pre + "the picker lists a project folder with no sessions", R.some(x => x.r === CL), R);
+  check(pre + "... not the open one, its -wt folder or hidden folders", !R.some(x => x.r === RULE || /(-wt|\/\.hidden)$/.test(x.r)), R);
+  check(pre + "picker rows are 44 px for a thumb", R.every(x => x.H >= 44), R);
+  check(pre + "a filter box, the keyboard not forced up on a phone", await ev(`!!document.querySelector("#cpkq") && document.activeElement !== document.querySelector("#cpkq")`));
+  await ev(`(i => { i.value = "~/Projects/somewhere/else"; i.dispatchEvent(new Event("input")); })(document.querySelector("#cpkq")), 1`);
+  R = await rows();
+  check(pre + "a typed path the list doesn't show is offered", R.length === 1 && R[0].typed && R[0].r === "~/Projects/somewhere/else", R);
+  await ev(`(i => { i.value = "clos"; i.dispatchEvent(new Event("input")); })(document.querySelector("#cpkq")), 1`);
+  R = await rows();
+  check(pre + "filtering leaves only the matching folder", R.length === 1 && R[0].r === CL && !R[0].typed, R);
+  await shot("phone-picker-filter");
+  await tap(`#cpkl [data-op="${CL}"]`);
+  const K2 = await until(`COP.cur && COP.cur !== ${Q(KEY)} && (D.copilots || []).some(c => c.key === COP.cur && c.rule === ${Q(CL)}) && COP.items && !COP.loading ? COP.cur : ""`, 15000);
+  check(pre + "tap it: its copilot opens and is on show", !!K2 && /Closed/.test(await ev(`document.querySelector("#copttl").textContent`)));
+  check(pre + "... starting clean: an empty chat", K2 && (await ev(`COP.items.length`)) === 0);
+  const m2 = K2 ? await api(`/api/copilot/memory?cop=${K2}`) : {};
+  check(pre + "... its memory is there (empty, main's shared rules readable)", Array.isArray(m2.memories) && m2.memories.length === 0 && (m2.shared || []).some(m => m.name === "owner-small-prs"), m2);
+  await shot("phone-closed-copilot");
+  if (K2) await api("/api/copilot/project", {op: "close", key: K2});
   check(pre + "no page errors", (await ev(`window.__errs`)).length === 0, await ev(`window.__errs`));
 }
 try {

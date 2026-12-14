@@ -560,6 +560,7 @@ table.stbl tr.click:hover td{background:var(--text);color:var(--ink)}
 .tabs .sp{flex:1} .thint{color:var(--faint);font-size:11px;padding:0 10px;display:flex;align-items:center;white-space:nowrap;overflow:hidden}
 @media (max-width:1600px){.thint{display:none!important}}
 .menu button[disabled]{opacity:.45;cursor:default}
+@media (pointer:coarse){.cpk button{min-height:44px}}
 
 /* resizable tiling */
 .ws.tree{display:block} .ws.tree>.panel{position:absolute}
@@ -3049,18 +3050,42 @@ async function copCloseProject(k) {
   if (!confirm(`Close the ${copName(k)} copilot? Its sessions' updates go back to the main copilot; its memory is kept.`)) return;
   try { const j = await api("/api/copilot/project", {op: "close", key: k}); D.copilots = j.copilots; copSwitch(""); } catch (e) { toast(e.message, true); }
 }
+// the picker: project tabs first, then folders with live sessions, then every other ~/Projects folder (newest first,
+// from one server-side directory listing, kept 30 s); a filter box, and a typed ~/… path the list doesn't show
+const PICK = {f: null, t: 0};
 function copOpenPick() {
   const have = new Set((D.copilots || []).map(c => c.rule));
-  const tabs = ws.tabs.filter(t => t.kind === "project" && t.rule && !have.has(t.rule)).map(t => [t.rule, t.name]);
-  const dirs = [...new Set((D.sessions || D.all || []).map(s => (String(s.cwd || "").match(/^~\/Projects\/[^/]+/) || [])[0]?.replace(/-wt$/, "")).filter(Boolean))]
-    .filter(r => !have.has(r) && !tabs.some(t => t[0] === r)).map(r => [r, r.split("/").pop()]);
-  const L = [...tabs, ...dirs].slice(0, 14);
-  overlay(`<div class="form" style="padding-bottom:4px"><h2>Project copilot</h2><div class="small">A copilot for one project folder: its sessions' updates, cards and memory go to it instead of the main chat.</div></div><div class="menu">
-    ${L.length ? L.map(([r, n]) => `<button data-op="${esc(r)}" data-on="${esc(n)}">${esc(n)} <small>${esc(r)}</small></button>`).join("") : `<div class="small" style="padding:10px">No project folders with sessions. Open one from a project tab's menu.</div>`}
+  const tabs = ws.tabs.filter(t => t.kind === "project" && t.rule && !have.has(t.rule)).map(t => [t.rule, t.name, "tab"]);
+  const live = [...new Set((D.sessions || D.all || []).map(s => (String(s.cwd || "").match(/^~\/Projects\/[^/]+/) || [])[0]?.replace(/-wt$/, "")).filter(Boolean))]
+    .filter(r => !have.has(r) && !tabs.some(t => t[0] === r)).map(r => [r, r.split("/").pop(), "sessions"]);
+  const list = () => { const seen = new Set([...tabs, ...live].map(x => x[0]));
+    return [...tabs, ...live, ...((PICK.f && PICK.f.folders) || []).filter(f => !have.has(f.rule) && !seen.has(f.rule)).map(f => [f.rule, f.name, ""])]; };
+  const root = () => (PICK.f && PICK.f.root) || "~/Projects";
+  const draw = () => {
+    const el = $("#cpkl"); if (!el) return;
+    const q = ($("#cpkq")?.value || "").trim(), ql = q.toLowerCase(), L = list();
+    const M = ql ? L.filter(([r, n]) => n.toLowerCase().includes(ql) || r.toLowerCase().includes(ql)) : L;
+    // a typed path: ~/…, /…, or a bare name, read as <root>/<name>
+    const typed = !q ? "" : /^[~/]/.test(q) ? q.replace(/\/+$/, "") : !M.length && /^[\w.@+-][\w.@+ /-]*$/.test(q) ? `${root()}/${q.replace(/\/+$/, "")}` : "";
+    const extra = typed && !L.some(x => x[0] === typed) && !have.has(typed) ? `<button data-op="${esc(typed)}" data-on="" data-typed>Open ${esc(typed)} <small>typed path</small></button>` : "";
+    el.innerHTML = M.map(([r, n, w]) => `<button data-op="${esc(r)}" data-on="${esc(n)}">${esc(n)} <small>${w === "tab" ? "tab · " : w === "sessions" ? "sessions · " : ""}${esc(r)}</small></button>`).join("") + extra
+      + (!M.length && !extra ? `<div class="small" style="padding:10px">${PICK.f ? (q ? "No folder matches." : "No project folders.") : "Loading folders…"}</div>` : "");
+  };
+  overlay(`<div class="form" style="padding-bottom:4px"><h2>Project copilot</h2><div class="small">A copilot for one project folder: its sessions' updates, cards and memory go to it instead of the main chat.</div>
+    <input id="cpkq" placeholder="Filter, or type a path (~/Projects/…)" autocomplete="off" autocapitalize="off" spellcheck="false" style="width:100%;margin-top:8px"></div>
+    <div class="menu cpk"><div id="cpkl" style="max-height:min(52vh,460px);overflow:auto"></div>
     ${COP.cur ? `<hr><button data-oclose class="danger">Close the ${esc(copName(COP.cur))} copilot</button>` : ""}</div>`, "", e => {
     const b = e.target.closest("[data-op],[data-oclose]"); if (!b) return; closeOv();
     if (b.dataset.oclose !== undefined) copCloseProject(COP.cur); else copOpenProject(b.dataset.op, b.dataset.on);
   });
+  const qi = $("#cpkq");
+  qi.addEventListener("input", draw);
+  qi.addEventListener("keydown", e => { if (e.key !== "Enter") return; const b = $("#cpkl [data-op]"); if (!b) return;
+    e.preventDefault(); closeOv(); copOpenProject(b.dataset.op, b.dataset.on); });
+  if (!matchMedia("(pointer:coarse)").matches) setTimeout(() => qi.focus(), 20);   // no keyboard popping up over the list on a phone
+  draw();
+  if (!PICK.f || Date.now() - PICK.t > 30000)
+    api("/api/copilot/folders").then(j => { PICK.f = j; PICK.t = Date.now(); draw(); }).catch(e => { PICK.f = PICK.f || {folders: []}; draw(); toast(e.message, true); });
 }
 // the one-off move of main memories that belong to this project: listed, checked, moved only on the owner's click
 const MIG = {data: null, key: ""};

@@ -3382,6 +3382,36 @@ def pcop_open(rule, name="", by="owner"):
     return got[0]
 
 
+def projects_dir():
+    """~/Projects (a test instance may point it at a folder of its own with TOKENBATON_TEST_PROJECTS)"""
+    t = os.environ.get("TOKENBATON_TEST_PROJECTS", "") if TEST_MODE else ""
+    return t or os.path.join(HOME, "Projects")
+
+
+def pcop_folders():
+    """every top-level project folder, for the project-copilot picker: one directory listing, no per-folder scan.
+    Leaves out hidden folders, <x>-wt worktree folders and folders with a copilot open already; newest first."""
+    root, have, out = projects_dir(), {e["rule"] for e in pcops()}, []
+    try:
+        with os.scandir(root) as it:
+            for d in it:
+                if d.name.startswith(".") or d.name.endswith("-wt"):
+                    continue
+                try:
+                    if not d.is_dir():
+                        continue
+                    t = d.stat().st_mtime
+                except OSError:
+                    continue
+                rule = pcop_tilde(d.path)
+                if rule not in have:
+                    out.append({"rule": rule, "name": d.name, "t": int(t)})
+    except OSError:
+        pass
+    out.sort(key=lambda x: -x["t"])
+    return {"root": pcop_tilde(root), "folders": out}
+
+
 def pcop_close(ref):
     e = pcop_get(ref)
     if not e:
@@ -13599,6 +13629,8 @@ class H(BaseHTTPRequestHandler):
             return self.json({"ok": True})
         if u.path == "/api/projects":
             return self.json({"projects": projects()})
+        if u.path == "/api/copilot/folders":            # the project-copilot picker: ~/Projects' folders, one listing
+            return self.json(pcop_folders())
         if u.path == "/api/project":
             try:
                 return self.json(project_detail(q.get("dir", [""])[0]))
