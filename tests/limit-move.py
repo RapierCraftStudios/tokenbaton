@@ -226,6 +226,7 @@ class Pane:
 
 
 bw.SEND_CONFIRM_S = 0.4
+board.runs_claude = lambda ppid, depth=4: ppid == "4242"     # the stand-in pane runs Claude unless a test says not
 bw.kick = lambda pid: None
 bw.clear_input = lambda pid, draft="": None
 idle = lambda: board.Sess(id="%9", state="idle", draft="", ppid="")
@@ -272,6 +273,76 @@ board.runs_claude = lambda ppid, depth=4: False
 p = Pane([(None, False)]); bw.board.tmux = p.tmux
 bw.type_text(idle(), "/exit", True)
 check("a send that ends Claude (/exit) counts as submitted", p.enters == 1, p.enters)
+
+# ── an /exit card (live 2026-12-14 15:17, c:3847abb7b8 to 'Auto account cycling'): Claude exited, but its last frame
+# (the box with '❯ /exit' and the slash menu) stayed on screen above tokenbaton's resume prompt; baton read that as
+# 'not submitted', pressed Enter into tokenbaton's "[Enter] continue on next account" prompt and failed the card ──
+EXITED = "\n".join(["✻ Sautéed for 5m 45s · done 3:17 PM", "", RULE, "❯ /exit", RULE,
+                    "  ❯ /exit                                               Exit the CLI",
+                    "    /context                                            Show what fills the context",
+                    "", "Resume this session with:", "claude --resume 785c5ccf-d43c-4e61-b38c-42b98226200e",
+                    "tokenbaton: [Enter] continue 785c5ccf on next account, q to quit:"])
+LIVE_EXIT = "\n".join(["● done.", "", RULE, "❯ /exit", RULE, "  account 3 · Opus"])
+
+
+class ExitPane:
+    """a pane sent /exit: Claude stays up for `exit_after` seconds after the first Enter (its shutdown), showing the box
+    with /exit, then exits leaving that frame and tokenbaton's prompt; gone=True: the pane/window closes instead"""
+    def __init__(self, exit_after=0.0, gone=False):
+        self.enters, self.t, self.exit_after, self.gone = 0, None, exit_after, gone
+
+    def exited(self):
+        return self.t is not None and time.time() - self.t >= self.exit_after
+
+    def tmux(self, *a):
+        if a[0] == "send-keys" and a[-1] == "Enter":
+            self.enters += 1
+            self.t = self.t or time.time()
+        elif a[0] == "capture-pane":
+            return "" if (self.gone and self.exited()) else EXITED if self.exited() else LIVE_EXIT
+        elif a[0] == "display-message":
+            return "" if (self.gone and self.exited()) else "999\n" if self.exited() else "4242\n"
+        return ""
+
+
+def send_err(pane, text, sess=None):
+    bw.board.tmux = pane.tmux
+    try:
+        bw.type_text(sess or idle(), text, True)
+        return ""
+    except ValueError as e:
+        return str(e)
+
+
+bw.EXIT_CONFIRM_S = 2.0
+board.runs_claude = lambda ppid, depth=4: ppid == "4242"
+p = ExitPane()
+err = send_err(p, "/exit")
+check("/exit: Claude exited, its last frame still shows '❯ /exit': submitted, no second Enter",
+      not err and p.enters == 1, (err, p.enters))
+p = ExitPane(exit_after=1.0)
+err = send_err(p, "/exit")
+check("/exit: Claude takes a second to shut down (box still shows /exit): submitted, one Enter",
+      not err and p.enters == 1, (err, p.enters))
+p = ExitPane(gone=True)
+err = send_err(p, "/exit")
+check("/exit: the pane closes / window disappears: submitted", not err and p.enters == 1, (err, p.enters))
+p = ExitPane(gone=True)
+err = send_err(p, "wrap up and quit")
+check("any send where the pane goes away counts as submitted", not err and p.enters == 1, (err, p.enters))
+p = ExitPane(exit_after=0.0)
+err = send_err(p, "finish")
+check("any send after which Claude exits counts as submitted (no Enter into tokenbaton's prompt)",
+      not err and p.enters == 1, (err, p.enters))
+p = ExitPane(exit_after=999)
+err = send_err(p, "/exit")
+check("/exit still in a live Claude's box past the wait: not submitted (real failure kept)",
+      "not submitted" in err and p.enters == 2, (err, p.enters))
+bw.find = lambda pid: idle()
+bw.sessions_stale = lambda: None
+bw.exit_block = lambda pid, s=None: ""
+p = ExitPane(); bw.board.tmux = p.tmux
+check("exit card: exit_session says 'sent /exit'", bw.exit_session("%9") == "sent /exit" and p.enters == 1, p.enters)
 
 # the card path: type_wait says 'sent' only when confirmed, and raises otherwise (the card then shows failed)
 bw.find = lambda pid: idle()

@@ -2619,17 +2619,32 @@ def type_text(s, text, enter):
         was_busy = s.state == "busy"
         time.sleep(0.05)
         board.tmux("send-keys", "-t", s.id, "Enter")
-        if not send_confirmed(s.id, was_busy):
+        ends = text.strip().split(" ")[0] in EXIT_CMDS
+        if not send_confirmed(s.id, was_busy, EXIT_CONFIRM_S if ends else None, ends):
             # live 2026-12-14: a send card said 'sent' while its text sat in the box unsubmitted (the Enter was lost)
+            if not claude_here(s.id):
+                # Claude exited between the look and now: what follows it in the pane (tokenbaton's "[Enter] continue
+                # on next account" prompt, a shell) must never get an Enter from us (live 15:17, the /exit card)
+                kick(s.id); return
             print(f"type: {s.id}: Enter didn't submit; pressing it once more", flush=True)
             board.tmux("send-keys", "-t", s.id, "Enter")
-            if not send_confirmed(s.id, was_busy):
+            if not send_confirmed(s.id, was_busy, EXIT_CONFIRM_S if ends else None, ends):
                 kick(s.id)
                 raise ValueError("typed into its input box, but not submitted: Enter was pressed twice and the text is still there")
     kick(s.id)
 
 
 SEND_CONFIRM_S = float(os.environ.get("TOKENBATON_SEND_CONFIRM_S") or 3)
+EXIT_CONFIRM_S = float(os.environ.get("TOKENBATON_EXIT_CONFIRM_S") or 15)    # Claude's own shutdown (hooks) takes a while
+EXIT_CMDS = ("/exit", "/quit")
+
+
+def claude_here(pid):
+    """does the pane still exist with a claude process in it? False once Claude exited, the pane closed or its window
+    went away. After that the pane's last screen can still show Claude's final frame (live 2026-12-14 15:17: the box
+    with '❯ /exit' and its slash menu, above tokenbaton's resume prompt), which must not read as 'not submitted'"""
+    ppid = board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip()
+    return bool(ppid) and board.runs_claude(ppid)
 
 
 def send_look(pid):
@@ -2657,11 +2672,18 @@ def send_gone(pid):
     return not (ppid and board.runs_claude(ppid))
 
 
-def send_confirmed(pid, was_busy, wait=None):
-    """after Enter: the text left the input box, or a session that was not working went to work. Polls for wait seconds"""
+def send_confirmed(pid, was_busy, wait=None, ends=False):
+    """after Enter: the text left the input box, or a session that was not working went to work, or Claude exited (the
+    pane closed, its window went away). Polls for wait seconds. ends: the text was /exit, so Claude leaving confirms it
+    at once; otherwise Claude must stay gone until the wait ends (a restart for an account switch comes back)"""
     end = time.time() + (SEND_CONFIRM_S if wait is None else wait)
     while True:
         try:
+            if not claude_here(pid):
+                if ends or time.time() >= end:
+                    return True
+                time.sleep(0.25)
+                continue
             text, busy = send_look(pid)
             if text is None and not busy and not send_gone(pid):
                 text = "?"                 # Claude is (re)starting: nothing confirms it took the text
