@@ -580,6 +580,55 @@ body.ptdrag .ptf,body.resizing .ptf{pointer-events:none}
 .ptsel{max-width:120px;background:var(--panel2);color:var(--body);border:1px solid var(--line2);border-radius:4px;font:inherit;font-size:11.5px;padding:1px 3px}
 .ptupd{font:600 10.5px var(--mono);color:var(--idle);background:oklch(from var(--idle) l c h / .16);padding:0 5px;cursor:pointer}
 .ptupd.hidden{display:none}
+/* GitHub tiles (gh): a run's job graph, steps and log; a PR's checks. Square, 1px lines, the status colours only */
+.ghv{flex:1;min-height:0;overflow:auto;padding:10px 12px 16px;font-size:13px;color:var(--body);container-type:inline-size;overscroll-behavior:contain}
+.ghd{display:inline-grid;place-items:center;width:16px;flex:none;font:600 11px var(--mono);font-style:normal}
+.ghd.ok,.ghi.ok,.ghs.ok{color:var(--busy)} .ghd.bad,.ghi.bad,.ghs.bad{color:var(--ask)} .ghd.run,.ghi.run,.ghs.run{color:var(--idle)}
+.ghd.wait,.ghi.wait,.ghs.wait{color:var(--dim)} .ghd.off,.ghi.off,.ghs.off{color:var(--faint)}
+.ghh{display:flex;align-items:baseline;gap:10px;min-width:0}
+.ghs{font:600 11.5px var(--mono);white-space:nowrap;flex:none}
+.ghtt{flex:1;min-width:0;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .ghtt span{color:var(--dim);font-weight:400}
+.ghext{flex:none;font-size:12px;color:var(--text2);text-decoration:none;border:1px solid var(--line2);border-radius:0;padding:2px 8px;white-space:nowrap}
+.ghext:hover{color:var(--text);border-color:var(--focus)}
+.ghmeta{display:flex;flex-wrap:wrap;gap:2px 14px;margin:4px 0 2px;color:var(--dim);font-size:12px} .ghmeta span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.ghsec{display:flex;gap:8px;align-items:baseline;margin:14px 0 6px;font:600 11px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--dim)} .ghsec span{font-weight:400;letter-spacing:0}
+.ghwarn{margin:0 0 8px;padding:4px 8px;border:1px solid var(--line2);color:var(--idle);font-size:12px}
+.ghprob{border:1px solid var(--line2);border-left:2px solid var(--ask);padding:2px 10px 8px;margin-top:10px} .ghprob .ghsec{margin-top:8px;color:var(--ask)}
+.ghpi+.ghpi{border-top:1px solid var(--line);margin-top:6px;padding-top:6px}
+.ghpj{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;width:100%;text-align:left;min-height:28px;color:var(--text)} .ghpj b{font-weight:600;min-width:0}
+.ghpj span{flex-basis:100%;padding-left:22px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ghnote{margin:2px 0 2px 22px;white-space:pre-wrap;word-break:break-word;color:var(--body)} .ghnote code{font:11.5px var(--mono);color:var(--dim)}
+.ghtests{margin:4px 0 0 22px;padding:0;list-style:none;font:11.5px/1.5 var(--mono);color:var(--ask)} .ghtests li{white-space:pre-wrap;word-break:break-all}
+.ghgw{overflow-x:auto;border:1px solid var(--line);background:var(--term)}
+.ghg{position:relative} .ghg svg{position:absolute;left:0;top:0} .ghg path{fill:none;stroke:var(--line2);stroke-width:1} .ghg path.on{stroke:var(--text)}
+.ghn{position:absolute;display:flex;align-items:center;gap:6px;height:30px;padding:0 8px 0 6px;border:1px solid var(--line2);border-radius:0;background:var(--panel);color:var(--body);text-align:left;font-size:12.5px}
+.ghn:hover{border-color:var(--focus)} .ghn.sel{border-color:var(--text);color:var(--text)} .ghn.off{color:var(--dim)}
+.ghnn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ghdur{flex:none;font:11px var(--mono);color:var(--dim)}
+.ghstages{border:1px solid var(--line)} .ghstage+.ghstage{border-top:1px solid var(--line)}
+.ghsth{display:flex;gap:8px;padding:6px 10px 2px;font:600 11px var(--mono);color:var(--dim)} .ghsth span{font-weight:400}
+.ghstages .ghn{position:static;width:100%;height:44px;border:0;border-top:1px solid var(--line);background:none;padding:0 10px}
+.ghstages .ghn.sel{background:var(--panel2);border-top-color:var(--line)}
+.ghjob{margin-top:14px;border:1px solid var(--line2)}
+.ghjh{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--line)} .ghjh b{flex:1;min-width:0;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ghjw{display:grid;grid-template-columns:minmax(0,1fr)}
+@container (min-width:900px){.ghjw{grid-template-columns:minmax(260px,340px) minmax(0,1fr)} .ghsteps{border-right:1px solid var(--line)} }
+.ghsteps{margin:0;padding:4px 0;list-style:none}
+.ghsteps li{display:flex;align-items:center;gap:6px;min-height:26px;padding:0 10px} .ghsteps li.bad{color:var(--text)} .ghsteps li.bad .ghsn{font-weight:600} .ghsteps li.off{color:var(--dim)}
+.ghsn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ghlogw{min-width:0;border-top:1px solid var(--line)} @container (min-width:900px){.ghlogw{border-top:0}}
+.ghlogh{padding:4px 10px;font:11px var(--mono);color:var(--dim);border-bottom:1px solid var(--line)}
+.ghlog{margin:0;max-height:420px;overflow:auto;padding:6px 10px;background:var(--term);color:var(--tfg);font:11.5px/1.45 var(--mono);white-space:pre}
+.ghlog .e{color:var(--ask)}
+.ghlogn{padding:10px;color:var(--dim)}
+.ghcl{border:1px solid var(--line)}
+.ghc{display:flex;align-items:center;gap:8px;width:100%;min-height:30px;padding:0 10px;text-align:left;color:var(--body);text-decoration:none;font-size:12.5px} .ghc+.ghc{border-top:1px solid var(--line)}
+.ghc:hover{background:var(--hover)} .ghcn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .ghc.bad .ghcn{color:var(--text);font-weight:600}
+.ghcw{flex:none;max-width:30%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim);font-size:12px}
+.ghfull .ghv{padding:10px 12px calc(16px + var(--safe-b))}
+.toast.act{pointer-events:auto!important;cursor:pointer}
+@media (pointer:coarse){.ghc,.ghpj,.ghsteps li{min-height:44px} .ghext{padding:10px 12px} .ghn{height:44px}}
+@media (max-width:820px){.ghv{font-size:14px} .ghc,.ghn,.ghpj{font-size:14px} .ghcw{display:none} .ghlog{max-height:none;font-size:12px}}
 .picw{display:inline-flex;flex:none} .picw:empty{display:none}
 .pic{width:16px;height:16px;flex:none;display:inline-block;border-radius:3px;object-fit:contain;vertical-align:middle}
 .pic.ini{background:var(--pc);color:#fff;font:700 10px/16px var(--mono);text-align:center;font-style:normal}
@@ -2001,7 +2050,7 @@ function ptOpen(kind, target, o = {}) {
   ws.panels ||= {};
   const K = PT.kinds[kind]; if (!K) { toast("no such tile kind: " + kind, true); return null; }
   const id = "@" + kind + ":" + K.key(target);
-  const t = o.tab ? (tabByName(o.tab) || ptNewTab(o.tab, o.tabSpec)) : curTab();
+  const t = o.tabObj || (o.tab ? (tabByName(o.tab) || ptNewTab(o.tab, o.tabSpec)) : curTab());
   let k = t.slots.findIndex(sl => sl.pin === id);
   if (k < 0) {
     if (t.layout === "auto") { if (t.slots.length >= MAX_TILES) { toast(`${t.name} already has ${MAX_TILES} tiles: close one first`, true); return null; } t.slots.push({pin: id, cur: id}); k = t.slots.length - 1; }
@@ -2211,6 +2260,228 @@ ptRegister("web", {
     else if (act === "full") { webFull(sp); if ((sp.v || 0) > (sp.seen || 0)) { sp.seen = sp.v; saveWs(); render(); } }
   },
 });
+
+// ── GitHub tiles: baton's own read-only view of an Actions run or a PR's checks, drawn from /api/gh (the server polls
+// GitHub once per target, however many tiles show it). github.com links anywhere in baton open here; ctrl/cmd/shift
+// or middle click (and a long press on a phone) still go to github.com, and every view has "Open on GitHub" ──
+const GH = {d: {}, log: {}, busy: new Set(), stack: [], t: 0, opens: {stamp: null, busy: false}};
+const GH_NAME = "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
+const GH_URL_RES = [[new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/actions/runs/(\\d+)(?:/job/(\\d+))?(?:/attempts/\\d+)?/?(?:[?#].*)?$`), m => [`${m[1]}#run/${m[2]}`, m[3] ? +m[3] : 0]],
+  [new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/pull/(\\d+)(?:/(?:checks|files|commits))?/?(?:[?#].*)?$`), m => [`${m[1]}#pr/${m[2]}`, 0]],
+  [new RegExp(`^(${GH_NAME})#(run|pr)/(\\d+)$`), m => [`${m[1]}#${m[2]}/${m[3]}`, 0]]];
+function ghTarget(u) { const s = String(u || "").trim(); for (const [re, f] of GH_URL_RES) { const m = re.exec(s); if (m) return f(m); } return null; }
+const ghUrl = t => { const [repo, rest] = String(t).split("#"), [k, n] = (rest || "").split("/"); return `https://github.com/${repo}/${k === "run" ? "actions/runs" : "pull"}/${n}`; };
+const GH_LIVE = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
+const GH_BAD = new Set(["failure", "timed_out", "startup_failure", "action_required"]);
+const GH_WORD = {success: "passed", failure: "failed", cancelled: "cancelled", skipped: "skipped", in_progress: "running", queued: "queued", waiting: "waiting",
+  timed_out: "timed out", neutral: "neutral", startup_failure: "failed to start", action_required: "needs action", stale: "stale"};
+const ghCls = st => GH_BAD.has(st) ? "bad" : st === "success" ? "ok" : GH_LIVE.has(st) ? (st === "in_progress" ? "run" : "wait") : "off";
+const ghGlyph = st => ({bad: "✕", ok: "✓", run: "●", wait: "○", off: "–"})[ghCls(st)];
+const ghDot = st => `<i class="ghd ${ghCls(st)}" title="${esc(GH_WORD[st] || st)}" aria-label="${esc(GH_WORD[st] || st)}">${ghGlyph(st)}</i>`;
+const ghNow = () => Date.now() / 1000;
+function ghDur(a, b) {                       // seconds between two epoch times (b 0: still going) → "1m 05s"
+  if (!a) return ""; const s = Math.max(0, Math.round((b || ghNow()) - a));
+  return s < 60 ? s + "s" : s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
+}
+const ghLiveDur = (a, b) => `<span class="ghdur"${a && !b ? ` data-since="${a}"` : ""}>${ghDur(a, b)}</span>`;
+async function ghFetch(t, force) {
+  if (GH.busy.has(t) && !force) return; GH.busy.add(t);
+  const have = GH.d[t]?.ver || 0;
+  try {
+    const j = await api(`/api/gh?target=${encodeURIComponent(t)}&v=${force ? 0 : have}${force ? "&force=1" : ""}`);
+    const d = GH.d[t] ||= {};
+    d.err = j.err || ""; d.at = Date.now();
+    if (!j.same) { d.ver = j.ver; if (j.view) d.view = j.view; }
+    if (!j.same || force) ghPaint(t);
+  } catch (e) { (GH.d[t] ||= {}).err = String(e.message || e); ghPaint(t); }
+  finally { GH.busy.delete(t); }
+}
+const ghBoxes = t => [...document.querySelectorAll(".ghv")].filter(b => b.dataset.ght === t);
+function ghTick() {                          // every 5 s: the views on screen that still run ask again; durations count on
+  if (document.hidden) return;
+  const seen = new Set();
+  for (const b of document.querySelectorAll(".ghv")) {
+    const t = b.dataset.ght; if (!t || seen.has(t)) continue; seen.add(t);
+    const v = GH.d[t]?.view;
+    if (!v || !v.final) ghFetch(t);
+  }
+  for (const s of document.querySelectorAll(".ghv [data-since]")) s.textContent = ghDur(+s.dataset.since, 0);
+}
+setInterval(ghTick, 5000);
+const ghSel = (t, sp) => sp?.sel ?? GH.d[t]?.sel;
+function ghDefaultJob(v) {
+  return (v.probs[0] && v.probs[0].job) || v.jobs.find(j => j.st === "in_progress")?.id || v.jobs.filter(j => !["skipped", "queued"].includes(j.st)).at(-1)?.id || v.jobs[0]?.id;
+}
+// the job graph: columns by needs, a node per job, needs as lines (or, narrow, the same as a list by stage)
+const GHG = {w: 196, h: 30, gx: 44, gy: 8, pad: 8};
+function ghGraph(v, sel, narrow) {
+  const cols = []; v.jobs.forEach(j => (cols[j.col] ||= []).push(j));
+  const dense = cols.filter(Boolean);
+  if (narrow) return `<div class="ghstages">${dense.map((c, i) => `<div class="ghstage"><div class="ghsth">stage ${i + 1}<span>${c.length} job${c.length > 1 ? "s" : ""}</span></div>${c.map(j => ghNode(j, sel, "")).join("")}</div>`).join("")}</div>`;
+  const pos = {}; let H = 0;
+  dense.forEach((c, x) => c.forEach((j, y) => { pos[j.id] = [GHG.pad + x * (GHG.w + GHG.gx), GHG.pad + y * (GHG.h + GHG.gy)]; H = Math.max(H, pos[j.id][1] + GHG.h + GHG.pad); }));
+  const W = GHG.pad * 2 + dense.length * GHG.w + (dense.length - 1) * GHG.gx;
+  let paths = "", hot = "";
+  for (const j of v.jobs) for (const n of j.needs) {
+    const a = pos[n], b = pos[j.id]; if (!a || !b) continue;
+    // square lines on a shared trunk just left of the target's column: many needs into one job read as one bus
+    const x1 = a[0] + GHG.w, y1 = a[1] + GHG.h / 2, x2 = b[0], y2 = b[1] + GHG.h / 2, mx = x2 - GHG.gx / 2;
+    const on = j.id === sel || n === sel, d = `<path class="${on ? "on" : ""}" d="M${x1} ${y1}H${mx}V${y2}H${x2}"/>`;
+    if (on) hot += d; else paths += d;          // the selected job's lines on top
+  }
+  return `<div class="ghgw"><div class="ghg" style="width:${W}px;height:${H}px"><svg width="${W}" height="${H}" aria-hidden="true">${paths}${hot}</svg>`
+    + v.jobs.map(j => pos[j.id] ? ghNode(j, sel, `left:${pos[j.id][0]}px;top:${pos[j.id][1]}px;width:${GHG.w}px`) : "").join("") + `</div></div>`;
+}
+function ghNode(j, sel, style) {
+  return `<button class="ghn ${ghCls(j.st)} ${j.id === sel ? "sel" : ""}" data-ghjob="${j.id}"${style ? ` style="${style}"` : ""} title="${esc(j.name)} · ${esc(GH_WORD[j.st] || j.st)}">`
+    + `${ghDot(j.st)}<span class="ghnn">${esc(j.name)}</span>${j.st === "skipped" || !j.started ? "" : ghLiveDur(j.started, j.ended)}</button>`;
+}
+function ghRunHTML(t, v, sel, narrow) {
+  const ext = u => `<a class="ghext" href="${esc(u)}" target="_blank" rel="noopener noreferrer" data-ghout>Open on GitHub ↗</a>`;
+  const head = `<div class="ghh"><span class="ghs ${ghCls(v.st)}">${ghGlyph(v.st)} ${esc(GH_WORD[v.st] || v.st)}</span><b class="ghtt">${esc(v.name)} <span>#${v.num}</span></b>${ext(v.url)}</div>
+    <div class="ghmeta"><span title="${esc(v.title)}">${esc(v.title)}</span><span>${esc(v.branch)} · ${esc(v.sha)} · ${esc(v.event)}${v.actor ? " · " + esc(v.actor) : ""}${v.attempt > 1 ? " · attempt " + v.attempt : ""}</span><span>${GH_LIVE.has(v.st) ? "running " : ""}${ghLiveDur(v.started, v.ended)}</span></div>`;
+  const probs = v.probs.length ? `<div class="ghprob"><div class="ghsec">failed</div>${v.probs.map(p => `<div class="ghpi">
+      <button class="ghpj" data-ghjob="${p.job}">${ghDot("failure")}<b>${esc(p.name)}</b>${p.step ? `<span>step: ${esc(p.step)}</span>` : ""}</button>
+      ${p.notes.map(n => `<div class="ghnote">${n.path ? `<code>${esc(n.path)}${n.line ? ":" + n.line : ""}</code> ` : ""}${n.title ? `<b>${esc(n.title)}</b> ` : ""}${esc(n.msg)}</div>`).join("")}
+      ${p.errors.map(x => `<div class="ghnote">${esc(x)}</div>`).join("")}
+      ${p.tests.length ? `<ul class="ghtests">${p.tests.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`).join("")}</div>` : "";
+  const j = v.jobs.find(x => x.id === sel);
+  const job = j ? `<div class="ghjob" data-job="${j.id}"><div class="ghjh">${ghDot(j.st)}<b>${esc(j.name)}</b>${ghLiveDur(j.started, j.ended)}<a class="ghext" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer" data-ghout>job on GitHub ↗</a></div>
+      <div class="ghjw"><ol class="ghsteps">${j.steps.map(s => `<li class="${ghCls(s.st)}">${ghDot(s.st)}<span class="ghsn">${esc(s.name)}</span>${s.started && s.st !== "skipped" ? ghLiveDur(s.started, s.ended) : ""}</li>`).join("") || `<li class="off">no steps yet</li>`}</ol>
+      <div class="ghlogw">${ghLogHTML(t, j)}</div></div></div>` : "";
+  return head + probs + `<div class="ghsec">jobs<span>${v.jobs.length}${v.graph ? "" : " · by start time"}</span></div>` + ghGraph(v, sel, narrow) + job;
+}
+function ghLogHTML(t, j) {
+  if (GH_LIVE.has(j.st)) return `<div class="ghlogn">The log shows here when this job finishes.</div>`;
+  if (j.st === "skipped") return `<div class="ghlogn">Skipped: no log.</div>`;
+  const L = GH.log[t + ":" + j.id];
+  if (!L) { ghLog(t, j.id); return `<div class="ghlogn">loading the log…</div>`; }
+  if (L.error || L.pending) return `<div class="ghlogn">${esc(L.error || "No log yet.")}</div>`;
+  const err = new Set(L.err || []);
+  return `<div class="ghlogh">log · last ${L.lines.length} of ${L.n} lines</div><pre class="ghlog">${L.lines.map((l, i) => `<span class="${err.has(i) ? "e" : ""}">${esc(l)}</span>`).join("\n")}</pre>`;
+}
+async function ghLog(t, job) {
+  const k = t + ":" + job; if (GH.log[k] || GH.busy.has(k)) return; GH.busy.add(k);
+  try { GH.log[k] = await api(`/api/gh/log?target=${encodeURIComponent(t)}&job=${job}`); } catch (e) { GH.log[k] = {error: String(e.message || e)}; }
+  GH.busy.delete(k); ghPaint(t, true);
+}
+function ghPrHTML(t, v, narrow) {
+  const ext = `<a class="ghext" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer" data-ghout>Open on GitHub ↗</a>`;
+  const bad = v.checks.filter(c => GH_BAD.has(c.st)).length, run = v.checks.filter(c => GH_LIVE.has(c.st)).length, ok = v.checks.filter(c => c.st === "success").length;
+  const st = v.state !== "open" ? v.state : bad ? "failure" : run ? "in_progress" : "success";
+  const word = v.state === "merged" ? "merged" : v.state === "closed" ? "closed" : bad ? "checks failing" : run ? "checks running" : "checks passed";
+  const order = c => GH_BAD.has(c.st) ? 0 : GH_LIVE.has(c.st) ? 1 : c.st === "success" ? 2 : 3;
+  const row = c => { const a = c.target ? `data-ghrun="${esc(c.target)}" data-ghsel="${c.job || ""}"` : "";
+    return `${c.target ? `<button class="ghc ${ghCls(c.st)}" ${a}` : `<a class="ghc ${ghCls(c.st)}" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer"`} title="${esc(c.name)} · ${esc(GH_WORD[c.st] || c.st)}">`
+      + `${ghDot(c.st)}<span class="ghcn">${esc(c.name)}</span><span class="ghcw">${esc(c.wf)}</span>${c.started && c.st !== "skipped" ? ghLiveDur(c.started, c.ended) : `<span class="ghdur"></span>`}${c.target ? "</button>" : "</a>"}`; };
+  const grp = (name, L) => L.length ? `<div class="ghsec">${name}<span>${L.length}</span></div><div class="ghcl">${L.slice().sort((a, b) => order(a) - order(b)).map(row).join("")}</div>` : "";
+  const req = v.checks.filter(c => c.req), rest = v.checks.filter(c => !c.req);
+  return `<div class="ghh"><span class="ghs ${ghCls(st)}">${ghGlyph(st)} ${esc(word)}</span><b class="ghtt">${esc(v.title)} <span>#${v.n}</span></b>${ext}</div>
+    <div class="ghmeta"><span>${esc(v.head)} → ${esc(v.base)}${v.draft ? " · draft" : ""}${v.author ? " · " + esc(v.author) : ""}</span><span>${bad} failing · ${run} running · ${ok} passed · ${v.checks.length - bad - run - ok} other</span></div>`
+    + (v.checks.length ? grp("required", req) + grp(req.length ? "not required" : "checks", rest) : `<div class="ghlogn">No checks on the latest commit.</div>`);
+}
+function ghPaint(t, keep) {
+  const d = GH.d[t], v = d?.view;
+  for (const b of ghBoxes(t)) {
+    const sp = b.closest(".ptile") ? ptSpec(b.closest(".ptile").dataset.key) : null;
+    const narrow = phone() || b.clientWidth < 560;
+    const gw = $(".ghgw", b), lg = $(".ghlog", b), sx = gw?.scrollLeft || 0, ly = lg ? lg.scrollTop : null, ylog = lg && lg.scrollHeight - lg.scrollTop - lg.clientHeight < 8;
+    let h;
+    if (!v) h = d?.err ? `<div class="ghlogn">${esc(d.err)}</div><a class="ghext" href="${esc(ghUrl(t))}" target="_blank" rel="noopener noreferrer" data-ghout>Open on GitHub ↗</a>` : `<div class="ghlogn">loading ${esc(t)}…</div>`;
+    else if (v.kind === "run") { let sel = +(b.dataset.sel || ghSel(t, sp) || 0); if (!v.jobs.some(j => j.id === sel)) sel = ghDefaultJob(v); b.dataset.sel = sel; h = ghRunHTML(t, v, sel, narrow); }
+    else h = ghPrHTML(t, v, narrow);
+    if (d?.err && v) h = `<div class="ghwarn">couldn't refresh: ${esc(d.err)}</div>` + h;
+    const sig = h.replace(/<span class="ghdur"[^>]*>[^<]*<\/span>/g, "");
+    if (b.dataset.sig === sig) continue;
+    b.dataset.sig = sig; b.innerHTML = h;
+    const g2 = $(".ghgw", b); if (g2) { g2.scrollLeft = sx || 0; if (!sx && !keep) { const s = $(".ghn.sel", g2); if (s && s.offsetLeft > g2.clientWidth - 60) g2.scrollLeft = s.offsetLeft - 40; } }
+    const l2 = $(".ghlog", b); if (l2) l2.scrollTop = ly === null || ylog ? l2.scrollHeight : ly;
+  }
+  for (const p of document.querySelectorAll("#ws > .panel.ptile")) if (p.dataset.key === "@gh:" + ghKey(t)) {   // the tile's header follows
+    const sp = ptSpec(p.dataset.key), K = PT.kinds.gh, x = $(".tl .x", p), ti = K.title(sp);
+    if (x && x.textContent !== ti) { x.textContent = ti; $(".ph", p).title = ti + " · " + t; }
+    const pw = $(".picw", p), ic = K.icon(sp); if (pw && pw.dataset.h !== ic) { pw.innerHTML = ic; pw.dataset.h = ic; }
+  }
+  const sh = $("#ghfull"); if (sh && sh.dataset.ght === t) { const tt = $(".wfh b", sh); if (tt) tt.textContent = ghTitle(t); }
+}
+const ghKey = t => String(t || "").trim().toLowerCase().replace(/[^a-z0-9_.\/#-]/g, "").slice(0, 160);
+function ghTitle(t, sp) {
+  const v = GH.d[t]?.view;
+  if (v?.kind === "run") return `${v.name} #${v.num}`;
+  if (v?.kind === "pr") return `#${v.n} ${v.title}`;
+  return sp?.title || t;
+}
+ptRegister("gh", {
+  key: ghKey,
+  title: sp => ghTitle(sp.target, sp),
+  icon: sp => { const v = GH.d[sp.target]?.view, st = v ? (v.kind === "run" ? v.st : v.state !== "open" ? v.state : v.checks.some(c => GH_BAD.has(c.st)) ? "failure" : v.running ? "in_progress" : "success") : "queued";
+    return `<i class="pic glyph ghi ${ghCls(st)}" title="${esc(GH_WORD[st] || st)}">${ghGlyph(st)}</i>`; },
+  tools: () => `<button class="ib" data-pact="ghre" title="Refresh from GitHub now">⟳</button><button class="ib" data-pact="ghweb" title="Open on GitHub">↗</button>`,
+  body: (sp) => `<div class="ghv" data-ght="${esc(sp.target)}"${sp.sel ? ` data-sel="${+sp.sel}"` : ""}></div>`,
+  mount: (p, sp) => { queueMicrotask(() => { ghPaint(sp.target); ghFetch(sp.target); }); },
+  act(act, p, sp) {
+    if (act === "ghre") { GH.log = Object.fromEntries(Object.entries(GH.log).filter(([k]) => !k.startsWith(sp.target + ":"))); ghFetch(sp.target, true); }
+    else if (act === "ghweb") window.open(ghUrl(sp.target), "_blank", "noopener");
+  },
+});
+// a phone: a GitHub view opens over everything (✕, 44 px); a check opens its run in the same sheet, ‹ goes back
+function ghSheet(t, sel, how) {               // how: "push" (from a check: ‹ comes back here), "back", or a fresh sheet
+  let el = $("#ghfull");
+  if (!t) { el?.remove(); GH.stack = []; return; }
+  if (how === "push" && el?.dataset.ght) GH.stack.push([el.dataset.ght, +($(".ghv", el)?.dataset.sel || 0)]); else if (how !== "back") GH.stack = [];
+  if (!el) { el = document.createElement("div"); el.id = "ghfull"; el.className = "webfull ghfull"; el.setAttribute("role", "dialog"); el.setAttribute("aria-modal", "true"); document.body.appendChild(el);
+    el.addEventListener("click", e => { if (e.target.closest("[data-ghx]")) ghSheet(null);
+      else if (e.target.closest("[data-ghback]")) { const [bt, bs] = GH.stack.pop() || []; if (bt) ghSheet(bt, bs, "back"); } }); }
+  el.dataset.ght = t;
+  el.innerHTML = `<div class="wfh">${GH.stack.length ? `<button class="ib" data-ghback title="Back" aria-label="Back">‹</button>` : ""}<b>${esc(ghTitle(t))}</b><a class="ib" href="${esc(ghUrl(t))}" target="_blank" rel="noopener noreferrer" data-ghout title="Open on GitHub" aria-label="Open on GitHub">↗</a><button class="ib" data-ghx title="Close (Esc)" aria-label="Close">✕</button></div>`
+    + `<div class="ghv" data-ght="${esc(t)}"${sel ? ` data-sel="${+sel}"` : ""}></div>`;
+  ghPaint(t); ghFetch(t);
+  $("[data-ghx]", el).focus({preventScroll: true});
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#ghfull")) { e.preventDefault(); ghSheet(null); } });
+// open a GitHub view: the sheet on a phone, else a tile in the tab on screen (already there: focused); sel: a job
+function ghOpen(t, sel, o = {}) {
+  if (phone()) { ghSheet(t, sel, o.push ? "push" : ""); return {tab: curTab(), sheet: true}; }
+  const r = ptOpen("gh", t, {tab: o.tab, tabObj: o.tabObj, focus: o.focus, init: {title: o.title || ""}, set: sel ? {sel} : {}});
+  if (r && sel) for (const b of ghBoxes(t)) { b.dataset.sel = sel; ghPaint(t); }
+  return r;                                    // {id, tab} or null (that tab is full)
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest?.(".ghv [data-ghjob]");
+  if (b) { const box = b.closest(".ghv"), t = box.dataset.ght, id = +b.dataset.ghjob; box.dataset.sel = id;
+    const p = box.closest(".ptile"), sp = p && ptSpec(p.dataset.key); if (sp) { sp.sel = id; saveWs(); }
+    ghPaint(t); const jb = $(".ghjob", box); if (jb && b.closest(".ghprob, .ghstages")) jb.scrollIntoView({block: "start", behavior: "auto"}); return; }
+  const c = e.target.closest?.(".ghv [data-ghrun]");
+  if (c) { if (e.ctrlKey || e.metaKey || e.shiftKey) { window.open(ghUrl(c.dataset.ghrun), "_blank", "noopener"); return; }
+    ghOpen(c.dataset.ghrun, +c.dataset.ghsel || 0, {push: !!c.closest("#ghfull")}); return; }
+  // any github.com link in baton (chat, cards, trackers, task results, session output): baton's own view
+  const a = e.target.closest?.("a[href]");
+  if (!a || a.hasAttribute("data-ghout") || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.defaultPrevented) return;
+  const g = ghTarget(a.getAttribute("href")); if (!g) return;
+  if (ghOpen(g[0], g[1])) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+// auto-open: the tracker poller saw a linked run start (a deploy after a merge too) or a PR's checks start; each opens
+// once as a tile in the tab holding its linked session, else its project's tab, else the tab on screen. A phone: a toast
+async function ghOpensCheck(stamp) {
+  const O = GH.opens;
+  if (stamp === undefined || stamp === O.stamp || O.busy || !ws.tabs) return;
+  O.busy = true; let j; try { j = await api("/api/gh/opens"); } catch (e) { O.busy = false; return; }
+  O.busy = false; O.stamp = stamp;
+  const A = ws.ghopen ||= {since: j.now, h: {}};
+  let ch = false;
+  for (const it of j.items || []) {
+    if (it.t <= A.since || A.h[it.id]) continue;
+    A.h[it.id] = 1; ch = true;
+    const tab = (it.pids || []).map(p => ws.tabs.find(t => tabIds(t).includes(p))).find(Boolean)
+      || (it.dir && ws.tabs.find(t => t.kind === "project" && inProj(t.rule, it.dir))) || null;
+    if (phone()) { toast(`⎇ ${it.title || it.target}: ${it.why} · tap to open`, false, 8000); const el = $("#toast"); el.classList.add("act"); el.onclick = () => { el.classList.add("hidden"); ghSheet(it.target); }; continue; }
+    const held = ptHolders("@gh:" + ghKey(it.target));
+    if (held.length) { toast(`⎇ ${it.title || it.target}: ${it.why}`); continue; }
+    if (ghOpen(it.target, 0, {tabObj: tab || curTab(), focus: false, title: it.title})) toast(`⎇ ${it.title || it.target}: ${it.why} · opened in tab ${(tab || curTab()).name}`, false, 4000);
+  }
+  const ks = Object.keys(A.h); if (ks.length > 200) for (const k of ks.slice(0, ks.length - 150)) delete A.h[k];
+  if (ch) saveWs();
+}
 
 // artifacts: pages sessions announce with "BATON: ARTIFACT: <url-or-path> | <title> | tab: <name>". Each one printed
 // since this layout started watching opens once as a web tile in its tab (made if missing); a newer version of an
@@ -2435,7 +2706,7 @@ function cardHTML(c, mi, ci, opt) {      // opt: a question's option card: no bu
     : c.do === "unwatch" ? `<div class="cline">${esc(c.id)} ${esc(watchSum((D.watches || []).find(w => w.id === c.id)))}</div>`
     : c.do === "label" ? `<div class="cline">${esc(c.label || "(keep name)")} · group ${esc(c.group || "(keep)")}</div>`
     : c.do === "tab" || c.do === "layout" ? `<div class="cline">${tabCardText(c)}</div>`
-    : c.do === "open" && c.kind ? `<div class="cline">${c.kind === "sketch" ? CI.pen + "sketch" : CI.ext + "page"} <b>${esc(c.title || c.target)}</b>${c.src && c.src !== c.title ? ` <span class="small">${esc(c.src)}</span>` : ""}${c.tab ? ` · in tab <b>${esc(c.tab)}</b>` : " · in this tab"}</div>`
+    : c.do === "open" && c.kind ? `<div class="cline">${c.kind === "sketch" ? CI.pen + "sketch" : c.kind === "gh" ? CI.ext + "GitHub" : CI.ext + "page"} <b>${esc(c.title || c.target)}</b>${c.src && c.src !== c.title ? ` <span class="small">${esc(c.src)}</span>` : ""}${c.tab ? ` · in tab <b>${esc(c.tab)}</b>` : " · in this tab"}</div>`
     : c.do === "key" ? `<div class="cline">press <kbd>${esc(c.key)}</kbd>${s ? " → " + esc((s.options.find(o => o[0] === c.key) || [])[1] || "") : ""}</div>`
     : "");
   const st = opt && !c.done && !c.dismissed && !c.invalid ? `<span class="cst">${c.for ? `runs when you pick “${esc(c.for)}”` : "not tied to an option: never runs"}${c.stale ? " · " + esc(c.stale) : ""}</span>`
@@ -2961,7 +3232,7 @@ async function copApprove(mi, ci, btn, pick) {
     else if (c.do === "exit") { const j = await api("/api/exit", Object.assign({id: c.to}, K)); c.done = (j.done || "sent /exit") + dupNote(j); }
     else if (c.do === "open" && c.kind) {
       if (ws.mode !== "term") setMode("term");
-      const r = ptOpen(c.kind, c.target, {tab: c.tab || "", init: {title: c.title, src: c.src}}); if (!r) throw new Error("couldn't open it: that tab is full");
+      const r = c.kind === "gh" ? ghOpen(c.target, c.sel || 0, {tab: c.tab || "", title: c.title}) : ptOpen(c.kind, c.target, {tab: c.tab || "", init: {title: c.title, src: c.src}}); if (!r) throw new Error("couldn't open it: that tab is full");
       if (r.tab !== curTab()) switchTab(r.tab.id); else render();
       c.done = "opened" + (c.tab ? " in tab " + r.tab.name : "");
     }
@@ -4061,7 +4332,7 @@ function took(txt, date) {                  // an /api/sessions answer: this win
     if (!booted && !phone()) (window.requestIdleCallback || setTimeout)(() => { skfWarm(); skWarm(); }, {timeout: 4000});   // not on a phone: the drawing code is a big download on mobile data, so a sketch loads when opened   // the drawing code, ready before it's needed
     booted = true;
     for (const id of pendingNew.filter(byId)) { pendingNew = pendingNew.filter(x => x !== id); placeNew(id); }
-    render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); skCheck(j.sketch); artCheck(j.arts);
+    render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); skCheck(j.sketch); artCheck(j.arts); ghOpensCheck(j.ghts);
   } catch (e) { console.warn("sessions", e); }
 }
 const byId = id => (D.all || D.sessions).find(s => s.id === id);
@@ -5700,7 +5971,7 @@ async function key(s, k, msg) {
   try { await api("/api/key", {id: s.id, key: k}); if (msg) toast(msg); setTimeout(poll, 500); } catch (e) { toast(e.message, true); }
 }
 function toast(msg, err, ms) {
-  const t = $("#toast"); t.textContent = msg; t.className = "toast" + (err ? " err" : "");
+  const t = $("#toast"); t.textContent = msg; t.className = "toast" + (err ? " err" : ""); t.onclick = null;
   clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.add("hidden"), ms || 2400);
 }
 function focusSlot(i) { if (wlOn() || i < 0 || i >= nslots()) return; W().focus = i; saveWs(); render(); focusInput(i); }

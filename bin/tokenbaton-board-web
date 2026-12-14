@@ -543,7 +543,7 @@ def _body_build():
     live = {"now": int(now), "ver": ui_version(), "https": https_url(),
             "events": events_since(now - 900)[-200:],          # the page keeps only events newer than its last one
             "coptasks": cop_tasks_public(), "ws": ws_stamp(),
-            "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(),
+            "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(), "ghts": ght_stamp(),
             "watches": watches_public(), "trackers": trackers_public(), "decisions": decisions_public()}
     tail = json.dumps(live, ensure_ascii=False)[:-1] + ", " + frag + "}"
     etag = 'W/"%s"' % hashlib.sha1(tail.split(",", 1)[1].encode()).hexdigest()[:24]   # all but "now": a weak tag
@@ -3168,6 +3168,9 @@ happens. Allowed actions, exactly these:
      Propose it when a session's work is done and pushed (instead of asking the user to close it by hand).
    "open": open that session as a tile ("id"). Or open a panel tile (shown as a tile beside the terminals):
      {"do": "open", "kind": "sketch", "target": "<sketch id>"}    one of your sketches
+     {"do": "open", "kind": "gh", "target": "owner/repo#run/<id>" | "owner/repo#pr/<n>" | a github.com run or PR URL}
+       baton's own live view of a GitHub Actions run (job graph, steps, failures, log tail) or a PR's checks; it
+       refreshes itself while it runs. Use it to show the user a deploy or CI run they care about.
      {"do": "open", "kind": "web", "target": "~/reports/x/" | "http://<host>:7460/x/", "title": "...", "tab": "Reports"}
        a page under ~/reports (the report server on :7460; baton serves it itself), or another http(s) URL.
      "tab" is optional: that tab (created if missing) instead of the one on screen. TABS lists the panel tiles each tab
@@ -4268,10 +4271,16 @@ def cop_card(a, live):
         card.update(dir=str(a.get("dir") or "~/Projects"), prompt=str(a.get("prompt", "")),
                     **({"name": str(a["name"]).strip()[:48]} if str(a.get("name") or "").strip() else {}), **new_extras(a))
         return card
-    if do == "open" and a.get("kind") in ("web", "sketch"):     # a panel tile, not a session
+    if do == "open" and a.get("kind") in ("web", "sketch", "gh"):     # a panel tile, not a session
         card.update(kind=a["kind"], target=str(a.get("target") or "")[:2000], tab=_sk_text(a.get("tab"), 40),
                     title=_sk_text(a.get("title"), 80))
-        if a["kind"] == "sketch":
+        if a["kind"] == "gh":
+            t, extra, err = ght_target(card["target"])
+            if err:
+                card["invalid"] = err
+            else:
+                card.update(src=card["target"], target=t, title=card["title"] or t, **extra)
+        elif a["kind"] == "sketch":
             card["target"] = _sk_id(card["target"])
             sk = sketch_get(card["target"])
             if not sk:
@@ -9363,6 +9372,7 @@ def track_gh_tick(now=None):
             if new != old:
                 for text, eff in track_gh_events(k, v, old, new):
                     _track_hook(track_on_gh, (k, v), text, eff, now, set(linked) if old is None else None)
+                _track_hook(ght_on_track, k, v, old, new, set(linked), d, now)
                 gap = TRACK_GH_MIN
                 e["snap"] = new
                 told = set(linked)
@@ -9402,6 +9412,613 @@ def track_gh_loop():
         except Exception as ex:
             print("tracker gh:", ex, file=sys.stderr, flush=True)
         time.sleep(TRACK_GH_TICK)
+
+
+# ── GitHub tiles: baton's own read-only view of a GitHub page, drawn from the API (github.com refuses to be framed).
+# A target is 'owner/repo#run/<id>' (an Actions run: its job graph, steps, failures, a job's log tail) or
+# 'owner/repo#pr/<n>' (a pull request's checks, required first; later phases add more kinds). Every GitHub read goes
+# through one cached fetcher (ght_get: `gh api -i` with If-None-Match, so a repeat costs a 304 and no rate limit).
+# One poller thread refreshes each target a page is looking at, however many tiles show it: every GHT_EVERY s while it
+# runs, GHT_SLOW s for an open PR whose checks have all finished, never again once a run finished or a PR closed (the
+# tile's ⟳ asks once more). A target no page asked for in GHT_IDLE s is not polled. /api/sessions carries only the
+# stamp of the auto-open list (it changes when the tracker poller opens a tile), so its cost and ETag stay as they were. ──
+GHT_EVERY = float(os.environ.get("TOKENBATON_GHT_EVERY") or 10)
+GHT_SLOW = float(os.environ.get("TOKENBATON_GHT_SLOW") or 120)
+GHT_IDLE = float(os.environ.get("TOKENBATON_GHT_IDLE") or 45)
+GHT_KEEP = 1800                 # s a view stays cached after the last page asked for it
+GHT_TICK = float(os.environ.get("TOKENBATON_GHT_TICK") or 1)
+GHT_FIX = os.environ.get("TOKENBATON_GHT_FIXTURES") if TEST_MODE or os.environ.get("TOKENBATON_GHT_UNIT") == "1" else ""
+GHT_DEPLOY_RE = re.compile(os.environ.get("TOKENBATON_GHT_DEPLOY_RE") or r"deploy|release|publish|rollout", re.I)
+GHT_OPENS_F = os.path.join(COP_DIR, "gh-tiles.json")
+GHT_BAD = ("failure", "timed_out", "startup_failure", "action_required")
+_ght, _ght_lock, _ght_etag, _ght_wf = {}, threading.Lock(), {}, {}
+_ght_stats = {"calls": 0, "304": 0, "fetches": 0}
+_ght_thread = []
+_GH_NAME = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+
+
+def ght_target(s):
+    """a GitHub URL or 'owner/repo#kind/n' → (canonical target, extra, '') or ('', {}, why not). extra: {'sel': job id}"""
+    s = str(s or "").strip().rstrip(".,;)").strip("<>\"'`").rstrip(".,;)")
+    m = re.match(rf"^https?://(?:www\.)?github\.com/({_GH_NAME})/actions/runs/(\d+)(?:/job/(\d+))?(?:/attempts/\d+)?/?(?:[?#].*)?$", s)
+    if m:
+        return f"{m.group(1)}#run/{m.group(2)}", ({"sel": int(m.group(3))} if m.group(3) else {}), ""
+    m = re.match(rf"^https?://(?:www\.)?github\.com/({_GH_NAME})/pull/(\d+)(?:/(checks|files|commits))?/?(?:[?#].*)?$", s)
+    if m:
+        return f"{m.group(1)}#pr/{m.group(2)}", {}, ""
+    m = re.match(rf"^({_GH_NAME})#(run|pr)/(\d+)$", s)
+    if m:
+        return f"{m.group(1)}#{m.group(2)}/{m.group(3)}", {}, ""
+    m = re.match(rf"^({_GH_NAME})#(\d+)$", s)
+    if m:
+        return f"{m.group(1)}#pr/{m.group(2)}", {}, ""
+    return "", {}, "not a GitHub run or pull request (owner/repo#run/<id>, owner/repo#pr/<n> or its github.com URL)"
+
+
+def ght_url(target):
+    """the page on github.com"""
+    repo, _, rest = target.partition("#")
+    kind, _, n = rest.partition("/")
+    return f"https://github.com/{repo}/" + {"run": "actions/runs/", "pr": "pull/"}.get(kind, "") + n
+
+
+def _ght_fixture(path):
+    """tests: a recorded reply from TOKENBATON_GHT_FIXTURES/<path as a file name>.json ({status, etag, body})"""
+    f = os.path.join(GHT_FIX, re.sub(r"[^A-Za-z0-9_.-]+", "_", path).strip("_")[:200] + ".json")
+    with open(os.path.join(GHT_FIX, "calls.log"), "a") as lg:
+        lg.write(f"{time.time():.3f} {path}\n")
+    try:
+        return json.load(open(f))
+    except OSError:
+        return {"status": 404, "body": '{"message": "Not Found"}'}
+
+
+def _ght_call(path, etag="", raw=False, query=None, timeout=40):
+    """one `gh api -i` call → (status, etag, body text). query: a GraphQL query (path is then 'graphql')"""
+    _ght_stats["calls"] += 1
+    if GHT_FIX:
+        fx = _ght_fixture(path if query is None else "graphql_" + hashlib.sha1(query.encode()).hexdigest()[:12])
+        if etag and fx.get("etag") == etag:
+            return 304, etag, ""
+        return int(fx.get("status", 200)), fx.get("etag", ""), fx["body"] if isinstance(fx.get("body"), str) else json.dumps(fx.get("body"))
+    args = ["nice", "-n10", "gh", "api", "-i"] + (["--allow-escape-sequences"] if raw else []) + [path]
+    if etag:
+        args += ["-H", f"If-None-Match: {etag}"]
+    if query is not None:
+        args += ["-f", f"query={query}"]
+    r = subprocess.run(args, capture_output=True, timeout=timeout,
+                       env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
+    out = r.stdout.decode("utf-8", "replace")
+    m = re.match(r"HTTP/[\d.]+ (\d{3})[^\n]*\n(.*?)\r?\n\r?\n(.*)$", out, re.S)
+    if not m:
+        raise RuntimeError("gh: " + (r.stderr.decode("utf-8", "replace").strip().splitlines() or ["failed"])[-1][:200])
+    st = int(m.group(1))
+    et = (re.search(r"(?im)^etag:\s*(.+?)\s*$", m.group(2)) or [None, ""])[1]
+    return st, et, m.group(3)
+
+
+def ght_get(path, raw=False, keep=True):
+    """GET a GitHub API path, cached by ETag: a repeat that GitHub answers 304 (free) gives the cached body.
+    Returns the parsed JSON (raw: the text); raises LookupError on 404, RuntimeError on other failures"""
+    old = _ght_etag.get(path)
+    st, et, body = _ght_call(path, old[0] if old else "", raw)
+    if st == 304 and old:
+        _ght_stats["304"] += 1
+        _ght_etag[path] = old            # refreshed in the LRU order below
+        return old[1]
+    if st == 404 or st == 410:
+        raise LookupError(f"{path}: not found (or gh can't see it)")
+    if st >= 400:
+        try:
+            msg = json.loads(body).get("message", "")
+        except (ValueError, AttributeError):
+            msg = body[:120]
+        raise RuntimeError(f"GitHub {st}: {msg}"[:200])
+    val = body if raw else json.loads(body or "null")
+    if keep and et:
+        _ght_etag.pop(path, None)
+        _ght_etag[path] = (et, val)
+        while len(_ght_etag) > 400:
+            _ght_etag.pop(next(iter(_ght_etag)))
+    return val
+
+
+def _ght_gql(q):
+    st, _, body = _ght_call("graphql", query=q)
+    j = json.loads(body or "null") if body else None
+    if st >= 400 or not j or (j.get("errors") and not j.get("data")):
+        raise RuntimeError("GitHub GraphQL: " + str(((j or {}).get("errors") or [{}])[0].get("message", st))[:200])
+    return j
+
+
+def _t(s):
+    """ISO time → epoch seconds (0 when none)"""
+    if not s:
+        return 0
+    try:
+        return int(datetime.datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp())
+    except ValueError:
+        return 0
+
+
+def _ght_st(status, conclusion):
+    """one state word: queued | waiting | in_progress | success | failure | cancelled | skipped | neutral | ..."""
+    status, conclusion = (status or "").lower(), (conclusion or "").lower()
+    if status == "completed" or conclusion:
+        return conclusion or "neutral"
+    return {"pending": "queued", "requested": "queued"}.get(status, status or "queued")
+
+
+def ght_workflow(repo, path, sha):
+    """{job key: {'name', 'needs'}} of a run's workflow file at its commit (read once: it can't change)"""
+    path = (path or "").split("@")[0]
+    k = (repo.lower(), path, sha)
+    if k in _ght_wf:
+        return _ght_wf[k]
+    out = {}
+    if path.endswith((".yml", ".yaml")) and sha:
+        try:
+            j = ght_get(f"repos/{repo}/contents/{quote(path)}?ref={sha}", keep=False)
+            import base64
+            text = base64.b64decode(j.get("content") or "").decode("utf-8", "replace")
+            try:
+                import yaml
+                doc = yaml.safe_load(text) or {}
+                jobs = doc.get("jobs") or {}
+            except ImportError:
+                jobs = {}
+            for key, v in (jobs.items() if isinstance(jobs, dict) else []):
+                v = v if isinstance(v, dict) else {}
+                nd = v.get("needs") or []
+                out[str(key)] = {"name": str(v.get("name") or key), "needs": [str(x) for x in ([nd] if isinstance(nd, str) else nd if isinstance(nd, list) else [])]}
+        except Exception as ex:
+            print("gh tile workflow:", ex, file=sys.stderr, flush=True)
+    if len(_ght_wf) > 200:
+        _ght_wf.clear()
+    _ght_wf[k] = out
+    return out
+
+
+def ght_keymap(names, wf):
+    """job display names → workflow job keys: a job's name is its key's name (matrix values added in brackets, an
+    expression filled in, a called workflow's jobs after ' / ')"""
+    pats = []
+    for key, v in wf.items():
+        nm = v["name"]
+        parts = re.split(r"\$\{\{.*?\}\}", nm)
+        rx = ".+?".join(re.escape(p) for p in parts)
+        pats.append((len(parts) > 1, -len(nm), key, re.compile(r"^(?:" + rx + r")(?: \(.*\))?(?: / .+)?$")))
+    pats.sort(key=lambda p: (p[0], p[1]))
+    out = {}
+    for n in names:
+        for _, _, key, rx in pats:
+            if rx.match(n):
+                out[n] = key
+                break
+    return out
+
+
+def ght_columns(jobs, wf, keymap):
+    """each job's column in the graph: its depth by needs (a job no key matched: by when it started)"""
+    depth = {}
+
+    def d(key, seen=()):
+        if key in depth:
+            return depth[key]
+        if key in seen or key not in wf:
+            return 0
+        v = 1 + max((d(x, seen + (key,)) for x in wf[key]["needs"]), default=-1)
+        depth[key] = v
+        return v
+    cols = {}
+    for j in jobs:
+        k = keymap.get(j["name"])
+        if k is not None:
+            cols[j["id"]] = d(k)
+    rest = [j for j in jobs if j["id"] not in cols]
+    if rest:                                    # no workflow file to go by: jobs that started together share a column
+        base = max(cols.values()) + 1 if cols else 0
+        starts = sorted({j["started"] for j in rest if j["started"]})
+        groups, last = [], None
+        for s in starts:
+            if last is None or s - last > 20:
+                groups.append(s)
+            last = s
+        for j in rest:
+            g = sum(1 for s in groups if j["started"] and s <= j["started"]) - 1 if j["started"] else len(groups)
+            cols[j["id"]] = base + max(0, g)
+    return cols
+
+
+GHT_GENERIC = re.compile(r"^Process completed with exit code \d+\.?$")
+GHT_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+GHT_TS = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT(\d\d:\d\d:\d\d)\.\d+Z ?")
+GHT_TEST_RE = re.compile(r"^(?:FAILED|FAIL|ERROR)[: ]+\S|^\s*(?:✕|✗|×)\s+\S|^\s*●\s+\S.*›|^--- FAIL: |^\s*\d+\) .+$|AssertionError|^E\s{2,}\S")
+
+
+def ght_log(repo, job_id, done):
+    """a job's log: {'lines': the tail (to the last error, if any), 'errors', 'tests', 'n'}; a finished job's log is
+    read once. A running job has none yet: {'pending': True}"""
+    key = ("log", repo.lower(), int(job_id))
+    hit = _ght_etag.get(key)
+    if hit and (hit[0] == "done" or time.time() - hit[0] < 10):
+        return hit[1]
+    try:
+        text = ght_get(f"repos/{repo}/actions/jobs/{int(job_id)}/logs", raw=True, keep=False) if done else None
+    except LookupError:
+        text = None
+    if text is None:
+        out = {"pending": True}
+    else:
+        lines = []
+        for ln in text.splitlines()[-20000:]:
+            ln = GHT_ANSI.sub("", ln)
+            m = GHT_TS.match(ln)
+            lines.append(((m.group(1) + " ") if m else "") + ln[m.end():] if m else ln)
+        lines = [l[:400].replace("##[group]", "▸ ") for l in lines if not l.endswith("##[endgroup]")]
+        errs = [i for i, l in enumerate(lines) if "##[error]" in l]
+        tests = []
+        for l in lines:
+            body = l[9:] if re.match(r"^\d\d:\d\d:\d\d ", l) else l
+            if GHT_TEST_RE.search(body) and body.strip() not in tests:
+                tests.append(body.strip()[:240])
+        end = min(len(lines), errs[-1] + 6) if errs else len(lines)
+        tail = lines[max(0, end - 160):end]
+        out = {"lines": [l.replace("##[error]", "error: ").replace("##[warning]", "warning: ") for l in tail],
+               "err": [i - max(0, end - 160) for i in errs if max(0, end - 160) <= i < end],
+               "errors": [lines[i].split("##[error]", 1)[1][:300] for i in errs][-8:], "tests": tests[:20], "n": len(lines)}
+    _ght_etag[key] = ("done" if text is not None else time.time(), out)
+    return out
+
+
+def ght_run_view(repo, rid):
+    run = ght_get(f"repos/{repo}/actions/runs/{rid}")
+    jobs, page = [], 1
+    while page <= 5:
+        j = ght_get(f"repos/{repo}/actions/runs/{rid}/jobs?per_page=100&page={page}")
+        jobs += j.get("jobs") or []
+        if len(jobs) >= (j.get("total_count") or 0) or not j.get("jobs"):
+            break
+        page += 1
+    wf = ght_workflow(repo, run.get("path"), run.get("head_sha"))
+    js = [{"id": x["id"], "name": x.get("name") or "?", "st": _ght_st(x.get("status"), x.get("conclusion")),
+           "started": _t(x.get("started_at")), "ended": _t(x.get("completed_at")), "url": x.get("html_url") or "",
+           "steps": [{"n": s.get("number"), "name": (s.get("name") or "")[:200], "st": _ght_st(s.get("status"), s.get("conclusion")),
+                      "started": _t(s.get("started_at")), "ended": _t(s.get("completed_at"))} for s in x.get("steps") or []]}
+          for x in jobs]
+    km = ght_keymap([j["name"] for j in js], wf)
+    cols = ght_columns(js, wf, km)
+    bykey = {}
+    for j in js:
+        bykey.setdefault(km.get(j["name"]), []).append(j["id"])
+    for j in js:
+        k = km.get(j["name"])
+        j["col"] = cols.get(j["id"], 0)
+        j["needs"] = [i for n in (wf.get(k, {}).get("needs", []) if k else []) for i in bykey.get(n, [])]
+        if j["ended"] and j["started"] and j["ended"] < j["started"]:
+            j["ended"] = j["started"]                     # a skipped job: GitHub's end comes before its start
+    probs = []
+    for j in js:
+        if j["st"] in GHT_BAD:
+            step = next((s for s in j["steps"] if s["st"] in GHT_BAD), None)
+            p = {"job": j["id"], "name": j["name"], "step": step["name"] if step else "", "notes": [], "tests": [], "errors": []}
+            if run.get("status") == "completed" or j["st"] != "in_progress":
+                try:
+                    ann = ght_get(f"repos/{repo}/check-runs/{j['id']}/annotations")
+                    p["notes"] = [{"lvl": a.get("annotation_level"), "msg": (a.get("message") or "")[:600], "title": (a.get("title") or "")[:160],
+                                   "path": a.get("path") if a.get("path") != ".github" else "", "line": a.get("start_line")}
+                                  for a in ann if a.get("annotation_level") == "failure"]
+                    p["notes"] = ([n for n in p["notes"] if not GHT_GENERIC.match(n["msg"])] or p["notes"])[:8]
+                except Exception as ex:
+                    print("gh tile annotations:", ex, file=sys.stderr, flush=True)
+                if len(probs) < 3:
+                    lg = ght_log(repo, j["id"], True)
+                    p["tests"] = lg.get("tests", [])[:12]
+                    p["errors"] = [x for x in lg.get("errors", []) if not GHT_GENERIC.match(x) and x not in [n["msg"] for n in p["notes"]]][-4:]
+            probs.append(p)
+    st = _ght_st(run.get("status"), run.get("conclusion"))
+    return {"kind": "run", "repo": repo, "id": int(rid), "title": run.get("display_title") or "", "name": run.get("name") or "",
+            "num": run.get("run_number"), "attempt": run.get("run_attempt") or 1, "branch": run.get("head_branch") or "",
+            "sha": (run.get("head_sha") or "")[:7], "event": run.get("event") or "", "actor": (run.get("actor") or {}).get("login", ""),
+            "st": st, "started": _t(run.get("run_started_at") or run.get("created_at")), "ended": _t(run.get("updated_at")) if st not in ("queued", "in_progress", "waiting") else 0,
+            "url": run.get("html_url") or ght_url(f"{repo}#run/{rid}"), "graph": bool(wf), "jobs": js, "probs": probs,
+            "final": (run.get("status") or "") == "completed"}
+
+
+_GHT_PR_Q = ("query {{ repository(owner: {o}, name: {n}) {{ pullRequest(number: {num}) {{ number state title isDraft url "
+             "baseRefName headRefName mergedAt author {{ login }} commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state "
+             "contexts(first: 100) {{ nodes {{ __typename ... on CheckRun {{ name conclusion status startedAt completedAt detailsUrl "
+             "databaseId{req} checkSuite {{ workflowRun {{ databaseId workflow {{ name }} }} }} }} ... on StatusContext {{ context state "
+             "description targetUrl createdAt{req} }} }} }} }} }} }} }} }} }} }}")
+
+
+def ght_pr_view(repo, n):
+    o, nm = repo.split("/")
+    q = lambda: _GHT_PR_Q.format(o=json.dumps(o), n=json.dumps(nm), num=int(n),
+                                 req="" if _tgh_noreq[0] else f" isRequired(pullRequestNumber: {int(n)})")
+    try:
+        j = _ght_gql(q())
+    except RuntimeError as ex:
+        if _tgh_noreq[0] or "isRequired" not in str(ex):
+            raise
+        _tgh_noreq[0] = True
+        j = _ght_gql(q())
+    pr = (((j.get("data") or {}).get("repository") or {}).get("pullRequest"))
+    if not pr:
+        raise LookupError(f"{repo}#{n}: no such pull request (or gh can't see it)")
+    nodes = (pr.get("commits") or {}).get("nodes") or []
+    roll = ((nodes[0].get("commit") or {}).get("statusCheckRollup") if nodes else None) or {}
+    checks = []
+    for c in (roll.get("contexts") or {}).get("nodes") or []:
+        if not c:
+            continue
+        if c.get("__typename") == "CheckRun":
+            wr = (c.get("checkSuite") or {}).get("workflowRun") or {}
+            checks.append({"name": c.get("name") or "?", "st": _ght_st(c.get("status"), c.get("conclusion")), "req": bool(c.get("isRequired")),
+                           "wf": ((wr.get("workflow") or {}).get("name") or ""), "run": wr.get("databaseId"), "job": c.get("databaseId"),
+                           "url": c.get("detailsUrl") or "", "started": _t(c.get("startedAt")), "ended": _t(c.get("completedAt"))})
+        else:
+            s = (c.get("state") or "").lower()
+            checks.append({"name": c.get("context") or "?", "st": {"error": "failure", "pending": "queued", "expected": "queued"}.get(s, s),
+                           "req": bool(c.get("isRequired")), "wf": (c.get("description") or "")[:120], "run": None, "job": None,
+                           "url": c.get("targetUrl") or "", "started": _t(c.get("createdAt")), "ended": 0})
+    for c in checks:                                      # a check run's own run view: same repo, its job selected
+        m = re.match(rf"^https://github\.com/({_GH_NAME})/actions/runs/(\d+)", c["url"] or "")
+        if c["run"] or m:
+            c["target"] = f"{m.group(1) if m else repo}#run/{c['run'] or m.group(2)}"
+    running = any(c["st"] in ("queued", "in_progress", "waiting") for c in checks)
+    st = (pr.get("state") or "").lower()
+    return {"kind": "pr", "repo": repo, "n": int(n), "title": pr.get("title") or "", "state": st, "draft": bool(pr.get("isDraft")),
+            "base": pr.get("baseRefName") or "", "head": pr.get("headRefName") or "", "author": (pr.get("author") or {}).get("login", ""),
+            "sha": ((nodes[0].get("commit") or {}).get("oid") or "")[:7] if nodes else "", "url": pr.get("url") or ght_url(f"{repo}#pr/{n}"),
+            "checks": checks, "roll": (roll.get("state") or "").lower(), "running": running,
+            "final": st in ("merged", "closed") and not running, "slow": st == "open" and not running}
+
+
+def ght_build(target):
+    repo, _, rest = target.partition("#")
+    kind, _, n = rest.partition("/")
+    return ght_run_view(repo, n) if kind == "run" else ght_pr_view(repo, n)
+
+
+def ght_refresh(key, force=False):
+    """fetch one target now (one fetch however many pages ask: the others wait for it and share the answer)"""
+    with _ght_lock:
+        e = _ght.get(key)
+        if not e:
+            return None
+        ev = e.get("busy")
+        mine = ev is None
+        if mine:
+            ev = e["busy"] = threading.Event()
+    if not mine:
+        ev.wait(40)
+        return e
+    try:
+        _ght_stats["fetches"] += 1
+        view = ght_build(e["target"])
+        sig = hashlib.sha1(json.dumps(view, sort_keys=True).encode()).hexdigest()
+        with _ght_lock:
+            if sig != e.get("sig") or e.get("err"):
+                e.update(sig=sig, ver=e.get("ver", 0) + 1)
+            e.update(view=view, t=time.time(), err="", errn=0)
+    except Exception as ex:
+        with _ght_lock:
+            e.update(t=time.time(), err=str(ex)[:300], errn=e.get("errn", 0) + 1, ver=e.get("ver", 0) + (0 if e.get("err") == str(ex)[:300] else 1))
+            if isinstance(ex, LookupError) and not e.get("view"):
+                e["gone"] = True
+        print(f"gh tile {e['target']}: {ex}", file=sys.stderr, flush=True)
+    finally:
+        with _ght_lock:
+            e.pop("busy", None)
+        ev.set()
+    return e
+
+
+def ght_due(e, now):
+    if now - e.get("seen", 0) > GHT_IDLE or e.get("busy") or e.get("gone"):
+        return False
+    if not e.get("view") and not e.get("err"):
+        return True
+    v = e.get("view") or {}
+    if e.get("err"):
+        return now - e["t"] >= min(GHT_SLOW, GHT_EVERY * 2 ** min(e.get("errn", 1), 4))
+    if v.get("final"):
+        return False
+    return now - e["t"] >= (GHT_SLOW if v.get("slow") else GHT_EVERY)
+
+
+def ght_tick(now=None):
+    """one pass of the poller: every due target fetched once; old ones dropped. Returns how many it fetched"""
+    now = now or time.time()
+    with _ght_lock:
+        for k in [k for k, e in _ght.items() if now - e.get("seen", 0) > GHT_KEEP and not e.get("busy")]:
+            del _ght[k]
+        due = [k for k, e in _ght.items() if ght_due(e, now)]
+    for k in due:
+        ght_refresh(k)
+    ght_merge_tick(now)
+    return len(due)
+
+
+def ght_loop():
+    while True:
+        try:
+            ght_tick()
+        except Exception as ex:
+            print("gh tiles:", ex, file=sys.stderr, flush=True)
+        time.sleep(GHT_TICK)
+
+
+def ght_start():
+    with _ght_lock:
+        if _ght_thread or os.environ.get("TOKENBATON_GHT_UNIT") == "1":     # unit tests tick by hand
+            return
+        _ght_thread.append(threading.Thread(target=ght_loop, name="gh-tiles", daemon=True))
+    _ght_thread[0].start()
+
+
+def ght_view(target, have=0, force=False, wait=True):
+    """what /api/gh answers: {target, ver, view|same, err, url}. Registers that a page is looking at it"""
+    key = target.lower()
+    now = time.time()
+    with _ght_lock:
+        e = _ght.setdefault(key, {"target": target, "ver": 0, "t": 0})
+        e["seen"] = now
+        stale = force and now - e.get("forced", 0) > 5
+        if stale:
+            e.update(forced=now, gone=False)
+            if e.get("view"):
+                e["view"] = {**e["view"], "final": False}   # asked again: look once more (a rerun, a reopen)
+        need = (not e.get("view") and not e.get("err") and not e.get("busy")) or stale
+    ght_start()
+    if need or (wait and e.get("busy") and not e.get("view")):
+        ght_refresh(key) if (need or not e.get("busy")) else e["busy"].wait(40)
+    with _ght_lock:
+        out = {"target": e["target"], "ver": e.get("ver", 0), "err": e.get("err", ""), "url": ght_url(e["target"]), "t": e.get("t", 0),
+               "every": GHT_EVERY}
+        if have and have == out["ver"]:
+            out["same"] = True
+        else:
+            out["view"] = e.get("view")
+    return out
+
+
+def ght_log_view(target, job):
+    with _ght_lock:
+        e = _ght.get(target.lower())
+        v = (e or {}).get("view") or {}
+    j = next((x for x in v.get("jobs", []) if str(x["id"]) == str(job)), None)
+    if v.get("kind") != "run" or not j:
+        return {"error": "that job isn't in this run"}
+    done = j["st"] not in ("queued", "in_progress", "waiting")
+    try:
+        lg = ght_log(v["repo"], j["id"], done)
+    except Exception as ex:
+        return {"error": str(ex)[:200], "url": j["url"]}
+    return {**lg, "job": j["id"], "url": j["url"]}
+
+
+# auto-open: the tracker poller saw a linked run start, a linked PR's checks start, or a merged linked PR's deploy run
+_ght_open_lock = threading.Lock()
+_ght_mw = {}                        # PR key -> {until, repo, n, pids, dir, seen: run ids}
+
+
+def ght_opens():
+    try:
+        d = json.load(open(GHT_OPENS_F))
+        return {"items": list(d.get("items") or []), "stamp": d.get("stamp", 0)}
+    except (OSError, ValueError, AttributeError):
+        return {"items": [], "stamp": 0}
+
+
+def ght_stamp():
+    try:
+        m = os.path.getmtime(GHT_OPENS_F)
+    except OSError:
+        return 0
+    if ght_stamp.c[0] != m:
+        ght_stamp.c = (m, ght_opens().get("stamp", m))
+    return ght_stamp.c[1]
+
+
+ght_stamp.c = (None, 0)
+
+
+def ght_announce(target, why, pids=(), d="", title="", once=""):
+    """ask open pages to open target as a tile (in the tab with one of pids, else the project tab of d). The same
+    target and 'once' (an attempt, a merge) is announced one time only"""
+    now = time.time()
+    with _ght_open_lock:
+        st = ght_opens()
+        oid = hashlib.sha1(f"{target.lower()}|{once}".encode()).hexdigest()[:10]
+        if any(x["id"] == oid for x in st["items"]):
+            return None
+        it = {"id": oid, "target": target, "why": why[:160], "pids": list(pids)[:6], "dir": d or "", "title": title[:120], "t": now}
+        st["items"] = (st["items"] + [it])[-60:]
+        st["stamp"] = now
+        os.makedirs(COP_DIR, exist_ok=True)
+        with open(GHT_OPENS_F + ".tmp", "w") as f:
+            json.dump(st, f)
+        os.replace(GHT_OPENS_F + ".tmp", GHT_OPENS_F)
+    print(f"gh tile auto-open: {target} ({why})", file=sys.stderr, flush=True)
+    return it
+
+
+def _ght_where(repo, trackers_ids, d=None):
+    """the sessions linked to these trackers, and a project folder for the repo"""
+    pids = []
+    for k in (d or trackers())["trackers"]:
+        if k["id"] in trackers_ids:
+            pids += [p for p in k.get("links", {}).get("sessions", []) if p not in pids]
+    folder = ""
+    try:
+        info = panes_info()
+    except Exception:
+        info = {}
+    for p in pids:
+        c = (info.get(p) or {}).get("cwd")
+        if c:
+            r = proj_root(c)
+            folder = r.replace(HOME, "~", 1) if r else ""
+            break
+    if not folder:
+        for cwd, (_, slug) in list(_slug_cache.items()):
+            if slug and slug.lower() == repo.lower():
+                r = proj_root(cwd)
+                if r:
+                    folder = r.replace(HOME, "~", 1)
+                    break
+    return pids, folder
+
+
+def ght_on_track(kind, key, old, new, linked, d=None, now=None):
+    """called by the tracker poller for each fetched link: open a tile when a run starts (or starts again), when a PR's
+    checks start, and, for a PR just merged, watch its merge commit for deploy runs"""
+    now = now or time.time()
+    repo, _, n = key.partition("#")
+    if kind == "run":
+        running = new.get("status") != "completed"
+        if running and (old is None or old.get("status") == "completed" or old.get("attempt") != new.get("attempt")):
+            pids, folder = _ght_where(repo, linked, d)
+            name = new.get("name") or "run"
+            return ght_announce(f"{repo}#run/{n}", f"{name} started", pids, folder, name, f"a{new.get('attempt', 1)}")
+        return None
+    if new.get("state") == "OPEN" and new.get("checks") == "pending" and (old is None or old.get("checks") != "pending" or old.get("state") != "OPEN"):
+        pids, folder = _ght_where(repo, linked, d)
+        return ght_announce(f"{repo}#pr/{n}", "checks started", pids, folder, new.get("title", ""), f"c{int(now // 60)}")
+    if new.get("state") == "MERGED" and old is not None and old.get("state") != "MERGED":
+        pids, folder = _ght_where(repo, linked, d)
+        _ght_mw[key.lower()] = {"until": now + 900, "repo": repo, "n": int(n), "pids": pids, "dir": folder, "seen": [], "next": 0}
+        ght_start()
+    return None
+
+
+def ght_merge_tick(now=None):
+    """a merged linked PR: its merge commit's deploy runs on the base branch (by name, GHT_DEPLOY_RE) open as tiles"""
+    now = now or time.time()
+    for k, w in list(_ght_mw.items()):
+        if now > w["until"]:
+            _ght_mw.pop(k, None)
+            continue
+        if now < w["next"]:
+            continue
+        w["next"] = now + 30
+        try:
+            pr = ght_get(f"repos/{w['repo']}/pulls/{w['n']}")
+            sha, base = pr.get("merge_commit_sha"), (pr.get("base") or {}).get("ref")
+            if not sha:
+                continue
+            runs = ght_get(f"repos/{w['repo']}/actions/runs?head_sha={sha}&per_page=50").get("workflow_runs") or []
+        except Exception as ex:
+            print("gh tile merge watch:", ex, file=sys.stderr, flush=True)
+            continue
+        for r in runs:
+            if r["id"] in w["seen"] or not GHT_DEPLOY_RE.search(r.get("name") or "") or (base and r.get("head_branch") != base):
+                continue
+            w["seen"].append(r["id"])
+            ght_announce(f"{w['repo']}#run/{r['id']}", f"{r.get('name')} after #{w['n']} merged", w["pids"], w["dir"],
+                         r.get("name") or "deploy", "deploy")
 
 
 def trackers_section(now=None):
@@ -10654,6 +11271,20 @@ class H(BaseHTTPRequestHandler):
             v = (q.get("v") or ["0"])[0]
             sk = sketch_get((q.get("id") or [""])[0], int(v) if v.isdigit() else 0)
             return self.json(sk) if sk else self.json({"error": "no such sketch"}, 404)
+        if u.path == "/api/gh":                     # a GitHub tile's view (shared, cached, polled while a page looks at it)
+            t, _, err = ght_target((q.get("target") or [""])[0])
+            if err:
+                return self.json({"error": err}, 400)
+            hv = (q.get("v") or ["0"])[0]
+            return self.json(ght_view(t, int(hv) if hv.isdigit() else 0, force=(q.get("force") or [""])[0] == "1"))
+        if u.path == "/api/gh/log":
+            t, _, err = ght_target((q.get("target") or [""])[0])
+            job = (q.get("job") or [""])[0]
+            if err or not job.isdigit():
+                return self.json({"error": err or "no job"}, 400)
+            return self.json(ght_log_view(t, job))
+        if u.path == "/api/gh/opens":
+            return self.json({**ght_opens(), "now": time.time()})
         if u.path == "/api/artifacts":
             return self.json({"artifacts": art_public(), "stamp": art_stamp(), "now": time.time(),
                               "reports": reports_url(self.server.server_address[0])})

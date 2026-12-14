@@ -232,6 +232,17 @@ Kinds come from a small registry (`batonPanels.register(name, def)` in the page)
   Edit, PNG, ⧉ (move it into a tab of its own, "Board") and ▤ (the old Sketch panel, which phones still use).
 - **web**: a page under `~/reports` (the report server on :7460), served by baton itself at `/r/<key>/...` so it works
   over HTTPS too, sandboxed (an opaque origin with no way into baton's API). ⟳ reloads it, ↗ opens it full size.
+- **gh**: baton's own read-only view of a GitHub Actions run (`owner/repo#run/<id>`: job graph by `needs`, each
+  job's steps and durations, failing jobs with their annotations and failing tests up top, the selected job's log
+  tail) or a pull request's checks (`owner/repo#pr/<n>`: required first; a check opens its run). github.com can't
+  be framed, so the server reads the API with `gh api` (conditional requests: a repeat costs a 304, not rate limit),
+  once per target however many tiles show it: every 10 s while it runs (`TOKENBATON_GHT_EVERY`), every 120 s for an
+  open PR whose checks finished, and never again once a run finished (⟳ asks once more). Any github.com run or PR
+  link in baton opens this tile in the tab on screen (a full-screen sheet on a phone); ctrl/cmd/shift/middle click
+  and "Open on GitHub" go to github.com. The tracker poller opens one by itself when a linked run starts, a linked
+  PR's checks start, or a linked PR merges and a deploy run (`TOKENBATON_GHT_DEPLOY_RE`, default
+  `deploy|release|publish|rollout`) starts on its merge commit, in the tab holding the linked session, else the
+  project's tab.
 
 A session that made a page announces it on a line of its own in its reply:
 
@@ -245,9 +256,10 @@ Nothing is made per project by default. When the page is printed again or its fi
 "updated" badge and its tab a dot. A tab or tile tied to a project folder shows the project's logo (`.baton/icon.svg`
 or `.png`, else `brand/logo*`, `assets/logo*`, `public/favicon*`, `web/public/favicon*`), else its initial on a
 colour of its own. The copilot sees the panel tiles and artifact tabs in its snapshot and can open one with
-`{"do": "open", "kind": "web" | "sketch", "target": ..., "tab": ...}`.
+`{"do": "open", "kind": "web" | "sketch" | "gh", "target": ..., "tab": ...}`.
 
-Tests: `tests/panels.py` (server side) and `tests/panels/e2e.sh` (its own test instance; the browser runs on Legion).
+Tests: `tests/panels.py` (server side) and `tests/panels/e2e.sh` (its own test instance; the browser runs on Legion);
+GitHub tiles: `tests/ghtiles/unit.sh` and `tests/ghtiles/e2e.sh`, from synthetic replies (`tests/ghtiles/make_fixtures.py`).
 
 ## Caveats
 

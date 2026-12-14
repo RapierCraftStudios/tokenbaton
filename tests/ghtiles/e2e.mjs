@@ -1,0 +1,207 @@
+// GitHub tiles in a real browser, against a TEST instance only (tests/ghtiles/e2e.sh starts it and its control server):
+//   node tests/ghtiles/e2e.mjs http://<host>:<port>/?t=<token> [--shots <dir>]
+// Desktop 1440×900: a run tile (graph, edges, steps, the running job), live updates to failed (failures and tests up
+// top, the log tail), one fetch per interval and none once finished, maximise and restore, a PR tile (required first,
+// a check opens its run with its job selected), github.com links anywhere open baton's view (ctrl-click doesn't), the
+// copilot's open card, auto-open into the tab of the linked project. Phone 390×844: full screen, a 44 px close, stages
+// as a list of 44 px rows, a check opens its run in the sheet and ‹ comes back, nothing wider than the screen.
+import {spawn} from "node:child_process";
+import {existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+
+const base = process.argv[2];
+if (!base || /:(7461|7465|7471)\b/.test(base)) { console.error("give a test instance's address, never the real baton"); process.exit(2); }
+const {GHT_CTL: CTL, GHT_CTL_SECRET: SECRET, GHT_RUN: RUN, GHT_PR: PR, SHOTS_ONLY} = process.env;
+const ctl = (path, body = {}) => fetch(CTL + path, {method: "POST", headers: {"X-Ctl": SECRET}, body: JSON.stringify(body)}).then(async r => { const t = await r.text(); if (!r.ok) throw new Error(path + ": " + t); return t; });
+const arg = (k, d) => process.argv.includes(k) ? process.argv[process.argv.indexOf(k) + 1] : d;
+const SHOTS = arg("--shots", "");
+const pw = `${process.env.HOME}/.cache/ms-playwright`;
+const chrome = process.env.CHROME || (existsSync(pw) ? readdirSync(pw).filter(d => /^chromium-\d+$/.test(d)).sort((a, b) => +b.split("-")[1] - +a.split("-")[1])
+  .map(d => `${pw}/${d}/chrome-linux64/chrome`).find(existsSync) : "") || "/opt/google/chrome/chrome";
+const prof = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "baton-ght-e2e-"));
+const port = 9300 + Math.floor(Math.random() * 600);
+const proc = spawn(chrome, ["--headless=new", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${prof}`,
+  `--remote-debugging-port=${port}`, "--window-size=1440,900", ...(process.env.CHROME_FLAGS || "").split(" ").filter(Boolean), "about:blank"], {stdio: "ignore"});
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let ws, seq = 0; const pend = {};
+const cdp = (method, params = {}) => new Promise((res, rej) => { const id = ++seq; pend[id] = {res, rej}; ws.send(JSON.stringify({id, method, params}));
+  setTimeout(() => { if (pend[id]) { delete pend[id]; rej(new Error("no answer to " + method)); } }, 30000); });
+const ev = async expr => { const r = await cdp("Runtime.evaluate", {expression: expr, awaitPromise: true, returnByValue: true}); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
+async function until(expr, ms, every = 150) { const end = Date.now() + ms; while (Date.now() < end) { const v = await ev(expr).catch(() => null); if (v) return v; await sleep(every); } throw new Error("timed out: " + expr); }
+let ok = true;
+const check = (name, cond, info) => { if (!cond) ok = false; console.log(`${cond ? "PASS" : "FAIL"}  ${name}${info !== undefined && !cond ? "  · " + JSON.stringify(info).slice(0, 600) : ""}`); };
+async function shot(name) {
+  if (!SHOTS) return; mkdirSync(SHOTS, {recursive: true});
+  const {data} = await cdp("Page.captureScreenshot", {format: "png"});
+  writeFileSync(join(SHOTS, name + ".png"), Buffer.from(data, "base64")); console.log("shot", name);
+}
+const key = t => "@gh:" + t.toLowerCase();
+const P = t => `document.querySelector('#ws > .panel.ptile[data-key="${key(t)}"]')`;
+const calls = clear => ctl("/calls", {clear}).then(JSON.parse);
+async function boot() { await until(`typeof COP === "object" && typeof D === "object" && !!D.sessions && booted && !!ws.tabs`, 20000, 250); await sleep(400); }
+async function desktop() {
+  await cdp("Emulation.setDeviceMetricsOverride", {width: 1440, height: 900, deviceScaleFactor: 1, mobile: false});
+  await cdp("Page.navigate", {url: base}); await boot();
+  await ev(`ws.mode = "term"; addTab({name: "deploys"}); render(true); true`).catch(() => ev(`ws.mode = "term"; render(true); true`));
+}
+async function phoneView() {
+  await cdp("Emulation.setDeviceMetricsOverride", {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
+  await cdp("Emulation.setTouchEmulationEnabled", {enabled: true, maxTouchPoints: 5});
+  await cdp("Page.navigate", {url: base}); await boot();
+}
+
+try {
+  let list;
+  for (let i = 0; i < 40 && !list; i++) { await sleep(250); list = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json()).catch(() => null); }
+  ws = new WebSocket(list.find(t => t.type === "page").webSocketDebuggerUrl);
+  ws.onmessage = m => { const j = JSON.parse(m.data); if (j.id && pend[j.id]) { (j.error ? pend[j.id].rej : pend[j.id].res)(j.result || j.error); delete pend[j.id]; } };
+  await new Promise(r => ws.onopen = r);
+  await cdp("Page.enable"); await cdp("Runtime.enable");
+
+  if (SHOTS_ONLY) {               // screenshots of another set of recordings (a real repo's): run and PR, desktop maximised and phone
+    await desktop();
+    await ev(`ghOpen(${JSON.stringify(RUN)}); true`);
+    await until(`${P(RUN)}?.querySelector(".ghn") && true`, 30000);
+    await ev(`(() => { const p = ${P(RUN)}; p.querySelector('[data-pact="max"]').click(); return true; })()`); await sleep(1500);
+    await shot("real-run-desktop");
+    await ev(`(() => { const b = ${P(RUN)}.querySelector(".ghv"); b.scrollTop = b.querySelector(".ghjob")?.offsetTop - 10 || 0; return true; })()`); await sleep(800);
+    await shot("real-run-desktop-job");
+    await ev(`(() => { const p = ${P(RUN)}; p.querySelector('[data-pact="max"]').click(); return true; })()`);
+    await ev(`ghOpen(${JSON.stringify(PR)}); true`);
+    await until(`${P(PR)}?.querySelector(".ghc") && true`, 30000);
+    await ev(`(() => { const p = ${P(PR)}; p.querySelector('[data-pact="max"]').click(); return true; })()`); await sleep(1000);
+    await shot("real-pr-desktop");
+    await phoneView();
+    await ev(`ghOpen(${JSON.stringify(RUN)}); true`); await until(`document.querySelector("#ghfull .ghn") && true`, 30000); await sleep(800);
+    await shot("real-run-phone");
+    await ev(`ghSheet(${JSON.stringify(PR)}); true`); await until(`document.querySelector("#ghfull .ghc") && true`, 30000); await sleep(500);
+    await shot("real-pr-phone");
+    throw "done";
+  }
+
+  // ── desktop ──
+  await desktop();
+  await calls(true);
+  await ev(`ghOpen(${JSON.stringify(RUN)}); true`);
+  const g = await until(`(() => { const p = ${P(RUN)}; if (!p || !p.querySelector(".ghn")) return null;
+    return {title: p.querySelector(".tl .x").textContent, icon: p.querySelector(".picw .ghi")?.className, nodes: p.querySelectorAll(".ghn").length,
+      paths: p.querySelectorAll(".ghg path").length, sel: p.querySelector(".ghn.sel .ghnn")?.textContent, steps: [...p.querySelectorAll(".ghsteps li")].map(l => l.className),
+      log: p.querySelector(".ghlogw")?.textContent, status: p.querySelector(".ghs")?.textContent, live: p.querySelectorAll(".ghv [data-since]").length}; })()`, 20000);
+  check("a run tile opens in the tab on screen, titled by its workflow and number", g.title === "Deploy to Production (Blue-Green) #412" && /run/.test(g.icon), g);
+  check("the job graph: 11 jobs as nodes, the needs as 16 lines", g.nodes === 11 && g.paths === 16, g);
+  check("the running job is selected, its steps listed with states", g.sel === "Deploy to Production" && g.steps.join() === "ok,ok,run,wait,wait,wait,wait", g);
+  check("a running job's log waits for the job to end", /when this job finishes/.test(g.log) && /running/.test(g.status) && g.live >= 2, g);
+  const geo = await ev(`(() => { const ns = [...${P(RUN)}.querySelectorAll(".ghn")].map(n => n.getBoundingClientRect()); const cols = new Set(ns.map(r => Math.round(r.left)));
+    let over = 0; for (let i = 0; i < ns.length; i++) for (let j = i + 1; j < ns.length; j++) { const a = ns[i], b = ns[j]; if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) over++; } return {cols: cols.size, over}; })()`);
+  check("six columns by needs, no two nodes overlap", geo.cols === 6 && geo.over === 0, geo);
+  await shot("1-run-running");
+
+  // live: the tile asks every 5 s, the server asks GitHub every 3 s (GHT_EVERY in this test) whatever the number of tiles
+  await ev(`ptOpen("gh", ${JSON.stringify(RUN)}, {tab: "second"}); true`);   // the same target in a second tab
+  await calls(true); await sleep(9500);
+  const c1 = (await calls(true)).filter(c => c === RUN.replace("#run/", "/").replace(/^/, "repos/").replace(/\/(\d+)$/, "/actions/runs/$1"));
+  check("one shared fetch per interval however many tiles: ≤ 4 run calls in 9.5 s at 3 s", c1.length >= 2 && c1.length <= 4, c1.length);
+  await ctl("/state", {s: "failed"});
+  const f = await until(`(() => { const p = ${P(RUN)}; const pr = p?.querySelector(".ghprob"); if (!pr) return null;
+    return {status: p.querySelector(".ghs").textContent, icon: p.querySelector(".picw .ghi").className, job: pr.querySelector(".ghpj b").textContent, step: pr.querySelector(".ghpj span")?.textContent,
+      notes: [...pr.querySelectorAll(".ghnote")].map(x => x.textContent), tests: [...pr.querySelectorAll(".ghtests li")].map(x => x.textContent), sel: p.querySelector(".ghn.sel .ghnn")?.textContent}; })()`, 20000);
+  check("it follows the run to its end by itself: failed", /failed/.test(f.status) && /bad/.test(f.icon), f);
+  check("the failing job and step up top, with its annotation", f.job === "Post-Deploy Smoke Tests" && f.step === "step: Run smoke suite" && f.notes.some(n => /Traffic stays on blue/.test(n)) && !f.notes.some(n => /exit code/.test(n)), f);
+  check("the failing tests from its log", f.tests.some(t => /test_checkout_total_matches_cart/.test(t)) && f.tests.some(t => /test_login_redirects/.test(t)), f.tests);
+  await ev(`${P(RUN)}.querySelector(".ghpj").click(); true`);
+  const lg = await until(`(() => { const p = ${P(RUN)}, l = p.querySelector(".ghlog"); return l && {sel: p.querySelector(".ghn.sel .ghnn").textContent, err: l.querySelectorAll(".e").length, last: l.textContent.trim().split("\\n").pop(),
+    bot: l.scrollHeight - l.scrollTop - l.clientHeight < 8, step: p.querySelector(".ghsteps li.bad .ghsn")?.textContent}; })()`, 10000);
+  check("a click on the failure selects its job: steps with the failed one marked, the log tail scrolled to its end", lg.sel === "Post-Deploy Smoke Tests" && lg.step === "Run smoke suite" && lg.err === 2 && lg.bot, lg);
+  await calls(true); await sleep(8000);
+  const c2 = (await calls(true)).filter(c => /actions\/runs\/7001($|\/)/.test(c));
+  check("finished: GitHub isn't asked again", c2.length === 0, c2);
+  await shot("2-run-failed");
+  // a node click selects that job
+  await ev(`[...${P(RUN)}.querySelectorAll(".ghn")].find(n => n.textContent.includes("Build web")).click(); true`);
+  const bw = await until(`(() => { const p = ${P(RUN)}; return p.querySelector(".ghjh b")?.textContent === "Build web" && {lit: p.querySelectorAll(".ghg path.on").length, ok: p.querySelectorAll(".ghsteps li.ok").length}; })()`, 6000);
+  check("a node click shows that job; its lines light up", bw.lit === 2 && bw.ok === 5, bw);
+  // maximise and restore
+  const r0 = await ev(`(() => { const r = ${P(RUN)}.getBoundingClientRect(); return [r.width, r.height]; })()`);
+  await ev(`${P(RUN)}.querySelector('[data-pact="max"]').click(); true`); await sleep(500);
+  const r1 = await ev(`(() => { const p = ${P(RUN)}, r = p.getBoundingClientRect(), w = document.querySelector("#ws").getBoundingClientRect(); return {max: p.classList.contains("max"), w: r.width / w.width, h: r.height / w.height, two: p.querySelector(".ghjw") && getComputedStyle(p.querySelector(".ghjw")).gridTemplateColumns.split(" ").length}; })()`);
+  check("maximise fills the work area; wide, steps and log sit side by side", r1.max && r1.w > 0.95 && r1.h > 0.9 && r1.two === 2, r1);
+  await shot("3-run-max");
+  await ev(`${P(RUN)}.querySelector('[data-pact="max"]').click(); true`); await sleep(400);
+  const r2 = await ev(`(() => { const r = ${P(RUN)}.getBoundingClientRect(); return [r.width, r.height]; })()`);
+  check("restore puts it back", Math.abs(r2[0] - r0[0]) < 3 && Math.abs(r2[1] - r0[1]) < 3, {r0, r2});
+
+  // PR: required first; a check opens its run with its job selected
+  await ev(`ghOpen(${JSON.stringify(PR)}); true`);
+  const pr = await until(`(() => { const p = ${P(PR)}; if (!p || !p.querySelector(".ghc")) return null; const secs = [...p.querySelectorAll(".ghsec")].map(s => s.textContent);
+    return {title: p.querySelector(".tl .x").textContent, secs, first: p.querySelector(".ghcl .ghc .ghcn").textContent, firstBad: p.querySelector(".ghcl .ghc").classList.contains("bad"),
+      second: [...p.querySelectorAll(".ghcl")][1]?.querySelector(".ghc .ghcn").textContent, out: !!p.querySelector('a.ghc[href^="https://ci.example.com"]'), status: p.querySelector(".ghs").textContent}; })()`, 15000);
+  check("a PR tile: required checks first (red), then the rest, failing ones first", pr.title.startsWith("#88 Release") && /^required/i.test(pr.secs[0]) && pr.first === "CI" && pr.firstBad && pr.second === "Test API" && /checks failing/.test(pr.status), pr);
+  check("a status context with no run links out", pr.out, pr);
+  await shot("4-pr");
+  await ev(`[...${P(PR)}.querySelectorAll(".ghc")].find(c => c.textContent.includes("Test Web")).click(); true`);
+  const ci = await until(`(() => { const p = ${P("acme/shop#run/7002")}; return p && ptSpec(p.dataset.key)?.sel; })()`, 8000).catch(() => null);
+  check("a check opens its run as a tile, its job selected", ci === 800007, ci);
+
+  // links anywhere: baton's own view; ctrl-click goes to GitHub
+  // (a listener last in line notes whether baton took the click, then stops the browser following the link)
+  await ev(`window.__opened = []; window.open = u => { __opened.push(u); return null; }; addEventListener("click", e => { window.__dp = e.defaultPrevented; e.preventDefault(); }); true`);
+  const lk = await ev(`(() => { const a = document.createElement("a"); a.href = "https://github.com/acme/shop/actions/runs/7001/job/900009"; a.target = "_blank"; a.textContent = "x"; a.id = "ghl";
+    document.querySelector("#coplog, body").appendChild(a); const e = new MouseEvent("click", {bubbles: true, cancelable: true, button: 0}); window.__dp = "taken"; a.dispatchEvent(e); return window.__dp === "taken" && e.defaultPrevented; })()`);
+  const lk2 = await ev(`(() => { const p = ${P(RUN)}; return {focus: curTab().slots[curTab().focus]?.pin, sel: p && +p.querySelector(".ghv").dataset.sel}; })()`);
+  check("a github.com run link opens baton's tile (the job it names selected), not a new browser tab", lk && lk2.focus === key(RUN) && lk2.sel === 900009, {lk, lk2});
+  const ck = await ev(`(() => { const e = new MouseEvent("click", {bubbles: true, cancelable: true, button: 0, ctrlKey: true}); document.querySelector("#ghl").dispatchEvent(e); return window.__dp; })()`);
+  check("ctrl-click still goes to github.com", ck === false);
+  const oth = await ev(`(() => { const a = document.createElement("a"); a.href = "https://github.com/acme/shop/wiki/Home"; document.body.appendChild(a); const e = new MouseEvent("click", {bubbles: true, cancelable: true, button: 0}); a.dispatchEvent(e); a.remove(); return window.__dp; })()`);
+  check("an unknown GitHub page stays a normal link", oth === false);
+  await ev(`${P(RUN)}.querySelector('[data-pact="ghweb"]').click(); true`);
+  check("the tile's ↗ opens the run on GitHub", (await ev(`__opened.pop()`)) === "https://github.com/acme/shop/actions/runs/7001");
+
+  // the copilot's open card
+  await ev(`untile(curTab().slots.findIndex(sl => sl.pin === "${key(PR)}")); true`);
+  await ev(`copToggle(true); true`); await until(`!!COP.items && !COP.loading`, 15000);
+  await ev(`COP.items.push({k: "ai", t: "", acts: [{do: "open", kind: "gh", target: ${JSON.stringify(PR)}, title: "release PR", why: "e2e"}]}); copDraw(); copApprove(COP.items.length - 1, 0); true`);
+  const oc = await until(`curTab().slots.some(sl => sl.pin === "${key(PR)}") && COP.items[COP.items.length - 1].acts[0].done`, 8000).catch(() => null);
+  check("the copilot's open card opens a GitHub tile", !!oc, oc);
+  await ev(`copToggle(false); true`);
+
+  // auto-open: the tracker poller's announcement lands in the project's tab, not the one on screen
+  await ev(`addTab({name: "shop", kind: "project", rule: "~/Projects/shop"}); switchTab(ws.tabs.find(t => t.name === "deploys").id); true`).catch(e => console.log("tab", e.message));
+  const here = await ev(`curTab().name`);
+  await ctl("/announce", {target: "acme/shop#run/7009", why: "Deploy to Production started", dir: "~/Projects/shop", title: "Deploy to Production", once: "a1"});
+  const ao = await until(`(() => { const t = ws.tabs.find(t => t.name === "shop"); return t && t.slots.some(sl => sl.pin === "@gh:acme/shop#run/7009") && curTab().name; })()`, 15000).catch(() => null);
+  check("auto-open: a tile in the linked project's tab, without leaving the tab on screen", ao === here, {ao, here});
+  await sleep(2500);
+  check("it opens once", (await ev(`ws.tabs.flatMap(t => t.slots).filter(sl => sl.pin === "@gh:acme/shop#run/7009").length`)) === 1);
+
+  // ── phone ──
+  await ctl("/state", {s: "running"});
+  await phoneView();
+  await ev(`ghOpen(${JSON.stringify(RUN)}); true`);
+  const ph = await until(`(() => { const s = document.querySelector("#ghfull"); if (!s || !s.querySelector(".ghn")) return null; const r = s.getBoundingClientRect(), x = s.querySelector("[data-ghx]").getBoundingClientRect();
+    const rows = [...s.querySelectorAll(".ghstages .ghn")].map(n => Math.round(n.getBoundingClientRect().height)); const v = s.querySelector(".ghv");
+    return {w: r.width, h: r.height, xw: Math.round(x.width), xh: Math.round(x.height), stages: s.querySelectorAll(".ghstage").length, rows: [...new Set(rows)], graph: !!s.querySelector(".ghg"),
+      wide: v.scrollWidth - v.clientWidth, doc: document.documentElement.scrollWidth, ext: !!s.querySelector('a[data-ghout][href^="https://github.com/"]')}; })()`, 15000);
+  check("phone: the view fills the screen", ph.w === 390 && ph.h === 844, ph);
+  check("phone: a 44 px close, and Open on GitHub", ph.xw >= 44 && ph.xh >= 44 && ph.ext, ph);
+  check("phone: stages as a list (6 stages, 44 px rows), not the wide graph", ph.stages === 6 && ph.rows.length === 1 && ph.rows[0] >= 44 && !ph.graph, ph);
+  check("phone: nothing wider than the screen", ph.wide <= 0 && ph.doc <= 390, ph);
+  await shot("5-phone-run");
+  await ev(`ghSheet(${JSON.stringify(PR)}); true`);
+  await until(`document.querySelector("#ghfull .ghc") && true`, 10000);
+  const rh = await ev(`Math.round(document.querySelector("#ghfull .ghc").getBoundingClientRect().height)`);
+  check("phone: check rows are 44 px", rh >= 44, rh);
+  await shot("6-phone-pr");
+  await ev(`[...document.querySelectorAll("#ghfull .ghc")].find(c => c.textContent.includes("Test Web")).click(); true`);
+  const ps = await until(`(() => { const s = document.querySelector("#ghfull"); return s.dataset.ght === "acme/shop#run/7002" && !!s.querySelector("[data-ghback]") && s.querySelector(".ghv").dataset.sel; })()`, 8000).catch(() => null);
+  check("phone: a check opens its run in the sheet, with a back button", ps === "800007", ps);
+  await ev(`document.querySelector("#ghfull [data-ghback]").click(); true`);
+  check("phone: back returns to the PR", !!(await until(`document.querySelector("#ghfull").dataset.ght === ${JSON.stringify(PR)} && !document.querySelector("#ghfull [data-ghback]")`, 5000).catch(() => null)));
+  await ev(`document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true})); true`);
+  check("phone: Escape closes it", await ev(`!document.querySelector("#ghfull")`));
+  await ev(`addEventListener("click", e => { window.__dp = e.defaultPrevented; e.preventDefault(); }); true`);
+  const tl = await ev(`(() => { const a = document.createElement("a"); a.href = "https://github.com/acme/shop/pull/88"; document.body.appendChild(a); const e = new MouseEvent("click", {bubbles: true, cancelable: true, button: 0}); window.__dp = "taken"; a.dispatchEvent(e); a.remove(); return window.__dp === "taken" && e.defaultPrevented && document.querySelector("#ghfull")?.dataset.ght; })()`);
+  check("phone: a GitHub link opens the sheet", tl === PR, tl);
+} catch (e) { if (e !== "done") { ok = false; console.log("FAIL  " + (e?.message || e)); } }
+finally { try { ws?.close(); } catch (e) {} proc.kill(); await sleep(1000); try { rmSync(prof, {recursive: true, force: true, maxRetries: 5}); } catch (e) {} }
+console.log(ok ? "\nall passed" : "\nFAILED"); process.exit(ok ? 0 : 1);
