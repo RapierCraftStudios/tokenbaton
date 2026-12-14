@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""sessions stopped on Claude Code's usage-limit dialog move to an account with room, and a send is 'sent' only once
+it is submitted. Live 2026-12-14: (1) at 14:36 three sessions sat on "You've hit your weekly limit · resets …" /
+"What do you want to do?" with nothing saying why (no account had room: account 3's login had ended); (2) a send card
+said 'ran: sent' while its text sat unsubmitted in the input box (the Enter was lost).
+Stand-in tmux, tokenbaton and processes; never touches real panes.   python3 tests/limit-move.py"""
+import importlib.machinery, importlib.util, json, os, stat, subprocess, sys, tempfile, time
+
+TMP = tempfile.mkdtemp(prefix="baton-limit-test-")
+os.environ["TOKENBATON_HOME"] = TMP                 # never the real state dir
+os.environ.pop("TOKENBATON_BOARD_TEST", None)
+HERE = os.path.dirname(os.path.realpath(__file__))
+L = importlib.machinery.SourceFileLoader("bw", os.path.join(HERE, "..", "bin", "tokenbaton-board-web"))
+bw = importlib.util.module_from_spec(importlib.util.spec_from_loader("bw", L))
+L.exec_module(bw)
+board = bw.board
+fails = nchecks = 0
+
+
+def check(name, cond, detail=""):
+    global fails, nchecks
+    nchecks += 1
+    print(("ok   " if cond else "FAIL ") + name + (f"  ({detail})" if detail and not cond else ""))
+    fails += not cond
+
+
+# ── the dialog as Claude Code draws it (weekly, from the 2026-12-14 sessions; the 5-hour one says 'session limit') ──
+RULE = "─" * 60
+WEEKLY = """● Waiting on the v3.2 render.
+
+❯ <task-notification> a9e52796a03a712dc completed
+  ⎿  You've hit your weekly limit · resets Dec 16, 12:30am (Asia/Kolkata)
+
+ What do you want to do?
+
+ ❯ 1. Stop and wait for limit to reset
+   2. Wait here, then continue automatically at Dec 16, 12:30am
+   3. Ask your admin for more usage
+
+ Enter to confirm · Esc to cancel""".split("\n")
+FIVE_H = [l.replace("weekly limit · resets Dec 16, 12:30am (Asia/Kolkata)", "session limit · resets 7:40pm (Asia/Kolkata)")
+          .replace("Dec 16, 12:30am", "7:40pm") for l in WEEKLY]
+# the same words only quoted in a reply, with the input box back below: not the dialog
+QUOTED = ["● The owner saw: You've hit your weekly limit · resets Dec 16, 12:30am",
+          "  and chose 1. Stop and wait for limit to reset. What do you want to do? next", "", RULE, "❯ ", RULE,
+          "  account 3 · Opus"]
+
+lp = bw.limit_prompt(WEEKLY)
+check("weekly dialog detected", lp == {"kind": "weekly", "resets": "Dec 16, 12:30am (Asia/Kolkata)"}, lp)
+lp = bw.limit_prompt(FIVE_H)
+check("5-hour dialog detected", lp and lp["kind"] == "5-hour" and lp["resets"].startswith("7:40pm"), lp)
+check("quoted text with the input box below is not the dialog", bw.limit_prompt(QUOTED) is None, bw.limit_prompt(QUOTED))
+check("the limit line alone (copilot error, no options) is not the dialog",
+      bw.limit_prompt(["  ⎿  You've hit your weekly limit · resets Dec 16", "", RULE, "❯ ", RULE]) is None)
+check("baton reads the dialog as a prompt on screen (state ask)", board.prompt_at(WEEKLY) is not None)
+
+
+# ── account choice and the move ──────────────────────────────────────────────
+def script(name, body):
+    p = os.path.join(TMP, name)
+    open(p, "w").write("#!/usr/bin/env python3\nimport json, os, sys\n" + body)
+    os.chmod(p, os.stat(p).st_mode | stat.S_IEXEC)
+    return p
+
+
+# stand-in tokenbaton --pick [--not a,b]: the first account of $ROOM (best first) that isn't excluded
+PICKS = os.path.join(TMP, "picks.jsonl")
+bw.TOKENBATON = script("tokenbaton", f"""
+a = sys.argv[1:]
+if a[:1] == ["status"]:
+    print("   3  support@example.com  -> DEAD: login ended"); sys.exit(0)
+nots = a[a.index("--not") + 1].split(",") if "--not" in a else []
+open({PICKS!r}, "a").write(json.dumps({{"not": nots, "home": os.environ.get("TOKENBATON_HOME")}}) + "\\n")
+room = [x for x in os.environ.get("ROOM", "").split(",") if x and x not in nots]
+if not room:
+    print("tokenbaton: no logged-in account has room", file=sys.stderr); sys.exit(1)
+print(room[0])
+""")
+
+USR1 = os.path.join(TMP, "usr1")
+# a stand-in tokenbaton window process: notes the USR1 the real window traps
+win = subprocess.Popen([sys.executable, "-c", f"import signal, time\n"
+                        f"signal.signal(signal.SIGUSR1, lambda *a: open({USR1!r}, 'w').write('usr1'))\n"
+                        "time.sleep(60)"])
+time.sleep(0.3)
+
+PANES = {}        # pane -> {"acct", "cpid", "wrapped", "screen"}
+stopped, feed, keys = [], [], []
+bw.claude_proc = lambda ppid: (PANES[ppid]["cpid"], 0) if ppid in PANES and PANES[ppid]["cpid"] else (None, 0)
+bw._proc_env = lambda pid: {"CLAUDE_CONFIG_DIR": f"/home/x/.claude-{next(p['acct'] for p in PANES.values() if p['cpid'] == pid)}"}
+bw.limit_wrapper = lambda cpid: (str(win.pid), TMP) if next(p for p in PANES.values() if p["cpid"] == cpid)["wrapped"] else ("", "")
+bw.limit_stop = lambda cpid: stopped.append(cpid)
+bw.sessions_stale = lambda: None
+bw.meta_load = lambda: {"panes": {}}
+bw.auto_feed = lambda mut: (lambda f: (mut(f), feed.append(f["wakes"][-1])))({"seq": 0, "wakes": []})
+
+
+def sess(pid):
+    p = PANES[pid]
+    return board.Sess(id=pid, ppid=pid, title="t " + pid, acct=f"account {p['acct']}", state="ask",
+                      body=p["screen"], foot="", draft="", suggest="")
+
+
+bw.find = lambda pid: sess(pid) if pid in PANES and PANES[pid]["cpid"] else None
+
+
+def tick(t):
+    return bw.limit_tick([sess(p) for p in PANES if PANES[p]["cpid"]], now=t)
+
+
+def picks():
+    try:
+        return [json.loads(x) for x in open(PICKS)]
+    except OSError:
+        return []
+
+
+# 1. a tokenbaton window on account 4 stops on the weekly dialog; 4's meter is stale and still claims room
+PANES["%1"] = {"acct": "4", "cpid": "111", "wrapped": True, "screen": WEEKLY}
+os.environ["ROOM"] = "4,3"
+T = 1_000_000.0
+check("nothing within the grace period (the window's own watcher goes first)", tick(T) == [])
+r = tick(T + bw.LIMIT_GRACE_S + 1)
+check("moved once grace has passed", len(r) == 1 and r[0].get("ok"), r)
+check("the account it is stopped on is never picked, even with a stale meter", r and r[0].get("to") == "3", r)
+check("pick ran with --not 4 and the window's TOKENBATON_HOME", picks()[-1] == {"not": ["4"], "home": TMP}, picks())
+check("the window is told why (auto file) and signalled",
+      open(os.path.join(TMP, f"go.{win.pid}.auto")).read() == "4 100 waiting\n" and os.path.exists(USR1))
+check("its claude was stopped (the window then resumes it with 'continue')", stopped == ["111"], stopped)
+log = [json.loads(x) for x in open(bw.LIMIT_LOG_F)]
+check("the switch is logged", log[-1].get("ok") and log[-1]["from"] == "4" and log[-1]["to"] == "3", log[-1:])
+sec = bw.limit_section(now=T + 60)
+check("the snapshot shows the switch", "account 4 → 3" in sec, sec)
+check("no option was pressed", not any("send-keys" in k for k in keys), keys)
+
+# 2. not again until the retry interval, and the same pane is forgotten once off the dialog
+check("no second move within the retry interval", tick(T + bw.LIMIT_GRACE_S + 5) == [])
+PANES["%1"]["cpid"] = None
+tick(T + 200)
+check("off the dialog: forgotten", "%1" not in bw._limit_seen)
+
+# 3. no account has room: left alone, one notice for the episode
+PANES.clear(); stopped.clear(); feed.clear()
+PANES["%2"] = {"acct": "4", "cpid": "222", "wrapped": True, "screen": WEEKLY}
+PANES["%3"] = {"acct": "2", "cpid": "333", "wrapped": True, "screen": FIVE_H}
+os.environ["ROOM"] = ""
+T = 2_000_000.0
+tick(T)
+r = tick(T + bw.LIMIT_GRACE_S + 1)
+check("no room: nothing stopped", stopped == [] and all(not x.get("ok") for x in r), (stopped, r))
+check("one notice naming both sessions", len(feed) == 1 and "%2" in feed[0]["text"] and "%3" in feed[0]["text"]
+      and "no account has room" in feed[0]["text"], feed)
+check("the notice carries the accounts' status (why: a dead login)", feed and "DEAD" in feed[0]["text"], feed)
+tick(T + bw.LIMIT_GRACE_S + 1 + bw.LIMIT_RETRY_S + 1)
+check("still no room a minute later: no second notice", len(feed) == 1, len(feed))
+check("snapshot says they're stopped and why", "STOPPED" in bw.limit_section(now=T + 100)
+      and "no account has room" in bw.limit_section(now=T + 100))
+
+# 4. an account frees up (a login is renewed): they move, never onto an account another session is stopped on
+os.environ["ROOM"] = "2,1"          # 2's meter is stale: %3 is stopped on 2 right now
+r = tick(T + bw.LIMIT_GRACE_S + 1 + 2 * bw.LIMIT_RETRY_S + 2)
+check("both move once an account has room", len(r) == 2 and all(x.get("ok") for x in r), r)
+check("never onto an account another session is stopped on", {x["pane"]: x["to"] for x in r} == {"%2": "1", "%3": "1"}, r)
+
+# 5. the episode ends; a later one gets its own notice
+PANES.clear()
+tick(T + 1000)
+PANES["%4"] = {"acct": "1", "cpid": "444", "wrapped": True, "screen": WEEKLY}
+os.environ["ROOM"] = ""
+tick(T + 2000)
+tick(T + 2000 + bw.LIMIT_GRACE_S + 1)
+check("a new episode raises a new notice", len(feed) == 2, len(feed))
+
+# 6. a plain claude pane (no tokenbaton window): stopped, then resumed on the picked account with 'continue'
+PANES.clear(); stopped.clear()
+PANES["%5"] = {"acct": "4", "cpid": "555", "wrapped": False, "screen": WEEKLY}
+os.makedirs(os.path.join(bw.HOME, ".claude", "sessions"), exist_ok=True)
+real_open = open
+SID = "da5e6e58-1e9c-427b-b9fd-e5f3cccafda7"
+
+
+def fake_open(path, *a, **k):
+    if str(path).endswith("/.claude/sessions/555.json"):
+        import io
+        return io.StringIO(json.dumps({"sessionId": SID}))
+    return real_open(path, *a, **k)
+
+
+bw.open = fake_open
+bw.board.tmux = lambda *a: (keys.append(a), "bash\n" if a[0] == "display-message" else "")[1]
+os.environ["ROOM"] = "5"
+T = 3_000_000.0
+tick(T)
+r = tick(T + bw.LIMIT_GRACE_S + 1)
+sent = [a for a in keys if a[0] == "send-keys"]
+check("plain pane: claude stopped", stopped == ["555"], stopped)
+check("plain pane: resumed on 5 with continue", r and r[0].get("ok") and sent and
+      sent[0][-1].endswith(f"tokenbaton 5 --resume {SID} continue") and sent[1][-1] == "Enter", sent)
+del bw.open
+win.kill()
+
+
+# ── a send is 'sent' only once submitted ─────────────────────────────────────
+def screen_with(box, busy=False):
+    return "\n".join(["● done."] + (["✢ Thinking… (3s)"] if busy else []) + [RULE, "❯ " + box, RULE, "  account 3 · Opus"])
+
+
+class Pane:
+    """a stand-in pane: what the box shows after each Enter (a lost Enter leaves the text)"""
+    def __init__(self, after_enters):
+        self.after, self.enters, self.box, self.busy = after_enters, 0, "", False
+
+    def tmux(self, *a):
+        if a[0] == "send-keys" and a[-1] == "Enter":
+            self.enters += 1
+            self.box, self.busy = self.after[min(self.enters, len(self.after)) - 1]
+        elif a[0] == "send-keys" and "-l" in a:
+            self.box = a[-1]
+        elif a[0] == "capture-pane":
+            if self.box is None:           # no input box: Claude restarting, or exited
+                return "tokenbaton: account 4 is at 100% usage; switching f4721f4a automatically\n"
+            return screen_with(self.box, self.busy)
+        elif a[0] == "display-message":
+            return "4242\n"
+        return ""
+
+
+bw.SEND_CONFIRM_S = 0.4
+bw.kick = lambda pid: None
+bw.clear_input = lambda pid, draft="": None
+idle = lambda: board.Sess(id="%9", state="idle", draft="", ppid="")
+busy = lambda: board.Sess(id="%9", state="busy", draft="", ppid="")
+
+p = Pane([("", True)]); bw.board.tmux = p.tmux
+bw.type_text(idle(), "run the tests", True)
+check("submitted at once: one Enter", p.enters == 1, p.enters)
+
+p = Pane([("run the tests", False), ("", True)]); bw.board.tmux = p.tmux
+bw.type_text(idle(), "run the tests", True)
+check("lost Enter: pressed once more, then submitted", p.enters == 2, p.enters)
+
+p = Pane([("run the tests", False)]); bw.board.tmux = p.tmux
+try:
+    bw.type_text(idle(), "run the tests", True)
+    err = ""
+except ValueError as e:
+    err = str(e)
+check("never submitted: fails after the second Enter", "not submitted" in err and p.enters == 2, (err, p.enters))
+
+p = Pane([("run the tests", True)]); bw.board.tmux = p.tmux
+try:
+    bw.type_text(busy(), "run the tests", True)
+    err = ""
+except ValueError as e:
+    err = str(e)
+check("a busy session with the text still in its box is not 'sent'", "not submitted" in err, err)
+
+p = Pane([("", True)]); bw.board.tmux = p.tmux
+bw.type_text(busy(), "queue this", True)
+check("a busy session whose box emptied (message queued) is submitted", p.enters == 1)
+
+# Claude restarting under the send (an account switch, as at 14:40): no box, claude running: not confirmed
+board.runs_claude = lambda ppid, depth=4: ppid == "4242"
+p = Pane([(None, False)]); bw.board.tmux = p.tmux
+try:
+    bw.type_text(idle(), "Plan approved. Proceed", True)
+    err = ""
+except ValueError as e:
+    err = str(e)
+check("Claude restarting under the send: not 'sent'", "not submitted" in err and p.enters == 2, (err, p.enters))
+board.runs_claude = lambda ppid, depth=4: False
+p = Pane([(None, False)]); bw.board.tmux = p.tmux
+bw.type_text(idle(), "/exit", True)
+check("a send that ends Claude (/exit) counts as submitted", p.enters == 1, p.enters)
+
+# the card path: type_wait says 'sent' only when confirmed, and raises otherwise (the card then shows failed)
+bw.find = lambda pid: idle()
+bw.sessions_stale = lambda: None
+p = Pane([("x", False)]); bw.board.tmux = p.tmux
+try:
+    res = bw.type_wait("%9", "deploy it", True)
+except ValueError as e:
+    res = "error: " + str(e)
+check("card: an unsubmitted send fails instead of saying 'sent'", res.startswith("error:") and "not submitted" in res, res)
+p = Pane([("", True)]); bw.board.tmux = p.tmux
+check("card: a submitted send says 'sent'", bw.type_wait("%9", "deploy it", True) == "sent")
+p = Pane([("x", False)]); bw.board.tmux = p.tmux
+try:
+    r = bw.card_act("/api/send", "%9", idle(), {"text": "deploy it", "cop": {"why": "t"}})
+except ValueError as e:
+    r = "error: " + str(e)
+check("/api/send card path fails too", r.startswith("error:"), r)
+
+print(f"\n{nchecks - fails}/{nchecks} passed")
+sys.exit(1 if fails else 0)

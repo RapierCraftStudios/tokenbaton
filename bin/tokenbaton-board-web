@@ -2616,9 +2616,63 @@ def type_text(s, text, enter):
     else:
         board.tmux("send-keys", "-t", s.id, *board.lit(text))
     if enter:
+        was_busy = s.state == "busy"
         time.sleep(0.05)
         board.tmux("send-keys", "-t", s.id, "Enter")
+        if not send_confirmed(s.id, was_busy):
+            # live 2026-12-14: a send card said 'sent' while its text sat in the box unsubmitted (the Enter was lost)
+            print(f"type: {s.id}: Enter didn't submit; pressing it once more", flush=True)
+            board.tmux("send-keys", "-t", s.id, "Enter")
+            if not send_confirmed(s.id, was_busy):
+                kick(s.id)
+                raise ValueError("typed into its input box, but not submitted: Enter was pressed twice and the text is still there")
     kick(s.id)
+
+
+SEND_CONFIRM_S = float(os.environ.get("TOKENBATON_SEND_CONFIRM_S") or 3)
+
+
+def send_look(pid):
+    """(text in the session's input box, busy): text is None when no input box is on screen (a prompt replaced it, or
+    Claude exited, as after /exit), '' when the box is empty or holds only Claude's dim suggestion"""
+    cap = board.tmux("capture-pane", "-p", "-e", "-t", pid).rstrip("\n").split("\n")
+    plain = [l.rstrip() for l in board.unlink(cap)]
+    while plain and not plain[-1]:
+        plain.pop()
+    busy = board.screen(plain)[0] if plain else False
+    if not plain or not board.input_box(plain):
+        return None, busy
+    styled = next((l for l in reversed(cap) if "❯" in l), "")
+    after = styled.split("❯", 1)[-1]
+    return ("" if "\x1b[2m" in after else board.unlink([after])[0].strip()), busy
+
+
+def send_gone(pid):
+    """no input box on screen after Enter: submitted if a prompt took its place, or Claude exited (a /exit). A Claude
+    that is restarting (an account switch: live 2026-12-14 14:40, where the Enter was lost) has neither: not yet"""
+    cap = board.tmux("capture-pane", "-p", "-t", pid).rstrip("\n").split("\n")
+    if board.prompt_at([l.rstrip() for l in cap]):
+        return True
+    ppid = board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip()
+    return not (ppid and board.runs_claude(ppid))
+
+
+def send_confirmed(pid, was_busy, wait=None):
+    """after Enter: the text left the input box, or a session that was not working went to work. Polls for wait seconds"""
+    end = time.time() + (SEND_CONFIRM_S if wait is None else wait)
+    while True:
+        try:
+            text, busy = send_look(pid)
+            if text is None and not busy and not send_gone(pid):
+                text = "?"                 # Claude is (re)starting: nothing confirms it took the text
+        except Exception as e:             # noqa: BLE001  a pane we can't read: don't press Enter into it again
+            print(f"type: {pid}: can't read the pane to confirm the send: {e}", flush=True)
+            return True
+        if not text or (busy and not was_busy):
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(0.25)
 
 
 # typing goes on after the reply: approving a card answers at once, and the keys follow (in order, per pane)
@@ -2634,6 +2688,21 @@ def type_soon(pid, text, enter, done=None, s=None):
             q = _type_q[pid] = []
             threading.Thread(target=_type_run, args=(pid,), daemon=True).start()
         q.append((text, enter, done, s if not q else None))
+
+
+SEND_WAIT_S = float(os.environ.get("TOKENBATON_SEND_WAIT_S") or 60)
+
+
+def type_wait(pid, text, enter, s=None):
+    """type_soon, then wait until it is typed (and, with Enter, confirmed submitted); raises what went wrong. A card
+    says 'sent' only after this: 'sent' used to mean only 'queued', and an Enter lost on the way still said 'sent'"""
+    ev, res = threading.Event(), []
+    type_soon(pid, text, enter, done=lambda err: (res.append(err), ev.set()), s=s)
+    if not ev.wait(SEND_WAIT_S):
+        return "queued behind earlier typing; not confirmed yet"
+    if res and res[0]:
+        raise ValueError(res[0])
+    return "sent" if enter else "typed into its input box, not sent"
 
 
 def _type_run(pid):
@@ -2690,11 +2759,15 @@ def batch_card(c, seen=None):
         if do == "draft" and s.state == "ask":
             raise ValueError("that session is showing a prompt; answer it first")
         t0 = time.time()
-        # checked and queued, as /api/send answers: the pane's typing thread types it next, after this session's
-        # earlier cards, while other sessions type in parallel
-        type_soon(pid, text, do == "send", s=s)
+        # the pane's typing thread types it next, after this session's earlier cards, while other sessions type in
+        # parallel (one worker per session); a send is 'sent' only once it is confirmed submitted
+        if do == "send":
+            done = type_wait(pid, text, True, s=s)
+        else:
+            type_soon(pid, text, False, s=s)
+            done = "typed into its input box, not sent"
         after = (lambda: cop_task_add(pid, text, cop, t0, s=s)) if do == "send" and cop else None
-        return {"done": "sent" if do == "send" else "typed into its input box, not sent", "s": s, "after": after}
+        return {"done": done, "s": s, "after": after}
     if do == "key":
         k = str(c.get("key", ""))
         if k not in KEYS_OK:
@@ -2873,7 +2946,7 @@ def card_act(path, pid, s, req):
         if not text.strip():
             raise ValueError("empty reply")
         t0 = time.time()
-        type_soon(pid, text, enter=True)
+        done = type_wait(pid, text, True)          # raises if it never got submitted: the card fails, not 'sent'
         if req.get("cop"):
             cop_task_add(pid, text, req["cop"], t0)
         else:
@@ -2881,7 +2954,7 @@ def card_act(path, pid, s, req):
             if send_kind(text) != "status question":
                 auto_grant(pid)        # the user set its direction themselves
             beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(text), text=text[:300])
-        return "sent"
+        return done
     if path == "/api/draft":
         if s.state == "ask":
             raise ValueError("that session is showing a prompt; answer it first")
@@ -3968,6 +4041,13 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
                                                            (lambda w: w.get("cop", "") not in okeys)]))
     if wsec:
         lines += ["", wsec, ""] if not tasks else [wsec, ""]
+    try:
+        lsec = limit_section()
+    except Exception as e:                          # a snapshot never fails for want of it
+        lsec = ""
+        print("limit section:", e, file=sys.stderr, flush=True)
+    if lsec:
+        lines += [lsec, ""] if lines[-1] == "" else ["", lsec, ""]
     ksec = trackers_section(only=None if not (ctx or val) else
                             lambda k: k.get("cop", "") == ctx["key"] or bool(set((k.get("links") or {}).get("sessions") or []) & mine)
                             if ctx else not (k.get("cop") and k["cop"] in {e["key"] for e in val}))
@@ -5131,9 +5211,9 @@ def cop_pick_run(c, qid, pick):
         if not text.strip():
             raise ValueError("empty reply")
         t0 = time.time()
-        type_soon(s.id, text, enter=True)
+        done = type_wait(s.id, text, True)
         cop_task_add(s.id, text, {"why": c.get("why", ""), "user": f"(your pick for {qid}: {pick})"}, t0)
-        return "sent"
+        return done
     if do == "draft":
         if s.state == "ask":
             raise ValueError("that session is showing a prompt; answer it first")
@@ -6761,6 +6841,351 @@ def cop_watch_apply(text, turn):
 
 # ── the copilot's monitors: external watches it started run here, in the sandbox, and report through watch_result ──
 _mon_last, _mon_err = {}, {}
+
+
+# ── usage-limit dialog: move a stopped session to an account with room ───────
+# When an account runs out, Claude Code stops on "You've hit your weekly limit · resets …" / "What do you want to do?
+# 1. Stop and wait for limit to reset / 2. Wait here, then continue automatically at … / 3. Ask your admin for more
+# usage" (the 5-hour limit shows the same dialog) and stays there until someone answers. A tokenbaton window's own
+# watcher switches it within seconds when another account has room; this is baton's backstop for every pane: a
+# window whose watcher is gone or slow, and a plain `claude` pane. Never presses an option (3 asks an admin).
+# Live 2026-12-14 14:36: account 4 ran out while 1, 2 and 5 were at 99-100% and 3's login had been dead for 4 days, so
+# no account had room and three sessions sat on the dialog with nothing saying why, until 3 was logged in again.
+LIMIT_HIT_RE = re.compile(r"hit your ([\w -]{0,24}?) ?limit\b(?:\s*·\s*resets\s+(.+?))?\s*$", re.I)
+LIMIT_OPT_RE = re.compile(r"Stop and wait for (?:the )?limit to reset|Wait here, then continue automatically|"
+                          r"What do you want to do\?", re.I)
+LIMIT_GRACE_S = float(os.environ.get("TOKENBATON_LIMIT_GRACE_S") or 20)   # the window's watcher (5 s checks) goes first
+LIMIT_RETRY_S = float(os.environ.get("TOKENBATON_LIMIT_RETRY_S") or 60)   # a pane still on it is tried again
+LIMIT_LOG_F = os.path.join(ACC, "baton-limit-switch.jsonl")                 # baton's moves and 'no room' findings
+SWITCH_LOG_F = os.path.join(ACC, "switches.jsonl")                         # every tokenbaton window's own switches
+_limit_seen, _limit_tried, _limit_notice = {}, {}, {}
+
+
+def limit_prompt(lines):
+    """the usage-limit dialog at the bottom of a screen: {"kind": "weekly" | "5-hour" | ..., "resets": "..."} or None.
+    Needs the 'hit your … limit' line and, after it, the dialog's own question or options, with no input box below
+    them, so a transcript that only quotes the message is not taken for the dialog"""
+    lines = [str(l).rstrip() for l in lines][-40:]
+    hit = None
+    for i, l in enumerate(lines):
+        if "limit" in l and (m := LIMIT_HIT_RE.search(l)):
+            hit = (i, m)
+    if not hit:
+        return None
+    i, m = hit
+    if not any(LIMIT_OPT_RE.search(l) for l in lines[i + 1:]):
+        return None
+    if any(l.lstrip().startswith("❯") and board._boxed(lines, j) for j, l in enumerate(lines) if j > i):
+        return None                                # the input box is back below it: the dialog was answered
+    kind = (m.group(1) or "").strip().lower() or "usage"
+    kind = {"session": "5-hour", "5 hour": "5-hour", "five-hour": "5-hour"}.get(kind, kind)
+    return {"kind": kind, "resets": (m.group(2) or "").strip()}
+
+
+def _proc_env(pid):
+    try:
+        return dict(x.split("=", 1) for x in open(f"/proc/{pid}/environ", "rb").read().decode("utf-8", "replace").split("\0") if "=" in x)
+    except OSError:
+        return {}
+
+
+def _proc_ppid(pid):
+    try:
+        return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1]
+    except (OSError, IndexError):
+        return ""
+
+
+def _proc_tree(pid):
+    """every process descended from pid"""
+    out, todo = [], [str(pid)]
+    while todo:
+        p = todo.pop()
+        try:
+            for t in os.listdir(f"/proc/{p}/task"):
+                kids = open(f"/proc/{p}/task/{t}/children").read().split()
+                out += kids
+                todo += kids
+        except OSError:
+            continue
+    return out
+
+
+def _alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def limit_stop(cpid):
+    """stop Claude the way a tokenbaton window's watcher does: TERM it, then whatever it started that outlived it"""
+    import signal
+    tree = _proc_tree(cpid)
+    try:
+        os.kill(int(cpid), signal.SIGTERM)
+    except OSError:
+        pass
+    for _ in range(40):
+        if not _alive(cpid):
+            break
+        time.sleep(0.25)
+    left = [p for p in tree if _alive(p)]
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for p in left:
+            try:
+                os.kill(int(p), sig)
+            except OSError:
+                pass
+        for _ in range(20):
+            left = [p for p in left if _alive(p)]
+            if not left:
+                return
+            time.sleep(0.25)
+
+
+def limit_wrapper(cpid):
+    """(window pid, its TOKENBATON_HOME) when this claude runs in a tokenbaton window, else ('', '')"""
+    w = _proc_ppid(cpid)
+    try:
+        args = open(f"/proc/{w}/cmdline", "rb").read().decode("utf-8", "replace").split("\0")
+    except OSError:
+        return "", ""
+    if len(args) > 1 and os.path.basename(args[1]) in ("tokenbaton", "claude-go") and "--watch-for" not in args:
+        return w, _proc_env(w).get("TOKENBATON_HOME") or ACC
+    return "", ""
+
+
+def limit_pick(acc, avoid=()):
+    """the account with the most room (tokenbaton --pick, the windows' own ranking), never one in avoid; '' if none"""
+    cmd = [TOKENBATON, "--pick"] + (["--not", ",".join(sorted(avoid))] if avoid else [])
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=90,
+                             env={**os.environ, "TOKENBATON_HOME": acc}).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    n = out[-1] if out else ""
+    return n if n.isdigit() and n not in avoid else ""
+
+
+def limit_log(rec):
+    try:
+        with open(LIMIT_LOG_F, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError as e:
+        print("limit log:", e, file=sys.stderr, flush=True)
+    print("limit:", json.dumps(rec), flush=True)
+
+
+def _limit_name(s):
+    try:
+        lab = meta_load()["panes"].get(s.id, {}).get("label", "")
+    except Exception:                               # noqa: BLE001
+        lab = ""
+    return lab or s.title or s.id
+
+
+def limit_move(s, lp, limited=(), now=None):
+    """move one session off the limit dialog onto the account with the most room; returns what happened (logged)"""
+    now = now or time.time()
+    cpid, _ = claude_proc(getattr(s, "ppid", "") or "")
+    rec = {"t": round(now), "pane": s.id, "name": _limit_name(s), "kind": lp["kind"], "resets": lp["resets"]}
+    if not cpid:
+        return {**rec, "ok": False, "why": "no claude process in the pane"}
+    env = _proc_env(cpid)
+    cur = env.get("CLAUDE_CONFIG_DIR", "").rstrip("/").rsplit(".claude-", 1)[-1]
+    if not cur.isdigit():
+        cur = (re.findall(r"\d+", getattr(s, "acct", "") or "") or [""])[0]
+    try:
+        sid = json.load(open(os.path.join(HOME, ".claude", "sessions", f"{cpid}.json"))).get("sessionId", "")
+    except (OSError, ValueError):
+        sid = ""
+    wpid, wacc = limit_wrapper(cpid)
+    acc = wacc or env.get("TOKENBATON_HOME") or ACC
+    rec.update({"from": cur, "sid": sid})
+    to = limit_pick(acc, {a for a in (cur, *limited) if a})
+    if not to:
+        rec = {**rec, "ok": False, "why": "no account has room"}
+        limit_log(rec)
+        return rec
+    # look again right before acting: the window's watcher may have moved it meanwhile
+    s2 = find(s.id)
+    if not s2 or claude_proc(s2.ppid)[0] != cpid or not limit_prompt(list(s2.body) + (s2.foot or "").split("\n")):
+        return {**rec, "ok": False, "why": "no longer on the dialog", "quiet": True}
+    rec["to"] = to
+    if wpid:
+        # what the window's watcher does: say why in its auto file, signal it, stop Claude; the window resumes the
+        # conversation on its best account with 'continue' (its ranking is the one --pick just used)
+        try:
+            with open(os.path.join(acc, f"go.{wpid}.auto"), "w") as f:
+                f.write(f"{cur} 100 waiting\n")
+        except OSError as e:
+            print("limit: can't write the window's auto file:", e, file=sys.stderr, flush=True)
+        try:
+            import signal
+            os.kill(int(wpid), signal.SIGUSR1)
+        except OSError:
+            pass
+        limit_stop(cpid)
+        rec.update(ok=True, how="tokenbaton window resumes it on the best account")
+    else:
+        if not sid:
+            rec = {**rec, "ok": False, "why": "plain claude pane without a session id"}
+            limit_log(rec)
+            return rec
+        limit_stop(cpid)
+        sh = ""
+        for _ in range(40):
+            sh = board.tmux("display-message", "-p", "-t", s.id, "#{pane_current_command}").strip()
+            if sh in ("bash", "zsh", "sh", "fish", "dash"):
+                break
+            time.sleep(0.25)
+        if sh not in ("bash", "zsh", "sh", "fish", "dash"):
+            rec = {**rec, "ok": False, "why": f"claude stopped but the pane runs {sh or '?'}, not a shell"}
+            limit_log(rec)
+            return rec
+        cmd = f"TOKENBATON_HOME={shlex.quote(acc)} {shlex.quote(TOKENBATON)} {to} --resume {shlex.quote(sid)} continue"
+        board.tmux("send-keys", "-t", s.id, *board.lit(cmd))
+        board.tmux("send-keys", "-t", s.id, "Enter")
+        rec.update(ok=True, how="resumed in a tokenbaton window")
+    limit_log(rec)
+    sessions_stale()
+    return rec
+
+
+def limit_status_text(acc=ACC):
+    try:
+        return subprocess.run([TOKENBATON, "status"], capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "TOKENBATON_HOME": acc}).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def limit_notice(stuck):
+    """one notice per episode (until no session is on the dialog any more): which sessions stopped, and why none moved"""
+    if _limit_notice.get("open"):
+        return False
+    _limit_notice["open"] = time.time()
+    names = "; ".join(f"{pid} “{_limit_name(s)}” ({lp['kind']} limit{', resets ' + lp['resets'] if lp['resets'] else ''})"
+                      for pid, (s, lp) in stuck.items())
+    st = limit_status_text()
+    text = (f"**Usage limit: {len(stuck)} session{'s' if len(stuck) != 1 else ''} stopped, and no account has room.** "
+            f"{names}. baton left {'them' if len(stuck) != 1 else 'it'} on the limit dialog and moves "
+            f"{'them' if len(stuck) != 1 else 'it'} as soon as an account has room (a reset, or `tokenbaton login N` "
+            f"for an account whose login ended)." + (f"\n```\n{st}\n```" if st else ""))
+    limit_log({"t": round(time.time()), "notice": True, "panes": list(stuck), "why": "no account has room"})
+
+    def add(feed):
+        feed["seq"] = feed.get("seq", 0) + 1
+        feed["wakes"].append({"id": feed["seq"], "t": time.time(), "events": [], "notice": True, "actions": [],
+                              "lines": [f"- {time.strftime('%H:%M')} usage limit: {len(stuck)} session(s) stopped, no account has room"],
+                              "text": text, "error": ""})
+    try:
+        auto_feed(add)
+    except Exception as e:                          # noqa: BLE001  the log line above still says it
+        print("limit notice:", e, file=sys.stderr, flush=True)
+    return True
+
+
+def limit_tick(ss=None, now=None):
+    """one look at every session: returns the moves tried this time"""
+    now = now or time.time()
+    ss = sessions_last() if ss is None else ss
+    stuck = {}
+    for s in ss:
+        lp = limit_prompt(list(getattr(s, "body", []) or []) + (getattr(s, "foot", "") or "").split("\n"))
+        if lp:
+            stuck[s.id] = (s, lp)
+    for pid in list(_limit_seen):
+        if pid not in stuck:
+            _limit_seen.pop(pid, None)
+            _limit_tried.pop(pid, None)
+    if not stuck:
+        _limit_notice.clear()                      # the episode is over: a later one gets its own notice
+        return []
+    limited = set()                                # accounts a session is stopped on right now: never a target
+    for s, _ in stuck.values():
+        a = (re.findall(r"\d+", getattr(s, "acct", "") or "") or [""])[0]
+        if a:
+            limited.add(a)
+    out = []
+    for pid, (s, lp) in stuck.items():
+        t0 = _limit_seen.setdefault(pid, now)
+        if now - t0 < LIMIT_GRACE_S or now - _limit_tried.get(pid, 0) < LIMIT_RETRY_S:
+            continue
+        _limit_tried[pid] = now
+        try:
+            out.append(limit_move(s, lp, limited, now))
+        except Exception as e:                      # noqa: BLE001  one pane's failure never stops the others
+            out.append({"pane": pid, "ok": False, "why": str(e)[:200]})
+            print("limit:", pid, e, file=sys.stderr, flush=True)
+    if any(r.get("why") == "no account has room" for r in out):
+        limit_notice(stuck)
+    return out
+
+
+def limit_loop():
+    while True:
+        time.sleep(5)
+        try:
+            limit_tick()
+        except Exception as e:                      # noqa: BLE001
+            print("limit loop:", e, file=sys.stderr, flush=True)
+
+
+def _jsonl_tail(path, since):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            rows = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    out = []
+    for l in rows:
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and float(r.get("t") or 0) >= since:
+            out.append(r)
+    return out
+
+
+def limit_section(now=None, hours=6):
+    """the snapshot's lines on usage limits: sessions on the dialog now, and every account switch in the last hours"""
+    now = now or time.time()
+    since = now - hours * 3600
+    lines = []
+    for pid, t0 in _limit_seen.items():
+        lines.append(f"- {pid} STOPPED on its usage-limit dialog for {_ago(t0)}"
+                     + ("; no account has room (notice raised)" if _limit_notice.get("open") else "; baton is moving it"))
+    for r in _limit_log_rows(since):
+        lines.append(r)
+    if not lines:
+        return ""
+    return "\n".join([f"USAGE LIMITS AND ACCOUNT SWITCHES (last {hours} h; tell the user about switches they haven't heard of):"] + lines)
+
+
+def _limit_log_rows(since):
+    rows = []
+    for r in _jsonl_tail(LIMIT_LOG_F, since):
+        if r.get("notice") or r.get("quiet"):
+            continue
+        hm = time.strftime("%H:%M", time.localtime(float(r["t"])))
+        if r.get("ok"):
+            rows.append((r["t"], f"- {hm} baton moved {r.get('pane')} “{r.get('name', '')}” off its {r.get('kind', '')} limit: "
+                                 f"account {r.get('from') or '?'} → {r.get('to')} ({r.get('how', '')})"))
+        else:
+            rows.append((r["t"], f"- {hm} {r.get('pane')} “{r.get('name', '')}” on its {r.get('kind', '')} limit, not moved: {r.get('why', '')}"))
+    for r in _jsonl_tail(SWITCH_LOG_F, since):
+        hm = time.strftime("%H:%M", time.localtime(float(r["t"])))
+        rows.append((r["t"], f"- {hm} tokenbaton window switched conversation {str(r.get('sid', ''))[:8]} from account "
+                             f"{r.get('from') or '?'} to {r.get('to')}" + (" (automatic, usage limit)" if r.get("auto") else " (by hand)")))
+    rows.sort()
+    return [x for _, x in rows[-12:]]
+
 
 
 def monitor_run(w):
@@ -14018,6 +14443,8 @@ def main():
         threading.Thread(target=track_gh_loop, name="tracker-gh", daemon=True).start()
     if COP_TOOLS:
         threading.Thread(target=monitor_loop, daemon=True).start()
+    if not TEST_MODE and os.environ.get("TOKENBATON_LIMIT_MOVE", "1") != "0":
+        threading.Thread(target=limit_loop, name="limit", daemon=True).start()   # sessions stopped on a usage limit
     threading.Thread(target=up_clean, daemon=True).start()
     if AUTOLABEL:
         threading.Thread(target=labeler, daemon=True).start()

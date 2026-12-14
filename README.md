@@ -87,6 +87,11 @@ tokenbaton 2 --resume ID   # any other arguments go straight to claude
   `tokenbaton N` still starts on account N, and `TOKENBATON_START=last` starts new
   windows on the last-used account instead.
 - **Every account full:** tokenbaton stays where it is and offers the manual prompt.
+- **Switch log:** every switch (automatic or by hand) is appended to `$TOKENBATON_HOME/switches.jsonl`
+  (time, conversation, from, to). baton shows these in its copilot snapshot, and it also backs up the windows:
+  a pane left on Claude Code's usage-limit dialog for 20 s (a window whose watcher is gone, or a plain `claude`)
+  is moved to the best account with room. If no account has room, baton leaves the session alone and raises
+  one notice that names the sessions and shows `tokenbaton status`.
 
 ## Account health
 
@@ -162,6 +167,7 @@ long-running orchestrator spreads its workers over every account that has room:
 
 ```sh
 tokenbaton --pick                      # print the account with the most room right now
+tokenbaton --pick --not 2,4            # the same, never accounts 2 or 4
 tokenbaton-exec -p "summarise CHANGELOG.md"   # run one headless command on it
 
 # Make every `claude` a tool starts go through tokenbaton-exec:

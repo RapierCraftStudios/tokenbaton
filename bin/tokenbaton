@@ -305,14 +305,14 @@ urgency() {
 }
 
 # Logged-in profiles with usage below the switch threshold, best first (except
-# $1, if given): most weekly quota at risk, then lowest usage, then lowest
+# $1, if given: one profile or a comma list): most weekly quota at risk, then lowest usage, then lowest
 # number. Every window ranks the same way, so windows that switch converge on
 # one account and use accounts up one after another. The accounts are checked
 # in parallel, so a switch waits for one endpoint round trip, not one per account.
 ranked() {
   local skip="${1:-0}" n
   for (( n = 1; n <= COUNT; n++ )); do
-    (( n == skip )) && continue
+    [[ ",$skip," == *",$n,"* ]] && continue
     ( logged_in "$n" && has_room "$n" || exit 0
       u="$(usage "$n")"; echo "$(urgency "$n") ${u:-0} $n" ) &
   done | sort -k1,1nr -k2,2n -k3,3n | awk '{print $3}'
@@ -673,8 +673,10 @@ trap 'signalled=shell' USR2
 profile="$(cat "$STATE" 2>/dev/null || echo 1)"
 # --pick: print the best logged-in profile with room (see ranked) and exit.
 # Headless runs use it through tokenbaton-exec.
+# --pick --not 2,4: never those profiles (baton's limit backstop: the account a session is stopped on).
 if [[ "${1:-}" == "--pick" ]]; then
-  best="$(ranked | head -1)"
+  skip=0; [[ "${2:-}" == --not && "${3:-}" =~ ^[0-9,]+$ ]] && skip="$3"
+  best="$(ranked "$skip" | head -1)"
   [[ -n "$best" ]] || { echo "tokenbaton: no logged-in account has room" >&2; exit 1; }
   echo "$best"
   exit 0
@@ -719,6 +721,9 @@ while true; do
     echo "tokenbaton: no other logged-in profile with usage below ${SWITCH_AT}%" >&2
     continue
   fi
+  # every switch is logged, so baton's snapshot can say which conversation moved where and why
+  printf '{"t":%s,"sid":"%s","from":"%s","to":"%s","auto":%s,"was":"%s","window":%s}\n' \
+    "${EPOCHSECONDS:-$(date +%s)}" "$session" "$profile" "$next" "$([[ -n "$auto" ]] && echo true || echo false)" "$was" "$$" >> "$ACC/switches.jsonl" 2>/dev/null
   profile="$next"
   [[ -n "$session" ]] && known="$session"
   if [[ -n "$session" && "$was" == shell ]]; then

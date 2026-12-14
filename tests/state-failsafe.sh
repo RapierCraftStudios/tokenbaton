@@ -143,6 +143,8 @@ check "limit dialog open (status waiting, last reply rate_limit): switches and c
   'sid="$(sed -n "1s/.*--session-id \([^ ]*\).*/\1/p" "$T/launches")"
    [[ -n $sid ]] && grep -q "^2 .*--resume $sid continue\$" "$T/launches" \
      && grep -q "switching .* automatically" "$T/out"'
+check "  ...and the switch is logged for baton (switches.jsonl: from 1 to 2, automatic)" \
+  'python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; sys.exit(0 if (r[\"from\"], r[\"to\"], r[\"auto\"]) == (\"1\", \"2\", True) and r[\"sid\"] else 1)" "$T/acc/switches.jsonl"'
 teardown
 
 setup; TB_STATUS=waiting TB_RM=profile run tokenbaton 4

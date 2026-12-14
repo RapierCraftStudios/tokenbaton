@@ -38,6 +38,10 @@ acct 2 0 6 $(( 132 * 3600 ))       # 94% over 5.5 days
 acct 3 0 3 $(( 18 * 3600 ))        # 97% over 18h: most at risk
 acct 4 0 59 $(( 107 * 3600 ))
 pick; check "picks the account whose unused weekly quota resets soonest" '[[ $OUT == 3 ]]'
+OUT="$(env -u CLAUDE_CONFIG_DIR HOME="$T/home" TOKENBATON_HOME="$T/acc" TOKENBATON_PROFILES=4 "$T/bin/tokenbaton" --pick --not 3 2>&1)"
+check "--pick --not 3 skips account 3 (baton: the account a session is stopped on)" '[[ $OUT == 2 ]]'
+OUT="$(env -u CLAUDE_CONFIG_DIR HOME="$T/home" TOKENBATON_HOME="$T/acc" TOKENBATON_PROFILES=4 "$T/bin/tokenbaton" --pick --not 3,2,1 2>&1)"
+check "--pick --not with a list" '[[ $OUT == 4 ]]'
 acct 3 99 3 $(( 18 * 3600 ))
 pick; check "skips an account at the switch threshold" '[[ $OUT == 2 ]]'
 acct 3 0 3 $(( 18 * 3600 )) 99
