@@ -519,10 +519,46 @@ def _snap_build(ss):
     return json.dumps(_snap_part(ss), ensure_ascii=False)[1:-1]
 
 
+_hx = {"t": 0.0, "v": []}
+
+
+def harness_choices(now=None):
+    """what the start-session overlay offers: each installed harness with a logged-in account, and its accounts with
+       their meters (rounded to 5%, so a meter's small moves don't change the snapshot). Rebuilt at most every 30 s, in
+       the background scan; the page reads it from the snapshot it already has, so opening the overlay asks nothing"""
+    now = now or time.time()
+    if now - _hx["t"] < 30:
+        return _hx["v"]
+    r5 = lambda p: None if p is None else int(round(p / 5.0) * 5)
+    out = [{"name": "claude", "label": "Claude Code", "accounts": [
+        {"id": str(a["n"]), "label": f"account {a['n']}", "p5": r5(a["p5"]), "p7": r5(a["p7"]),
+         "usable": max(a["p5"], a["p7"]) < 99} for a in accounts()]}]
+    for name in ("codex",):
+        h = harness.HARNESSES.get(name)
+        if not h or not h.installed():
+            continue
+        try:
+            accs = harness.accounts(name)
+            dup = harness.duplicates(accs)
+        except Exception:                 # noqa: BLE001  a bad login file must not break the snapshot
+            continue
+        rows = []
+        for a in accs:
+            if not a.logged_in or a.id in dup:
+                continue
+            m = harness.meter(a.pool, now)
+            rows.append({"id": a.id, "label": a.id + (f" · {a.who}" if a.who and "@" in a.who else ""), "p5": r5(m["p5"]),
+                         "p7": r5(m["p7"]), "usable": m["used"] is None or m["used"] < harness.SWITCH_AT})
+        if rows:
+            out.append({"name": name, "label": h.label, "accounts": rows})
+    _hx.update(t=now, v=out)
+    return out
+
+
 def _snap_part(ss):
     info, meta = panes_info(), meta_load()["panes"]
     autolabel_new(ss)
-    return {"sessions": [ser(s, info, meta) for s in ss], "clients": clients(),
+    return {"sessions": [ser(s, info, meta) for s in ss], "clients": clients(), "harnesses": harness_choices(),
             "groups": sorted({e.get("group") for e in meta.values() if e.get("group")}),
             "tags": sorted({t for e in meta.values() for t in e.get("tags", [])}),
             "dirs": recent_dirs(info), "tmux": board.tmux("list-sessions", "-F", "#{session_name}").split()}
@@ -2453,7 +2489,20 @@ def _scan_cmds(root, prefix=""):
     return out
 
 
-def slash_commands(cwd=""):
+# Codex 0.177's own slash commands (the ones its TUI shows; checked live 2026-12-14)
+CODEX_CMDS = [
+    ("model", "Choose the model and reasoning effort"), ("permissions", "Approval and sandbox settings"),
+    ("review", "Review the current changes"), ("new", "Start a new chat"), ("resume", "Resume a saved chat"),
+    ("init", "Write an AGENTS.md for this repo"), ("compact", "Summarise the conversation to free context"),
+    ("diff", "Show the git diff, untracked files included"), ("mention", "Mention a file"), ("status", "Session settings and usage"),
+    ("mcp", "MCP tools"), ("skills", "Skills"), ("goal", "Set a goal"), ("ps", "Background terminals"),
+    ("stop", "Stop background terminals"), ("feedback", "Send feedback"), ("quit", "Exit Codex"),
+]
+
+
+def slash_commands(cwd="", hname="claude"):
+    if hname == "codex":
+        return [{"name": n, "desc": d, "hint": "", "kind": "built-in"} for n, d in CODEX_CMDS]
     key = cwd
     hit = _cmd_cache.get(key)
     if hit and time.time() - hit[0] < 120:
@@ -13801,7 +13850,11 @@ class H(BaseHTTPRequestHandler):
             cwd = panes_info().get(pid, {}).get("cwd", "") if pid else os.path.realpath(os.path.expanduser(q.get("dir", [""])[0] or "~"))
             if cwd and not (cwd + "/").startswith(HOME + "/"):
                 cwd = ""
-            return self.json({"commands": slash_commands(cwd)})
+            hn = q.get("harness", [""])[0]
+            if pid and not hn:
+                s_ = session_peek(pid, 60)
+                hn = getattr(s_, "harness", "claude") if s_ is not None else "claude"
+            return self.json({"commands": slash_commands(cwd, hn if hn in harness.HARNESSES else "claude")})
         if u.path == "/api/watches":
             return self.json({"watches": watches_public(), "max": WATCH_MAX, "kinds": WATCH_KINDS,
                               "expiry": {k: WATCH_EXP.get(k, WATCH_EXP_DEFAULT) for k in WATCH_KINDS}})

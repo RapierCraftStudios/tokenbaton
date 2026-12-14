@@ -541,6 +541,8 @@ table.stbl tr.click:hover td{background:var(--text);color:var(--ink)}
 .tag{font-size:10px;border:1px solid var(--line2);padding:0 4px;color:var(--dim)}
 .lp{border-top:1px solid var(--line2);padding:10px 14px}
 .lpl{display:flex;justify-content:space-between;margin-bottom:5px;font-size:12px;color:var(--hl)}
+.lhar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px} .lhar button{border:1px solid var(--line2);padding:3px 8px;font-size:11.5px;color:var(--text2)}
+.lhar button.on{background:var(--text);color:var(--ink)} .lhar button.full{opacity:.55} .lhar .lsep{width:10px}
 .lchips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px} .lchips button{border:1px solid var(--line2);padding:3px 8px;font-size:11.5px;color:var(--text2)}
 .lchips button:hover{background:var(--text);color:var(--ink)}
 .lmore{margin-top:8px;font-size:12px;color:var(--dim)} .lmore summary{cursor:pointer} .lmore .r2{margin-top:8px}
@@ -6785,22 +6787,39 @@ function newSession(preset) {
       <div class="lside" id="lside"></div></div>
     <div class="lp"><div class="lpl"><span id="lpdir">~/Projects</span></div>
       <div class="cmp"><textarea id="lpr" rows="3" placeholder="Prompt (optional)" title="/ for commands · ↵ start · ⇧↵ new line"></textarea></div>
+      <div class="lhar" id="lhar"></div>
       <div class="lchips" id="lchips"></div>
-      <details class="lmore"><summary>name, group, tags, tmux session</summary>
+      <details class="lmore"><summary>name, group, tags, tmux session, model</summary>
         <div class="r2"><div class="fld"><label>Name</label><input id="nn" placeholder="auto"></div>
           <div class="fld"><label>Group</label><input id="ng" list="dl2" placeholder="auto">${dl("dl2", D.groups)}</div>
           <div class="fld"><label>Tags</label><input id="nt" placeholder="a, b"></div>
-          <div class="fld" style="flex:.6"><label>tmux</label><select id="nx">${D.tmux.map(t => `<option>${esc(t)}</option>`).join("")}</select></div></div></details>
+          <div class="fld" style="flex:.6"><label>tmux</label><select id="nx">${D.tmux.map(t => `<option>${esc(t)}</option>`).join("")}</select></div></div>
+        <div class="r2"><div class="fld"><label>Model</label><input id="nmo" placeholder="the harness's default" spellcheck="false" autocomplete="off"></div></div></details>
       <div class="acts"><span style="margin-right:auto"></span><button class="btn" data-x="1">Cancel</button><button class="btn pri" id="ngo">Start ↵</button></div></div></div>`, "wide",
     async e => {
       const b = e.target.closest("button, .lrow"); if (!b) return;
       if (b.dataset.x) closeOv();
       if (b.classList.contains("lrow")) { L.sel = +b.dataset.k; drawL(); $("#lpr").focus(); }
       if (b.dataset.chip) { const t = $("#lpr"); t.value = b.dataset.chip; t.focus(); t.selectionStart = t.selectionEnd = t.value.length; }
+      if (b.dataset.har) { HX.h = b.dataset.har; try { localStorage.newHarness = HX.h; } catch (x) {} drawH(); side(); }
+      if (b.dataset.acc !== undefined) { HX.a[HX.h] = b.dataset.acc; try { localStorage["newAcct:" + HX.h] = b.dataset.acc; } catch (x) {} drawH(); }
       if (b.id === "ngo") start();
     });
   const L = {sel: 0, list: [], detail: {}};
   const pick = () => L.list[L.sel];
+  // harness and account: from the snapshot the page already has (D.harnesses); remembered per browser
+  const HS = D.harnesses || [{name: "claude", label: "Claude Code", accounts: []}];
+  const HX = {h: "claude", a: {}};
+  try { if (HS.some(h => h.name === localStorage.newHarness)) HX.h = localStorage.newHarness;
+        for (const h of HS) { const v = localStorage["newAcct:" + h.name]; if (v && h.accounts.some(a => a.id === v)) HX.a[h.name] = v; } } catch (x) {}
+  const hq = () => (HX.h === "claude" ? "" : "&harness=" + HX.h);
+  function drawH() {
+    const h = HS.find(x => x.name === HX.h) || HS[0], cur = HX.a[h.name] || "";
+    const m = a => [a.p5, a.p7].every(v => v === null || v === undefined) ? "" : ` <span class="small">${a.p5 ?? "-"}% · ${a.p7 ?? "-"}%</span>`;
+    $("#lhar").innerHTML = (HS.length > 1 ? `<span class="small">harness</span>` + HS.map(x => `<button data-har="${esc(x.name)}" class="${x.name === h.name ? "on" : ""}">${esc(x.label)}</button>`).join("") + `<span class="lsep"></span>` : "")
+      + `<span class="small">account</span><button data-acc="" class="${cur ? "" : "on"}" title="the account with the most room right now">auto</button>`
+      + h.accounts.map(a => `<button data-acc="${esc(a.id)}" class="${a.id === cur ? "on" : ""}${a.usable ? "" : " full"}" title="${esc(a.label)}${a.usable ? "" : " · at its limit"} · 5-hour · weekly">${esc(a.id)}${m(a)}</button>`).join("");
+  }
   async function load() { if (!PROJ) PROJ = (await api("/api/projects")).projects; setTimeout(() => PROJ = null, 30000); drawL(); }
   function filter() {
     const q = $("#lq").value.trim().toLowerCase(), now = Date.now() / 1000;
@@ -6820,7 +6839,7 @@ function newSession(preset) {
   }
   async function side() {
     const p = pick(); const dir = p ? p.dir : ($("#lq").value.trim() || "~/Projects");
-    $("#lpdir").textContent = dir; cmdsFor("dir=" + encodeURIComponent(dir)).then(chips);
+    $("#lpdir").textContent = dir; cmdsFor("dir=" + encodeURIComponent(dir) + hq()).then(chips);
     if (!p) { $("#lside").innerHTML = ""; return; }
     const here = D.sessions.filter(s => inProj(p.dir, s.cwd));
     $("#lside").innerHTML = `<div class="ls1"><b>${esc(p.name)}</b> ${p.claude ? `<span class="tag">CLAUDE.md</span>` : ""}</div><div class="small">${esc(p.dir)}</div>
@@ -6840,7 +6859,11 @@ function newSession(preset) {
     const b = $("#ngo"), p = pick(), dir = p ? p.dir : ($("#lq").value.trim() || "~/Projects");
     b.disabled = true; b.textContent = "starting…";
     try {
-      const j = await api("/api/new", {dir, prompt: $("#lpr").value, name: $("#nn").value, group: $("#ng").value, tags: $("#nt").value, tmux: $("#nx").value});
+      const body = {dir, prompt: $("#lpr").value, name: $("#nn").value, group: $("#ng").value, tags: $("#nt").value, tmux: $("#nx").value};
+      if (HX.h !== "claude") body.harness = HX.h;
+      if (HX.a[HX.h]) body.account = HX.a[HX.h];
+      if ($("#nmo").value.trim()) body.model = $("#nmo").value.trim();
+      const j = await api("/api/new", body);
       closeOv(); toast("Started in " + dir.replace(/^~\/Projects\//, "")); pendingNew.push(j.id); if (ws.mode !== "term") setMode("term"); setTimeout(poll, 600); setTimeout(poll, 2200);
     } catch (err) { toast(err.message, true); b.disabled = false; b.textContent = "Start ↵"; }
   }
@@ -6850,7 +6873,7 @@ function newSession(preset) {
     else if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); $("#lpr").focus(); }
   });
   const pr = $("#lpr");
-  pr.addEventListener("input", () => AC.attach(pr, "dir=" + encodeURIComponent($("#lpdir").textContent)));
+  pr.addEventListener("input", () => AC.attach(pr, "dir=" + encodeURIComponent($("#lpdir").textContent) + hq()));
   pr.addEventListener("keydown", e => {
     if (AC.key(e)) return;
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); start(); }
@@ -6858,6 +6881,7 @@ function newSession(preset) {
   });
   pr.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== pr) AC.close(); }, 120));
   if (preset) { $("#lq").value = preset; }
+  drawH();
   load();
 }
 function menu(s) {
