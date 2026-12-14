@@ -1594,6 +1594,14 @@ def proj_root(d):
     return p if os.path.isdir(p) else None
 
 
+def proj_takes(d, cwd):
+    """does project folder d hold folder cwd: d itself or below, or its worktree folder <d>-wt/ (where baton's
+    'worktree: true' sessions go), on folder boundaries only (~/Projects/X never takes ~/Projects/XFoo). The one
+    project test; the page's inProj is the same. Both may be ~-relative; neither is resolved."""
+    d, c = str(d or "").rstrip("/"), str(cwd or "")
+    return bool(d and c) and any(c == p or c.startswith(p + "/") for p in (d, d + "-wt"))
+
+
 def proj_icon(d):
     """{root, name, icon: file or ''} for a folder (cached 60 s); None outside home"""
     hit = _pi_cache.get(d)
@@ -3170,7 +3178,7 @@ happens. Allowed actions, exactly these:
    always say in "why" exactly what that option does.
    "tab": organise the terminal tabs (the TABS section of the snapshot shows them). Fields:
      {"do": "tab", "op": "create", "name": "MyApp", "kind": "project", "rule": "~/Projects/MyApp"}
-       kind "project" (rule = a folder; every session in it or below joins, now and later),
+       kind "project" (rule = a folder; every session in it or below, or in its worktree folder <folder>-wt/, joins, now and later),
        kind "group" (rule = a group name; same, by group), or kind "manual" with "ids": ["%54", "%60"].
        Prefer project/group tabs: they keep themselves up to date. A tab holds at most 12 sessions.
      {"do": "tab", "op": "move", "id": "%54", "tab": "Main"}   (into a manual tab)

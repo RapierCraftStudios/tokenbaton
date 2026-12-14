@@ -11,11 +11,12 @@ const grab = re => { const m = html.match(re); if (!m) throw new Error("not foun
 const src = [
   grab(/const MAX_TILES = \d+;/),
   grab(/const isPt = [^\n]+/),
+  grab(/const inProj = [^\n]+/),
   grab(/const tabMatch = [^\n]+\n[^\n]+/),
   grab(/const artTab = [^\n]+/),
   grab(/function newHome\([\s\S]*?\n}\n/),
 ].join("\n");
-const {newHome, artTab} = new Function(src + "\nreturn {newHome, artTab};")();
+const {newHome, artTab, inProj, tabMatch} = new Function(src + "\nreturn {newHome, artTab, inProj, tabMatch};")();
 
 let fails = 0;
 const check = (name, cond, info) => { if (!cond) fails++; console.log(`${cond ? "PASS" : "FAIL"}  ${name}${!cond && info !== undefined ? "  · " + JSON.stringify(info) : ""}`); };
@@ -46,6 +47,43 @@ h = newHome([review, infra, main], S("~/x", "Infra"), "review");
 check("a group tab whose group it is", h.smart && h.tab === infra, h.tab?.id);
 h = newHome([tb, main], S("~/Projects/tokenbaton-live"), "main");
 check("a folder that only shares a prefix is no match", !h.smart && h.tab === main, h.tab?.id);
+
+// a project's worktree folder <rule>-wt/ is part of the project (2026-12-14: AlterLab next-release lanes in
+// ~/Projects/AlterLab-wt/... showed outside the AlterLab tab), on folder boundaries only
+const al = tab("AlterLab", {kind: "project", rule: "~/Projects/AlterLab"});
+h = newHome([al, main], S("~/Projects/AlterLab-wt/next-release"), "main");
+check("a session in the project's worktree folder goes to the project tab", h.smart && h.tab === al, h.tab?.id);
+h = newHome([al, main], S("~/Projects/AlterLabFoo"), "main");
+check("a sibling folder sharing the prefix is no match", !h.smart && h.tab === main, h.tab?.id);
+h = newHome([al, main], S("~/Projects/AlterLabFoo-wt/x"), "main");
+check("nor its worktree folder", !h.smart, h.tab?.id);
+h = newHome([projects, tb, main], S("~/Projects/tokenbaton-wt/tabs-include-worktrees"), "main");
+check("a worktree session: the most specific project tab (tokenbaton over ~/Projects)", h.tab === tb, h.tab?.id);
+// the shared project test: the same answers in the page (inProj) and on the server (proj_takes)
+const CASES = [
+  ["~/Projects/AlterLab", "~/Projects/AlterLab", true], ["~/Projects/AlterLab", "~/Projects/AlterLab/web/src", true],
+  ["~/Projects/AlterLab", "~/Projects/AlterLab-wt", true], ["~/Projects/AlterLab", "~/Projects/AlterLab-wt/next-release", true],
+  ["~/Projects/AlterLab", "~/Projects/AlterLab-wt/next-release/api", true], ["~/Projects/AlterLab/", "~/Projects/AlterLab-wt/a", true],
+  ["~/Projects/AlterLab", "~/Projects/AlterLabFoo", false], ["~/Projects/AlterLab", "~/Projects/AlterLabFoo/x", false],
+  ["~/Projects/AlterLab", "~/Projects/AlterLab-wtx", false], ["~/Projects/AlterLab", "~/Projects/AlterLab-wtx/a", false],
+  ["~/Projects/AlterLab", "~/Projects/AlterLab-live", false], ["~/Projects/AlterLab", "~/Projects", false],
+  ["~/Projects/AlterLab-wt", "~/Projects/AlterLab-wt/a", true], ["~/Projects/AlterLab-wt", "~/Projects/AlterLab", false],
+  ["", "~/Projects/AlterLab", false], ["~/Projects/AlterLab", "", false], ["~/Projects", "~/Projects/AlterLab-wt/a", true],
+];
+for (const [d, c, want] of CASES) check(`inProj(${d}, ${c}) is ${want}`, inProj(d, c) === want);
+check("tabMatch uses it", tabMatch(al, S("~/Projects/AlterLab-wt/next-release")) && !tabMatch(al, S("~/Projects/AlterLabFoo")));
+const pyc = `
+import importlib.machinery as m, importlib.util as u, json, os, sys, tempfile
+os.environ["TOKENBATON_HOME"] = tempfile.mkdtemp(prefix="baton-tabs-unit-")
+L = m.SourceFileLoader("bw", ${JSON.stringify(join(ROOT, "bin/tokenbaton-board-web"))}); b = u.module_from_spec(u.spec_from_loader("bw", L)); L.exec_module(b)
+print(json.dumps([b.proj_takes(d, c) for d, c, _ in json.loads(sys.argv[1])]))
+`;
+let pr = null;
+try { pr = JSON.parse(execFileSync("python3", ["-c", pyc, JSON.stringify(CASES)], {encoding: "utf8"}).trim().split("\n").pop()); }
+catch (e) { check("proj_takes loads", false, String(e).slice(0, 300)); }
+if (pr) CASES.forEach(([d, c, want], i) => check(`server proj_takes(${d}, ${c}) is ${want}`, pr[i] === want));
+const page = readFileSync(join(ROOT, "bin/tokenbaton-board-web.html"), "utf8");
+check("the page has no other project-folder prefix test", !/\.cwd\.startsWith\(/.test(page));
 
 // no rule takes it: today's behaviour, but never an artifact tab
 h = newHome([review, main], S("~/elsewhere"), "main");

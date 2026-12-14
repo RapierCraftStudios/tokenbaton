@@ -4188,8 +4188,11 @@ function untile(i) {
   ptGc(); saveWs(); render();
 }
 // ── tabs ──
+// a project folder holds its own tree and its worktree folder <dir>-wt/ (where baton's 'worktree: true' sessions go), on
+// folder boundaries only: ~/Projects/X never takes ~/Projects/XFoo. The one project test: proj_takes on the server is the same.
+const inProj = (dir, cwd) => { const d = String(dir || "").replace(/\/+$/, ""), c = String(cwd || ""); return !!d && !!c && [d, d + "-wt"].some(p => c === p || c.startsWith(p + "/")); };
 const tabMatch = (t, s) => t.kind === "group" ? (s.group || "Ungrouped") === t.rule
-  : t.kind === "project" ? (s.cwd === t.rule || s.cwd.startsWith(t.rule + "/")) : false;
+  : t.kind === "project" ? inProj(t.rule, s.cwd) : false;
 // an artifact tab: a manual tab made for pages (art, the Board) or holding only panel tiles. Sessions never land there by themselves.
 const artTab = t => (!t.kind || t.kind === "manual") && (!!t.art || !!t.board || (t.slots.length > 0 && t.slots.every(sl => isPt(sl.pin))));
 // where a session that just started goes. A project/group tab whose rule takes it: that tab only (the one on screen if
@@ -4271,7 +4274,7 @@ function closeTab(id) {
 }
 function tabMenu() {
   const groups = [...new Set(D.sessions.map(s => s.group || "Ungrouped"))].sort();
-  const roots = {}; for (const s of D.sessions) { const r = s.cwd.split("/").slice(0, 3).join("/"); roots[r] = (roots[r] || 0) + 1; }
+  const roots = {}; for (const s of D.sessions) { const r = s.cwd.split("/").slice(0, 3).join("/").replace(/-wt$/, ""); roots[r] = (roots[r] || 0) + 1; }
   const have = (k, r) => ws.tabs.some(t => t.kind === k && t.rule === r);
   overlay(`<div class="form" style="padding-bottom:4px"><h2>New tab</h2></div>
     <div class="menu">
@@ -6032,7 +6035,7 @@ function newSession(preset) {
     const p = pick(); const dir = p ? p.dir : ($("#lq").value.trim() || "~/Projects");
     $("#lpdir").textContent = dir; cmdsFor("dir=" + encodeURIComponent(dir)).then(chips);
     if (!p) { $("#lside").innerHTML = ""; return; }
-    const here = D.sessions.filter(s => s.cwd === p.dir || s.cwd.startsWith(p.dir + "/"));
+    const here = D.sessions.filter(s => inProj(p.dir, s.cwd));
     $("#lside").innerHTML = `<div class="ls1"><b>${esc(p.name)}</b> ${p.claude ? `<span class="tag">CLAUDE.md</span>` : ""}</div><div class="small">${esc(p.dir)}</div>
       <div class="ls2" id="lgit">${L.detail[p.dir] ? gitHTML(L.detail[p.dir]) : "…"}</div>
       ${here.length ? `<div class="ls3">already here:${here.map(s => `<div><i class="d ${s.state}"></i> ${esc(nm(s))} <span class="small">${s.state === "busy" ? "working" : age(s.since)}</span></div>`).join("")}</div>` : ""}`;
