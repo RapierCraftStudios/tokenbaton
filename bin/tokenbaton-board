@@ -323,7 +323,8 @@ def codex_tail(path):
     if c and c[0] == st.st_size and c[1] == st.st_mtime:
         return c[2]
     m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", path)
-    info = {"sid": m.group(1) if m else "", "state": None, "at": 0.0, "rl": None, "rl_at": 0.0, "model": "", "limit_hit": ""}
+    info = {"sid": m.group(1) if m else "", "state": None, "at": 0.0, "rl": None, "rl_at": 0.0, "model": "", "limit_hit": "",
+            "err": "", "err_at": 0.0, "ok_at": 0.0}
     try:
         with open(path, "rb") as f:
             f.seek(max(0, st.st_size - 262144))
@@ -342,13 +343,25 @@ def codex_tail(path):
         if not isinstance(p, dict):
             continue
         t = p.get("type")
-        if t == "task_started":
-            info.update(state="busy", at=_iso(d.get("timestamp")))
+        if t == "task_started":            # a new turn: whatever stopped the last one is over
+            info.update(state="busy", at=_iso(d.get("timestamp")), limit_hit="")
         elif t in ("task_complete", "turn_aborted"):
             info.update(state="idle", at=_iso(d.get("timestamp")))
+            # Codex ends a turn on a usage limit with task_complete carrying the error (seen in a real rollout:
+            # "You've hit your usage limit. ... or try again at <when>"); rate_limit_reached_type stayed null there
+            err = p.get("error") if isinstance(p.get("error"), dict) else {}
+            if "usage limit" in str(err.get("message") or "").lower():
+                info["limit_hit"] = str(err["message"])[:240]
+            if t == "task_complete":           # how the last turn ended: cleanly, or with an error (a move's resume check)
+                if err:
+                    info.update(err=str(err.get("message") or "error")[:240], err_at=_iso(d.get("timestamp")))
+                else:
+                    info.update(err="", ok_at=_iso(d.get("timestamp")))
         elif t == "token_count" and p.get("rate_limits"):
             rl = p["rate_limits"]
-            info.update(rl=rl, rl_at=_iso(d.get("timestamp")), limit_hit=rl.get("rate_limit_reached_type") or "")
+            info.update(rl=rl, rl_at=_iso(d.get("timestamp")))
+            if rl.get("rate_limit_reached_type"):
+                info["limit_hit"] = str(rl["rate_limit_reached_type"])
         if d.get("type") == "turn_context" and p.get("model"):
             info["model"] = p["model"]
     _cx_tail[path] = (st.st_size, st.st_mtime, info)
@@ -469,7 +482,8 @@ def scan_codex(pid, loc, cwd, ppid, cpid, cap, plain):
              body=body + ([act] if state == "busy" and act else []), draft=draft, suggest=suggest, foot=foot,
              bg="", ppid=ppid, harness="codex", model=model, cpid=cpid, sid=tail.get("sid", ""),
              rollout=pi.get("path") or "", limits=tail.get("rl"), limits_at=tail.get("rl_at", 0),
-             limit_hit=tail.get("limit_hit", ""), ask_from="")
+             limit_hit=tail.get("limit_hit", ""), turn_err=tail.get("err", ""), turn_err_at=tail.get("err_at", 0.0),
+             turn_ok_at=tail.get("ok_at", 0.0), ask_from="")
     s.codex_options = pr["options"] if pr else []
     return s
 

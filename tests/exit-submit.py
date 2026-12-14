@@ -9,6 +9,7 @@ was pressed twice and the text is still there' while the text had been sent). Co
 import importlib.machinery, importlib.util, os, subprocess, sys, tempfile, time, shutil
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:] = [x for x in sys.path if os.path.realpath(x or ".") != HERE]   # tests/typing.py must not stand in for typing
 T = tempfile.mkdtemp(prefix="baton-exit-test-")
 SOCK = "baton-exit-%d" % os.getpid()
 os.makedirs(os.path.join(T, "panes"))

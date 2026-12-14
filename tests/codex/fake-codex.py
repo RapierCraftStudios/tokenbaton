@@ -5,19 +5,38 @@ token_count with rate_limits) and draws Codex's screen: transcript, the '›' bo
   FAKE_SCREEN=approve|trust: start on that prompt (its options answer by number)
 Typing: text goes into the box; Enter right after fast typing is taken as part of a paste (a new line), as Codex does;
 Enter after a pause submits: task_started, then task_complete with a reply 1 s later. /quit exits.
-A control file ($FAKE_CTL, optional) takes lines: 'busy', 'idle', 'limits P5 P7', 'limit-hit'."""
-import json, os, select, sys, termios, time, tty, uuid
+A control file ($FAKE_CTL, optional) takes lines: 'busy', 'idle', 'limits P5 P7', 'limit-hit', and 'limit-error' (a turn
+that ends the way the real Codex ended one on a usage limit: task_complete with "You've hit your usage limit ...").
+Arguments as Codex takes them: `resume <id> [prompt]` reopens that thread's rollout; a prompt is submitted at once.
+FAKE_RESUME_FAIL=<file>: while the file exists, a resumed thread's turns end in an error (a login that can't use it)."""
+import glob, json, os, select, sys, termios, time, tty, uuid
 
 open("/proc/self/comm", "w").write("codex")
 home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
-sid = os.environ.get("FAKE_SID") or str(uuid.uuid4())
+VALUED = ("-a", "-s", "-c", "-m", "--model", "--add-dir", "-C", "--cd", "-p", "--profile")
+args, words, i = sys.argv[1:], [], 0
+while i < len(args):
+    if args[i] in VALUED:
+        i += 2
+    elif args[i].startswith("-"):
+        i += 1
+    else:
+        words.append(args[i]); i += 1
+resumed = words[:1] == ["resume"]
+if resumed:
+    words = words[1:]
+sid = (words.pop(0) if resumed and words else "") or os.environ.get("FAKE_SID") or str(uuid.uuid4())
+first = " ".join(words).strip()
 day = time.strftime("%Y/%m/%d")
 os.makedirs(os.path.join(home, "sessions", day), exist_ok=True)
-rpath = os.path.join(home, "sessions", day, f"rollout-{time.strftime('%Y-%m-%dT%H-%M-%S')}-{sid}.jsonl")
+old = glob.glob(os.path.join(home, "sessions", "*", "*", "*", f"rollout-*-{sid}.jsonl")) if resumed else []
+rpath = old[0] if old else os.path.join(home, "sessions", day, f"rollout-{time.strftime('%Y-%m-%dT%H-%M-%S')}-{sid}.jsonl")
 roll = open(rpath, "a", buffering=1)
 ctl = os.environ.get("FAKE_CTL")
 with open(os.path.join(os.environ.get("FAKE_OUT", "/dev/null")), "a") as f:
-    f.write(json.dumps({"argv": sys.argv[1:], "home": home, "sid": sid, "rollout": rpath}) + "\n")
+    f.write(json.dumps({"argv": sys.argv[1:], "home": home, "sid": sid, "rollout": rpath, "resumed": resumed,
+                        "acct": open(os.path.join(home, "tokenbaton-account")).read().strip()
+                        if os.path.exists(os.path.join(home, "tokenbaton-account")) else ""}) + "\n")
 
 
 def ev(typ, payload):
@@ -25,8 +44,9 @@ def ev(typ, payload):
                            "payload": payload}) + "\n")
 
 
-ev("session_meta", {"id": sid, "cwd": os.getcwd(), "originator": "codex-tui"})
-ev("response_item", {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>x</environment_context>"}]})
+if not old:
+    ev("session_meta", {"id": sid, "cwd": os.getcwd(), "originator": "codex-tui"})
+    ev("response_item", {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>x</environment_context>"}]})
 lines, box, state, prompt, last_key = [], "", "idle", os.environ.get("FAKE_SCREEN", ""), 0.0
 turn = 0
 
@@ -77,9 +97,11 @@ def submit(text):
 fd = sys.stdin.fileno()
 old = termios.tcgetattr(fd)
 tty.setraw(fd)
-due, seen_ctl = 0.0, ""
+due, seen_ctl = 0.0, (open(ctl).read() if ctl and os.path.exists(ctl) else "")   # a resumed Codex starts from now
 try:
     draw()
+    if first:
+        submit(first); draw()
     while True:
         r, _, _ = select.select([fd], [], [], 0.2)
         now = time.time()
@@ -98,10 +120,23 @@ try:
                         limits(float(w[1]), float(w[2]))
                     elif w[0] == "limit-hit":
                         limits(100, 100, "primary")
+                    elif w[0] == "limit-error":
+                        turn += 1; ev("event_msg", {"type": "task_started", "turn_id": f"t{turn}"})
+                        limits(100, 64)
+                        ev("event_msg", {"type": "task_complete", "turn_id": f"t{turn}", "last_agent_message": None,
+                                         "error": {"message": "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), or try again at 6:40 PM."}})
+                        lines.append("■ You've hit your usage limit. Upgrade to Pro, or try again at 6:40 PM.")
                 seen_ctl = c
                 draw()
         if state == "busy" and due == 0.0:
             due = now + 1.0
+        if state == "busy" and now >= due and resumed and os.path.exists(os.environ.get("FAKE_RESUME_FAIL") or "/nonexistent"):
+            ev("event_msg", {"type": "task_complete", "turn_id": f"t{turn}", "last_agent_message": None,
+                             "error": {"message": "stream error: this thread's encrypted content is not valid for this account"}})
+            lines.append("■ stream error: this thread's encrypted content is not valid for this account")
+            state, due = "idle", 0.0
+            draw()
+            continue
         if state == "busy" and now >= due:
             ev("response_item", {"type": "function_call", "name": "exec_command", "call_id": f"c{turn}",
                                  "arguments": json.dumps({"cmd": "npm test -- upload"})})

@@ -9,6 +9,7 @@ actions away from Codex panes, and that Codex panes cost the scan about what Cla
 import importlib.machinery, importlib.util, json, os, shlex, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:] = [x for x in sys.path if os.path.realpath(x or ".") != HERE]   # tests/typing.py must not stand in for typing
 BIN = os.path.join(HERE, "..", "bin")
 FIX = os.path.join(HERE, "fixtures", "panes")
 T = tempfile.mkdtemp(prefix="baton-codex-test-")
@@ -164,12 +165,7 @@ try:
     open(ctl1, "a").write("limit-hit\n")
     time.sleep(0.6)
     moves = bw.limit_tick(board.scan())
-    check("limit_tick (Claude's limit dialog) ignores Codex panes", moves == [], moves)
-    bw._cache, bw._cache_t = board.scan(), time.time()
-    bw.restart_session(p_idle)
-    check("restart of a Codex session is refused until Codex restarts exist", "can't restart a Codex session" in bw.RESTARTS.get(p_idle, ""),
-          bw.RESTARTS.get(p_idle))
-    bw.RESTARTS.pop(p_idle, None)
+    check("limit_tick: Claude's limit dialog never acts on a Codex pane (its own move waits out its grace)", moves == [], moves)
 
     # ── launching from baton ──
     os.environ["TOKENBATON_TEST_LAUNCH"] = ""
@@ -240,6 +236,11 @@ open({out!r}, "a").write(json.dumps({{"argv": sys.argv[1:], "home": h, "rules": 
     sc = scan()[p_idle]
     bw.type_text(sc, H.get("codex").exit_cmd, enter=True)
     check("/quit ends a Codex session", wait(lambda: p_idle not in scan()))
+    bw._cache, bw._cache_t = board.scan(), time.time()
+    bw.restart_session(p_appr)
+    check("restart of a Codex pane with no shell behind it stops, saying why (Codex itself was the pane's command)",
+          "no shell came back" in bw.RESTARTS.get(p_appr, ""), bw.RESTARTS.get(p_appr))
+    bw.RESTARTS.pop(p_appr, None)
 
     # ── speed: a Codex pane costs the scan about what a Claude pane does ──
     claude = os.path.join(T, "claude")

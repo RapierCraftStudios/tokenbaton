@@ -2658,7 +2658,53 @@ def harness_meters(ss, now=None):
 
 
 def harness_restart(pid, h, sid):
-    raise ValueError(f"baton can't restart a {h.label} session yet")
+    """restart a non-Claude session in its pane: Codex quits (/quit) and resumes its thread on the same account"""
+    if h.name != "codex":
+        raise ValueError(f"baton can't restart a {h.label} session yet")
+    s = find(pid)
+    if s is None or getattr(s, "harness", "") != "codex":
+        raise ValueError("Codex isn't running in this pane")
+    sid = sid or getattr(s, "sid", "")
+    if not sid:
+        raise ValueError("can't tell which Codex thread runs here")
+    acct = s.acct if re.fullmatch(r"codex(:[1-9]\d?)?", s.acct or "") else "codex"
+    RESTARTS[pid] = "exiting"
+    codex_quit_to_shell(pid, s)
+    RESTARTS[pid] = "resuming"
+    codex_type_cmd(pid, codex_cmd(acct, sid=sid))
+    _wait(lambda: board.agent_of(board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip())[0] is not None, 20)
+    RESTARTS.pop(pid, None)
+
+
+def codex_quit_to_shell(pid, s):
+    """/quit a Codex session and wait for the shell behind it to come back; raises (leaving it as it is) otherwise"""
+    cpid = getattr(s, "cpid", None)
+    type_text(s, harness.CODEX.exit_cmd, enter=True)
+    if cpid and not _wait(lambda: not os.path.exists(f"/proc/{cpid}"), 15):
+        raise ValueError("Codex didn't exit; left it as it was")
+    if not _wait(lambda: board.tmux("display-message", "-p", "-t", pid, "#{pane_current_command}").strip() in SHELLS, 8):
+        raise ValueError("Codex stopped but no shell came back in this pane")
+
+
+def codex_cmd(acct, sid=None, prompt=None):
+    """tokenbaton codex[:N] [--resume ID] ['prompt'], typed into a shell (baton's TOKENBATON_HOME, as a move or a
+       restart: the shell's rc file may export another)"""
+    if not re.fullmatch(r"codex(:[1-9]\d?)?", acct or ""):
+        raise ValueError("bad Codex account")
+    cmd = f"TOKENBATON_HOME={shlex.quote(ACC)} {shlex.quote(TOKENBATON)} {acct}"
+    if sid:
+        if not re.fullmatch(r"[0-9a-f-]{36}", sid):
+            raise ValueError("bad Codex thread id")
+        cmd += f" --resume {sid}"
+    if prompt:
+        cmd += " " + shlex.quote(prompt)
+    return cmd
+
+
+def codex_type_cmd(pid, cmd):
+    board.tmux("send-keys", "-t", pid, *board.lit(cmd))
+    time.sleep(0.1)
+    board.tmux("send-keys", "-t", pid, "Enter")
 
 
 def codex_launch_cmd(req):
@@ -3421,7 +3467,10 @@ def restart_session(pid):
     sid = session_id_for(pid)
     try:
         s_ = session_peek(pid, 60)
-        h = harness.get(getattr(s_, "harness", None)) if s_ is not None else harness.CLAUDE
+        if s_ is not None:
+            h = harness.get(getattr(s_, "harness", None))
+        else:                              # no recent scan: ask the pane which agent runs in it
+            h = board.agent_of(board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip())[0] or harness.CLAUDE
         if h is not harness.CLAUDE:
             if not h.can("restart"):
                 raise ValueError(f"baton can't restart a {h.label} session yet")
@@ -7437,9 +7486,16 @@ def limit_tick(ss=None, now=None):
         if pid not in stuck:
             _limit_seen.pop(pid, None)
             _limit_tried.pop(pid, None)
+    cx = codex_limit_tick(ss, now)                 # Codex sessions: their own signal (the rollout) and their own move
+    by_id = {x.id: x for x in ss}
+    cx_stuck = {r["pane"]: (by_id[r["pane"]], {"kind": "Codex usage", "resets": r.get("resets", "")})
+                for r in cx if r.get("why") == "no account has room" and r.get("pane") in by_id}
     if not stuck:
-        _limit_notice.clear()                      # the episode is over: a later one gets its own notice
-        return []
+        if cx_stuck:
+            limit_notice(cx_stuck)
+        elif not _cx_seen:
+            _limit_notice.clear()                  # the episode is over: a later one gets its own notice
+        return cx
     limited = set()                                # accounts a session is stopped on right now: never a target
     for s, _ in stuck.values():
         a = (re.findall(r"\d+", getattr(s, "acct", "") or "") or [""])[0]
@@ -7456,9 +7512,130 @@ def limit_tick(ss=None, now=None):
         except Exception as e:                      # noqa: BLE001  one pane's failure never stops the others
             out.append({"pane": pid, "ok": False, "why": str(e)[:200]})
             print("limit:", pid, e, file=sys.stderr, flush=True)
-    if any(r.get("why") == "no account has room" for r in out):
-        limit_notice(stuck)
+    if any(r.get("why") == "no account has room" for r in out) or cx_stuck:
+        limit_notice({**stuck, **cx_stuck})
+    return out + cx
+
+
+# ── Codex on a usage limit (harness step 5). Codex ends the turn with "You've hit your usage limit ..." in its rollout
+# (task_complete's error) and waits at its box. baton marks that login's pool full, quits Codex and resumes the thread
+# in the same pane on the Codex account with the most room: tokenbaton codex:N --resume <id> continue. Sessions and
+# rollouts are shared between logins (tokenbaton login codex links them), so the thread is there. Whether another
+# ChatGPT login accepts a thread started on this one is not known yet (one login here): the first turn after a move is
+# watched, and if it ends in an error other than a limit, baton starts a fresh session on that account seeded with the
+# thread's last turns instead.
+CX_LIMIT_GRACE_S = float(os.environ.get("TOKENBATON_CX_LIMIT_GRACE_S") or 5)   # no watcher of its own goes first
+CX_MOVES = {}                     # pane -> {"t", "sid", "from", "to", "rollout", "state": resumed|checked|seeded|failed}
+_cx_seen, _cx_tried = {}, {}
+
+
+def codex_limit_tick(ss, now):
+    out = []
+    live = {s.id: s for s in ss if getattr(s, "harness", "") == "codex"}
+    for pid in list(_cx_seen):
+        if pid not in live or not getattr(live[pid], "limit_hit", ""):
+            _cx_seen.pop(pid, None)
+            _cx_tried.pop(pid, None)
+    for pid, mv in list(CX_MOVES.items()):        # after a move: did the resumed thread take its first turn?
+        if now - mv["t"] > 3600:
+            CX_MOVES.pop(pid, None)
+            continue
+        s = live.get(pid)
+        if s is None or mv["state"] != "resumed":
+            continue
+        if getattr(s, "turn_ok_at", 0) > mv["t"]:
+            mv["state"] = "checked"
+        elif (getattr(s, "turn_err_at", 0) > mv["t"] and s.turn_err and "usage limit" not in s.turn_err.lower()
+              and s.state == "idle"):
+            try:
+                out.append(codex_seed(s, mv, now))
+            except Exception as e:                  # noqa: BLE001
+                mv["state"] = "failed"
+                out.append({"pane": pid, "ok": False, "why": str(e)[:200]})
+    for s in live.values():
+        if not getattr(s, "limit_hit", "") or s.state != "idle":
+            continue
+        mv = CX_MOVES.get(s.id)
+        if mv and mv["state"] == "resumed" and now - mv["t"] < LIMIT_RETRY_S:
+            continue                               # just moved: the resumed turn clears it
+        t0 = _cx_seen.setdefault(s.id, now)
+        if now - t0 < CX_LIMIT_GRACE_S or now - _cx_tried.get(s.id, 0) < LIMIT_RETRY_S:
+            continue
+        _cx_tried[s.id] = now
+        try:
+            out.append(codex_limit_move(s, now))
+        except Exception as e:                      # noqa: BLE001  one pane's failure never stops the others
+            out.append({"pane": s.id, "ok": False, "why": str(e)[:200]})
+            print("limit (codex):", s.id, e, file=sys.stderr, flush=True)
     return out
+
+
+def codex_limit_until(s, now):
+    """when the login's limit lifts: the reset of a window at 99%+ in its last rate limits, else in an hour"""
+    rl = getattr(s, "limits", None) or {}
+    ts = [w.get("resets_at") for w in (rl.get("primary"), rl.get("secondary"))
+          if isinstance(w, dict) and (w.get("used_percent") or 0) >= 99 and w.get("resets_at")]
+    return max([t for t in ts if t > now] or [now + 3600])
+
+
+def codex_limit_move(s, now):
+    cur = s.acct if re.fullmatch(r"codex(:[1-9]\d?)?", s.acct or "") else "codex:1"
+    rec = {"t": round(now), "pane": s.id, "name": _limit_name(s), "harness": "codex", "kind": "usage",
+           "resets": (s.limit_hit.rsplit("try again at", 1)[-1].strip(" .") if "try again at" in s.limit_hit else ""),
+           "from": cur, "sid": getattr(s, "sid", "")}
+    pool = account_pool(cur)
+    if pool:
+        harness.mark_limited(pool, codex_limit_until(s, now))      # the picker and status see it full meanwhile
+    best = harness.ranked("codex", skip=(cur,), now=now)
+    if not best:
+        rec = {**rec, "ok": False, "why": "no account has room"}
+        limit_log(rec)
+        return rec
+    to = best[0].id
+    if not rec["sid"]:
+        rec = {**rec, "ok": False, "why": "can't tell which Codex thread runs here"}
+        limit_log(rec)
+        return rec
+    s2 = find(s.id)                                # look again right before acting
+    if s2 is None or getattr(s2, "harness", "") != "codex" or not getattr(s2, "limit_hit", "") or s2.state != "idle":
+        return {**rec, "ok": False, "why": "no longer stopped on its limit", "quiet": True}
+    rec["to"] = to
+    codex_quit_to_shell(s.id, s2)
+    codex_type_cmd(s.id, codex_cmd(to, sid=rec["sid"], prompt="continue"))
+    CX_MOVES[s.id] = {"t": time.time(), "sid": rec["sid"], "from": cur, "to": to, "rollout": getattr(s, "rollout", ""),
+                      "state": "resumed"}
+    rec.update(ok=True, how=f"resumed the thread on {to}")
+    limit_log(rec)
+    sessions_stale()
+    return rec
+
+
+def codex_seed_prompt(rollout, sid, limit=6000):
+    """a fresh session's first message: the moved thread's last turns, newest kept when it is long"""
+    items = [i for i in codex_items(rollout) if i.get("k") in ("you", "ai")] if rollout else []
+    turns, size = [], 0
+    for i in reversed(items):
+        line = ("Me: " if i["k"] == "you" else "You: ") + i["t"].strip()
+        if size + len(line) > limit:
+            break
+        turns.insert(0, line)
+        size += len(line)
+    return ("This conversation moved here from another Codex login (thread " + sid + ") because that login hit its "
+            "usage limit, and the thread could not be resumed on this one. Its last turns:\n\n" + "\n\n".join(turns)
+            + "\n\nPick up where it left off: check the working tree first, then continue.")
+
+
+def codex_seed(s, mv, now):
+    rec = {"t": round(now), "pane": s.id, "name": _limit_name(s), "harness": "codex", "kind": "resume-failed",
+           "from": mv["from"], "to": mv["to"], "sid": mv["sid"], "error": s.turn_err[:200]}
+    mv["state"] = "seeded"
+    prompt = codex_seed_prompt(mv.get("rollout") or getattr(s, "rollout", ""), mv["sid"])
+    codex_quit_to_shell(s.id, s)
+    codex_type_cmd(s.id, codex_cmd(mv["to"], prompt=prompt))
+    rec.update(ok=True, how=f"started fresh on {mv['to']} with the thread's last turns")
+    limit_log(rec)
+    sessions_stale()
+    return rec
 
 
 def limit_loop():
