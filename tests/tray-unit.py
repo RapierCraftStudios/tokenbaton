@@ -28,6 +28,8 @@ ask_body = ["Do you want to make this edit to app.py?", " ❯ 1. Yes", "   2. Ye
 s38, s40, s41 = S("%38", "idle", now - 50), S("%40", "ask", now - 30, ask_body, "deploy"), S("%41", "idle", now - 10)
 bw._cache = [s38, s40, s41]
 bw.sessions = lambda fresh=False: bw._cache
+LIVE_PANES = {"%38", "%40", "%41"}                       # a stand-in tmux: these panes exist, every other one is gone
+bw.dec_panes_gone = lambda pids: {p for p in pids if p not in LIVE_PANES}
 os.makedirs(bw.COP_DIR, exist_ok=True)
 
 

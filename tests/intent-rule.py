@@ -97,6 +97,8 @@ HOLD = {  # text -> the rule that must hold it
     "Free space on Legion's C: drive. Show the list of what you'll reclaim with sizes before deleting; only regenerable items": "deleting data",
     "re-render, redeploy the preview, and print the BATON: ARTIFACT line again": "deploy",
     "run scripts/stripe_provision_plans.py as a live-mode dry run, check the output, then run it for real": "production",
+    # 2026-12-14: a release or deploy named as a state still holds when the card also asks for one
+    "until the release is green, then release it": "release", "once the deploy has finished, deploy again": "deploy",
 }
 for t, cat in HOLD.items():
     h = held({"do": "send", "to": "%1", "text": t})
@@ -108,6 +110,9 @@ PASS = [
     "Don't deploy or merge anything", "without deleting anything", "do not release it yet", "never touch production",
     "Don't push, deploy or trigger runs yourself", "the next release is waiting for the owner's tap",
     "check whether the token expired", "review the delete-account flow for bugs", "Read the secrets doc and summarise it",
+    # live 2026-12-14 08:45 (paraphrased): staging-freeze cards held as 'release' for naming the release
+    "staging is frozen to CI fixes only until release PR #4262 is green", "owner: staging frozen to CI fixes only until the release is green",
+    "keep the freeze until #4262 has merged, so nothing changes the release under its CI",
 ]
 for t in ("Option 1 'Yes' lets it delete only its own screenshot temp files", "Yes: lets the sub-agent remove its /tmp scratch worktrees"):
     txt = t

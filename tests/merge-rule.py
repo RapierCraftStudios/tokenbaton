@@ -31,7 +31,10 @@ HOLD = ["merge it to main", "Merge #44112 into main once CI is green", "gh pr me
         "get it reviewed and merged per the repo flow", "Don't wait, merge it", "don't push yet; merge it when green",
         "No more waiting: merge the PR",
         # a report followed by a request for the same push (owner's log, 2026-12-13 review)
-        "has the #494 port landed on SpectraCut main on top of 354231a? If not, finish and push it now"]
+        "has the #494 port landed on SpectraCut main on top of 354231a? If not, finish and push it now",
+        # 2026-12-14: a card that names staging still holds a merge whose own sentence is about main or the release
+        "Merge the release PR once staging is green", "staging looks fine. Merge it into main", "Staging is green, so merge it and deploy",
+        "Finish the staging review. Then merge, and the hotfix goes out"]
 PASS = [  # real cards held from 2026-12-11 19:28 on (copilot log), and close variants
     "Merged to main as 4f2a1c", "auto-run proven live and pushed to main",   # past-tense reports (owner, 2026-12-13)
     "Work in your own git worktree off a fresh origin/main; never stash, reset or check out in ~/Projects/tokenbaton",
@@ -46,7 +49,12 @@ PASS = [  # real cards held from 2026-12-11 19:28 on (copilot log), and close va
     "Header work is merged to staging; #44150 is its leftover bug", "Use the Main PC and Legion for Blender renders",
     # live 2026-12-12 12:54 (c:8e8009e5bc, held until this fix): a ruled-out list
     "(3) if it failed, the root cause and a fix-PR plan, without merging anything. Don't push, merge or trigger runs yourself.",
-    "never rebase or merge on your own", "do not commit, push, merge or deploy anything"]
+    "never rebase or merge on your own", "do not commit, push, merge or deploy anything",
+    # live 2026-12-14 08:45 (paraphrased): staging-freeze cards labelled 'always asks: merge to main' for a bare 'merge'
+    "Owner rule: staging is frozen to CI fixes only until the release PR is green. Finish the #4186 staging review, but DON'T "
+    "merge it yet. The lanes session will say when the freeze lifts. Merge then, with the flag still off, and report the merge commit.",
+    "Only PRs that fix a CI failure may merge to staging.\n- Lane PRs keep building and get their reviews, but none of them merges.",
+    "Enforce the freeze with a required check on staging; asking running lanes to hold doesn't stop them merging."]
 for t in HOLD:
     m = rule.search(t)
     check(f"holds: {t!r}", m is not None)

@@ -85,6 +85,9 @@ bw.board.tmux = lambda *a: keys.append(a) or ""
 bw.kick = lambda pid: None
 os.makedirs(bw.COP_DIR, exist_ok=True)
 tray = lambda **kw: bw.decisions_build(**kw)
+_panes_gone = bw.dec_panes_gone
+GONE = set()                                           # the panes a stand-in tmux says are gone
+bw.dec_panes_gone = lambda pids: {p for p in pids if p in GONE}
 
 
 def turn(t, acts):
@@ -240,7 +243,12 @@ tray()
 kc = turn(now - 1, [{"do": "key", "to": "%38", "key": "1", "why": "yes"}])[0]
 p2 = bw.ds().get("%38")
 bw._auto_q.clear()
-s38.state = "idle"                                     # answered in the terminal: no key from baton
+s38.state, s38.since = "idle", datetime.datetime.fromtimestamp(time.time() - 1)   # answered in the terminal (no key from baton)
+bw._dec_cache["key"] = None
+tray()
+check("a prompt just off the screen (a second ago: maybe a scan's blip) stays open", bw.ds().get(p2["id"])["status"] == "pending"
+      and bw.ds().get(kc["item"])["status"] == "pending", bw.ds().get(p2["id"])["status"])
+s38.since = datetime.datetime.fromtimestamp(time.time() - bw.DEC_PROMPT_GONE_S - 1)
 bw._dec_cache["key"] = None
 tray()
 p2 = bw.ds().get(p2["id"])
@@ -255,11 +263,59 @@ s38.state, s38.since = "ask", datetime.datetime.fromtimestamp(now - 1)
 bw._dec_cache["key"] = None
 tray()
 p3 = bw.ds().get("%38")
-bw._cache = [s252]                                     # the session closed
+bw._cache = [s252]                                     # %38 missing from a scan, but tmux still has it
 bw._dec_cache["key"] = None
 bw.dec_prompts_sync(bw._cache)
+check("a prompt whose session a scan missed (tmux still has it): stays open", bw.ds().get(p3["id"])["status"] == "pending", bw.ds().get(p3["id"]))
+GONE.add("%38")                                        # the session closed
+bw.dec_prompts_sync(bw._cache)
 check("a prompt whose session closed: expired, 'its session is gone'", bw.ds().get(p3["id"])["status"] == "expired", bw.ds().get(p3["id"]))
+GONE.clear()
 bw._cache = [s252, s38]
+
+# ── 2026-12-14 08:45: a restart expired two live project-copilot cards as 'its session is gone' ──
+# baton restarted; the tray was built before the first scan (an empty session list) and the store kept the expiry.
+acme_ctx = {"key": "acme-0f00d", "rule": "~/Projects/Acme", "name": "Acme"}
+with bw.cop_in(acme_ctx):
+    fr = turn(time.time() - 30, [{"do": "send", "to": "%38", "key": "freeze-a", "text": "hold the merges until the release is green", "why": "freeze", "pcop": "acme-0f00d"},
+                                 {"do": "send", "to": "%252", "key": "freeze-b", "text": "don't merge #4 yet", "why": "freeze", "pcop": "acme-0f00d"}])
+saved = bw._cache
+bw._cache = []                                         # just restarted: nothing scanned yet
+bw._dec_cache["key"] = None
+d = tray()
+check("restart: with no sessions scanned yet, live sessions' cards stay pending (the 08:45 bug)",
+      all(bw.ds().get(c["item"])["status"] == "pending" for c in fr), [(c["item"], bw.ds().get(c["item"])["status"], bw.ds().get(c["item"])["reason"]) for c in fr])
+bw._cache = [s252]                                     # a short scan: %38 missing, tmux still has it
+bw._dec_cache["key"] = None
+tray()
+check("a short scan (a session missing, tmux still has it): its card stays pending", bw.ds().get(fr[0]["item"])["status"] == "pending")
+bw._cache = saved
+bw._dec_cache["key"] = None
+d = tray()
+check("…and both are in the tray once the sessions are scanned, tagged with their project copilot",
+      all(any(x["id"] == c["item"] and x.get("pcop") == "acme-0f00d" for x in d["items"]) for c in fr), [x["id"] for x in d["items"]])
+GONE.add("%38")
+bw._cache = [s252]                                     # %38 closed: not scanned, and tmux says it is gone
+bw._dec_cache["key"] = None
+tray()
+bw._cache = saved
+check("a card whose session tmux says is gone: expired, 'its session is gone'", bw.ds().get(fr[0]["item"])["status"] == "expired"
+      and bw.ds().get(fr[0]["item"])["reason"] == "its session is gone" and bw.ds().get(fr[1]["item"])["status"] == "pending")
+GONE.clear()
+# the real check asks tmux: no answer (no such server) never says gone; a real server answers per pane
+board_args = bw.board.TMUX_ARGS
+bw.board.TMUX_ARGS = ["-L", f"baton-dstore-none-{os.getpid()}"]
+check("tmux gives no answer (no server): nothing counts as gone", _panes_gone({"%1", "%2"}) == set())
+sock = f"baton-dstore-{os.getpid()}"
+import subprocess
+if subprocess.run(["tmux", "-L", sock, "new-session", "-d", "-s", "t", "sleep 60"], capture_output=True).returncode == 0:
+    try:
+        bw.board.TMUX_ARGS = ["-L", sock]
+        mine_pane = subprocess.run(["tmux", "-L", sock, "list-panes", "-a", "-F", "#{pane_id}"], capture_output=True, text=True).stdout.split()[0]
+        check("a real tmux: its pane is there, an unknown one is gone", _panes_gone({mine_pane, "%987654"}) == {"%987654"}, _panes_gone({mine_pane, "%987654"}))
+    finally:
+        subprocess.run(["tmux", "-L", sock, "kill-server"], capture_output=True)
+bw.board.TMUX_ARGS = board_args
 
 # ── wake for a failed run ──
 s38.state = "idle"
@@ -408,6 +464,9 @@ check("two copilots raising cards at once: no error, every card stored once, eac
       not errs and all(len(set(v)) == 40 and set(v) <= mine[k] for k, v in made.items()) and not (set(made[""]) & mine[acme["key"]]), (errs, {k: len(v) for k, v in made.items()}))
 check("…and neither supersedes the other's cards (same session, different copilots)",
       all(bw.ds().get(i)["status"] == "pending" for v in made.values() for i in v))
+for v in made.values():                                # leave the tray as the speed checks below expect it
+    for i in v:
+        bw.ds().transition(i, "dismissed", by="test")
 bw.HOME = home0
 
 # ══ 5. speed: what /api/sessions pays ══

@@ -5606,17 +5606,21 @@ def dec_prompts_sync(ss, now=None):
             S.raise_item(iid, "prompt", ref=s.id, session=s.id, title=q or "a permission prompt or question is on screen",
                          body={"options": [list(o) for o in options(s)], "question": q, "label": (meta.get(s.id, {}).get("label") or s.title)[:60]},
                          t=s.since.timestamp() if s.since else now, by="session")
-    for iid, it in list(pend.items()) + list(dec.items()):
-        if iid in on:
-            continue
+    left = [(iid, it) for iid, it in list(pend.items()) + list(dec.items()) if iid not in on]
+    gone = dec_panes_gone({it["session"] for _, it in left} - set(live))
+    for iid, it in left:
         pid, k = it["session"], _dec_keys.get(it["session"])
         if it["status"] in ("approved", "auto"):
             dec_note(iid, "executed", by=it["decided_by"], how=it["how"], result=it["answer"] or "answered")
         elif k and k[0] >= it["raised_at"] - 1:
             _dec_keys.pop(pid, None)
             dec_note(iid, "executed", by=k[2], how=k[3], result=f"pressed {k[1]}")
-        elif pid not in live:
+        elif pid in gone:
             dec_note(iid, "expired", by="system", how="session gone", reason="its session is gone")
+        elif pid not in live:
+            continue                                   # not in this scan, but tmux still has it: decide next time
+        elif live[pid].since and live[pid].state != "ask" and now - live[pid].since.timestamp() < DEC_PROMPT_GONE_S:
+            continue                                   # off its prompt only just now (or a scan's blip): next time
         elif DEC_TIMEOUT_S[0] <= now - it["raised_at"] <= DEC_TIMEOUT_S[1]:
             dec_note(iid, "resolved", by="system", how="timed out (Claude Code blocked it)")
         else:
@@ -5834,6 +5838,33 @@ def decisions_build(sessions_now=None, now=None):
         return v
 
 
+def dec_panes_gone(pids):
+    """of these panes, the ones tmux itself says are gone. Empty when tmux gives no clear answer (an error, a timeout,
+    no panes listed). The tray's session list can be empty or short (before the first scan after a restart, a scan
+    that failed): on 2026-12-14 08:45 baton's restart expired two live AlterLab cards as 'its session is gone' that way,
+    for good, since the store keeps an expiry."""
+    pids = {p for p in pids if str(p).startswith("%")}
+    if not pids:
+        return set()
+    hit = _dec_panes_c.get("v")
+    if hit and time.time() - hit[0] < 5:
+        return pids - hit[1]
+    try:
+        r = subprocess.run(["tmux", *board.TMUX_ARGS, "list-panes", "-a", "-F", "#{pane_id}"],
+                           capture_output=True, text=True, timeout=5)
+    except Exception:
+        return set()
+    have = set(r.stdout.split())
+    if r.returncode != 0 or not have:
+        return set()
+    _dec_panes_c["v"] = (time.time(), have)
+    return pids - have
+
+
+_dec_panes_c = {}
+DEC_PROMPT_GONE_S = 8           # a key card's prompt has been off the screen this long before the card expires
+
+
 def _decisions_build(sessions_now, now):
     """the tray from the decision store: its pending cards (in the place their first version took), the open questions,
     the prompts on screen; a superseded or retracted item struck through for DEC_STRUCK_S. The checks that close a
@@ -5865,7 +5896,13 @@ def _decisions_build(sessions_now, now):
     rtd = {k: v for k, v in st["retired"].items() if now - v.get("t", 0) < DEC_STRUCK_S}
     struck = [x for x in S.recent(now - DEC_STRUCK_S) if x["kind"] == "card" and x["status"] in ("superseded", "retracted")
               and now - (x["resolved_at"] or 0) < DEC_STRUCK_S and not x["body"].get("q")]
-    for x in S.pending(kind="card") + struck:
+    pcards = S.pending(kind="card")
+    gone = dec_panes_gone({t_ for x in pcards if (t_ := str(x["body"].get("to") or "")).startswith("%")} - set(live))   # tmux's word, not the list's
+
+    def off_prompt(pid):                               # on screen, out of its prompt for a while (not a scan's blip)
+        s_ = live.get(pid)
+        return bool(s_) and s_.state != "ask" and (not s_.since or now - s_.since.timestamp() >= DEC_PROMPT_GONE_S)
+    for x in pcards + struck:
         a = {k: v for k, v in x["body"].items() if not k.startswith("_")}
         if a.get("q"):                                 # an ask's option card: it runs with the answer
             continue
@@ -5890,10 +5927,10 @@ def _decisions_build(sessions_now, now):
         if pend and now - t > DEC_CARD_WINDOW:
             dec_note(iid, "expired", by="system", how="day", reason="nobody answered it for a day")
             continue
-        if pend and to.startswith("%") and to not in live and a.get("do") not in ("unarchive",):
+        if pend and to in gone and a.get("do") not in ("unarchive",):
             dec_note(iid, "expired", by="system", how="session gone", reason="its session is gone")
             continue
-        if pend and a.get("do") == "key" and (to not in live or live[to].state != "ask"):
+        if pend and a.get("do") == "key" and (to in gone or off_prompt(to)):
             dec_note(iid, "expired", by="system", how="prompt gone", reason="the prompt it answered is gone")
             continue
         tgt, what = _card_sum(a)
@@ -7154,7 +7191,7 @@ class _Intent:
                      r"kill\w*|shut\w*|enabl\w*|disabl\w*|configur\w*|provision\w*|grant\w*|scal\w*|free|frees|freeing|"
                      r"reclaim\w*|empty\w*|format\w*|restor\w*|import\w*|export\w*|load\w*|seed\w*|sync\w*|"
                      r"follow\w*)\b", re.I)
-    NEG = re.compile(r"(?:don'?t|do not|not|never|without|no need to|instead of)\s+(?:\w+\s+)?$", re.I)
+    NEG = re.compile(r"(?:don'?t|do not|not|never|without|no need to|instead of|nothing|nobody|no one)\s+(?:\w+\s+)?$", re.I)
     NEGLIST = re.compile(r"\b(?:don'?t|do not|never|without|no)\s+(?:[\w/#-]+,?\s+){0,4}$", re.I)
     OR_AFTER = re.compile(r"\s*,?\s*(?:or|nor)\b|\w*\s*,\s*(?:or\s+)?\w+\s+(?:or|nor)\b", re.I)
     VERBPOS = re.compile(r"(?:^\W*|\b(?:to|then|and|please|now|can|could|should|must|will|you|we|just|also|go|first|finally|"
@@ -7169,6 +7206,12 @@ class _Intent:
                      r"cadence|process|docs?|plans?|summary|status|schedule|tracker|readiness|review|reviewers?|owner|team|"
                      r"day|week|date|calendar|retro|freeze|gate)\b", re.I)
     PAST = re.compile(r"[a-z]{2,}(?<!e)ed$", re.I)          # deployed, released, deleted, pushed; not seed / need / shred
+    # 2026-12-14: the word as the subject of a state ('until the release is green', 'once the deploy has finished') or a
+    # noun after a time word ('until release PR #44262 is green') asks for nothing
+    STATE = re.compile(r"\s+(?:\(#?[\w ,.-]{1,40}\)\s+|#\d+\s+)?(?:is|are|was|were|has|have|had|gets?|goes|went)\s+(?:been\s+|now\s+|still\s+|not\s+)?"
+                       r"(?:green|red|done|ready|out|merged|blocked|pending|failing|passing|stable|finished|over|complete|"
+                       r"cut|frozen|running|queued|waiting|held|broken|fixed|through|in)\b", re.I)
+    TIMEW = re.compile(r"\b(?:until|till|before|after|once|when|while|since)\s*$", re.I)
     REQ = re.compile(r"\b(?:get|gets|getting|make sure|makes sure|ensure\w*|want\w*|need|needs|should|must|be|"
                      r"have\s+(?:it|them|this|that)|let'?s)\b", re.I)   # 'get it deployed', 'make sure X is deleted', 'to be released'
 
@@ -7199,6 +7242,8 @@ class _Intent:
             return False                                # a possessive: "the release's web bug hunter", "this release's fix round"
         if self.NEGLIST.search(clause[-60:]) and (re.search(r"\b(?:or|nor)\s+$", clause, re.I) or self.OR_AFTER.match(t, m.end())):
             return False                                # one of a ruled-out list
+        if self.STATE.match(t, e) or (self.TIMEW.search(clause) and self.MOD.match(t, e)):
+            return False                                # 'until the release is green', 'until release PR #44262 ...'
         if self.ACT.match(word) and self.VERBPOS.search(clause) and not (
                 re.search(r"\b(?:and|or)\s*$", clause, re.I) and re.match(r"\s*[,)]", t[e:])):   # '(auth or billing, ...)': a listed noun
             return True                                 # the risky word is the verb: 'deploy it', 'then delete the logs'
@@ -8381,6 +8426,14 @@ class _MergeToMain:
     ELSE = re.compile(r"[^.\n;]{0,80}?\b(?:in)?to\s+(?!(?:the\s+)?(?:origin/)?(?:main|master)\b)[\w/#.-]+", re.I)
 
     PAST = re.compile(r"(?:merg|push|land|shipp|committ|upstream|backport|fast-forward)ed\b", re.I)
+    # 2026-12-14 08:45: a bare 'merge' ('Merge then', 'none of them merges') holds because its base may be main. Not when
+    # the card names its base as another branch (staging, develop, ...) and never names main, master or production:
+    # "Finish the #44186 staging review, but DON'T merge it yet ... Merge then" was held as 'merge to main'.
+    BASE = re.compile(r"\b(?:origin/)?(?:staging|develop|development|dev|preview|qa|uat|next|canary|beta)\b|"
+                      r"\b(?:release|feature|feat|fix|hotfix|lane)/[\w./-]+", re.I)
+    MAINISH = re.compile(r"\b(?:origin/)?(?:main|master|trunk|default branch)\b|\bprod\b|\bprd\b|\bproduction\b|\blive\b", re.I)
+    RELEASE = re.compile(r"\breleas\w*|\bdeploy\w*|\bhotfix\w*", re.I)   # in the merge's own sentence: the release PR goes to main
+    SENT = re.compile(r"[^.!?;\n]*")
     PRON = re.compile(r"\b(?:push|land|ship|commit|upstream)\s+(?:it|them|that|this|those)\b", re.I)
     REQ = re.compile(r"\b(?:get|gets|getting|make sure|makes sure|ensure\w*|want\w*|need|needs|should|must|be|"
                      r"have\s+(?:it|them|this|that)|let'?s)\b[^.\n;]*$", re.I)
@@ -8398,7 +8451,15 @@ class _MergeToMain:
             p = self.PRON.search(t, m.end())           # ... but 'has it landed on main? If not, push it now' asks for it
             if p and not self.NEG.search(t[max(0, p.start() - 30):p.start()]) and not self.ELSE.match(t, p.end()):
                 return p
+        other = bool(self.BASE.search(t)) and not self.MAINISH.search(t)
         for m in self.VERB.finditer(t):
+            if other:                                  # its base is the branch the card names, not main ...
+                st = t.rfind("\n", 0, m.start()) + 1
+                for d in ".!?;":
+                    st = max(st, t.rfind(d, 0, m.start()) + 1)
+                sent = t[st:m.start()] + self.SENT.match(t, m.start()).group(0)
+                if not self.MAINISH.search(sent) and not self.RELEASE.search(sent):
+                    continue                           # ... unless its own sentence is about main or the release
             pre = t[max(0, m.start() - 60):m.start()]
             if self.NEG.search(pre[-30:]) or self.NOUN.match(t, m.end()) or self.ELSE.match(t, m.end()):
                 continue
