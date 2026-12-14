@@ -113,7 +113,7 @@ check("aiBody no longer draws asks", !/askHTML/.test(ab));
 check("decItems includes this page's local items", /function decItems\(\)[\s\S]{0,300}decLocal\(\[\.\.\.S, \.\.\.\(decD\(\)\.later/.test(page));
 check("tray draws a local item with the chat's own card / ask markup", /if \(x\.local\) return decLocalHTML\(x\)/.test(page));
 check("decDraw keeps the labels in step (labSync)", /labSync\(\);\s*const st = \$\("#decsheet \.dst"\)/.test(page));
-check("a dismiss in the tray marks the chat's copy (no local resurrection)", /if \(op === "dismiss"\) decChatMark\(x\)/.test(page) && /l\.c\.dismissed = true/.test(page));
+check("a dismiss (or retract) in the tray marks the chat's copy (no local resurrection)", /if \(op === "dismiss" || op === "retract"\) decChatMark\(x\)/.test(page) && /l\.c\.dismissed = true/.test(page));
 check("a tray answer to a question whose option cards are on this page runs them here (the chat's own path)", /const S = q\.qst = \{qid: x\.q, title: x\.title, pick, oi, cards, st: "sending"/.test(page));
 check("a failed approve from the tray's approve-all marks the reply's card (its label says why)", /if \(r\.error\) \{ if \(a && !a\.done\) \{ a\.stale = r\.error/.test(page));
 check("the tray's approval shows a new session's name/group/worktree/tracker and an exit's condition", /function decCardMeta\(c\)/.test(page) && /\+ decCardMeta\(c\)/.test(page));

@@ -140,8 +140,10 @@ print("== a later turn supersedes")
 seed.append_turn(home, time.time(), "T4", [{"do": "send", "to": I3, "text": "write the changelog entry and the release notes", "why": "release is close", "state": "idle"}])
 d = wait(lambda: (lambda d: d if any("release notes" in i["card"].get("text", "") for i in d["items"] if i["kind"] == "approval") else None)(dec()))
 ok(d is not None, "the newer card shows")
-sends = [i for i in dec()["items"] if i["kind"] == "approval" and i["card"]["do"] == "send" and i["card"]["to"] == I3]
-ok(len(sends) == 1 and "release notes" in sends[0]["card"]["text"], f"only the newer send to I3 shows ({len(sends)})")
+every = [i for i in dec()["items"] if i["kind"] == "approval" and i["card"]["do"] == "send" and i["card"]["to"] == I3]
+sends = [i for i in every if not i.get("retired")]
+ok(len(sends) == 1 and "release notes" in sends[0]["card"]["text"], f"only the newer send to I3 is live ({len(sends)})")
+ok(all(i["retired"]["reason"] == "replaced by " + sends[0]["id"] for i in every if i.get("retired")), "the older one, if still shown, is struck 'replaced by' the newer")
 
 print("== snooze")
 it = sends[0]
@@ -149,7 +151,7 @@ st, r = act("snooze", it["id"], "1h")
 dd = r["decisions"]
 lt = next((x for x in dd["later"] if x["id"] == it["id"]), None)
 ok(st == 200 and lt and 3500 < lt["until"] - time.time() < 3700 and it["id"] not in [i["id"] for i in dd["items"]], "snooze 1h: out of items, in later with until about an hour away")
-ok(dd["n"] == len(dd["items"]), "n counts only the visible items")
+ok(dd["n"] == len([i for i in dd["items"] if not i.get("retired")]), "n counts only the visible live items")
 ok(wait(lambda: it["id"] not in ids() and it["id"] in [x["id"] for x in dec()["later"]]), "same in /api/sessions")
 st, r = act("unsnooze", it["id"])
 ok(wait(lambda: it["id"] in ids() and not any(x["id"] == it["id"] for x in dec()["later"])), "unsnooze brings it back")
@@ -198,7 +200,7 @@ def turn(cards, text="go"):
     c = conn(); c.request("POST", "/api/copilot", body=json.dumps({"msg": m}), headers=H)
     r = c.getresponse(); b = r.read().decode(); c.close()
     return r.status, b
-def bykey(k): return find(dec(), "approval", lambda i: i["card"].get("key") == k)
+def bykey(k, struck=False): return find(dec(), "approval", lambda i: i["card"].get("key") == k and bool(i.get("retired")) == struck)
 def byq(q): return find(dec(), "question", lambda i: i["q"] == q)
 st, b = turn([{"do": "send", "to": I2, "key": "inv-1", "text": "run the invoice tests", "why": "invoices"}])
 x1 = wait(lambda: bykey("inv-1"))
@@ -207,9 +209,11 @@ ok(x1 and "upd" not in x1 and not x1.get("diff"), "a fresh item has no upd and n
 st, b = turn([{"do": "send", "to": I2, "key": "inv-1", "text": "run the invoice tests and the linter", "why": "invoices"}])
 x2 = wait(lambda: (lambda x: x if x and "linter" in x["card"].get("text", "") else None)(bykey("inv-1")))
 ok(x2 is not None, "the re-proposed card shows its new text")
-ok(x2 and x1 and x2["id"] == x1["id"] and abs(x2["t"] - x1["t"]) < 0.01, "same item id and same t (it keeps its place)")
+ok(x2 and x1 and x2["id"] != x1["id"] and x2.get("replaces") == x1["id"], "the revision is a new item that replaces the first (owner 2026-12-14 07:30)")
+old = find(dec(), "approval", lambda i: i["id"] == (x1 or {}).get("id"))
+ok(old and old.get("retired", {}).get("reason") == "replaced by " + x2["id"] and old.get("replaced_by") == x2["id"], "the first one is struck 'replaced by <new>'")
 ok(x2 and x2.get("upd", 0) >= x2["t"] and "text" in x2.get("diff", "") and "linter" in x2.get("diff", ""), f"upd and diff are set ({x2 and x2.get('diff')!r})")
-ok(len([i for i in dec()["items"] if i["kind"] == "approval" and i["card"].get("key") == "inv-1"]) == 1, "still one item for the key")
+ok(len([i for i in dec()["items"] if i["kind"] == "approval" and i["card"].get("key") == "inv-1" and not i.get("retired")]) == 1, "still one live item for the key")
 ask = lambda title, opts, rec: {"do": "ask", "id": "q17", "title": title, "context": "c", "options": opts, "recommend": rec, "cards": []}
 turn([ask("Ship the invoice export on Friday?", ["Yes", "No"], "Yes")])
 y1 = wait(lambda: byq("q17"))
@@ -227,10 +231,10 @@ ok(dec()["n"] == n_before - 1, f"a retired item counts out of n ({n_before} -> {
 st, r = act("dismiss", "q:q17")
 ok(st >= 400, f"a retired item cannot be dismissed or acted on ({st})")
 turn([{"do": "retire", "item": "inv-1", "reason": "done another way"}])
-z = wait(lambda: (lambda x: x if x and x.get("retired") else None)(bykey("inv-1")))
-ok(z and z["retired"]["reason"] == "done another way", "retire by card key retires the card item")
+z = wait(lambda: find(dec(), "approval", lambda i: i["id"] == x2["id"] and i.get("retired")))
+ok(z and z["retired"]["reason"] == "done another way" and not bykey("inv-1"), f"retire by card key retracts the live card item ({z and z.get('retired')})")
 t_ret = time.time()
-ok(wait(lambda: not find(dec(), "question", lambda i: i["id"] == "q:q17") and not bykey("inv-1"), 100), f"retired items are gone about 60 s after ({time.time() - t_ret:.0f} s)")
+ok(wait(lambda: not find(dec(), "question", lambda i: i["id"] == "q:q17") and not bykey("inv-1", True), 100), f"retired items are gone about 60 s after ({time.time() - t_ret:.0f} s)")
 
 print("== the owner edits before approving")
 turn([{"do": "send", "to": I2, "key": "inv-2", "text": "original text for the session", "why": "edit me"}])

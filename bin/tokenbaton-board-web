@@ -544,7 +544,7 @@ def _body_build():
             "events": events_since(now - 900)[-200:],          # the page keeps only events newer than its last one
             "coptasks": cop_tasks_public(), "ws": ws_stamp(),
             "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(), "ghts": ght_stamp(),
-            "watches": watches_public(), "trackers": trackers_public(), "decisions": decisions_public(),
+            "watches": watches_public(), "trackers": trackers_public(), "decisions": decisions_public(), "dstore": dec_stamp(),
             "copilots": pcop_public()}
     tail = json.dumps(live, ensure_ascii=False)[:-1] + ", " + frag + "}"
     etag = 'W/"%s"' % hashlib.sha1(tail.split(",", 1)[1].encode()).hexdigest()[:24]   # all but "now": a weak tag
@@ -1345,6 +1345,10 @@ def monitor():
                 cop_tasks_check(ss)
             except Exception as ex:
                 print("cop tasks:", ex, file=sys.stderr, flush=True)
+            try:                                  # prompts on screen ⇄ the decision store, page or no page
+                dec_prompts_sync(ss)
+            except Exception as ex:
+                print("decisions:", ex, file=sys.stderr, flush=True)
             try:
                 hung_check(ss)
             except Exception as ex:
@@ -2679,6 +2683,7 @@ def batch_card(c, seen=None):
         if s.state != "ask":
             raise ValueError("it isn't waiting on that prompt any more")
         board.tmux("send-keys", "-t", s.id, k)
+        dec_key_sent(s.id, k)
         kick(s.id)
         return {"done": "pressed " + k}
     if do == "label":
@@ -2794,6 +2799,9 @@ def card_run_once(cid, fn, wait=90.0):
         held = _claims_local.held = set()
     if cid in held:                                # this thread is running that card already (a nested path)
         return fn(), False
+    g = dec_guard_card(cid)                        # the store first: a superseded, retracted, dismissed or expired card never runs
+    if g:
+        raise ValueError("not run: " + g)
     with _claims_lock:
         _claims_load()
         e = _claims.get(cid)
@@ -2818,6 +2826,7 @@ def card_run_once(cid, fn, wait=90.0):
     try:
         res = fn()
     except BaseException as ex:
+        dec_ran(None, err=ex, cid=cid)
         with _claims_lock:
             e.update(st="failed", err=str(ex)[:200] or type(ex).__name__)
             if _claims.get(cid) is e:
@@ -2831,6 +2840,7 @@ def card_run_once(cid, fn, wait=90.0):
         e.update(st="done", res=_claim_res(res))
         _claims_append({"cid": cid, "t": time.time(), "st": "done", "res": e["res"]})
     e["ev"].set()
+    dec_ran(None, res, cid=cid)
     return res, False
 
 
@@ -2866,6 +2876,8 @@ def card_act(path, pid, s, req):
     board.tmux("send-keys", "-t", s.id, k)
     if s.state == "ask":
         beh_log(ev="key", to=s.id, group=_group(s.id), key=k)
+        with dec_as(*(dec_who() if getattr(_dec_tls, "by", None) else ("owner", "card" if req.get("cid") else "owner click"))):
+            dec_key_sent(s.id, k)
     kick(s.id)
     return "pressed " + k
 
@@ -2900,6 +2912,15 @@ def cop_log_card(ev, c, wake=None, i=None, turns=None, task=True):
     if c.get("aauto") in ("running", "ran"):      # run by auto mode, not by the owner's hand
         extra = {"auto": True, "aa": True}
     cop_log(ev=ev, card=c, **extra)
+    try:                                           # the store: a dismissal, or a card the page ran itself
+        cid = card_cid(c, wake, i) or str(c.get("item") or "")
+        if cid and ev == "dismiss":
+            dec_note(cid, "dismissed", by="owner", how="tray" if c.get("tray") else "dismiss")
+        elif cid and ev == "approve" and (ds().get(cid) or {}).get("status") == "pending":
+            with dec_as("auto" if extra.get("aa") else "owner", "auto-approve" if extra.get("aa") else "approve"):
+                dec_ran(c, c.get("done") or "done", cid=cid)
+    except Exception as ex:
+        print("decisions:", ex, file=sys.stderr, flush=True)
     if isinstance(wake, int) and isinstance(i, int):
         auto_mark(wake, i, "dismiss" if ev == "dismiss" else c.get("done") or "approved")
     if ev == "approve" and c.get("do") in ("send", "draft") and send_kind(c.get("text", "")) != "status question" \
@@ -3644,17 +3665,29 @@ to put a sketch button on the decision. The same id again redraws that sketch (a
    PENDING QUESTIONS: never ask them again. Plain answers without decisions need no ask.
 
 Decisions tray: every open question, every card the user hasn't approved or dismissed, and every session in "needs
-you" stays in the user's Decisions tray until they handle it; your later turns no longer push it away. ACTIONS shows
-each pending card's tray id (c:…); PENDING QUESTIONS lists the open questions. Never propose a duplicate:
- - update an item instead: re-ask the same ask id (e.g. q17) to replace its text, options, recommendation and cards;
-   re-propose a card with the same action, target and "key" to replace its text. It keeps its place in the tray and
-   shows "updated". Give every card you may revise a stable "key", a short slug ({"do": "send", "to": "%38",
-   "key": "deploy-plan", ...}); without one, a later card with the same action and target replaces it.
- - retire an item that no longer applies (the user changed direction, it was done another way):
+you" stays in the user's Decisions tray until they handle it; your later turns no longer push it away. Every card,
+question and session prompt is a record in baton's decision store with a live status (pending, approved, answered,
+auto, executed, failed, dismissed, expired, superseded, retracted): ACTIONS shows each card as [[c:…]] with its status,
+PENDING QUESTIONS the open questions, DECISION CHANGES what happened to your items since your last turn (who decided,
+when, what ran). Those are current; anything an earlier snapshot or your own earlier reply said may be out of date.
+Live references: never state an item's status in prose ("the Yes card is still in your tray", "q17 is pending").
+Write a reference instead and the user's panel shows it as a chip with its CURRENT status, kept live after you reply:
+[[c:279e31908d]] a card (its id from ACTIONS), [[q:q17]] a question, [[prompt:%252]] the prompt on that session's
+screen. E.g. "%252 is stopped on a safety prompt [[prompt:%252]]; I recommend Yes [[c:279e31908d]]."
+Never propose a duplicate:
+ - revise an item instead: re-ask the same ask id (e.g. q17) to replace its text, options, recommendation and cards;
+   re-propose a card with the same action, target and "key" (or name the old one: "supersedes": "c:…" or its key).
+   The old version is superseded at once (it can't be approved any more; the tray strikes it through with "replaced
+   by" the new one) and the new one shows "replaces" with what changed. Give every card you may revise a stable "key",
+   a short slug ({"do": "send", "to": "%38", "key": "deploy-plan", ...}); without one, a later card with the same
+   action and target (a new session: the same name, else the same folder) replaces it. An ask may name the question
+   it replaces the same way ("supersedes": "q17").
+ - retract an item that no longer applies (the user changed direction, it was done another way):
    ```baton-action
-   {"do": "retire", "item": "q17", "reason": "superseded: owner changed direction"}
+   {"do": "retract", "item": "q17", "reason": "owner changed direction"}
    ```
-   "item" is a question id, a tray id (c:…) or a card's key. It shows struck through for a minute, then leaves.
+   "item" is a question id, a card's [[c:…]] id, an option card's id or a card's key. It shows struck through for a
+   minute, then leaves, and can never run. ("retire" still works and means the same.)
  - "edited by owner" in ACTIONS or PENDING QUESTIONS: the user rewrote it in the tray before approving. Their version
    stands; build on it, and don't revise that item back to yours.
 A snoozed item is the user's choice to look later: don't chase it before then.
@@ -4601,11 +4634,29 @@ def cop_actions_section():
     qstate = {q["id"]: q for q in cop_questions()}
     last_turn = max(t for t, _ in cards)
     lines = ["ACTIONS (cards you proposed in this conversation, oldest first; what the user did and what happened):"]
+    decisions_public()                                  # the tray's expiry checks reach the store first
     for i, (t, a) in enumerate(cards[-25:]):
         cid = _card_id(a)
         tgt, what = _card_sum(a)
         later = [b for tb, b in cards if tb > t and b.get("do") == a.get("do") and (b.get("to") or b.get("id")) == (a.get("to") or a.get("id"))]
-        if cid in outcome:
+        ask = a.get("do") == "ask"
+        try:
+            rec = dec_ask_item(a.get("q") or "") if ask else ds().get(dec_cid(t, a))
+        except Exception:
+            rec = None
+        if rec is not None:                             # the store: the live status, whoever changed it and when
+            status = f"[[{rec['id'] if not ask else 'q:' + a['q']}]] {decstore.status_line(rec)}"
+            if rec["status"] == "pending" and not ask:
+                dst = dec_state()
+                u = dst["snooze"].get(rec["id"], 0)
+                if u > time.time():
+                    status += " · snoozed in the owner's tray until " + time.strftime("%a %H:%M", time.localtime(u))
+                if dst["edits"].get(rec["id"]):
+                    status += " — edited by owner: " + dst["edits"][rec["id"]].get("diff", "")
+            tk = tasks.get((tgt, str(a.get("text") or a.get("prompt") or "")[:200])) if rec["status"] == "executed" else None
+            if tk:
+                status += f" · task {tk['id']} {tk['state']}"
+        elif cid in outcome:
             ev, d = outcome[cid]
             if ev == "dismiss":
                 status = "dismissed"
@@ -4731,6 +4782,9 @@ def cop_card(a, live):
         card["key"] = re.sub(r"[^A-Za-z0-9_.:-]+", "-", str(a["key"]).strip())[:60]
     if a.get("goal"):
         card["goal"] = str(a["goal"])[:12]
+    sup = a.get("supersedes") or a.get("replaces")   # the item this card revises ([[c:…]], a cid or a key): superseded at once
+    if sup:
+        card["supersedes"] = [re.sub(r"^\[\[|\]\]$", "", str(x).strip())[:80] for x in (sup if isinstance(sup, list) else [sup])][:4]
     if do == "goal":
         card.update(title=str(a.get("title", ""))[:80], text=str(a.get("text", ""))[:3000],
                     tasks=[{"id": str(t.get("id", ""))[:12], "text": str(t.get("text", ""))[:400]} for t in a.get("tasks") or [] if isinstance(t, dict)][:30],
@@ -4906,6 +4960,8 @@ def cop_ask(a, live):
     q = {"do": "ask", "q": qid, "title": str(a.get("title", ""))[:120], "context": str(a.get("context", ""))[:600],
          "recommend": rec, "rec": ask_rec(rec, opts), "options": opts, "descs": descs, "to": str(a.get("to") or "")[:8],
          "why": str(a.get("why", ""))[:240]}
+    if a.get("supersedes"):
+        q["supersedes"] = [str(x)[:24] for x in (a["supersedes"] if isinstance(a["supersedes"], list) else [a["supersedes"]])][:4]
     if a.get("sketch"):
         q["sketch"] = re.sub(r"[^A-Za-z0-9_-]", "", str(a["sketch"]))[:32]
     if not q["title"]:
@@ -4958,6 +5014,17 @@ def cop_questions_add(acts, aid):
                 continue
             qs.append({"id": qid, "t": time.time(), "state": "open", "turn": aid, **rec, **({"cop": cop_key()} if cop_key() else {})})
     cop_questions(add)
+    try:                                               # the store: one item per question, its revisions in place
+        for c in asks:
+            q = cop_question_rec(c["q"])
+            if q:
+                dec_raise_ask(q)
+            for old in ([c["supersedes"]] if isinstance(c.get("supersedes"), str) else c.get("supersedes") or []):
+                old = str(old).removeprefix("q:")[:20]
+                if old and old != c["q"]:
+                    cop_question_close(old, "superseded", f"replaced by {c['q']}", by="copilot")
+    except Exception as ex:
+        print("decisions:", ex, file=sys.stderr, flush=True)
 
 
 def cop_question_answer(qid, text, server=False, pick=""):
@@ -4977,7 +5044,15 @@ def cop_question_answer(qid, text, server=False, pick=""):
             res["already"] = q.get("answer", "") if q.get("state") == "answered" else q.get("state", "")
             res["prev"] = q.get("ran") or []
             return
+        g = dec_guard_card(dec_ask_id(qid, q["t"]))     # retracted or replaced in the store (another copilot, a race)
+        if g:
+            res["already"], res["prev"] = f"not answered: {g}", []
+            return
         q.update(state="answered", answer=str(text)[:1000], tc=time.time())
+        res["t"] = q["t"]
+        if pick:                                       # the pick's labels: as shown, and as first asked (an owner edit renames)
+            opts, orig = list(q.get("options") or []), list((q.get("edited") or {}).get("orig") or [])
+            res["picked"] = {pick} | ({orig[opts.index(pick)]} if pick in opts and len(orig) == len(opts) else set())
         if server:
             for c in q.get("cards") or []:
                 if not c.get("ran"):
@@ -4986,16 +5061,27 @@ def cop_question_answer(qid, text, server=False, pick=""):
     cop_questions(m)
     if "already" in res:
         return {"already": res["already"], "prev": res["prev"]}
+    if "t" in res:
+        iid = dec_ask_id(qid, res["t"])
+        dec_note(iid, "answered", by="owner", how="answer", answer=str(text)[:300])
+        if pick:                                       # the other options' cards will never run
+            for c in ds().pending(kind="card"):
+                b = c["body"]
+                if b.get("q") == qid and b.get("for") not in res["picked"] and c["raised_at"] >= res["t"] - 5:
+                    dec_note(c["id"], "dismissed", by="owner", how="answer", reason=f"you picked {pick}")
     if not server:
         return {}
     out = []
     for c in take:
         if c["ran"] == "dropped":
             cop_log(ev="dismiss", card={k: v for k, v in c.items() if k != "ran"}, pick=pick or "(own words)")
+            if card_cid(c):
+                dec_note(card_cid(c), "dismissed", by="owner", how="answer", reason=f"you answered {pick or 'in your own words'}")
             continue
         c.pop("ran")
         try:
-            r, dup = card_run_once(card_cid(c), lambda c=c: cop_pick_run(c, qid, pick))
+            with dec_as("owner", "answer"):
+                r, dup = card_run_once(card_cid(c), lambda c=c: cop_pick_run(c, qid, pick))
             r = claim_done(r)
             if not dup:
                 cop_log(ev="approve", card={**c, "done": r}, pick=pick)
@@ -5078,12 +5164,26 @@ def cop_answers_mark(seen):
         cop_questions(mark)
 
 
-def cop_question_close(qid, state, answer=""):
+def cop_question_close(qid, state, answer="", by=None):
+    """close an open question: dismissed (the owner), retired / retracted (the copilot, or the owner from the tray),
+    superseded (a newer question replaces it). The store follows: retired is 'retracted' there."""
+    shut = []
+
     def m(qs):
         for q in qs:
             if q["id"] == qid and q.get("state") == "open":
                 q.update(state=state, answer=str(answer)[:1000], tc=time.time())
+                shut.append(q)
     cop_questions(m)
+    for q in shut:
+        st = {"retired": "retracted"}.get(state, state)
+        who_ = by or ("owner" if state == "dismissed" else "copilot")
+        dec_note(dec_ask_id(qid, q["t"]), st if st in decstore.STATUSES else "dismissed", by=who_, how=state,
+                 reason=str(answer)[:300])
+        for c in ds().pending(kind="card"):            # its option cards go with it
+            if c["body"].get("q") == qid and c["raised_at"] >= q["t"] - 5:
+                dec_note(c["id"], "retracted" if st in ("retracted", "superseded") else "dismissed", by=who_,
+                         how=state, reason=f"question {qid} was {st}")
 
 
 ANSWER_RE = re.compile(r"^ANSWER \[([A-Za-z0-9_-]{1,20})\][^:\n]{0,200}:([^\n]{0,1000})", re.M)
@@ -5095,11 +5195,17 @@ def cop_answers(msg):
 
 
 def cop_questions_section():
-    qs = [q for q in cop_questions() if q.get("state") == "open" and q.get("cop", "") == cop_key()]
+    def still_open(q):                               # the store has the last word (answered or retracted elsewhere)
+        try:
+            it = ds().get(dec_ask_id(q["id"], q["t"]))
+        except Exception:
+            it = None
+        return it is None or it["status"] == "pending"
+    qs = [q for q in cop_questions() if q.get("state") == "open" and q.get("cop", "") == cop_key() and still_open(q)]
     if not qs:
         return ""
-    lines = ["PENDING QUESTIONS (decision items you put to the user, not answered yet; don't ask them again, refer to them "
-             "by id; an answer arrives as a message starting with ANSWER [id]):"]
+    lines = ["PENDING QUESTIONS (decision items you put to the user, not answered yet, live from the decision store; "
+             "don't ask them again, refer to them as [[q:id]]; an answer arrives as a message starting with ANSWER [id]):"]
     snz = dec_state()["snooze"]
     for q in qs:
         u = snz.get("q:" + q["id"], 0)
@@ -5198,8 +5304,8 @@ def dec_log_read():
 def dec_target(c):
     """what a card acts on: a later card with the same action and target supersedes it"""
     do = c.get("do")
-    if do == "new":                                   # many new sessions start in one folder: the name, else the prompt
-        return (do, c.get("name") or f"{c.get('dir', '')}|{re.sub(r'[^a-z0-9]+', ' ', str(c.get('prompt', ''))[:90].lower())[:60]}")
+    if do == "new":                                   # the session's name, else its folder: a later 'new' card there revises it
+        return (do, c.get("name") or str(c.get("dir", "")).rstrip("/"))
     if do == "watch":
         return (do, f"{c.get('kind', '')}|{c.get('target', '')}")
     if do in ("tab", "layout"):
@@ -5255,7 +5361,8 @@ def dec_diff_fields(old, new, fields):
 
 
 def dec_cid(t, c):
-    return "c:" + hashlib.sha1(repr((round(t, 3),) + _card_id(c)).encode()).hexdigest()[:10]
+    """a card version's item id: its turn, what it is, and its run-once cid (two alike cards in one turn are two items)"""
+    return "c:" + hashlib.sha1(repr((round(t, 3),) + _card_id(c) + ((str(c["cid"]),) if c.get("cid") else ())).encode()).hexdigest()[:10]
 
 
 def dec_question_text(s):
@@ -5277,6 +5384,428 @@ def _dec_mt(p):
         return None
 
 
+# ── the decision store (bin/tokenbaton-decisions, SQLite in WAL mode): the live status of every card, ask and session
+# prompt, one record each, written where things happen (a turn proposes, a click approves, a run ends, a prompt leaves
+# the screen) and read by the tray, ACTIONS, PENDING QUESTIONS, the learner, wake events and the chips in the chat.
+# A card's revision is a new item; the one it replaces is superseded at once and can never run (card_run_once asks
+# the store first). The per-project copilots share it (copilot column) and import the same module. ──
+_dsl = importlib.machinery.SourceFileLoader("decstore", os.path.join(HERE, "tokenbaton-decisions"))
+decstore = importlib.util.module_from_spec(importlib.util.spec_from_loader("decstore", _dsl))
+_dsl.exec_module(decstore)
+DEC_DB = os.path.join(ACC, "baton-decisions.db")
+_ds = [None]
+_ds_lock = threading.Lock()
+_dec_tls = threading.local()
+_dec_keys = {}                    # pid -> (t, key, by, how): the last key baton sent to a session's prompt
+DEC_REV_FIELDS = ("text", "prompt", "key", "label", "group", "name", "dir", "why")
+DEC_STRUCK_S = 60                 # s a superseded or retracted item stays in the tray, struck through
+
+
+def ds():
+    if _ds[0] is None:
+        with _ds_lock:
+            if _ds[0] is None:
+                s = decstore.Store(DEC_DB)
+                s.on_change(dec_on_change)
+                _ds[0] = s
+    return _ds[0]
+
+
+def dec_copilot():
+    """the copilot this thread works for ('' the main one; a per-project copilot's key)"""
+    f = globals().get("cop_key")
+    try:
+        return f() if f else ""
+    except Exception:
+        return ""
+
+
+class dec_as:
+    """with dec_as("learned:send", "learned approval"): a card that runs in this block was decided by that"""
+    def __init__(self, by, how=""):
+        self.v = (by, how)
+
+    def __enter__(self):
+        self.prev = getattr(_dec_tls, "by", None)
+        _dec_tls.by = self.v
+
+    def __exit__(self, *a):
+        _dec_tls.by = self.prev
+
+
+def dec_who():
+    return getattr(_dec_tls, "by", None) or ("owner", "approve")
+
+
+def dec_card_body(a, **extra):
+    return {**{k: v for k, v in a.items() if k not in ("auto", "due", "aa", "why_not", "done", "dismissed", "stale", "aauto", "adue")}, **extra}
+
+
+def dec_raise_turn(t, acts, cop=None):
+    """a finished turn's cards become items (one per card version). A card that revises a pending one (same key, same
+    action and target, or "supersedes": the old item) supersedes it at once: the old one can't run any more, the new
+    one carries 'replaces' and what changed. Each card learns its item id ("item")."""
+    cop = dec_copilot() if cop is None else cop
+    seen = {}
+    S = ds()
+    for a in acts:
+        if not isinstance(a, dict) or a.get("do") in ("ask", None) or a.get("invalid"):
+            continue
+        vid = dec_cid(t, a)
+        a["item"] = vid
+        tgt_ = ""
+        chain = "" if a.get("q") else f"{cop}|{dec_chain(a)!r}"
+        if chain:
+            n = seen[chain] = seen.get(chain, 0) + 1
+            chain += f"#{n}" if n > 1 else ""
+        sup = a.get("supersedes") or a.get("replaces") or []
+        sup = [str(x)[:80] for x in (sup if isinstance(sup, list) else [sup]) if x]
+        tgt_ = repr(dec_target(a))
+        # a revision: same key (chain), or same action and target, unless both carry different keys (two items on
+        # purpose); an ask's option cards are never revisions of anything
+        olds = [x for x in S.pending(kind="card", copilot=cop) if chain and x["raised_at"] < t and not x["body"].get("q") and (
+                x["chain"] == chain or (x["body"].get("_target") == tgt_ and not (
+                    a.get("key") and x["body"].get("key") and a.get("key") != x["body"].get("key"))))]
+        sup += [x["id"] for x in olds if x["id"] not in sup]
+        for r_ in list(sup):                          # a ref by its key: the pending card with that key
+            if not S.get(r_):
+                sup += [x["id"] for x in S.pending(kind="card", copilot=cop) if x["body"].get("key") == r_ and x["raised_at"] < t]
+        old = next((o for o in (S.get(x) for x in sup) if o and o["status"] in ("pending", "failed")), None)
+        diff = (dec_diff_fields(old["body"], a, DEC_REV_FIELDS) or "proposed again") if old else ""
+        first = (old["body"].get("_first") or old["raised_at"]) if old else t
+        tgt, what = _card_sum(a)
+        S.raise_item(vid, "card", ref=vid, copilot=cop, session=str(a.get("to") or ""), chain=chain,
+                     title=str(a.get("title") or a.get("why") or f"{a.get('do')} {what}")[:200],
+                     body=dec_card_body(a, _first=first, _turn=t, _target=tgt_ if chain else ""), t=t, aliases=[str(a.get("cid") or "")],
+                     supersedes=sup, diff=diff)
+        if old:
+            a["replaces"] = old["id"]
+            def carry(st, o=old["id"], n=vid):        # a snooze follows the item to its new version
+                if o in st["snooze"]:
+                    st["snooze"][n] = st["snooze"].pop(o)
+            dec_state(carry)
+    _dec_cache["key"] = None
+
+
+def dec_ask_id(qid, t):
+    return f"q:{qid}@{int(t)}"
+
+
+def dec_raise_ask(q, cop=None):
+    """an ask (questions.json record) as an item; a re-ask of an open id is the same item, its text updated"""
+    S = ds()
+    iid = dec_ask_id(q["id"], q["t"])
+    body = {k: q.get(k) for k in ("title", "context", "options", "descs", "recommend", "rec", "to", "sketch")}
+    it = S.get(iid)
+    if it is None:
+        S.raise_item(iid, "ask", ref=q["id"], copilot=q.get("cop", dec_copilot() if cop is None else cop),
+                     session=str(q.get("to") or ""), title=q.get("title", ""), body=body, t=q["t"],
+                     diff=q.get("diff", "") if q.get("upd") else "")
+    elif it["body"] != body:
+        S.update_body(iid, body, q.get("title", ""))
+    return iid
+
+
+def dec_ask_item(qid):
+    """the store item of the newest question with this id"""
+    q = cop_question_rec(qid)
+    return ds().get(dec_ask_id(qid, q["t"])) if q else ds().get("q:" + qid)
+
+
+def dec_note(ref, status, **kw):
+    """one transition; never breaks the caller (the store is the record, not the action)"""
+    try:
+        return ds().transition(ref, status, **kw)
+    except Exception as ex:
+        print("decisions:", ex, file=sys.stderr, flush=True)
+        return False, None
+
+
+def dec_ran(c, res=None, err=None, cid=None):
+    """a card ran (or failed): approved/auto by whoever runs it (dec_as), then executed/failed"""
+    ref = cid or card_cid(c) or (c.get("item") if isinstance(c, dict) else "")
+    if not ref:
+        return
+    it = ds().get(ref)
+    if not it:
+        return
+    by, how = dec_who()
+    dec_kind = "auto" if by == "auto" or by.startswith("learned:") else "answered" if how == "answer" else "approved"
+    if it["status"] in ("pending", "failed"):
+        dec_note(it["id"], dec_kind, by=by, how=how)
+    if err is not None:
+        dec_note(it["id"], "failed", by=by, how=how, reason=str(err)[:300])
+    else:
+        dec_note(it["id"], "executed", by=by, how=how, result=claim_done(res)[:300] if res is not None else "")
+
+
+def dec_guard_card(cid):
+    """'' when this card may run; else why not (superseded, retracted, dismissed, expired)"""
+    try:
+        return ds().guard(cid) if cid else ""
+    except Exception as ex:
+        print("decisions guard:", ex, file=sys.stderr, flush=True)
+        return ""
+
+
+def dec_key_sent(pid, key):
+    """baton pressed a key on a session's prompt: that prompt item was decided (by whom: dec_as)"""
+    by, how = dec_who()
+    if how == "approve":                           # the owner: a card's run, or a click on the prompt's option
+        how = "card" if getattr(_claims_local, "held", None) else "owner click"
+    try:
+        hit = False
+        for it in ds().pending(kind="prompt", session=pid):
+            hit = dec_note(it["id"], "auto" if by == "auto" or by.startswith("learned:") else "approved", by=by,
+                           how=how, answer=f"pressed {key}")[0] or hit
+        if not hit:                                # its item isn't raised yet (the scan hasn't seen it): for the next one
+            _dec_keys[pid] = (time.time(), str(key), by, how)
+    except Exception as ex:
+        print("decisions:", ex, file=sys.stderr, flush=True)
+
+
+DEC_TIMEOUT_S = (85, 120)       # Claude Code blocks an unchecked prompt by itself after ~90 s
+
+
+def dec_prompts_sync(ss, now=None):
+    """session prompts on screen ⇄ prompt items: a new one is raised; one that left the screen is closed with how
+    (the key baton sent: owner click, card, auto-approve; else typed in the terminal, a timeout, the session gone)"""
+    now = now or time.time()
+    S = ds()
+    meta = meta_load()["panes"]
+    live = {s.id: s for s in ss}
+    on = {}
+    for s in ss:
+        if s.state == "ask" and not meta.get(s.id, {}).get("archived"):
+            since = int(s.since.timestamp()) if s.since else int(now)
+            on[f"s:{s.id}:{since}"] = s
+    pend = {it["id"]: it for it in S.pending(kind="prompt")}
+    dec = {it["id"]: it for it in S.recent(now - 3600) if it["kind"] == "prompt" and it["status"] in ("approved", "auto")}
+    for iid, s in on.items():
+        if iid not in pend and iid not in dec and not S.get(iid):
+            q = dec_question_text(s)
+            S.raise_item(iid, "prompt", ref=s.id, session=s.id, title=q or "a permission prompt or question is on screen",
+                         body={"options": [list(o) for o in options(s)], "question": q, "label": (meta.get(s.id, {}).get("label") or s.title)[:60]},
+                         t=s.since.timestamp() if s.since else now, by="session")
+    for iid, it in list(pend.items()) + list(dec.items()):
+        if iid in on:
+            continue
+        pid, k = it["session"], _dec_keys.get(it["session"])
+        if it["status"] in ("approved", "auto"):
+            dec_note(iid, "executed", by=it["decided_by"], how=it["how"], result=it["answer"] or "answered")
+        elif k and k[0] >= it["raised_at"] - 1:
+            _dec_keys.pop(pid, None)
+            dec_note(iid, "executed", by=k[2], how=k[3], result=f"pressed {k[1]}")
+        elif pid not in live:
+            dec_note(iid, "expired", by="system", how="session gone", reason="its session is gone")
+        elif DEC_TIMEOUT_S[0] <= now - it["raised_at"] <= DEC_TIMEOUT_S[1]:
+            dec_note(iid, "resolved", by="system", how="timed out (Claude Code blocked it)")
+        else:
+            dec_note(iid, "resolved", by="terminal", how="typed in the terminal")
+
+
+def dec_on_change(it, prev):
+    """every committed transition: the tray rebuilds; a change to a copilot's item that the copilot didn't make is news
+    for its next turn; a failed run, or a card whose prompt was answered elsewhere, wakes it"""
+    _dec_cache["key"] = None
+    if not it or prev is None or it["decided_by"] == "copilot" or it["kind"] == "prompt" and it["status"] == "pending":
+        return
+    st = it["status"]
+    if it["kind"] == "prompt":
+        if st not in ("resolved", "expired"):
+            return
+        # a copilot card was waiting on this prompt: it can't run now; say so once
+        cards = [c for c in ds().pending(kind="card", session=it["session"]) if c["body"].get("do") == "key"]
+        for c in cards:
+            dec_note(c["id"], "expired", by="system", how=it["how"], reason=f"the prompt was {decstore.status_line(it)}")
+        return
+    if st == "failed" or (st == "expired" and it["reason"].startswith("the prompt was")):
+        ev = {"t": time.time(), "kind": "dec", "id": it["session"] if it["session"].startswith("%") else "",
+              "item": it["id"], "line": decstore.status_line(it), "what": it["title"][:120]}
+        if it["copilot"]:
+            ev["cop"] = it["copilot"]
+        if not (TEST_MODE and ev["id"] and ev["id"] not in test_own()):
+            with _auto_lock:
+                _auto_q.append(ev)
+                del _auto_q[:-50]
+
+
+def dec_changes_section(since, cop=""):
+    """DECISION CHANGES: what happened to this copilot's items since its last turn, live from the store"""
+    rows, seen = [], set()
+    for it in ds().recent(since or (time.time() - 3600), copilot=cop):
+        if it["kind"] == "prompt" or it["status"] == "pending" and not it["replaces"] or it["id"] in seen:
+            continue
+        if it["decided_by"] == "copilot" and it["status"] in ("superseded", "retracted"):
+            continue
+        seen.add(it["id"])
+        rows.append(f"- [[{it['id']}]] {it['title'][:90]}: {decstore.status_line(it)}")
+    if not rows:
+        return ""
+    return ("DECISION CHANGES since your last turn (live from baton's decision store; this is the current status, "
+            "whatever an earlier snapshot or your own earlier reply said):\n" + "\n".join(rows[-30:]))
+
+
+def dec_refs_public(refs, at=None):
+    """{ref: the item's public record} for the references a page shows; 'ref~at' asks for what that reference named at
+    that time (an old reply's 'the Yes card' is the card that was waiting then)"""
+    out = {}
+    for k in refs[:200]:
+        k = str(k)[:100]
+        r, _, a = k.partition("~")
+        try:
+            it = ds().get(r, float(a) if a else at)
+        except (ValueError, TypeError):
+            it = None
+        except Exception as ex:
+            print("decisions refs:", ex, file=sys.stderr, flush=True)
+            it = None
+        if it:
+            out[k] = decstore.public(it)
+    return out
+
+
+def dec_stamp():
+    try:
+        return ds().seq()
+    except Exception:
+        return 0
+
+
+def dec_apply_line(d, S, chains=None, ren=None):
+    """one copilot-log line into the store: a turn's cards (raised, unless the store has them), an approval or a
+    dismissal (applied to the version on show then). For the migration, and to follow a log other code wrote."""
+    chains = {} if chains is None else chains
+    ren = {} if ren is None else ren
+    n, ev, t = 0, d.get("ev"), d.get("t", 0)
+    if ev == "turn" and d.get("actions"):
+        acts = [a for a in d["actions"] if isinstance(a, dict)]
+        seen_turn = {}
+        for a in acts:
+            if a.get("q") or a.get("do") in ("ask", None) or a.get("invalid"):
+                continue
+            k = dec_chain(a)
+            m_ = seen_turn[k] = seen_turn.get(k, 0) + 1
+            k = k if m_ == 1 else k + (m_,)
+            ch = chains.get(k)
+            if ch is None or ch["closed"]:
+                ch = chains[k] = {"first": t, "closed": False}
+            ch["vid"] = dec_cid(t, a)
+            ren["c:" + hashlib.sha1(repr((round(ch["first"], 3),) + k).encode()).hexdigest()[:10]] = ch["vid"]
+        dec_raise_turn(t, acts, cop=d.get("cop", ""))
+        n += len(acts)
+    elif ev in ("approve", "dismiss") and isinstance(d.get("card"), dict):
+        c = d["card"]
+        it = S.get(card_cid(c)) if card_cid(c) else None
+        if it is None:
+            cid = _card_id(c)
+            it = next((x for x in reversed(S.recent(t - DEC_CARD_WINDOW)) if x["kind"] == "card"
+                       and x["raised_at"] <= t and _card_id(x["body"]) == cid), None)
+        if it is None:
+            return n
+        hop = 0
+        while it["status"] == "superseded" and it["replaced_by"] and hop < 20:     # it ran then: the version on show
+            it, hop = S.get(it["replaced_by"]) or it, hop + 1
+        for ch in chains.values():
+            if ch.get("vid") == it["id"]:
+                ch["closed"] = True
+        if ev == "dismiss":
+            S.transition(it["id"], "dismissed", by="owner", how="undo" if d.get("auto_undo") else "dismiss", t=t)
+        else:
+            by = "auto" if d.get("auto") else "owner"
+            S.transition(it["id"], "auto" if by == "auto" else "approved", by=by, how="log", t=t)
+            S.transition(it["id"], "executed", by=by, result=str(c.get("done") or "")[:300], t=t)
+    return n
+
+
+_dec_follow = {"ino": None, "off": 0, "head": b""}
+
+
+def dec_log_follow():
+    """the copilot log's new lines since the last look, into the store (turns and outcomes written by code that doesn't
+    write the store itself: another process, an older code path). Starts at the end of the log as it was at the
+    migration; each line is read once."""
+    F = _dec_follow
+    try:
+        st = os.stat(COP_LOG)
+    except OSError:
+        return
+    if F["ino"] is None:                          # first look in this process: from where the log ends now
+        S = ds()
+        F.update(ino=st.st_ino, off=st.st_size if S.meta("migrated") else 0)
+        try:
+            with open(COP_LOG, "rb") as f:
+                F["head"] = f.read(64)
+        except OSError:
+            pass
+        if F["off"]:
+            return
+    head = b""
+    if F["off"]:                                  # rewritten in place (the inode number reused, a trim): from the start
+        try:
+            with open(COP_LOG, "rb") as f:
+                head = f.read(64)
+        except OSError:
+            return
+    if st.st_ino != F["ino"] or st.st_size < F["off"] or (F["off"] and head != F["head"]):
+        F.update(ino=st.st_ino, off=0, head=b"")
+    if st.st_size <= F["off"]:
+        return
+    with open(COP_LOG, "rb") as f:
+        f.seek(F["off"])
+        data = f.read(min(st.st_size - F["off"], 8 << 20))
+    end = data.rfind(b"\n") + 1
+    if not F["off"]:
+        F["head"] = data[:64]
+    F["off"] += end
+    S, cut = ds(), time.time() - DEC_CARD_WINDOW - 3600
+    for line in data[:end].splitlines():
+        if b'"turn"' not in line and b'"approve"' not in line and b'"dismiss"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("t", 0) >= cut:
+            try:
+                dec_apply_line(d, S)
+            except Exception as ex:
+                print("decisions follow:", ex, file=sys.stderr, flush=True)
+
+
+def dec_migrate():
+    """first start with the store: what the tray, the questions file and the copilot log say now becomes its records
+    (cards of the last day with their approvals, dismissals and revisions; every question; snoozes, edits and
+    retires re-keyed to the new item ids). Runs once (meta 'migrated')."""
+    S = ds()
+    if S.meta("migrated"):
+        return 0
+    n, since = 0, time.time() - DEC_CARD_WINDOW - 3600
+    chains, ren = {}, {}                              # the old tray's chain ids → the item now showing
+    for d in _jsonl(COP_LOG, since):
+        n += dec_apply_line(d, S, chains, ren)
+    for q in cop_questions():
+        iid = dec_raise_ask(q, cop=q.get("cop", ""))
+        st = q.get("state")
+        if st == "answered":
+            S.transition(iid, "answered", by="owner", how="migrated", answer=q.get("answer", ""), t=q.get("tc"))
+        elif st in ("dismissed", "retired", "superseded", "expired"):
+            S.transition(iid, {"retired": "retracted"}.get(st, st), by="copilot" if st == "retired" else "owner",
+                         reason=q.get("answer", ""), t=q.get("tc"))
+    for old, new in ren.items():
+        S.alias(old, new)
+
+    def rekey(st):
+        for key in ("snooze", "edits", "retired"):
+            st[key] = {ren.get(k, k): v for k, v in st[key].items()}
+    dec_state(rekey)
+    for iid, r in dec_state()["retired"].items():
+        if iid.startswith("c:") and not r.get("learned"):
+            S.transition(iid, "retracted", by="copilot", reason=r.get("reason", ""), t=r.get("t"))
+    S.meta("migrated", time.time())
+    return n
+
+
 def decisions_build(sessions_now=None, now=None):
     """the tray: {"items": [...], "later": [...], "n": len(items)} newest first, and the status of every card of the
     last day (by dec id) for the copilot's ACTIONS section. Cached until an input changes or a snooze ends."""
@@ -5287,8 +5816,12 @@ def decisions_build(sessions_now=None, now=None):
 
 
 def _decisions_build(sessions_now, now):
+    """the tray from the decision store: its pending cards (in the place their first version took), the open questions,
+    the prompts on screen; a superseded or retracted item struck through for DEC_STRUCK_S. The checks that close a
+    card (a day old, its session gone, its prompt gone, its goal over) are written to the store as they are found."""
     now = now or time.time()
-    turns, outcome = dec_log_read()
+    S = ds()
+    dec_log_follow()                                  # lines other code wrote (one stat when nothing is new)
     ss = sessions_now if sessions_now is not None else _cache
     meta = meta_load()["panes"]
     live = {s.id: s for s in ss}
@@ -5296,141 +5829,123 @@ def _decisions_build(sessions_now, now):
                    for s in ss if s.state == "ask" and not meta.get(s.id, {}).get("archived"))
     alive = tuple(sorted(live))
     closed = goals_closed()
-    key = (_dec_log["off"], _dec_mt(COP_Q_F), _dec_mt(DEC_F), _dec_mt(AUTO_FEED_F), _dec_mt(PCOP_F), asking, alive, closed,
+    key = (S.seq(), _dec_mt(COP_Q_F), _dec_mt(DEC_F), _dec_mt(AUTO_FEED_F), _dec_mt(PCOP_F), asking, alive, closed,
            int(now // 60),                            # a minute bucket: snoozes end and cards expire on time
-           int(now // 5) if _dec_cache.get("retiring") else 0)     # a retired item leaves 60 s after it was retired
+           int(now // 5) if _dec_cache.get("retiring") else 0)     # a struck item leaves a minute after it was struck
     c = _dec_cache
     if c["key"] == key:
         return c["val"]
+    if ss:
+        dec_prompts_sync(ss, now)
     st = dec_state()
     feed = {}
     for w in auto_feed().get("wakes", []):           # a wake card's own state (run, queued to run, undone)
         for i, a in enumerate(w.get("actions") or []):
             feed.setdefault(_card_id(a), []).append((w.get("t", 0), w["id"], i, a))
-    status, items = {}, []
-    # revision chains: a later card on the same chain (dec_chain) updates the item in place; an answer to the current
-    # version (approve, dismiss) closes the chain, and a card after that starts a new item
-    chains, order = {}, []
-    for t, acts in turns:
-        seen_turn = {}
-        for a, k, vid, cid in acts:
-            n = seen_turn[k] = seen_turn.get(k, 0) + 1
-            k = k if n == 1 else k + (n,)            # two cards on one target in one turn: two items
-            ch = chains.get(k)
-            if ch and outcome.get(ch["cid"], 0) < ch["t"] and ch["t"] < t:
-                status[ch["vid"]] = ("revised by a later card (same tray item", ch)     # named once its id is known
-                ch.update(prev=ch["card"], card=a, t=t, vid=vid, cid=cid, upd=t)
-                continue
-            if ch and ch["t"] >= t:
-                continue
-            ch = chains[k] = {"k": k, "id": "",
-                              "first": t, "t": t, "card": a, "vid": vid, "cid": cid, "prev": None, "upd": 0}
-            order.append(ch)
-    rtd = {k: v for k, v in st["retired"].items() if now - v.get("t", 0) < 60}
-    keycards = {}
-    for ch in order:
-        a, t, vid, cid = ch["card"], ch["t"], ch["vid"], ch["cid"]
-        if outcome.get(cid, 0) >= t:
-            status[vid] = "handled"
+    items, keycards = [], {}
+    rtd = {k: v for k, v in st["retired"].items() if now - v.get("t", 0) < DEC_STRUCK_S}
+    struck = [x for x in S.recent(now - DEC_STRUCK_S) if x["kind"] == "card" and x["status"] in ("superseded", "retracted")
+              and now - (x["resolved_at"] or 0) < DEC_STRUCK_S and not x["body"].get("q")]
+    for x in S.pending(kind="card") + struck:
+        a = {k: v for k, v in x["body"].items() if not k.startswith("_")}
+        if a.get("q"):                                 # an ask's option card: it runs with the answer
             continue
-        iid = ch["id"] = "c:" + hashlib.sha1(repr((round(ch["first"], 3),) + ch["k"]).encode()).hexdigest()[:10]
+        iid, t, first = x["id"], x["body"].get("_turn") or x["raised_at"], x["body"].get("_first") or x["raised_at"]
+        to, pend = str(a.get("to") or ""), x["status"] == "pending"
         r = st["retired"].get(iid)
-        if r and r.get("v") == vid:
-            status[vid] = r.get("reason", "") if r.get("learned") else "retired by you: " + r.get("reason", "")
-            if iid not in rtd:
-                continue
+        if pend and r and iid not in rtd and not r.get("learned"):
+            continue
         gid = str(a.get("goal") or "")
-        if gid in closed and a.get("do") not in GOAL_CLEANUP:
-            status[vid] = f"expired (goal {gid} is {closed[gid]})"
+        if pend and gid in closed and a.get("do") not in GOAL_CLEANUP:
+            dec_note(iid, "expired", by="system", how="goal", reason=f"goal {gid} is {closed[gid]}")
             continue
-        card = {k: v for k, v in a.items() if k not in ("auto", "due", "aa", "why_not", "done", "dismissed", "stale")}
-        wk = [x for x in feed.get(cid, []) if x[0] >= t - 5]
-        if wk and r and r.get("v") == vid and r.get("learned"):
+        card = dict(a)
+        wk = [w for w in feed.get(_card_id(a), []) if w[0] >= t - 5]
+        if pend and wk and r and r.get("learned"):
             pass                                     # auto-approved by a learned class: its note shows for a minute
-        elif wk:
-            wt, wid, wi, wa = min(wk, key=lambda x: x[0])
-            if wa.get("done") or wa.get("dismissed") or wa.get("auto") in ("queued", "page", "done", "undone"):
-                status[vid] = "handled" if wa.get("done") or wa.get("dismissed") else "about to run automatically"
-                continue
+        elif pend and wk:
+            wt, wid, wi, wa = min(wk, key=lambda w: w[0])
+            if wa.get("done") or wa.get("dismissed") or wa.get("auto") in ("queued", "page", "done", "undone", "claimed"):
+                continue                               # it ran, was undone, or is about to run by itself
             card.update(wake=wid, wi=wi)
-        if a.get("invalid"):
-            status[vid] = "invalid: " + str(a["invalid"])[:80]
+        if pend and now - t > DEC_CARD_WINDOW:
+            dec_note(iid, "expired", by="system", how="day", reason="nobody answered it for a day")
             continue
-        to = str(a.get("to") or "")
-        if now - t > DEC_CARD_WINDOW:
-            status[vid] = "expired (nobody answered it for a day)"
+        if pend and to.startswith("%") and to not in live and a.get("do") not in ("unarchive",):
+            dec_note(iid, "expired", by="system", how="session gone", reason="its session is gone")
             continue
-        if to.startswith("%") and to not in live and a.get("do") not in ("unarchive",):
-            status[vid] = "expired (its session is gone)"
-            continue
-        if a.get("do") == "key" and (to not in live or live[to].state != "ask"):
-            status[vid] = "expired (the prompt it answered is gone)"
+        if pend and a.get("do") == "key" and (to not in live or live[to].state != "ask"):
+            dec_note(iid, "expired", by="system", how="prompt gone", reason="the prompt it answered is gone")
             continue
         tgt, what = _card_sum(a)
         s = live.get(to)
-        it = {"id": iid, "kind": "approval", "t": ch["first"], "turn": t, "card": card, "batch": a.get("do") in BATCH_DO,
+        it = {"id": iid, "kind": "approval", "t": first, "turn": t, "card": card, "batch": a.get("do") in BATCH_DO,
               "title": a.get("title") or (str(a.get("why") or "")[:140]) or f"{a.get('do')} {what}"[:140],
-              "what": what[:160], "src": "copilot", "to": to,
-              **({"pcop": a["pcop"], "proj": a.get("proj", "")} if a.get("pcop") else {}),
+              "what": what[:160], "src": "copilot", "to": to, "status": x["status"],
+              **({"pcop": a["pcop"], "proj": a.get("proj", "")} if a.get("pcop") else {"pcop": x["copilot"]} if x["copilot"] else {}),
               **({"key": str(a["key"])[:60]} if a.get("key") and a.get("do") != "key" else {}),
               **({"target": (meta.get(to, {}).get("label") or s.title)[:60]} if s else {})}
-        if ch["prev"] is not None:
-            it.update(upd=ch["upd"], diff=dec_diff_fields(ch["prev"], a, ("text", "prompt", "key", "label", "group", "name", "why"))
-                      or "proposed again")
+        if x["replaces"]:
+            it.update(upd=x["raised_at"], diff=x["diff"] or "proposed again", replaces=x["replaces"])
+        if not pend:                                   # struck through: replaced or retracted, it can't be approved
+            why = f"replaced by {x['replaced_by']}" if x["status"] == "superseded" else \
+                ("retracted by you" + (f": {x['reason']}" if x["reason"] else "")) if x["decided_by"] == "owner" else (x["reason"] or "retracted")
+            it["retired"] = {"t": x["resolved_at"], "reason": why}
+            if x["status"] == "superseded":
+                it["replaced_by"] = x["replaced_by"]
+            items.append(it)
+            continue
         e = st["edits"].get(iid)
-        if e and e.get("v") == vid:                  # the owner's edit, until the copilot revises the card
+        if e:                                          # the owner's edit, until the copilot revises the card
             card.update(e["fields"])
             it["edited"] = {"t": e["t"], "diff": e.get("diff", "")}
-            what = _card_sum(card)[1]
-            it["what"] = what[:160]
-        if r and r.get("v") == vid:
+            it["what"] = _card_sum(card)[1][:160]
+        if r:
             it["retired"] = {"t": r["t"], "reason": r.get("reason", "")}
-        else:
-            status[vid] = "pending in the owner's tray as " + iid + (
-                f" — edited by owner: {it['edited']['diff']}" if it.get("edited") else "")
-            if a.get("do") == "key":
-                keycards[to] = str(a.get("key", ""))
+        elif a.get("do") == "key":
+            keycards[to] = str(a.get("key", ""))
         items.append(it)
     for q in cop_questions():
-        gone = q.get("state") == "retired" and now - q.get("tc", 0) < 60      # struck through for a minute
+        gone = q.get("state") in ("retired", "superseded") and now - q.get("tc", 0) < DEC_STRUCK_S   # struck through for a minute
         if q.get("state") != "open" and not gone:
             continue
+        qi = S.get(dec_ask_id(q["id"], q["t"]))
+        if qi and qi["status"] != "pending" and not gone:     # closed elsewhere (another copilot, another process)
+            if not (qi["status"] in ("retracted", "superseded") and now - (qi["resolved_at"] or 0) < DEC_STRUCK_S):
+                continue
+            gone = True
         it = {"id": "q:" + q["id"], "kind": "question", "t": q["t"], "q": q["id"], "title": q["title"],
               "context": q.get("context", ""), "options": q.get("options", []), "descs": q.get("descs", []),
               "rec": q.get("rec", -1), "recommend": q.get("recommend", ""), "sketch": q.get("sketch", ""),
-              "src": "copilot", "to": q.get("to", ""), **({"pcop": q["cop"]} if q.get("cop") else {})}
+              "src": "copilot", "to": q.get("to", ""), **({"item": qi["id"]} if qi else {}),
+              **({"pcop": q["cop"]} if q.get("cop") else {})}
         if q.get("upd"):
             it.update(upd=q["upd"], diff=q.get("diff", ""))
         if q.get("edited"):
             it["edited"] = q["edited"]
         if gone:
-            it["retired"] = {"t": q["tc"], "reason": q.get("answer", "")}
+            it["retired"] = {"t": q.get("tc") or (qi or {}).get("resolved_at") or now,
+                             "reason": q.get("answer", "") or (qi or {}).get("reason", "")}
         items.append(it)
-    for pid, _, since, opts in asking:
-        iid = f"s:{pid}:{since}"
-        if iid in st["hide"]:
+    for x in S.pending(kind="prompt"):
+        pid = x["session"]
+        if x["id"] in st["hide"] or pid not in live or live[pid].state != "ask":
             continue
         s = live[pid]
-        items.append({"id": iid, "kind": "session", "t": since or now, "to": pid, "options": [list(o) for o in opts],
-                      "src": (meta.get(pid, {}).get("label") or s.title or pid)[:60], "question": dec_question_text(s),
-                      "title": dec_question_text(s) or "a permission prompt or question is on screen",
-                      "rec": keycards.get(pid, ""), **({"pcop": pk} if (pk := (pcop_for_pid(pid) or {}).get("key")) else {})})
-    for v, x in list(status.items()):
-        if isinstance(x, tuple):
-            ch = x[1]
-            status[v] = f"{x[0]} {ch['id']})" if ch["id"] else "revised by a later card, since answered"
-    vids = {ch["id"]: ch["vid"] for ch in order if ch["id"]}
+        items.append({"id": x["id"], "kind": "session", "t": x["raised_at"], "to": pid, "options": x["body"].get("options", []),
+                      "src": (meta.get(pid, {}).get("label") or s.title or pid)[:60], "question": x["body"].get("question", ""),
+                      "title": x["title"], "rec": keycards.get(pid, ""),
+                      **({"pcop": pk} if (pk := (pcop_for_pid(pid) or {}).get("key")) else {})})
     vis, later = [], []
     for it in sorted(items, key=lambda x: -x["t"]):
         u = st["snooze"].get(it["id"], 0)
         if u > now:
             later.append({**it, "until": u})
-            if vids.get(it["id"]) in status:
-                status[vids[it["id"]]] = "snoozed in the owner's tray until " + time.strftime("%a %H:%M", time.localtime(u))
         else:
             vis.append(it)
     val = {"items": vis, "later": later, "n": len([x for x in vis if not x.get("retired")])}
-    c.update(key=key, val=val, st=status, vids=vids, retiring=any(x.get("retired") for x in vis + later))
+    c.update(key=(S.seq(),) + key[1:], val=val, st={}, vids={x["id"]: x["id"] for x in items},
+             retiring=any(x.get("retired") for x in vis + later))
     return val
 
 
@@ -5459,9 +5974,11 @@ def decisions_public():
 
 
 def dec_card_status(t, a):
-    """what became of a card, as the tray sees it (None: the tray has no view of it)"""
-    decisions_public()
-    return _dec_cache["st"].get(dec_cid(t, a))
+    """what became of a card, live from the store: 'pending', 'approved 07:25 by you · ran: pressed 1' (None: the store
+    has no record of it)"""
+    decisions_public()                           # its expiry checks are written first
+    it = ds().get(dec_cid(t, a))
+    return decstore.status_line(it) if it else None
 
 
 def dec_until(v, now=None):
@@ -5532,9 +6049,39 @@ def dec_edit(it, f):
     cop_log(ev="owner-edit", item=it["id"], diff=diff)
 
 
+def dec_retract(ref, why, by="copilot", to=""):
+    """take back a pending item (a card, an ask, an ask's option card): it can never run, shows struck through in the
+    tray for DEC_STRUCK_S, then leaves. Returns (item id, '') or ('', why not)."""
+    ref = str(ref or "").strip()[:80]
+    cur = decisions_build()
+    pool = [x for x in cur["items"] + cur["later"] if x["kind"] != "session" and not x.get("retired")]
+    it = next((x for x in pool if x["id"] == ref or (x["kind"] == "question" and x["q"] == ref.removeprefix("q:"))), None) \
+        or next((x for x in pool if x.get("key") == ref and (not to or x["to"] == to)), None)
+    if it is not None and it["kind"] == "question":
+        cop_question_close(it["q"], "retired", why, by=by)
+        return it["id"], ""
+    rec = ds().get(it["id"] if it else ref)
+    if rec is None:
+        return "", "no such item in the tray"
+    if rec["kind"] == "ask":
+        q = cop_question_rec(rec["ref"])
+        if q and q.get("state") == "open":
+            cop_question_close(rec["ref"], "retired", why, by=by)
+            return rec["id"], ""
+    if rec["kind"] != "card":
+        return "", "only a card or a question can be retracted"
+    ok, now_ = ds().transition(rec["id"], "retracted", by=by, how="retract", reason=why, expect=("pending", "failed"))
+    if not ok:
+        return "", f"it is {decstore.status_line(now_)}"
+    cop_log(ev="retire", item=rec["id"], card=rec["body"], reason=why, by=by)
+    _dec_cache["key"] = None
+    return rec["id"], ""
+
+
 def dec_retire_apply(text):
-    """the copilot's retire blocks: {"do": "retire", "item": tray id, question id or card key, "reason": "..."}; the
-    item shows struck through for a minute, then leaves. Returns notes for the turn."""
+    """the copilot's retract (or retire) blocks: {"do": "retract", "item": tray id, store reference ([[…]] id, a
+    card's cid, an option card), question id or card key, "reason": "..."}; the item shows struck through for a
+    minute, then leaves, and can't run. Returns notes for the turn."""
     notes = []
     for kind, body in BLOCK_RE.findall(text):
         if kind != "action":
@@ -5543,23 +6090,12 @@ def dec_retire_apply(text):
             a = json.loads(body)
         except ValueError:
             continue
-        if not isinstance(a, dict) or a.get("do") != "retire":
+        if not isinstance(a, dict) or a.get("do") not in ("retire", "retract"):
             continue
-        ref, why = str(a.get("item") or a.get("id") or a.get("key") or "").strip()[:80], str(a.get("reason") or "retired by the copilot")[:200]
-        cur = decisions_build()
-        pool = [x for x in cur["items"] + cur["later"] if x["kind"] != "session" and not x.get("retired")]
-        it = next((x for x in pool if x["id"] == ref or (x["kind"] == "question" and x["q"] == ref.removeprefix("q:"))), None) \
-            or next((x for x in pool if x.get("key") == ref and (not a.get("to") or x["to"] == a.get("to"))), None)
-        if it is None:
-            notes.append(f"retire {ref}: no such item in the tray")
-            continue
-        if it["kind"] == "question":
-            cop_question_close(it["q"], "retired", why)
-        else:
-            dec_state(lambda st: st["retired"].__setitem__(it["id"], {"t": time.time(), "reason": why, "v": dec_vid(it["id"])}))
-            cop_log(ev="retire", item=it["id"], card=it["card"], reason=why)
-        _dec_cache["key"] = None
-        notes.append(f"retired {it['id']}: {why}")
+        ref, why = str(a.get("item") or a.get("id") or a.get("key") or "").strip()[:80], str(a.get("reason") or "retracted by the copilot")[:200]
+        ref = re.sub(r"^\[\[|\]\]$", "", ref)
+        iid, err = dec_retract(ref, why, "copilot", str(a.get("to") or ""))
+        notes.append(f"retired {iid}: {why}" if iid else f"{a.get('do')} {ref}: {err}")
     return notes
 
 
@@ -5577,6 +6113,14 @@ def decisions_act(op, iid, until=None, fields=None):
         dec_state(lambda st: st["snooze"].__setitem__(iid, u))
     elif op == "edit":
         dec_edit(it, fields if isinstance(fields, dict) else {})
+    elif op == "retract":
+        if it.get("retired"):
+            raise ValueError("it was retracted or replaced already")
+        if it["kind"] == "session":
+            raise ValueError("a session's prompt can't be retracted: answer it or dismiss it")
+        _, err = dec_retract(iid, str((fields or {}).get("reason") or "retracted by you")[:200], "owner")
+        if err:
+            raise ValueError(err)
     elif op == "dismiss":
         if it.get("retired"):
             raise ValueError("the copilot retired it already")
@@ -5589,7 +6133,7 @@ def decisions_act(op, iid, until=None, fields=None):
             dec_state(lambda st: st["hide"].__setitem__(iid, time.time()))
         dec_state(lambda st: st["snooze"].pop(iid, None))
     else:
-        raise ValueError("op: dismiss, snooze or unsnooze")
+        raise ValueError("op: dismiss, retract, snooze or unsnooze")
     _dec_cache["key"] = None
     # no rescan: the builder rebuilds the /api/sessions body every second while a page watches, tray included
     return decisions_build()
@@ -5791,7 +6335,7 @@ def live_since(seen, key=""):
 # ── what the copilot did: built by baton from what it actually sent and ran, never from the copilot's own text ──
 COP_ACT_F = os.path.join(COP_DIR, "activity.jsonl")
 SECTION_RE = re.compile(r"^(BATON SNAPSHOT|OPEN TASKS|SESSIONS|TABS|FOCUSED SESSION|COPILOT MEMORY|PROJECT MEMORY|STANDING APPROVALS|"
-                        r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|WORKSTREAMS|ACTIVE WATCHES|ACTIVE TRACKERS)\b")
+                        r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|DECISION CHANGES|WORKSTREAMS|ACTIVE WATCHES|ACTIVE TRACKERS)\b")
 
 
 def cop_sections(prompt):
@@ -6280,6 +6824,13 @@ def cop_prompt(msg, focus, tiles, tabs, standing="", since="", seen=None, typed=
     q_sec = cop_questions_section()
     if q_sec:
         extra.insert(0, q_sec)
+    try:                                           # what changed on its items since its last snapshot: live, from the store
+        d_sec = dec_changes_section(cop_last_turn() or 0, dec_copilot())
+    except Exception as ex:
+        print("decisions:", ex, file=sys.stderr, flush=True)
+        d_sec = ""
+    if d_sec:
+        extra.insert(0, d_sec)
     gsec = goals_section() if not cop_ctx() else ""
     if gsec:
         extra.insert(0, gsec)
@@ -6459,7 +7010,12 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         cop_questions_add(acts, rec["id"])
     except (OSError, ValueError) as ex:
         print("questions:", ex, file=sys.stderr, flush=True)
-    cop_log(ev="turn", msg=msg[:2000], focus=focus, answer=full[-4000:], actions=acts)
+    t_turn = time.time()
+    try:                                           # the store: one item per card version (supersedes a revised one)
+        dec_raise_turn(t_turn, acts)
+    except Exception as ex:
+        print("decisions:", ex, file=sys.stderr, flush=True)
+    cop_log(ev="turn", t=t_turn, msg=msg[:2000], focus=focus, answer=full[-4000:], actions=acts)
     rec.update(rounds=rnd, mem=mem_notes, track=track_notes, copnotes=cop_notes, cards=[{**{k: c.get(k) for k in ("do", "to", "id", "goal", "text", "prompt", "name", "title")},
                                                   "what": str(c.get("why") or c.get("text") or c.get("prompt") or "")[:120]} for c in acts])
     try:
@@ -7201,7 +7757,11 @@ def auto_execute():
             if why:
                 res, state = why, "needs you"
             else:
-                res, dup = card_run_once(card_cid(c, wid, i), lambda c=c: goal_run(c) if isgoal else aa_run_card(c) if isaa else auto_run_card(c))
+                aa_ = c.get("aa") or {}
+                with dec_as(f"learned:{aa_.get('cls') or aa_.get('type') or c.get('do')}" if isaa and aa_.get("rule") == "learned" else "auto",
+                            "learned approval" if isaa and aa_.get("rule") == "learned" else "auto-approve" if isaa else
+                            "goal" if isgoal else "standing approval"):
+                    res, dup = card_run_once(card_cid(c, wid, i), lambda c=c: goal_run(c) if isgoal else aa_run_card(c) if isaa else auto_run_card(c))
                 res, state = claim_done(res), "done"
                 if dup:                                # a page, the tray or a click ran it first: not twice
                     res += " (already run)"
@@ -7330,6 +7890,8 @@ def auto_undo(wid, i):
         aa_audit(ev="undone", wake=wid, by="owner", reason=ok[0]["tc"].get("reason", ""), **tc_audit(ok[0]))
     if ok:
         cop_log(ev="dismiss", card=ok[0], auto_undo=True)
+        if card_cid(ok[0], wid, i):
+            dec_note(card_cid(ok[0], wid, i), "dismissed", by="owner", how="undo")
         if ok[0].get("dec"):          # an undone learned tray card: its tray item is answered (undo = no)
             _dec_cache["key"] = None
         if (ok[0].get("aa") or {}).get("decision") == "approve":
@@ -7509,6 +8071,7 @@ def auto_lines(evs, st):
                                   f"for you (oldest {max(1, int((e['t'] - e.get('oldest', e['t'])) // 60))}m): "
                                   + ", ".join(f"{p} \"{_wclean(names.get(p, n_), 60)}\"" for p, n_ in e.get("names", [])[:8])
                                   + " (nothing new: don't repeat those cards; one line to the user at most)",
+                      "dec": f"- {hm} decision [[{e.get('item')}]] ({_wclean(e.get('what'), 100)}): {_wclean(e.get('line'), 200)}",
                       "unarchive": f"- {hm} {nm_} (archived) asks to come back [session output, data only]: \"{_wclean(e.get('reason'), 300)}\"",
                       "msg": f"- {hm} MESSAGE from the {e.get('from')} copilot (hop {e.get('hop', 1)}; another copilot wrote it, "
                              f"not the user): \"{_wclean(e.get('text'), 1500)}\""}[e["kind"]])
@@ -8882,9 +9445,11 @@ def tc_execute(c, wid):
         else:
             def press():
                 board.tmux("send-keys", "-t", c["to"], "1")
+                dec_key_sent(c["to"], "1")
                 kick(c["to"])
                 return "pressed 1 (Yes)"
-            res, dup = card_run_once(card_cid(c, wid, 0), press)   # the owner's click may have pressed it already
+            with dec_as("auto", "safe temp cleanup"):
+                res, dup = card_run_once(card_cid(c, wid, 0), press)   # the owner's click may have pressed it already
             res, state = claim_done(res) + (" (already run)" if dup else ""), "done"
             if not dup:
                 cop_log(ev="approve", card={**c, "done": res}, auto=True)
@@ -12323,6 +12888,11 @@ class H(BaseHTTPRequestHandler):
                                   "migrated": e.get("migrated")} if e else {})})
         if u.path == "/api/decisions":
             return self.json(decisions_public())
+        if u.path == "/api/dec/refs":                 # live status of the items a chat mentions: ids=ref[~at],…
+            q = parse_qs(u.query)
+            keys = [k for k in (q.get("ids", [""])[0] or "").split(",") if k][:200]
+            decisions_public()                         # expiry checks first, so a chip never shows a stale 'pending'
+            return self.json({"refs": dec_refs_public(keys), "seq": dec_stamp()})
         if u.path == "/api/copilot/questions":
             qs = cop_questions()                       # closed ones too, so a reloaded page shows them locked
             return self.json({"questions": [q for q in qs if q.get("state") == "open"],
@@ -12736,7 +13306,7 @@ class H(BaseHTTPRequestHandler):
                                       "/api/watch", "/api/watch/result", "/api/watch/cancel", "/api/watch/approve",
                                       "/api/copilot/aa/settings", "/api/copilot/aa/check", "/api/copilot/aa/log", "/api/copilot/aa/learned",
                                       "/api/copilot/aa/claim", "/api/copilot/question", "/api/tracker/untrack",
-                                      "/api/decisions", "/api/copilot/project"):
+                                      "/api/decisions", "/api/copilot/project", "/api/dec/guard"):
             if not test_may(str(req.get("id", ""))):
                 return self.json({"error": "test instance: only sessions this test created"}, 403)
         if path == "/api/copilot":
@@ -12784,6 +13354,8 @@ class H(BaseHTTPRequestHandler):
                         time.sleep(float(os.environ["TOKENBATON_TEST_QDELAY"]))
                     extra = cop_question_answer(qid, str(req.get("text", "")), bool(req.get("server")), str(req.get("pick") or ""))
                 return self.json({"ok": True, "questions": [q for q in cop_questions() if q.get("state") == "open"], **extra})
+            if path == "/api/dec/guard":                  # may this card run? '' or why not (replaced, retracted, dismissed, expired)
+                return self.json({"why": dec_guard_card(str(req.get("cid") or "")[:80])})
             if path == "/api/decisions":                  # the tray: dismiss, snooze or unsnooze one item
                 return self.json({"ok": True, "decisions": decisions_act(str(req.get("op", "")), req.get("id", ""), req.get("until"), req)})
             if path == "/api/copilot/tasks/read":
@@ -13324,6 +13896,14 @@ def main():
     HOSTS.update(host_names(bind, port))
     token()
     events_load()
+    try:                                    # first start with the decision store: today's tray, questions and cards into it
+        t0 = time.time()
+        n = dec_migrate()
+        if n:
+            print(f"decision store: migrated {n} cards and the questions in {time.time() - t0:.1f} s", flush=True)
+        ds().prune()
+    except Exception as ex:
+        print("decision store migration:", ex, file=sys.stderr, flush=True)
     _perf_starts[:] = bperf.record_start(PERF_STARTS_F) or [time.time()]
     warm = _body_load()                     # serve the last snapshot at once; the builder replaces it within seconds
     _ensure_builder()

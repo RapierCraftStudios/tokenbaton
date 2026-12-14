@@ -965,7 +965,7 @@ svg.bars{height:auto}
 .decb .dbl{display:flex;gap:6px;align-items:baseline;font-weight:600}.decb .dbd{font-size:11px;color:var(--dim)}.decrb{font-size:9.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ink);background:var(--busy);border-radius:3px;padding:0 4px}
 .dect{display:flex;gap:6px;align-items:flex-end}.dect textarea{flex:1;min-width:0;resize:none;font:inherit;font-size:12px;padding:4px 6px;border-radius:6px;border:1px solid var(--line2);background:var(--field);color:var(--body)}
 .deca{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.deca .lnk{color:var(--dim);font-size:11px;text-decoration:underline;background:none;border:0;cursor:pointer;padding:0}.deca .sp{flex:1}
-.decupd,.decedit{color:var(--text2);text-decoration:underline dotted;cursor:help}.deci.retired{border-left-color:var(--faint);opacity:.6}.deci.retired .dectt,.deci.retired .decw{text-decoration:line-through}.decret{color:var(--dim);font-size:11.5px}
+.decupd,.decedit{color:var(--text2);text-decoration:underline dotted;cursor:help}.deci.retired{border-left-color:var(--faint);opacity:.6}.deci.retired .dectt,.deci.retired .decw{text-decoration:line-through}.decret{color:var(--dim);font-size:11.5px}.decdiff{color:var(--text2)}
 .decin,.decta{width:100%;min-width:0;font:inherit;font-size:12px;padding:4px 6px;border-radius:6px;border:1px solid var(--line2);background:var(--field);color:var(--body)}.decta{resize:vertical;max-height:40vh}.decin:focus-visible,.decta:focus-visible{outline:2px solid var(--hl);outline-offset:1px}
 .decempty{padding:8px 12px;color:var(--faint)}.declater{padding:2px 12px 6px}.declater .lnk{background:none;border:0;cursor:pointer;color:var(--dim);font-size:11px}
 .dechl{animation:dechl 1.8s ease-out}@keyframes dechl{from{background:color-mix(in srgb,var(--hl) 22%,transparent)}to{background:transparent}}
@@ -1410,6 +1410,10 @@ header.top :focus-visible,#hmenu :focus-visible{outline:2px solid var(--text);ou
 .clab{display:flex;align-items:center;width:100%;min-width:0;height:26px;padding:0 8px;border:1px solid var(--line2);border-radius:0;background:none;color:var(--text);font-size:var(--cs);font-weight:400;text-align:left;cursor:pointer;transition:color 140ms ease-out,border-color 140ms ease-out,opacity 140ms ease-out}
 .clab .clh,.clab .cls{min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .clab .cls{color:var(--dim);max-width:65%}.clab .cls::before{content:"\00a0·\00a0"}.clab .cls b{font-weight:400;font-family:var(--mono)}
+.dchip{display:inline;padding:0 5px;margin:0 1px;border:1px solid var(--line2);border-radius:0;background:none;color:var(--text2);font:inherit;font-size:.92em;line-height:1.35;cursor:pointer;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:baseline}
+.dchip.s-open{border-color:var(--accent);color:var(--text)}.dchip.s-done,.dchip.s-wait{border-color:transparent;color:var(--dim)}.dchip.s-bad{color:var(--ask)}
+.dchip.s-gone{border-color:transparent;color:var(--faint);text-decoration:line-through}.dchip:hover{border-color:var(--focus)}.dchip:focus-visible{outline:2px solid var(--text2);outline-offset:1px}
+del.dstale{color:var(--faint);text-decoration-color:var(--dim)}
 .clab:hover{border-color:var(--focus)}.clab:focus-visible{outline:2px solid var(--text2);outline-offset:1px}.clab.hl{border-color:var(--text2)}
 .clab.busy{color:var(--text2)}.clab.done{border-color:transparent;color:var(--faint)}.clab.done .cls{color:var(--faint)}.clab.cold{opacity:.55}
 .cnotes{margin-top:6px;font-size:var(--cs);color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1942,8 +1946,104 @@ async function autoSave(patch) { try { AUTO.feed.settings = (await api("/api/cop
 setInterval(() => $$("[data-due]").forEach(b => { b.textContent = Math.max(0, Math.round(+b.dataset.due - Date.now() / 1000)); }), 1000);
 const pidName = id => { const s = byId(id); return s ? nm(s) : id; };
 const named = t => String(t || "").replace(/%\d+\b/g, m => byId(m) ? nm(byId(m)) : m);   // sessions by name in everything the panel shows
+// ── live decision chips: a reply's [[c:…]] / [[q:…]] / [[prompt:%…]] references (and plain item ids, and what an old
+// reply said about a session's card or prompt) show the item's CURRENT status from baton's decision store, kept live:
+// the store's change counter rides on /api/sessions (dstore), and a change refetches the statuses on screen. Wording that
+// is no longer true ("still pending", "in your tray") is struck through in place, with the status after it ──
+const DS = {seq: -1, refs: new Map(), want: new Set(), tried: new Set(), busy: false, again: false};
+const dsHex = r => Array.from(new TextEncoder().encode(r), b => b.toString(16).padStart(2, "0")).join("");
+const dsUnhex = h => { try { return new TextDecoder().decode(new Uint8Array((h.match(/../g) || []).map(x => parseInt(x, 16)))); } catch (e) { return ""; } };
+const DS_REF = /\[\[\s*([%\w.@:-]{1,70})\s*\]\]/g;
+const DS_PLAIN = /(^|[^\w:%-])(c:[0-9a-f]{10}|q:[A-Za-z][\w-]{0,19}|s:%\d+:\d+)(?![\w-])/g;   // ids written out without brackets
+const DS_STALE = /\b(still (?:on (?:the same|that|a|its) (?:prompt|question)|waiting(?: on you| for you)?|pending|open|in your tray|there)|(?:is|are) (?:still )?(?:pending|waiting(?: on you| for you)?)|(?:already|sits?|waiting|is) in your tray|waits? (?:on|for) you(?:r (?:click|approval|ok))?|needs? your (?:ok|approval|click|answer)|awaiting (?:your )?(?:approval|answer)|not (?:approved|answered) yet)\b/i;
+const dsTok = (ref, implicit) => "\uE012" + (implicit ? "i" : "") + dsHex(ref) + "\uE013";
+function dsProtect(t) {          // before named() and md(): references become tokens neither touches
+  return String(t || "").replace(DS_REF, (_, r) => dsTok(r.trim())).replace(DS_PLAIN, (_, pre, r) => pre + r + dsTok(r, true));
+}
+function dsAt(it) { return it.at ? +it.at : it.doneAt ? it.doneAt / 1000 : 0; }
+// an old reply that talks about a session's card or prompt without naming it: which sessions it is about (its own
+// %ids, and those of the automatic update it answers)
+function dsCtx(it, mi) {
+  const ids = new Set(String(it.t || "").match(/%\d+/g) || []), w = COP.items?.[mi - 1];
+  if (w?.k === "wake") for (const l of w.lines || []) for (const m of String(l).match(/%\d+/g) || []) ids.add(m);
+  return [...ids].slice(0, 4);
+}
+// the stale-wording marks: each sentence that says something waits on you gets the items it is about; once one of
+// them has moved on (and moved on after the reply was written), the words are struck through and the status follows
+function dsPre(txt, it, mi) {
+  const at = dsAt(it); if (!at) return txt;
+  return txt.replace(/[^.!?\n]+[.!?]*/g, s => {
+    const m = s.match(DS_STALE); if (!m) return s;
+    let refs = [...s.matchAll(/\uE012i?([0-9a-f]+)\uE013/g)].map(x => dsUnhex(x[1]));
+    if (!refs.length) {
+      for (const pid of dsCtx(it, mi)) {
+        if (/\b(card|tray|approv\w*|yes|no|press\w*)\b/i.test(s)) refs.push(`card:${pid}~${at}`);
+        if (/\b(prompt|question|on screen|paused|stopped|asking|waiting)\b/i.test(s)) refs.push(`${pid}~${at}`);
+      }
+    }
+    if (!refs.length) return s;
+    refs.forEach(r => DS.want.add(r));
+    const tag = "\uE015" + dsHex(refs.join("\n")) + "\uE016";
+    return s.replace(new RegExp(DS_STALE.source, "gi"), w => tag + w + "\uE017");
+  });
+}
+const dsMoved = (x, at) => x && x.status !== "pending" && (!at || !x.resolved_at || x.resolved_at >= at - 2);
+function dsCls(x) {
+  if (!x) return "s-wait";
+  return x.status === "pending" ? "s-open" : ["failed"].includes(x.status) ? "s-bad" : ["superseded", "retracted"].includes(x.status) ? "s-gone" : "s-done";
+}
+function dsChip(ref, implicit) {
+  const x = DS.refs.get(ref); DS.want.add(ref);
+  if (!x && implicit) return "";                       // a plain id the store doesn't know: just text
+  const name = x ? (x.kind === "prompt" ? "prompt " + named(x.session) : x.kind === "ask" ? "ask " + (x.ref || "") : named(x.title || x.id)) : ref;
+  const full = x ? `${name} (${x.id}): ${named(x.line)}` : `${ref}: looking up…`;
+  return `<button class="dchip ${dsCls(x)}" data-dref="${esc(ref)}" title="${esc(full)}" aria-label="${esc(full)}">${esc(x ? named(x.line) : "…")}</button>`;
+}
+function dsPost(html, it) {
+  const at = it ? dsAt(it) : 0, shown = new Set();      // each item's chip once per reply
+  return html.replace(/\uE015([0-9a-f]*)\uE016([\s\S]*?)\uE017/g, (_, h, words) => {
+    const refs = dsUnhex(h).split("\n").filter(Boolean), moved = refs.map(r => DS.refs.get(r)).filter(x => dsMoved(x, at));
+    if (!moved.length) return words;
+    const why = moved.map(x => named(x.line)).join("; ");
+    const explicit = new Set(refs.filter(r => !r.includes("~")));     // a bracketed one has its own chip in the sentence
+    return `<del class="dstale" title="no longer true: ${esc(why)}">${words}</del>` +
+      refs.filter(r => !explicit.has(r) && !shown.has(r) && dsMoved(DS.refs.get(r), at)).map(r => (shown.add(r), " " + dsChip(r))).join("");
+  }).replace(/\uE012(i?)([0-9a-f]+)\uE013/g, (_, i, h) => { const r = dsUnhex(h), c = r ? dsChip(r, !!i) : ""; return c && i ? " " + c : c; });
+}
+function dsCheck(seq) {          // the store changed (or the page just loaded): statuses on screen are fetched again
+  if (seq == null || seq === DS.seq) return;
+  DS.seq = seq; DS.stale = true; dsFetch();
+}
+async function dsFetch() {
+  if (DS.busy) { DS.again = true; return; }
+  if (DS.stale) DS.tried.clear();
+  const keys = [...DS.want].filter(k => !DS.tried.has(k)).slice(-200);
+  DS.stale = false;
+  keys.forEach(k => DS.tried.add(k));
+  if (!keys.length) return;
+  DS.busy = true;
+  try {
+    const j = await api("/api/dec/refs?ids=" + encodeURIComponent(keys.join(",")));
+    let ch = false;
+    for (const k of keys) { const x = j.refs?.[k] || null, o = DS.refs.get(k);
+      if (JSON.stringify(x) !== JSON.stringify(o ?? null)) { ch = true; if (x) DS.refs.set(k, x); else DS.refs.delete(k); } }
+    if (ch && COP.open && !COP.busy) copDraw();
+  } catch (e) {}
+  DS.busy = false;
+  if (DS.again) { DS.again = false; dsFetch(); }
+}
+function dsGo(ref) {             // a chip: open the item in Decisions while it waits on you; else say what became of it
+  const x = DS.refs.get(ref); if (!x) return;
+  const tid = x.kind === "ask" ? "q:" + x.ref : x.id, d = decItems().find(y => y.id === tid);
+  if (!d || x.status !== "pending") { toast(`${x.kind === "prompt" ? "prompt " + named(x.session) : named(x.title || x.id)}: ${named(x.line)}`); return; }
+  DEC.hl = {id: d.id, until: Date.now() + 1600};
+  if (narrow()) decSheet(true); else { WAIT.open = true; localStorage.setItem("baton.waitopen", "true"); }
+  DEC.v++; decDraw(); copWaitSync();
+  const el = $(`${narrow() ? "#decsheetb" : "#copdec"} .deci[data-id="${CSS.escape(d.id)}"]`);
+  if (el) { el.tabIndex = -1; el.scrollIntoView({block: "nearest"}); el.focus({preventScroll: true}); }
+}
 function copText(t, live) {      // the answer without its blocks: read requests become a note, actions become cards
-  return named(t).replace(/```baton-read\s*\n([\s\S]*?)```/g, (_, b) => { try { const j = JSON.parse(b); return `\n\n_↳ ${j.search ? "searched “" + j.search + "”" : j.memory ? "read project memory " + (j.name || "index") : j.task ? "read a task answer" : "read " + pidName(j.read)}_\n\n`; } catch (e) { return ""; } })
+  return named(dsProtect(t)).replace(/```baton-read\s*\n([\s\S]*?)```/g, (_, b) => { try { const j = JSON.parse(b); return `\n\n_↳ ${j.search ? "searched “" + j.search + "”" : j.memory ? "read project memory " + (j.name || "index") : j.task ? "read a task answer" : "read " + pidName(j.read)}_\n\n`; } catch (e) { return ""; } })
     .replace(/```baton-action\s*\n[\s\S]*?```/g, "")
     .replace(/```baton-watch\s*\n([\s\S]*?)```/g, (_, b) => { try { const j = JSON.parse(b); return j.cancel ? `\n\n_↳ stop watch ${j.cancel}_\n\n` : `\n\n_↳ start watch: ${(j.script || "").split("/").pop()} every ${j.every || 60} s_\n\n`; } catch (e) { return ""; } })
     .replace(/```baton-sketch\s*\n[\s\S]*?```/g, "")     // a sketch is a link under the reply (skChips)
@@ -1953,7 +2053,7 @@ function copText(t, live) {      // the answer without its blocks: read requests
 // while an answer streams: baton blocks never show half-built (a "preparing card…" line until the reply is parsed),
 // a blinking cursor at the end, and one muted line per tool call where it happened
 function liveMd(t, cursor) {
-  return md(t.replace(/\n{3,}/g, "\n\n").replace(/\s+(?=\uE001)/g, "\n") + (cursor ? "\uE000" : "")).replace(/\uE001/g, `<span class="cprep">preparing card…</span>`).replace("\uE000", `<span class="ccur"></span>`);
+  return dsPost(md(t.replace(/\n{3,}/g, "\n\n").replace(/\s+(?=\uE001)/g, "\n") + (cursor ? "\uE000" : ""))).replace(/\uE001/g, `<span class="cprep">preparing card…</span>`).replace("\uE000", `<span class="ccur"></span>`);
 }
 function liveText(it) {
   const t = it.t, tl = it.tl || [], segs = []; let from = 0;
@@ -2774,8 +2874,8 @@ async function piFetch() {
 COP.qs = [];                              // open questions from the server (they outlive the page)
 function aiBody(it, mi, live) {
   if (it.live || it.tl?.length) return (liveText(it) || (it.status ? "" : `<div class="ctext">…</div>`)) + skChips(it);
-  const txt = copText(it.t).trim();
-  return `<div class="ctext">${md(txt) || (it.status ? "" : "…")}</div>${skChips(it)}`;     // asks: a label each (labsHTML); their options are in the tray
+  const txt = dsPre(copText(it.t).trim(), it, mi);
+  return `<div class="ctext">${dsPost(md(txt), it) || (it.status ? "" : "…")}</div>${skChips(it)}`;     // asks: a label each (labsHTML); their options are in the tray
 }
 function askRec(q) {                     // which option is recommended: the server says (q.rec); older items: match the label
   if (Number.isInteger(q.rec)) return q.rec;
@@ -3219,6 +3319,7 @@ function copDraw(live) {
   }
   if (COP.stick) el.scrollTop = el.scrollHeight;
   COP.v++; decDraw();
+  if (DS.seq >= 0 && [...DS.want].some(k => !DS.tried.has(k))) dsFetch();
 }
 function copItemHTML(it, mi, live) {
   return it.k === "dec" ? `<div class="hidden"></div>`          // a tray approval's card with no chat copy: it runs through copApprove from here
@@ -3270,6 +3371,10 @@ function labInfo(c, mi, it, S) {  // {head, st, cls, due}: cls open (waits on yo
   const t = c.do === "key" ? (c.to && byId(c.to) ? nm(byId(c.to)) : c.to || "") : labTarget(c);
   const head = (LAB_VERB[c.do] || c.do) + (c.do === "key" ? " " + c.key : "") + (t ? " → " + named(t) : "");
   if (c.invalid) return {head, st: "couldn't run", more: "couldn't run: " + named(c.invalid), cls: "done bad"};
+  const sx = c.item && typeof DS !== "undefined" ? (DS.want.add(c.item), DS.refs.get(c.item)) : null;   // the decision store's word on this version
+  if (sx?.status === "superseded") return {head, st: "replaced by " + sx.replaced_by, more: named(sx.line), cls: "done"};
+  if (sx?.status === "retracted") return {head, st: "retracted", more: named(sx.line), cls: "done"};
+  if (sx?.status === "expired" && !c.done) return {head, st: "expired", more: named(sx.line), cls: "done"};
   if (c.auto === "undone") return {head, st: "undone", cls: "done"};
   if (c.dismissed) return {head, st: "dismissed", cls: "done"};
   if (c.done) { const run = /…$/.test(c.done) || c.done === "approved · queued";
@@ -3544,6 +3649,9 @@ async function copApprove(mi, ci, btn, pick) {
   if ((c.q || c.do === "ask") && !pick) { toast("pick an option in the question: that runs its cards", true); return copDraw(); }
   if (!pick && cardOutdated(mi) && !c.confirm) { c.confirm = true; copDraw(); return; }   // outdated: the first click only asks
   btn = btn || {disabled: false, closest: () => $(`.card[data-card="${mi}:${ci}"]`) || {querySelector: () => null}};
+  if (c.cid && ["tab", "layout", "open"].includes(c.do)) {   // the page runs these itself: the decision store says first whether it still may (the server checks every other kind)
+    try { const g = await api("/api/dec/guard", {cid: c.cid}); if (g.why) { c.stale = "not run: " + g.why; toast(c.stale, true); return copDraw(); } } catch (e) {}
+  }
   const tb = btn.closest(".card")?.querySelector(".cbody"); if (tb) { if (c.do === "new") c.prompt = tb.value; else c.text = tb.value; }
   if (c.do === "watch" || c.do === "unwatch") {          // watches: baton validates and runs them, read-only
     btn.disabled = true;
@@ -3671,16 +3779,16 @@ function decCardMeta(c) {
 function decItemHTML(x, snoozed) {
   if (x.local) return decLocalHTML(x);
   const src = x.src === "copilot" ? "copilot" : named(x.src || ""), z = x.kind;
-  const mk = (x.upd ? ` · <span class="decupd" title="${esc(x.diff || "the copilot revised it")}">updated ${esc(ghm(x.upd))}</span>` : "") + (x.edited ? ` · <span class="decedit" title="${esc(x.edited.diff || "")}">edited by you</span>` : "");
+  const mk = (x.upd ? ` · <span class="decupd" title="${esc(x.diff || "the copilot revised it")}">${x.replaces ? "replaces " + esc(x.replaces) : "updated " + esc(ghm(x.upd))}</span>` : "") + (x.edited ? ` · <span class="decedit" title="${esc(x.edited.diff || "")}">edited by you</span>` : "");
   const kind = z === "approval" ? DO_LABEL[x.card?.do] || x.card?.do || "Approve" : z === "question" ? "Decision" : "Prompt" + (x.src ? " · " + named(x.src) : "");
   const tgt = z === "approval" ? named(x.target || x.card?.dir || "") : z === "session" ? named(x.src || "") : "";
   const ttl = z === "approval" ? tgt || named(x.title) : z === "session" ? decAsk(x) : named(x.title);
   const ptag = x.pcop ? `<span class="decproj" title="From the ${esc(copName(x.pcop))} copilot${x.proj ? " · " + esc(x.proj) : ""}">${esc(copName(x.pcop))}</span>` : "";
   const head = `<div class="decti"><b class="deck">${esc(kind)}</b>${ptag}${x.retired ? `<span class="dectt">${esc(ttl)}</span>` : `<button class="lnk dectt" data-dec="go" title="Show where this came from">${esc(ttl)}</button>`}<span class="decm">${z === "session" || z === "approval" ? "" : esc(src) + " · "}<span class="cage">${esc(age(x.t))}</span>${mk}${snoozed ? ` · back ${esc(decUntil(x.until))}` : ""}</span></div>`;
-  const tail = `<button class="lnk" data-dec="dismiss" title="Drop it for good">Dismiss</button>`;
+  const tail = (z !== "session" ? `<button class="lnk" data-dec="retract" title="Take it back: it can never run">Retract</button>` : "") + `<button class="lnk" data-dec="dismiss" title="Drop it for good">Dismiss</button>`;
   if (x.retired) return `<div class="deci retired" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="decret">${esc(x.retired.reason || "retired by the copilot")}</div></div>`;
   if (snoozed) return `<div class="deci later" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="deca"><button class="btn" data-dec="unsnooze" title="Bring it back now">Unsnooze</button><span class="sp"></span>${tail}</div></div>`;
-  let body = "", main = "";
+  let body = x.replaces && x.diff ? `<div class="decc decdiff" title="${esc(x.diff)}">replaces ${esc(x.replaces)}: ${esc(named(x.diff))}</div>` : "", main = "";
   const ed = DEC.edit.has(x.id), E = DEC.ed[x.id] ||= {};
   const edbar = `<div class="deca"><button class="btn pri" data-dec="save" title="Save your edit">Save</button><button class="btn" data-dec="cancel" title="Drop the edit">Cancel</button></div>`;
   if (ed && z === "question") return `<div class="deci editing" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="decol">${(x.options || []).map((o, i) => `<input class="decin" data-dec-ed="o${i}" value="${esc(E["o" + i] ?? o)}" aria-label="Option ${i + 1}" title="Option ${i + 1}">`).join("")}</div>${edbar}</div>`;
@@ -3689,14 +3797,14 @@ function decItemHTML(x, snoozed) {
   const editable = z === "question" || (z === "approval" && ["send", "draft", "new"].includes(x.card?.do)), elnk = editable ? `<button class="lnk" data-dec="edit" title="Change the wording before you decide">Edit</button>` : "";
   if (z === "question") {
     const rec = askRec(x), descs = x.descs || [];
-    body = (x.context ? `<div class="decc" title="${esc(named(x.context))}">${esc(named(x.context))}</div>` : "")
+    body += (x.context ? `<div class="decc" title="${esc(named(x.context))}">${esc(named(x.context))}</div>` : "")
       + `<div class="decol">${(x.options || []).map((o, i) => `<button class="decb${i === rec ? " rec" : ""}" data-dec="answer" data-o="${i}" title="${i === rec ? "Recommended: " : ""}${esc(o)}"><span class="dbl">${esc(o)}${i === rec ? `<span class="decrb">Recommended</span>` : ""}</span>${descs[i] ? `<span class="dbd">${esc(named(descs[i]))}</span>` : ""}</button>`).join("")}</div>`
       + (rec < 0 && x.recommend ? `<div class="decc">Recommended: ${esc(named(x.recommend))}</div>` : "")
       + `<div class="dect"><textarea rows="1" data-dec-txt placeholder="Something else? Answer in your own words…" title="Enter sends · Shift+Enter new line">${esc(DEC.txt[x.id] || "")}</textarea><button class="btn" data-dec="send" title="Send this answer instead of an option">Send</button></div>`;
     main = x.sketch ? `<button class="btn" data-dec="sketch" title="Open the sketch for this decision">${CI.pen}sketch</button>` : "";
   } else if (z === "approval") {
     const c = x.card || {}, tx = c.do === "send" || c.do === "draft" ? c.text : c.do === "new" ? c.prompt : "";
-    body = (!tx ? `<div class="decw">${esc(named(x.what || c.do))}</div>` : String(tx).length <= 140 ? `<div class="decx">${esc(named(tx))}</div>`
+    body += (!tx ? `<div class="decw">${esc(named(x.what || c.do))}</div>` : String(tx).length <= 140 ? `<div class="decx">${esc(named(tx))}</div>`
         : `<details class="decmore"${DEC.x.has(x.id) ? " open" : ""}><summary data-dec="x" title="Show all of it">${esc(decTr(named(tx), 140))}</summary><div class="decx">${esc(named(tx))}</div></details>`)
       + decCardMeta(c)
       + (c.why ? `<div class="decc" title="${esc(named(c.why))}">${esc(named(c.why))}</div>` : "");
@@ -3857,7 +3965,7 @@ async function decOp(x, op, until) {
   if (op === "unsnooze") { DEC.ung.add(x.id); DEC.gone.delete(x.id); DEC.v++; } else decGone(x.id);
   decDraw();
   try { const j = await api("/api/decisions", Object.assign({op, id: x.id}, until ? {until} : {})); if (j.decisions) D.decisions = j.decisions;
-    if (op === "dismiss") decChatMark(x); }
+    if (op === "dismiss" || op === "retract") decChatMark(x); }
   catch (e) { DEC.gone.delete(x.id); DEC.ung.delete(x.id); toast(e.message, true); }
   DEC.v++; decDraw();
 }
@@ -3927,6 +4035,7 @@ document.addEventListener("click", e => {
   else if (act === "send") { const t = $("[data-dec-txt]", row).value.trim(); if (!t) return; delete DEC.txt[x.id]; decAnswer(x, -1, t); }
   else if (act === "key") decKey(x, b.dataset.k);
   else if (act === "dismiss") decOp(x, "dismiss");
+  else if (act === "retract") decOp(x, "retract");
   else if (act === "snooze") decOp(x, "snooze", b.dataset.until);
   else if (act === "unsnooze") decOp(x, "unsnooze");
 });
@@ -4290,6 +4399,7 @@ function copInit() {
   document.addEventListener("input", e => { const t = e.target.closest?.("[data-qtxt]"); if (t) COP.qtxt[t.closest(".dq").dataset.qid] = t.value; });
   const copLogClick = e => {
     const lb = e.target.closest("[data-lab]"); if (lb) { labGo(lb.dataset.lab); return; }
+    const dc = e.target.closest("[data-dref]"); if (dc) { dsGo(dc.dataset.dref); return; }
     if (copQClick(e)) return;
     const q = e.target.closest("[data-q]"); if (q) { copSend(q.dataset.q); return; }
     const ac = e.target.closest("[data-act]");
@@ -4700,7 +4810,7 @@ function took(txt, date) {                  // an /api/sessions answer: this win
     if (!booted && !phone()) (window.requestIdleCallback || setTimeout)(() => { skfWarm(); skWarm(); }, {timeout: 4000});   // not on a phone: the drawing code is a big download on mobile data, so a sketch loads when opened   // the drawing code, ready before it's needed
     booted = true;
     for (const id of pendingNew.filter(byId)) { pendingNew = pendingNew.filter(x => x !== id); placeNew(id); }
-    render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); skCheck(j.sketch); artCheck(j.arts); ghOpensCheck(j.ghts);
+    render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); dsCheck(j.dstore); skCheck(j.sketch); artCheck(j.arts); ghOpensCheck(j.ghts);
   } catch (e) { console.warn("sessions", e); }
 }
 const byId = id => (D.all || D.sessions).find(s => s.id === id);

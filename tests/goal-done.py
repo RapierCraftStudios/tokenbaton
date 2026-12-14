@@ -183,7 +183,9 @@ with open(bw.COP_LOG, "a") as f:
 d = bw.decisions_build(sessions_now=[], now=now)
 gs = [(i["card"].get("do"), i["card"].get("goal")) for i in d["items"]]
 check("g9's spawn cards are gone from the tray, g10's stays", ("spawn", "g10") in gs and not any(g == "g9" for _, g in gs), gs)
-check("the copilot sees them as expired", sum(1 for v in bw._dec_cache["st"].values() if v == "expired (goal g9 is done)") == 2, bw._dec_cache["st"])
+g9 = [x for x in bw.ds().recent(0) if x["kind"] == "card" and x["body"].get("goal") == "g9"]
+check("the copilot sees them as expired (the decision store)", len(g9) == 2 and all(x["status"] == "expired" and x["reason"] == "goal g9 is done" for x in g9),
+      [(x["id"], x["status"], x["reason"]) for x in g9])
 bw.goal_finish("g10", "ok")
 d = bw.decisions_build(sessions_now=[], now=now + 1)
 check("finishing g10 drops its pending spawn card from the tray at once", not any(i["card"].get("goal") == "g10" for i in d["items"]), d["items"])

@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""baton's decision store: one record per thing that waits on a decision, with its live status.
+
+  tokenbaton-decisions get REF...          the item(s) REF names, as JSON (c:…, q74 / q:q74, %252 / prompt:%252, a card's cid)
+  tokenbaton-decisions pending [--copilot KEY]   every pending item
+
+Items (kind):
+  card    a copilot card (one version: a revision is a new item, the old one superseded)
+  ask     a copilot question (its option cards are cards tied to it by body.q)
+  prompt  a session's permission prompt or question on screen (id s:%pid:since)
+
+Lifecycle (status):
+  pending → approved | answered | auto          a decision was taken (by whom, when, how)
+          → dismissed | expired | superseded | retracted | resolved     closed with no run
+  approved | answered | auto → executed | failed
+  failed → approved | auto | executed          (a failed run gives the card back for another try)
+A prompt is "resolved" when it leaves the screen: how says by what (owner click, card, auto-approve, typed in
+terminal, timeout, session gone).
+
+Storage: SQLite in WAL mode ($TOKENBATON_HOME/baton-decisions.db). Many writers (the main copilot, per-project
+copilots, the learner, the auto loop, the page's clicks, another process) and the first one wins: every transition
+is a compare-and-set in one transaction. The jsonl logs stay what they are (history, the learner's input); this
+is the live state. Both the server and the per-project copilots import this module: the schema lives here only.
+"""
+import json, os, re, sqlite3, sys, threading, time
+
+SCHEMA_VERSION = 1
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS items (
+  id          TEXT PRIMARY KEY,          -- c:<10 hex> (one card version), q:<qid>@<t>, s:%pid:<since>
+  kind        TEXT NOT NULL,             -- card | ask | prompt
+  ref         TEXT NOT NULL DEFAULT '',  -- the short name: the question id, the pane id, the card's tray chain id
+  copilot     TEXT NOT NULL DEFAULT '',  -- '' the main copilot, else a project copilot's key
+  project     TEXT NOT NULL DEFAULT '',  -- the project folder (~/…) when known
+  session     TEXT NOT NULL DEFAULT '',  -- the pane it acts on or is about
+  chain       TEXT NOT NULL DEFAULT '',  -- what a later revision shares (same key, or same action + target)
+  title       TEXT NOT NULL DEFAULT '',
+  body        TEXT NOT NULL DEFAULT '{}',-- JSON: the card, the question and its options, the prompt's options
+  status      TEXT NOT NULL,
+  decision    TEXT NOT NULL DEFAULT '',  -- approved | answered | auto | dismissed | retracted | ... (kept after the run)
+  decided_by  TEXT NOT NULL DEFAULT '',  -- owner | copilot | auto | learned:<class> | terminal | system
+  decided_at  REAL,
+  how         TEXT NOT NULL DEFAULT '',  -- owner click, tray, auto-approve, typed in terminal, timeout, ...
+  answer      TEXT NOT NULL DEFAULT '',
+  reason      TEXT NOT NULL DEFAULT '',  -- why it was dismissed, retracted, expired; the error of a failed run
+  result      TEXT NOT NULL DEFAULT '',  -- what the run did
+  replaces    TEXT NOT NULL DEFAULT '',  -- the item this one revises
+  replaced_by TEXT NOT NULL DEFAULT '',
+  diff        TEXT NOT NULL DEFAULT '',  -- one line: what changed against the item it replaces
+  raised_at   REAL NOT NULL,
+  resolved_at REAL,                      -- left pending
+  done_at     REAL,                      -- executed or failed
+  updated_at  REAL NOT NULL,
+  seq         INTEGER NOT NULL DEFAULT 0 -- the change counter when it last changed (live updates: changed since N)
+);
+CREATE INDEX IF NOT EXISTS items_status ON items(status, kind);
+CREATE INDEX IF NOT EXISTS items_cop ON items(copilot, status);
+CREATE INDEX IF NOT EXISTS items_session ON items(session, kind, status);
+CREATE INDEX IF NOT EXISTS items_chain ON items(chain, status);
+CREATE INDEX IF NOT EXISTS items_ref ON items(ref, raised_at);
+CREATE INDEX IF NOT EXISTS items_seq ON items(seq);
+CREATE INDEX IF NOT EXISTS items_upd ON items(updated_at);
+CREATE TABLE IF NOT EXISTS aliases (    -- other names of an item: a card's run-once cid, its tray chain id
+  alias TEXT PRIMARY KEY,
+  item  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (     -- every transition, append-only
+  seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+  item    TEXT NOT NULL,
+  t       REAL NOT NULL,
+  status  TEXT NOT NULL,
+  by      TEXT NOT NULL DEFAULT '',
+  how     TEXT NOT NULL DEFAULT '',
+  copilot TEXT NOT NULL DEFAULT '',
+  detail  TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS events_item ON events(item);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+"""
+
+PENDING = "pending"
+DECIDED = ("approved", "answered", "auto")
+CLOSED = ("dismissed", "expired", "superseded", "retracted", "resolved")
+RESULT = ("executed", "failed")
+STATUSES = (PENDING,) + DECIDED + CLOSED + RESULT
+# from → the statuses it may move to
+NEXT = {PENDING: set(DECIDED + CLOSED + RESULT)}
+for _s in DECIDED:
+    NEXT[_s] = set(RESULT) | {"dismissed"}        # an auto-queued card the owner undid
+NEXT["failed"] = set(DECIDED) | {"executed", "dismissed", "expired", "superseded", "retracted"}
+for _s in CLOSED + ("executed",):
+    NEXT[_s] = set()
+# a prompt answered by a key is executed once it leaves the screen
+NO_RUN = {"superseded": "it was replaced by {replaced_by}", "retracted": "it was retracted{by_reason}",
+          "dismissed": "it was dismissed", "expired": "it expired{reason_s}", "resolved": "it was already answered {how}"}
+
+REF_RE = re.compile(r"\[\[\s*(?:(c|card|q|ask|prompt|p|s)\s*:\s*)?([%A-Za-z0-9_.@:-]{1,64})\s*\]\]")
+
+
+def now():
+    return time.time()
+
+
+class Store:
+    """one per process. Connections are per thread; writes are short transactions (BEGIN IMMEDIATE), so two
+    copilots writing at once queue for a few ms and never lose an update."""
+
+    def __init__(self, path):
+        self.path = path
+        self._tls = threading.local()
+        self._seq = 0
+        self._cache = {}                 # small read caches keyed by the change counter
+        self._hooks = []                 # fn(item, prev status) after every committed transition
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        db = self.db()
+        db.executescript(SCHEMA)
+        db.execute("INSERT OR IGNORE INTO meta VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
+
+    # ── plumbing ──
+    def db(self):
+        c = getattr(self._tls, "c", None)
+        if c is None:
+            c = sqlite3.connect(self.path, timeout=10, isolation_level=None, check_same_thread=False)
+            c.row_factory = sqlite3.Row
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("PRAGMA synchronous=NORMAL")
+            c.execute("PRAGMA busy_timeout=10000")
+            self._tls.c = c
+        return c
+
+    class _write:
+        def __init__(self, db):
+            self.db = db
+
+        def __enter__(self):
+            self.db.execute("BEGIN IMMEDIATE")
+            return self.db
+
+        def __exit__(self, et, *a):
+            self.db.execute("ROLLBACK" if et else "COMMIT")
+
+    def on_change(self, fn):
+        self._hooks.append(fn)
+
+    def _fire(self, changes):
+        for it, prev in changes:
+            for fn in self._hooks:
+                try:
+                    fn(it, prev)
+                except Exception as ex:          # a hook never breaks a write
+                    print("decisions hook:", ex, file=sys.stderr, flush=True)
+
+    def seq(self):
+        """the change counter: the newest event's seq (cheap; one indexed lookup)"""
+        r = self.db().execute("SELECT max(seq) FROM events").fetchone()
+        return r[0] or 0
+
+    @staticmethod
+    def _row(r):
+        if r is None:
+            return None
+        d = dict(r)
+        try:
+            d["body"] = json.loads(d["body"] or "{}")
+        except ValueError:
+            d["body"] = {}
+        return d
+
+    def _event(self, db, item, t, status, by="", how="", copilot="", detail=""):
+        cur = db.execute("INSERT INTO events(item, t, status, by, how, copilot, detail) VALUES (?,?,?,?,?,?,?)",
+                         (item, t, status, by, how, copilot, detail[:500] if isinstance(detail, str) else json.dumps(detail)[:500]))
+        return cur.lastrowid
+
+    # ── reads ──
+    def get(self, ref, at=None):
+        """the item a reference names: an id, an alias (cid, tray chain id), a question id (newest), a pane id
+        (its newest prompt; at: the one on screen at that time), 'prompt:%252', 'q:q74', 'c:…'"""
+        db = self.db()
+        ref = str(ref or "").strip()
+        if not ref:
+            return None
+        r = db.execute("SELECT * FROM items WHERE id=?", (ref,)).fetchone()
+        if r is None:
+            a = db.execute("SELECT item FROM aliases WHERE alias=?", (ref,)).fetchone()
+            if a:
+                r = db.execute("SELECT * FROM items WHERE id=?", (a[0],)).fetchone()
+        if r is None:
+            m = re.match(r"^(?:(prompt|p|s|q|ask|card|c):)?(.+)$", ref)
+            kind, name = (m.group(1) or ""), m.group(2)
+            live_at = " AND raised_at<=? AND (resolved_at IS NULL OR resolved_at>=?)"
+            if name.startswith("%") and kind in ("card", "c"):
+                # the card for that session that was waiting at that time (a message that says "the Yes card")
+                q = "SELECT * FROM items WHERE kind='card' AND session=?" + (live_at if at else " AND status='pending'") + \
+                    " ORDER BY raised_at DESC LIMIT 1"
+                r = db.execute(q, (name, at + 2, at - 2) if at else (name,)).fetchone()
+            elif kind in ("card", "c"):
+                return None
+            elif name.startswith("%") or kind in ("prompt", "p", "s"):
+                name = name if name.startswith("%") else "%" + name
+                q = "SELECT * FROM items WHERE kind='prompt' AND ref=?" + (live_at if at else "") + " ORDER BY raised_at DESC LIMIT 1"
+                r = db.execute(q, (name, at + 2, at - 2) if at else (name,)).fetchone()
+            else:
+                q = "SELECT * FROM items WHERE kind='ask' AND ref=?" + (" AND raised_at<=?" if at else "") + \
+                    " ORDER BY raised_at DESC LIMIT 1"
+                r = db.execute(q, (name, at + 2) if at else (name,)).fetchone()
+                if r is None and at:
+                    r = db.execute("SELECT * FROM items WHERE kind='ask' AND ref=? ORDER BY raised_at LIMIT 1", (name,)).fetchone()
+        return self._row(r)
+
+    def many(self, refs, at=None):
+        return {r: it for r in refs for it in [self.get(r, at)] if it}
+
+    def pending(self, kind=None, copilot=None, session=None):
+        q, a = "SELECT * FROM items WHERE status='pending'", []
+        if kind:
+            q += " AND kind=?"; a.append(kind)
+        if copilot is not None:
+            q += " AND copilot=?"; a.append(copilot)
+        if session:
+            q += " AND session=?"; a.append(session)
+        return [self._row(r) for r in self.db().execute(q + " ORDER BY raised_at", a)]
+
+    def since(self, seq, limit=500):
+        """items changed after change number seq, oldest change first"""
+        return [self._row(r) for r in self.db().execute(
+            "SELECT * FROM items WHERE seq>? ORDER BY seq LIMIT ?", (int(seq), limit))]
+
+    def recent(self, since_t, copilot=None):
+        q, a = "SELECT * FROM items WHERE updated_at>=?", [since_t]
+        if copilot is not None:
+            q += " AND copilot=?"; a.append(copilot)
+        return [self._row(r) for r in self.db().execute(q + " ORDER BY raised_at", a)]
+
+    def history(self, item):
+        return [dict(r) for r in self.db().execute("SELECT * FROM events WHERE item=? ORDER BY seq", (item,))]
+
+    def meta(self, k, v=None):
+        db = self.db()
+        if v is None:
+            r = db.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
+            return r[0] if r else None
+        db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (k, str(v)))
+        return v
+
+    # ── writes ──
+    def raise_item(self, iid, kind, *, ref="", copilot="", project="", session="", chain="", title="", body=None,
+                   t=None, aliases=(), supersedes=(), diff="", by="copilot", status=PENDING, **closed):
+        """record a new item (idempotent: an id it has is left alone, its aliases added). supersedes: items this one
+        revises (ids or references); each that is still pending or failed is marked superseded by this one, at once,
+        in the same transaction. closed: decision/decided_by/... for a migrated item that is already settled.
+        Returns (item, [ids it superseded])."""
+        t = t or now()
+        db, changes, sup = self.db(), [], []
+        olds = []
+        for s in supersedes or ():
+            o = self.get(s) if s else None
+            if o and o["id"] != iid and o["status"] in (PENDING, "failed") and o not in olds:
+                olds.append(o)
+        with self._write(db):
+            ex = db.execute("SELECT * FROM items WHERE id=?", (iid,)).fetchone()
+            for a in aliases:
+                if a and a != iid:
+                    db.execute("INSERT OR REPLACE INTO aliases VALUES (?,?)", (a, iid))
+            if ex is not None:
+                return self._row(ex), []
+            rep = olds[0]["id"] if olds else closed.pop("replaces", "")
+            seq = self._event(db, iid, t, status, by, closed.get("how", ""), copilot, "raised")
+            cols = dict(id=iid, kind=kind, ref=ref, copilot=copilot, project=project, session=session, chain=chain,
+                        title=str(title)[:300], body=json.dumps(body or {}, ensure_ascii=False), status=status,
+                        replaces=rep, diff=diff[:300], raised_at=t, updated_at=t, seq=seq)
+            for k, v in closed.items():
+                if k in ("decision", "decided_by", "decided_at", "how", "answer", "reason", "result", "resolved_at",
+                         "done_at", "replaced_by"):
+                    cols[k] = v
+            db.execute(f"INSERT INTO items({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", list(cols.values()))
+            for o in olds:
+                cur = db.execute("SELECT status FROM items WHERE id=?", (o["id"],)).fetchone()
+                if not cur or cur[0] not in (PENDING, "failed"):
+                    continue
+                s2 = self._event(db, o["id"], t, "superseded", by, "revised", o["copilot"], iid)
+                db.execute("UPDATE items SET status='superseded', decision='superseded', decided_by=?, decided_at=?, "
+                           "replaced_by=?, resolved_at=?, updated_at=?, seq=? WHERE id=?", (by, t, iid, t, t, s2, o["id"]))
+                sup.append(o["id"])
+                changes.append((o["id"], o["status"]))
+            new = self._row(db.execute("SELECT * FROM items WHERE id=?", (iid,)).fetchone())
+        self._fire([(self.get(i), p) for i, p in changes] + [(new, None)])
+        return new, sup
+
+    def transition(self, ref, status, *, by="", how="", reason="", result="", answer="", t=None, expect=None,
+                   detail=""):
+        """move an item to status, if its lifecycle allows it (and, with expect, only from those statuses): the
+        compare-and-set that makes the first writer win. Returns (ok, item as it is now)."""
+        if status not in STATUSES:
+            raise ValueError(f"no such status {status!r}")
+        it = self.get(ref)
+        if it is None:
+            return False, None
+        t = t or now()
+        db = self.db()
+        with self._write(db):
+            r = db.execute("SELECT * FROM items WHERE id=?", (it["id"],)).fetchone()
+            cur = r["status"]
+            ok = status in NEXT.get(cur, set()) and (expect is None or cur in expect)
+            if not ok:
+                return False, self._row(r)
+            seq = self._event(db, it["id"], t, status, by, how, r["copilot"], detail or reason or result or answer)
+            sets = {"status": status, "updated_at": t, "seq": seq}
+            if status in DECIDED + CLOSED or (status in RESULT and not r["decision"]):
+                sets.update(decision=status if status not in RESULT else (r["decision"] or ""), decided_by=by or r["decided_by"],
+                            decided_at=t)
+                if status in RESULT and not r["decision"]:
+                    sets["decision"] = "approved" if r["kind"] != "prompt" else ""
+            if cur == PENDING:
+                sets["resolved_at"] = t
+            if status in RESULT:
+                sets["done_at"] = t
+            for k, v in (("how", how), ("reason", reason), ("result", result), ("answer", answer)):
+                if v:
+                    sets[k] = str(v)[:1000]
+            db.execute(f"UPDATE items SET {', '.join(k + '=?' for k in sets)} WHERE id=?", [*sets.values(), it["id"]])
+            new = self._row(db.execute("SELECT * FROM items WHERE id=?", (it["id"],)).fetchone())
+        self._fire([(new, cur)])
+        return True, new
+
+    def update_body(self, ref, body=None, title=None):
+        """content changes that are not a new version (the owner's edit before approving)"""
+        it = self.get(ref)
+        if not it:
+            return None
+        db = self.db()
+        with self._write(db):
+            seq = self._event(db, it["id"], now(), it["status"], "", "edit")
+            db.execute("UPDATE items SET body=?, title=?, updated_at=?, seq=? WHERE id=?",
+                       (json.dumps(body if body is not None else it["body"], ensure_ascii=False),
+                        str(title if title is not None else it["title"])[:300], now(), seq, it["id"]))
+        return self.get(it["id"])
+
+    def alias(self, alias, ref):
+        it = self.get(ref)
+        if it and alias:
+            db = self.db()
+            with self._write(db):
+                db.execute("INSERT OR REPLACE INTO aliases VALUES (?,?)", (alias, it["id"]))
+
+    def guard(self, ref):
+        """'' when the item may run now (or the store has no view of it); else why not, in a few words"""
+        it = self.get(ref)
+        if not it:
+            return ""
+        st = it["status"]
+        if st in NO_RUN:
+            by = {"owner": "you", "copilot": "the copilot"}.get(it["decided_by"], it["decided_by"])
+            return NO_RUN[st].format(replaced_by=it["replaced_by"] or "a newer version",
+                                     by_reason=(f" by {by}" if by else "") + (f": {it['reason']}" if it["reason"] else ""),
+                                     reason_s=f" ({it['reason']})" if it["reason"] else "", how=it["how"] or "elsewhere")
+        return ""
+
+    def prune(self, keep_s=14 * 86400):
+        """settled items older than keep_s go (pending ones stay)"""
+        cut = now() - keep_s
+        db = self.db()
+        with self._write(db):
+            old = [r[0] for r in db.execute("SELECT id FROM items WHERE status!='pending' AND updated_at<?", (cut,))]
+            for i in old:
+                db.execute("DELETE FROM items WHERE id=?", (i,))
+                db.execute("DELETE FROM aliases WHERE item=?", (i,))
+            db.execute("DELETE FROM events WHERE t<? AND item NOT IN (SELECT id FROM items)", (cut,))
+        return len(old)
+
+
+# ── how an item reads to the owner and to the copilot ──
+WHO = {"owner": "you", "copilot": "the copilot", "auto": "auto mode", "terminal": "in the terminal", "system": "baton"}
+
+
+def who(by):
+    by = str(by or "")
+    if by.startswith("learned:"):
+        return "learned approval (" + by[8:] + ")"
+    return WHO.get(by, by)
+
+
+def hm(t):
+    return time.strftime("%H:%M", time.localtime(t)) if t else ""
+
+
+def status_line(it, now_t=None):
+    """one line, present tense, with who and when: 'pending', 'approved 07:25 by you · ran: pressed 1',
+    'superseded 07:29 by c:…', 'expired (its session is gone)'"""
+    if not it:
+        return "unknown"
+    st = it["status"]
+    if st == PENDING:
+        return "pending" + (f" (replaces {it['replaces']})" if it.get("replaces") else "")
+    dec, by, at = it.get("decision") or "", who(it.get("decided_by")), hm(it.get("decided_at"))
+    if st == "superseded":
+        return f"superseded {at} by {it['replaced_by']}"
+    if st == "retracted":
+        return f"retracted {at} by {by}" + (f": {it['reason']}" if it.get("reason") else "")
+    if st in ("dismissed", "expired"):
+        return f"{st} {at}" + (f" by {by}" if st == "dismissed" and by else "") + (f" ({it['reason']})" if it.get("reason") else "")
+    if st == "resolved":
+        return f"answered {at} {it.get('how') or 'elsewhere'}"
+    head = f"{dec or 'approved'} {at}" + (f" by {by}" if by else "") + (f": {it['answer']}" if it.get("answer") else "")
+    if st == "executed":
+        return head + (f" · ran: {it['result']}" if it.get("result") else " · ran")
+    if st == "failed":
+        return head + f" · failed: {it.get('reason') or it.get('result') or '?'}"
+    return head + " · running"
+
+
+def public(it):
+    """what the page needs to draw a chip"""
+    if not it:
+        return None
+    return {k: it.get(k) for k in ("id", "kind", "ref", "copilot", "session", "title", "status", "decision", "decided_by",
+                                   "decided_at", "how", "answer", "reason", "result", "replaces", "replaced_by", "diff",
+                                   "raised_at", "resolved_at", "done_at", "seq")} | {"line": status_line(it)}
+
+
+def refs_in(text):
+    """the [[…]] references in a reply: [(whole match, reference as the store reads it)]"""
+    out = []
+    for m in REF_RE.finditer(text or ""):
+        k, name = (m.group(1) or "").lower(), m.group(2)
+        if k in ("prompt", "p", "s"):
+            ref = name if name.startswith(("%", "s:")) else "%" + name
+        elif k in ("q", "ask"):
+            ref = "q:" + name if not name.startswith("q:") else name
+        elif k in ("c", "card"):
+            ref = "c:" + name
+        else:
+            ref = name
+        out.append((m.group(0), ref))
+    return out
+
+
+def main(argv):
+    path = os.path.join(os.environ.get("TOKENBATON_HOME") or os.path.expanduser("~/.tokenbaton"), "baton-decisions.db")
+    if not os.path.exists(path):
+        print("no decision store at " + path, file=sys.stderr)
+        return 1
+    st = Store(path)
+    if argv[:1] == ["get"] and argv[1:]:
+        print(json.dumps([public(st.get(r)) or {"ref": r, "status": "unknown"} for r in argv[1:]], indent=1))
+        return 0
+    if argv[:1] == ["pending"]:
+        cop = argv[argv.index("--copilot") + 1] if "--copilot" in argv else None
+        for it in st.pending(copilot=cop):
+            print(f"{it['id']}\t{it['kind']}\t{it['session']}\t{it['title'][:80]}")
+        return 0
+    print(__doc__.split("\n\n")[1], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

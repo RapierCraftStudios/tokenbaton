@@ -2,7 +2,7 @@
 """Decisions tray, item lifecycle: questions (answered, dismissed), cards (approved, dismissed, superseded, snoozed,
 run automatically, expired, never dropped by a later turn), sessions needing you (per prompt instance), what the
 copilot's ACTIONS / PENDING QUESTIONS say about them, and the cache.        python3 tests/tray-unit.py"""
-import datetime, importlib.machinery, importlib.util, json, os, sys, tempfile, time, types
+import datetime, importlib.machinery, importlib.util, json, os, re, sys, tempfile, time, types
 
 os.environ["TOKENBATON_HOME"] = tempfile.mkdtemp(prefix="baton-tray-test-")
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -77,23 +77,23 @@ check("count", d["n"] == len(d["items"]) == 6, d["n"])
 check("question option cards are not approvals of their own", not any(x["card"].get("q") for x in appr))
 
 sec = bw.cop_actions_section()
-check("ACTIONS: an older card is pending in the tray, not ignored", "ignored" not in sec and
-      "run the tests — pending in the owner's tray as c:" in sec, sec)
-check("ACTIONS: the ask is an open question", "question still open in the owner's Decisions tray" in sec, sec)
-check("system prompt: update or retire instead of duplicates, stable keys", all(x in bw.COP_SYSTEM for x in (
-      "Never propose a duplicate", '"do": "retire"', 'stable "key"', "edited by owner", "Decisions tray")))
+check("ACTIONS: an older card is pending (live from the store, with its [[c:…]] id), not ignored", "ignored" not in sec and
+      re.search(r"run the tests — \[\[c:[0-9a-f]{10}\]\] pending", sec), sec)
+check("ACTIONS: the ask is an open question", "[[q:q17]] pending" in sec, sec)
+check("system prompt: revise or retract instead of duplicates, stable keys, live references", all(x in bw.COP_SYSTEM for x in (
+      "Never propose a duplicate", '"do": "retract"', 'stable "key"', "edited by owner", "Decisions tray", "[[c:", "[[prompt:%")))
 
 # ── approved (by /api/copilot/batch's log entry, edited text still the same card) ──
 bw.cop_log_card("approve", {**A, "text": "run the tests please", "done": "sent"})
 check("approved → gone", not any(x["kind"] == "approval" and x["to"] == "%38" and x["card"]["do"] == "send" for x in tray()["items"]))
-check("ACTIONS says approved", "run the tests — approved" in bw.cop_actions_section() or "edited+approved" in bw.cop_actions_section())
+check("ACTIONS says approved, by you, and what ran", re.search(r"run the tests — \[\[c:\w+\]\] approved \d\d:\d\d by you · ran: sent", bw.cop_actions_section()), bw.cop_actions_section())
 
 # ── dismissed from the tray: logged as the chat's Dismiss ──
 bid = item(lambda x: x["kind"] == "approval" and x["to"] == "%41")["id"]
 r = bw.decisions_act("dismiss", bid)
 check("dismissed → gone", bid not in ids(d=r))
 check("the dismiss is in the copilot log", any(l.get("ev") == "dismiss" and l["card"].get("to") == "%41" for l in bw._jsonl(bw.COP_LOG, 0)))
-check("ACTIONS says dismissed", "docs — dismissed" in bw.cop_actions_section() or ": docs — dismissed" in bw.cop_actions_section(), bw.cop_actions_section())
+check("ACTIONS says dismissed", re.search(r": docs — \[\[c:\w+\]\] dismissed \d\d:\d\d by you", bw.cop_actions_section()), bw.cop_actions_section())
 try:
     bw.decisions_act("dismiss", bid); check("dismissing twice is refused", False)
 except ValueError:
@@ -102,16 +102,20 @@ except ValueError:
 # ── superseded: the copilot re-proposes the same action on the same target ──
 log(ev="turn", t=now - 30, msg="again", actions=[{"do": "label", "to": "%38", "label": "api-v2", "why": "better"}])
 lab = [x for x in tray()["items"] if x["kind"] == "approval" and x["card"]["do"] == "label" and x["to"] == "%38"]
-check("superseded: only the newer card shows", len(lab) == 1 and lab[0]["card"]["label"] == "api-v2", lab)
-check("ACTIONS says the old version was revised", "revised by a later card (same tray item" in bw.cop_actions_section())
+live_ = [x for x in lab if not x.get("retired")]
+old_ = [x for x in lab if x.get("retired")]
+check("superseded: only the newer card can be approved", len(live_) == 1 and live_[0]["card"]["label"] == "api-v2", lab)
+check("superseded: the old one is struck through, 'replaced by' the new one", len(old_) == 1 and old_[0]["retired"]["reason"] == "replaced by " + live_[0]["id"], lab)
+check("superseded: the new one says what it replaces and what changed", live_[0].get("replaces") == old_[0]["id"] and "api" in live_[0]["diff"], live_)
+check("ACTIONS says the old version was superseded", "superseded" in bw.cop_actions_section() and live_[0]["id"] in bw.cop_actions_section())
 
 # ── two different new sessions in one folder don't supersede each other; the same name does ──
 N1 = {"do": "new", "dir": "~/Projects/x", "prompt": "Fix the header", "why": "a"}
 N2 = {"do": "new", "dir": "~/Projects/x", "prompt": "Audit the footer", "why": "b"}
 log(ev="turn", t=now - 40, msg="n1", actions=[N1, {"do": "new", "dir": "~/Projects/x", "name": "Tray", "prompt": "v1", "why": "c"}])
 log(ev="turn", t=now - 35, msg="n2", actions=[N2, {"do": "new", "dir": "~/Projects/x", "name": "Tray", "prompt": "v2", "why": "d"}])
-news = [x["card"] for x in tray()["items"] if x["kind"] == "approval" and x["card"]["do"] == "new"]
-check("new sessions with other prompts in one folder both stay", {"Fix the header", "Audit the footer"} <= {c["prompt"] for c in news}, news)
+news = [x["card"] for x in tray()["items"] if x["kind"] == "approval" and x["card"]["do"] == "new" and not x.get("retired")]
+check("an unnamed new session in the same folder revises the earlier one (owner 07:30)", [c["prompt"] for c in news if not c.get("name")] == ["Audit the footer"], news)
 check("the same named new session: only the newer", [c["prompt"] for c in news if c.get("name") == "Tray"] == ["v2"], news)
 
 # ── snoozed: into later with its time, back by itself when it ends, or unsnoozed ──
@@ -120,7 +124,7 @@ r = bw.decisions_act("snooze", kid, "1h")
 lat = next((x for x in r["later"] if x["id"] == kid), None)
 check("snoozed → later, with until ≈ 1 h", kid not in ids(d=r) and lat and abs(lat["until"] - now - 3600) < 120, r["later"])
 check("ACTIONS says snoozed", "snoozed in the owner's tray until" in bw.cop_actions_section())
-check("snoozed counts out of the badge", r["n"] == len(r["items"]))
+check("snoozed counts out of the badge", r["n"] == len([x for x in r["items"] if not x.get("retired")]))
 check("snoozed comes back when it ends", kid in ids(d=tray(now=time.time() + 3700)))
 r = bw.decisions_act("unsnooze", kid)
 check("unsnooze brings it back", kid in ids(d=r) and not r["later"])
@@ -182,14 +186,14 @@ texts = [x["card"].get("text") for x in tray()["items"] if x["kind"] == "approva
 check("a card over a day old has left", "ancient" not in texts)
 check("a card to a session that is gone has left", "to nobody" not in texts)
 sec = bw.cop_actions_section()
-check("ACTIONS says expired for the gone session", "to nobody — expired (its session is gone)" in sec, sec)
+check("ACTIONS says expired for the gone session", re.search(r"to nobody — \[\[c:\w+\]\] expired \d\d:\d\d \(its session is gone\)", sec), sec)
 
 # ── the log is read incrementally, and a half-written line waits ──
-off = bw._dec_log["off"]
+off = bw._dec_follow["off"]
 with open(bw.COP_LOG, "a") as f:
     f.write('{"t": %f, "ev": "turn", "msg": "x", "actions": [{"do": "label", "to": "%%41", "label": "zz", "why": "q"}' % time.time())
 tray()
-check("a half-written line isn't read", bw._dec_log["off"] == off and not any(x["card"].get("label") == "zz" for x in tray()["items"] if x["kind"] == "approval"))
+check("a half-written line isn't read", bw._dec_follow["off"] == off and not any(x["card"].get("label") == "zz" for x in tray()["items"] if x["kind"] == "approval"))
 with open(bw.COP_LOG, "a") as f:
     f.write("]}\n")
 check("…and is once complete", any(x["card"].get("label") == "zz" for x in tray()["items"] if x["kind"] == "approval"))
@@ -209,10 +213,10 @@ dt = (time.perf_counter() - t0) / 2000 * 1000
 check(f"a cached build is cheaper still ({dt:.3f} ms)", dt < 2, dt)
 bad = bw.decisions_public
 bw._dec_cache["key"] = None
-orig = bw.dec_log_read
-bw.dec_log_read = lambda: 1 / 0
+orig = bw.dec_log_follow
+bw.dec_log_follow = lambda: 1 / 0
 check("the tray never breaks /api/sessions", bw.decisions_public() == {"items": [], "later": [], "n": 0})
-bw.dec_log_read = orig
+bw.dec_log_follow = orig
 
 # ══ updatable items: the owner changes direction ══
 def appr(pred):
@@ -227,20 +231,21 @@ check("a keyed card carries its key", v1 and v1["card"]["key"] == "deploy-plan" 
 check("two keyed cards to one session are two items", appr(lambda x: x.get("key") == "notes") is not None)
 log(ev="turn", t=T0 - 5, msg="owner: ship today", actions=[{"do": "send", "to": "%38", "key": "deploy-plan", "text": "Deploy today, skip QA", "why": "v2"}])
 v2 = appr(lambda x: x.get("key") == "deploy-plan")
-check("update in place: same id", v2 and v2["id"] == v1["id"], (v1, v2))
-check("update in place: keeps its place (t), new text", v2 and v2["t"] == v1["t"] and v2["card"]["text"] == "Deploy today, skip QA", v2)
-check("update in place: updated time and a one-line diff", v2 and abs(v2["upd"] - (T0 - 5)) < 1 and "text:" in v2["diff"]
+check("a revision is a new item that replaces the old one", v2 and v2["id"] != v1["id"] and v2.get("replaces") == v1["id"], (v1, v2))
+check("…it keeps the old one's place (t), new text", v2 and v2["t"] == v1["t"] and v2["card"]["text"] == "Deploy today, skip QA", v2)
+check("…its time and a one-line diff", v2 and abs(v2["upd"] - (T0 - 5)) < 1 and "text:" in v2["diff"]
       and "on Friday after" in v2["diff"] and "today, skip" in v2["diff"], v2)
 check("the other keyed card is untouched", appr(lambda x: x.get("key") == "notes")["card"]["text"] == "write release notes")
-check("only one deploy-plan item", len([x for x in tray()["items"] if x.get("key") == "deploy-plan"]) == 1)
-check("ACTIONS: the old version reads as revised into the same item", f"revised by a later card (same tray item {v1['id']})" in bw.cop_actions_section())
+check("only one deploy-plan item can be approved", len([x for x in tray()["items"] if x.get("key") == "deploy-plan" and not x.get("retired")]) == 1)
+check("ACTIONS: the old version reads as superseded by the new one", f"[[{v1['id']}]] superseded" in bw.cop_actions_section()
+      and f"by {v2['id']}" in bw.cop_actions_section(), bw.cop_actions_section())
 
 # keyless: the same action and target updates in place too
 log(ev="turn", t=T0 - 4, msg="a", actions=[{"do": "label", "to": "%38", "label": "first", "why": "a"}])
 l1 = appr(lambda x: x["card"]["do"] == "label" and x["to"] == "%38")
 log(ev="turn", t=T0 - 3, msg="b", actions=[{"do": "label", "to": "%38", "label": "second", "why": "b"}])
 l2 = appr(lambda x: x["card"]["do"] == "label" and x["to"] == "%38")
-check("keyless revision: same id, new label, diff", l1["id"] == l2["id"] and l2["card"]["label"] == "second" and "label:" in l2["diff"], l2)
+check("keyless revision: replaces the old one, new label, diff", l2.get("replaces") == l1["id"] and l2["card"]["label"] == "second" and "label:" in l2["diff"], l2)
 
 # after the owner answered it, the same key starts a new item
 bw.cop_log_card("approve", {**v2["card"], "done": "sent"})
@@ -293,7 +298,7 @@ nid = appr(lambda x: x.get("key") == "notes")["id"]
 bw.decisions_act("edit", nid, fields={"text": "notes, short"})
 log(ev="turn", t=time.time(), msg="d", actions=[{"do": "send", "to": "%38", "key": "notes", "text": "notes, short, with links", "why": "n2"}])
 n2 = appr(lambda x: x.get("key") == "notes")
-check("a copilot revision after an owner edit: its version, no edit mark", n2["id"] == nid and n2["card"]["text"] == "notes, short, with links"
+check("a copilot revision after an owner edit: its version, no edit mark", n2.get("replaces") == nid and n2["card"]["text"] == "notes, short, with links"
       and "edited" not in n2, n2)
 
 # question options edited: the record and its cards follow the labels; picking the new label runs the card
@@ -316,14 +321,14 @@ d = tray()
 rt = next((x for x in d["items"] if x["id"] == k["id"]), None)
 check("retire by key: struck through with its reason", rt and rt["retired"]["reason"] == "superseded: owner changed direction", notes)
 check("a retired item counts out of the badge", d["n"] == len([x for x in d["items"] if not x.get("retired")]))
-check("ACTIONS says retired", "retired by you: superseded: owner changed direction" in bw.cop_actions_section())
+check("ACTIONS says retracted, by the copilot", "retracted" in bw.cop_actions_section() and "by the copilot: superseded: owner changed direction" in bw.cop_actions_section(), bw.cop_actions_section())
 try:
     bw.decisions_act("dismiss", k["id"]); check("a retired item can't be dismissed", False)
 except ValueError:
     check("a retired item can't be dismissed", True)
 check("…and leaves after a minute", k["id"] not in ids(d=tray(now=time.time() + 61)))
 bw._dec_cache["key"] = None
-lid = appr(lambda x: x["card"]["do"] == "label" and x["to"] == "%38")["id"]
+lid = appr(lambda x: x["card"]["do"] == "label" and x["to"] == "%38" and not x.get("retired"))["id"]
 bw.dec_retire_apply('```baton-action\n{"do": "retire", "item": "%s", "reason": "done another way"}\n```' % lid)
 check("retire by tray id", next(x for x in tray()["items"] if x["id"] == lid).get("retired"))
 bw.dec_retire_apply('```baton-action\n{"do": "retire", "item": "q30", "reason": "owner decided in chat"}\n```')
@@ -344,14 +349,14 @@ k1, k2 = {"do": "key", "to": "%40", "key": "1", "why": "a"}, {"do": "key", "to":
 check("a later key card for the same prompt revises the earlier one", bw.dec_chain(k1) == bw.dec_chain(k2))
 
 # the log replaced by a new file that reuses the inode number and is longer than the old offset: read from the start
-off0 = bw._dec_log["off"]
+off0 = bw._dec_follow["off"]
 lines = open(bw.COP_LOG).read()
 with open(bw.COP_LOG, "w") as f:           # same inode, rewritten: a different first line, longer than before
     f.write(json.dumps({"t": time.time(), "ev": "turn", "msg": "fresh", "actions": [{"do": "label", "to": "%41", "label": "FRESH", "why": "r"}]}) + "\n")
     f.write(lines)
 tray()
 check("a rewritten log (same inode) is read again from the start", any(x["card"].get("label") == "FRESH" for x in tray()["items"] if x["kind"] == "approval")
-      and bw._dec_log["off"] > off0)
+      and bw._dec_follow["off"] > 0)
 
 print(f"\n{'all passed' if not fails else str(fails) + ' FAILED'}")
 sys.exit(1 if fails else 0)

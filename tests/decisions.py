@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """decision items: the copilot's "ask" action, its cards, pending questions and answers.   python3 tests/decisions.py"""
-import importlib.machinery, importlib.util, os, sys, tempfile, time, types
+import importlib.machinery, importlib.util, os, re, sys, tempfile, time, types
 
 os.environ["TOKENBATON_HOME"] = tempfile.mkdtemp(prefix="baton-dec-test-")
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -135,7 +135,8 @@ again = bw.cop_question_answer("qp", "About 18", True, "About 18")
 check("a second pick runs nothing and returns the first answer and what it did", again == {"already": "About 18", "prev": [{"do": "send", "to": "%51", "done": "sent"}]} and len(typed) == 1, again)
 check("a different later answer doesn't replace the first", bw.cop_question_answer("qp", "Around twenty", True, "Around twenty")["already"] == "About 18" and len(typed) == 1)
 sec = bw.cop_actions_section()
-check("ACTIONS reports the picked card approved and the other dismissed", "say 18 — approved → sent" in sec and "keep twenty — dismissed" in sec, sec)
+check("ACTIONS reports the picked card approved and the other dismissed", re.search(r"say 18 — \[\[c:\w+\]\] (approved|answered) \d\d:\d\d by you · ran: sent", sec)
+      and re.search(r"keep twenty — \[\[c:\w+\]\] dismissed", sec), sec)
 r4 = bw.cop_actions("""```baton-action
 {"do": "ask", "id": "qf", "title": "Counts?", "options": ["Show", "Round"], "to": "%51",
  "cards": [{"do": "send", "to": "%51", "text": "show", "for": "Show"}, {"do": "send", "to": "%51", "text": "round", "for": "Round"}]}
