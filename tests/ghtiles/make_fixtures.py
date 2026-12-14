@@ -218,6 +218,19 @@ for state in ("running", "failed", "success"):
         "requested_reviewers": [{"login": "carol"}], "assignees": [{"login": "release-bot"}], "milestone": {"title": "December"}}, f'W/"pull-{state}"')
     put(d, f"repos/{R}/issues/{PR}/timeline?per_page=100&page=1", TIMELINE, 'W/"tl"')
     put(d, f"repos/{R}/pulls/{PR}/files?per_page=100&page=1", FILES, 'W/"files"')
+    # an issue the PR fixes (phase 3), and #88 asked as an issue (it's a PR: the PR view)
+    put(d, f"repos/{R}/issues/81", {"number": 81, "title": "Cart total rounding", "state": "closed" if state == "success" else "open", "state_reason": "completed" if state == "success" else None,
+        "user": {"login": "carol"}, "created_at": iso(T0 - 86400), "closed_at": iso(T0) if state == "success" else None, "comments": 1,
+        "body_html": '<p>Totals are off by <strong>5 cents</strong>.</p><ol start="2"><li>add 3 items</li></ol><script>window.__pwned = 9</script>',
+        "labels": [{"name": "bug"}, {"name": "checkout"}], "milestone": {"title": "December"}, "assignees": [{"login": "dev"}],
+        "html_url": f"https://github.com/{R}/issues/81"}, f'W/"issue81-{state}"')
+    put(d, f"repos/{R}/issues/81/timeline?per_page=100&page=1", [
+        {"event": "commented", "user": {"login": "dev"}, "created_at": iso(T0 - 7200), "body_html": "<p>On it.</p>"},
+        {"event": "cross-referenced", "actor": {"login": "dev"}, "created_at": iso(T0 - 3600), "source": {"issue": {"number": 88, "title": "Release 2026-12-14: staging -> main", "state": "closed" if state == "success" else "open",
+            "pull_request": {"merged_at": iso(T0) if state == "success" else None}, "html_url": f"https://github.com/{R}/pull/88", "repository": {"full_name": R}}}},
+        {"event": "cross-referenced", "actor": {"login": "dev"}, "created_at": iso(T0 - 3500), "source": {"issue": {"number": 90, "title": "Discussion", "state": "open", "html_url": f"https://github.com/{R}/issues/90", "repository": {"full_name": R}}}},
+        {"event": "assigned", "actor": {"login": "owner"}, "assignee": {"login": "dev"}, "created_at": iso(T0 - 3400)}] + ([{"event": "closed", "actor": {"login": "release-bot"}, "created_at": iso(T0)}] if state == "success" else []), 'W/"tl81"')
+    put(d, f"repos/{R}/issues/{PR}", {"number": PR, "title": "Release 2026-12-14: staging -> main", "pull_request": {"url": "x"}, "state": "open"}, 'W/"i88"')
     put(d, f"repos/{R}/actions/runs?head_sha={SHA}&per_page=50", {"workflow_runs": [
         {"id": RID, "name": "Deploy to Production (Blue-Green)", "head_branch": "main"},
         {"id": 7003, "name": "Sync OpenAPI Spec", "head_branch": "main"},

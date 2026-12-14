@@ -12,7 +12,7 @@ import {join} from "node:path";
 
 const base = process.argv[2];
 if (!base || /:(7461|7465|7471)\b/.test(base)) { console.error("give a test instance's address, never the real baton"); process.exit(2); }
-const {GHT_CTL: CTL, GHT_CTL_SECRET: SECRET, GHT_RUN: RUN, GHT_PR: PR, SHOTS_ONLY} = process.env;
+const {GHT_CTL: CTL, GHT_CTL_SECRET: SECRET, GHT_RUN: RUN, GHT_PR: PR, SHOTS_ONLY} = process.env;   // (+ GHT_ISSUE for screenshots)
 const ctl = (path, body = {}) => fetch(CTL + path, {method: "POST", headers: {"X-Ctl": SECRET}, body: JSON.stringify(body)}).then(async r => { const t = await r.text(); if (!r.ok) throw new Error(path + ": " + t); return t; });
 const arg = (k, d) => process.argv.includes(k) ? process.argv[process.argv.indexOf(k) + 1] : d;
 const SHOTS = arg("--shots", "");
@@ -77,6 +77,11 @@ try {
     await shot("real-pr-files");
     await ev(`${P(PR)}.querySelector('[data-ghtab="checks"]')?.click(); true`); await sleep(800);
     await shot("real-pr-desktop");
+    if (process.env.GHT_ISSUE) {
+      await ev(`ghOpen(${JSON.stringify(process.env.GHT_ISSUE)}); true`); await until(`${P(process.env.GHT_ISSUE)}?.querySelector(".ghmd") && true`, 30000);
+      await ev(`${P(process.env.GHT_ISSUE)}.querySelector('[data-pact="max"]').click(); true`); await sleep(2500);
+      await shot("real-issue-desktop");
+    }
     await phoneView();
     await ev(`ghOpen(${JSON.stringify(RUN)}); true`); await until(`document.querySelector("#ghfull .ghn") && true`, 30000); await sleep(800);
     await shot("real-run-phone");
@@ -153,6 +158,18 @@ try {
   check("kept: task boxes (read-only), tables, links out (relative ones to github.com)", cv.box && cv.table && cv.rel === "noopener noreferrer", cv);
   check("timeline: the opening post, pushes, label, comment, reviews and a reference; reviewers summarised", cv.tl === 7 && cv.rev.some(r => /bad.*requested changes/.test(r)) && cv.rev.some(r => /ok.*approved/.test(r)) && /waiting on carol/.test(cv.side), cv);
   await shot("4a-pr-conversation");
+  // phase 3: the issue the PR references opens as baton's issue tile (a link inside a GitHub view, too)
+  await ev(`${P(PR)}.querySelector('.ghev a[href="https://github.com/acme/shop/issues/81"]').click(); true`);
+  const iss = await until(`(() => { const p = ${P("acme/shop#issue/81")}; const md = p?.querySelector(".ghmd"); if (!md) return null;
+    return {title: p.querySelector(".tl .x").textContent, st: p.querySelector(".ghs").textContent, b: md.querySelector("strong")?.textContent, start: md.querySelector("ol")?.getAttribute("start"),
+      labs: [...p.querySelectorAll(".ghlab")].map(x => x.textContent), prs: [...p.querySelectorAll(".ghcl .ghc")].map(x => x.querySelector(".ghcw").textContent), side: p.querySelector(".ghside").textContent,
+      tl: p.querySelectorAll(".ghtli").length, pwned: window.__pwned, scripts: p.querySelectorAll(".ghmd script").length, focus: curTab().slots[curTab().focus]?.pin}; })()`, 10000).catch(e => null);
+  check("an issue link opens baton's issue tile: body, labels, milestone, assignees", iss && iss.title === "#81 Cart total rounding" && /open/.test(iss.st) && iss.b === "5 cents" && iss.start === "2"
+    && iss.labs.join() === "bug,checkout" && /milestone December/.test(iss.side) && /assigned dev/.test(iss.side) && iss.focus === "@gh:acme/shop#issue/81", iss);
+  check("its linked PRs (not other issues) and its timeline; nothing ran", iss && iss.prs.join() === "#88 · open" && iss.tl === 5 && iss.pwned === undefined && iss.scripts === 0, iss);
+  await shot("4c-issue");
+  await ev(`${P("acme/shop#issue/81")}.querySelector(".ghcl .ghc").click(); true`);
+  check("a linked PR opens its PR tile", !!(await until(`curTab().slots[curTab().focus]?.pin === "${key(PR)}"`, 5000).catch(() => null)));
   await ev(`${P(PR)}.querySelector('[data-ghtab="files"]').click(); true`);
   const fl = await until(`(() => { const p = ${P(PR)}; const fs = [...p.querySelectorAll(".ghf")]; if (fs.length < 3) return null;
     return {n: fs.length, open: fs.map(f => f.classList.contains("on")), add: fs[0].querySelectorAll("tr.a").length, del: fs[0].querySelectorAll("tr.d").length, ln: fs[0].querySelector("tr.a td:nth-child(2)")?.textContent,
@@ -235,6 +252,10 @@ try {
   check("phone: a check opens its run in the sheet, with a back button", ps === "800007", ps);
   await ev(`document.querySelector("#ghfull [data-ghback]").click(); true`);
   check("phone: back returns to the PR", !!(await until(`document.querySelector("#ghfull").dataset.ght === ${JSON.stringify(PR)} && !document.querySelector("#ghfull [data-ghback]")`, 5000).catch(() => null)));
+  await ev(`ghSheet("acme/shop#issue/81"); true`);
+  const pi = await until(`(() => { const s = document.querySelector("#ghfull"); if (!s?.querySelector(".ghmd")) return null; const v = s.querySelector(".ghv"); return {wide: v.scrollWidth - v.clientWidth, h: Math.round(s.querySelector(".ghcl .ghc").getBoundingClientRect().height)}; })()`, 10000).catch(() => null);
+  check("phone: an issue fits the screen, its linked PR rows are 44 px", pi && pi.wide <= 0 && pi.h >= 44, pi);
+  await shot("6b-phone-issue");
   await ev(`document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true})); true`);
   check("phone: Escape closes it", await ev(`!document.querySelector("#ghfull")`));
   await ev(`addEventListener("click", e => { window.__dp = e.defaultPrevented; e.preventDefault(); }); true`);

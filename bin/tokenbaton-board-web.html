@@ -2292,9 +2292,10 @@ const GH = {d: {}, log: {}, busy: new Set(), stack: [], t: 0, opens: {stamp: nul
 const GH_NAME = "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
 const GH_URL_RES = [[new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/actions/runs/(\\d+)(?:/job/(\\d+))?(?:/attempts/\\d+)?/?(?:[?#].*)?$`), m => [`${m[1]}#run/${m[2]}`, m[3] ? +m[3] : 0, ""]],
   [new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/pull/(\\d+)(?:/(checks|files|commits))?/?(?:[?#].*)?$`), m => [`${m[1]}#pr/${m[2]}`, 0, m[3] === "checks" ? "checks" : m[3] === "files" ? "files" : ""]],
-  [new RegExp(`^(${GH_NAME})#(run|pr)/(\\d+)$`), m => [`${m[1]}#${m[2]}/${m[3]}`, 0, ""]]];
+  [new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/issues/(\\d+)/?(?:[?#].*)?$`), m => [`${m[1]}#issue/${m[2]}`, 0, ""]],
+  [new RegExp(`^(${GH_NAME})#(run|pr|issue)/(\\d+)$`), m => [`${m[1]}#${m[2]}/${m[3]}`, 0, ""]]];
 function ghTarget(u) { const s = String(u || "").trim(); for (const [re, f] of GH_URL_RES) { const m = re.exec(s); if (m) return f(m); } return null; }
-const ghUrl = t => { const [repo, rest] = String(t).split("#"), [k, n] = (rest || "").split("/"); return `https://github.com/${repo}/${k === "run" ? "actions/runs" : "pull"}/${n}`; };
+const ghUrl = t => { const [repo, rest] = String(t).split("#"), [k, n] = (rest || "").split("/"); return `https://github.com/${repo}/${({run: "actions/runs", pr: "pull", issue: "issues"})[k] || "pull"}/${n}`; };
 const GH_LIVE = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
 const GH_BAD = new Set(["failure", "timed_out", "startup_failure", "action_required"]);
 const GH_WORD = {success: "passed", failure: "failed", cancelled: "cancelled", skipped: "skipped", in_progress: "running", queued: "queued", waiting: "waiting",
@@ -2489,6 +2490,22 @@ function ghPrFilesHTML(t, v) {
   if (F.err && !F.files.length) return `<div class="ghlogn">${esc(F.err)}</div>`;
   return ghFilesHTML(t, F.files, v.files, F) + (F.busy || F.more ? `<div class="ghlogn">loading more files…</div>` : "");
 }
+// phase 3: an issue — its body, labels, milestone, assignees, the timeline, and the PRs that reference it
+function ghIssueHTML(t, v) {
+  const st = v.state === "open" ? "queued" : v.reason === "not_planned" ? "skipped" : "success";
+  const word = v.state === "open" ? "open" : v.reason === "not_planned" ? "closed · not planned" : "closed";
+  const prs = (v.prs || []).filter((x, i, a) => a.findIndex(y => y.url === x.url) === i);
+  const side = [v.labels?.length ? `<span>${v.labels.map(l => `<i class="ghlab">${esc(l.name)}</i>`).join("")}</span>` : "", v.milestone ? `<span>milestone ${esc(v.milestone)}</span>` : "",
+    v.assignees?.length ? `<span>assigned ${esc(v.assignees.join(", "))}</span>` : `<span>no one assigned</span>`].filter(Boolean).join("");
+  return `<div class="ghh"><span class="ghs ${st === "queued" ? "run" : ghCls(st)}">${v.state === "open" ? "○" : ghGlyph(st)} ${esc(word)}</span><b class="ghtt">${esc(v.title)} <span>#${v.n}</span></b><a class="ghext" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer" data-ghout>Open on GitHub ↗</a></div>
+    <div class="ghmeta"><span>issue · ${esc(v.author)} opened ${esc(ghAgo(v.created))}${v.closed ? " · closed " + esc(ghAgo(v.closed)) : ""} · ${v.comments} comment${v.comments === 1 ? "" : "s"}</span></div>`
+    + `<div class="ghside">${side}</div>`
+    + (prs.length ? `<div class="ghsec">linked pull requests<span>${prs.length}</span></div><div class="ghcl">${prs.map(x => `<a class="ghc ${x.merged ? "ok" : x.state === "closed" ? "off" : "run"}" href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${ghDot(x.merged ? "success" : x.state === "closed" ? "cancelled" : "in_progress")}<span class="ghcn">${esc(x.title)}</span><span class="ghcw">#${x.num}${x.merged ? " · merged" : x.state === "closed" ? " · closed" : " · open"}</span></a>`).join("")}</div>` : "")
+    + `<div class="ghsec">conversation</div>`
+    + `<div class="ghtli ghcm"><div class="ghtlh"><b>${esc(v.author)}</b> opened this <span class="ghago">${esc(ghAgo(v.created))}</span></div><div class="ghmd">${v.html ? ghSafe(v.html) : `<p class="ghdim">No description.</p>`}</div></div>`
+    + (v.tl_more ? `<div class="ghtli ghev">Older activity is on <a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer" data-ghout>GitHub</a>.</div>` : "")
+    + (v.timeline || []).map(ghTl).join("");
+}
 function ghPrChecks(t, v) {
   const order = c => GH_BAD.has(c.st) ? 0 : GH_LIVE.has(c.st) ? 1 : c.st === "success" ? 2 : 3;
   const row = c => { const a = c.target ? `data-ghrun="${esc(c.target)}" data-ghsel="${c.job || ""}"` : "";
@@ -2519,6 +2536,7 @@ function ghPaint(t, keep) {
     let h;
     if (!v) h = d?.err ? `<div class="ghlogn">${esc(d.err)}</div><a class="ghext" href="${esc(ghUrl(t))}" target="_blank" rel="noopener noreferrer" data-ghout>Open on GitHub ↗</a>` : `<div class="ghlogn">loading ${esc(t)}…</div>`;
     else if (v.kind === "run") { let sel = +(b.dataset.sel || ghSel(t, sp) || 0); if (!v.jobs.some(j => j.id === sel)) sel = ghDefaultJob(v); b.dataset.sel = sel; h = ghRunHTML(t, v, sel, narrow); }
+    else if (v.kind === "issue") h = ghIssueHTML(t, v);
     else h = ghPrHTML(t, v, narrow, b.dataset.tab || sp?.ghtab || "");
     if (d?.err && v) h = `<div class="ghwarn">couldn't refresh: ${esc(d.err)}</div>` + h;
     const sig = h.replace(/<span class="ghdur"[^>]*>[^<]*<\/span>/g, "");
@@ -2538,13 +2556,14 @@ const ghKey = t => String(t || "").trim().toLowerCase().replace(/[^a-z0-9_.\/#-]
 function ghTitle(t, sp) {
   const v = GH.d[t]?.view;
   if (v?.kind === "run") return `${v.name} #${v.num}`;
-  if (v?.kind === "pr") return `#${v.n} ${v.title}`;
+  if (v?.kind === "pr" || v?.kind === "issue") return `#${v.n} ${v.title}`;
   return sp?.title || t;
 }
 ptRegister("gh", {
   key: ghKey,
   title: sp => ghTitle(sp.target, sp),
-  icon: sp => { const v = GH.d[sp.target]?.view, st = v ? (v.kind === "run" ? v.st : v.state !== "open" ? v.state : v.checks.some(c => GH_BAD.has(c.st)) ? "failure" : v.running ? "in_progress" : "success") : "queued";
+  icon: sp => { const v = GH.d[sp.target]?.view, st = !v ? "queued" : v.kind === "run" ? v.st : v.kind === "issue" ? (v.state === "open" ? "in_progress" : "success")
+      : v.state === "merged" ? "success" : v.state === "closed" ? "cancelled" : v.checks.some(c => GH_BAD.has(c.st)) ? "failure" : v.running ? "in_progress" : "success";
     return `<i class="pic glyph ghi ${ghCls(st)}" title="${esc(GH_WORD[st] || st)}">${ghGlyph(st)}</i>`; },
   tools: () => `<button class="ib" data-pact="ghre" title="Refresh from GitHub now">⟳</button><button class="ib" data-pact="ghweb" title="Open on GitHub">↗</button>`,
   body: (sp) => `<div class="ghv" data-ght="${esc(sp.target)}"${sp.sel ? ` data-sel="${+sp.sel}"` : ""}${sp.ghtab ? ` data-tab="${esc(sp.ghtab)}"` : ""}></div>`,

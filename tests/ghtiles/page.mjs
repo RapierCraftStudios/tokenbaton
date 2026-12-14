@@ -9,7 +9,7 @@ const src = page.slice(page.indexOf("const GH_NAME ="), page.indexOf("const GH_L
 const {ghTarget, ghUrl} = new Function(src + "; return {ghTarget, ghUrl};")();
 const CASES = ["https://github.com/acme/shop/actions/runs/7001", "https://github.com/acme/shop/actions/runs/7001/job/900003", "https://github.com/acme/shop/actions/runs/7001/attempts/2",
   "https://github.com/acme/shop/pull/88", "https://github.com/acme/shop/pull/88/files", "https://github.com/acme/shop/pull/88#issuecomment-1", "https://www.github.com/a.b/c-d/pull/1?x=1",
-  "acme/shop#run/7001", "acme/shop#pr/88", "https://github.com/acme/shop/issues/3", "https://github.com/acme/shop", "https://example.com/acme/shop/pull/1",
+  "acme/shop#run/7001", "acme/shop#pr/88", "https://github.com/acme/shop/issues/3", "https://github.com/acme/shop/issues/3#issuecomment-9", "acme/shop#issue/3", "https://github.com/acme/shop/wiki/Home", "https://github.com/acme/shop", "https://example.com/acme/shop/pull/1",
   "http://github.com/acme/shop/pull/9", "https://github.com/acme/shop/pull/x", "javascript:alert(1)"];
 const py = JSON.parse(execFileSync("python3", ["-c", `
 import importlib.machinery as M, importlib.util as U, json, os, sys, tempfile

@@ -236,7 +236,8 @@ Kinds come from a small registry (`batonPanels.register(name, def)` in the page)
   job's steps and durations, failing jobs with their annotations and failing tests up top, the selected job's log
   tail) or a pull request (`owner/repo#pr/<n>`: Conversation with the description as GitHub renders it, sanitised
   again in the page with images through baton's `/api/gh/img`, reviews, comments, pushes and references; Checks,
-  required first, a check opening its run; Files, loaded when the tab opens, each diff drawn when opened). github.com can't
+  required first, a check opening its run; Files, loaded when the tab opens, each diff drawn when opened) or an issue
+  (`owner/repo#issue/<n>`: its body, labels, milestone, assignees, the PRs that reference it, the timeline). github.com can't
   be framed, so the server reads the API with `gh api` (conditional requests: a repeat costs a 304, not rate limit),
   once per target however many tiles show it: every 10 s while it runs (`TOKENBATON_GHT_EVERY`), every 120 s for an
   open PR whose checks finished, and never again once a run finished (⟳ asks once more). Any github.com run or PR

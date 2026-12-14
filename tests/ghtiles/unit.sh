@@ -37,7 +37,7 @@ ok(T("https://github.com/acme/shop/actions/runs/7001/attempts/2") == (RUN, {}), 
 ok(T("https://github.com/acme/shop/pull/88") == (PR, {}) and T("https://github.com/acme/shop/pull/88/checks") == (PR, {"ghtab": "checks"}), "a PR URL, and its checks tab")
 ok(T("acme/shop#run/7001")[0] == RUN and T("acme/shop#pr/88")[0] == PR and T("acme/shop#88")[0] == PR, "shorthand targets")
 ok(T("<https://github.com/acme/shop/pull/88>.")[0] == PR, "brackets and a trailing full stop are dropped")
-for bad in ("https://github.com/acme/shop/issues/3", "https://example.com/acme/shop/pull/1", "acme#run/1", "acme/shop#run/x", "", "javascript:alert(1)"):
+for bad in ("https://github.com/acme/shop/wiki/Home", "https://example.com/acme/shop/pull/1", "acme#run/1", "acme/shop#run/x", "", "javascript:alert(1)"):
     ok(m.ght_target(bad)[2] != "", f"refused: {bad!r}")
 ok(m.ght_url(RUN) == "https://github.com/acme/shop/actions/runs/7001" and m.ght_url(PR) == "https://github.com/acme/shop/pull/88", "back to github.com")
 
@@ -155,6 +155,18 @@ card = m.cop_card({"do": "open", "kind": "gh", "target": "https://github.com/acm
 ok(card.get("kind") == "gh" and card["target"] == RUN and card.get("sel") == 900009 and not card.get("invalid"), "a copilot open card: the canonical target, the job selected", card)
 bad = m.cop_card({"do": "open", "kind": "gh", "target": "https://github.com/acme/shop/wiki"}, {})
 ok(bad.get("invalid"), "an unknown GitHub page: an invalid card, says why", bad)
+# ── phase 3: issues ──
+state("failed"); m._ght_etag.clear()
+ok(m.ght_target("https://github.com/acme/shop/issues/81")[0] == "acme/shop#issue/81" and m.ght_target("acme/shop#issue/81")[0] == "acme/shop#issue/81", "issue URLs and targets")
+ok(m.ght_url("acme/shop#issue/81") == "https://github.com/acme/shop/issues/81", "an issue back to github.com")
+iv = m.ght_build("acme/shop#issue/81")
+ok(iv["kind"] == "issue" and iv["state"] == "open" and "5 cents" in iv["html"] and [l["name"] for l in iv["labels"]] == ["bug", "checkout"] and iv["milestone"] == "December" and iv["assignees"] == ["dev"],
+   "issue: body as GitHub renders it, labels, milestone, assignees", {k: iv.get(k) for k in ("state", "labels", "milestone", "assignees")})
+ok([x["num"] for x in iv["prs"]] == [88] and [x["k"] for x in iv["timeline"]] == ["comment", "ref", "ref", "event"], "linked PRs (not referencing issues); the timeline", iv["prs"])
+ok(iv["slow"] and not iv["final"], "an issue is looked at every GHT_SLOW while a page shows it")
+mv = m.ght_build("acme/shop#issue/88")
+ok(mv["kind"] == "pr" and mv["moved"] == "acme/shop#pr/88", "an issue URL that is a PR shows the PR")
+
 # ── phase 2: the PR page ──
 state("failed"); m._ght_etag.clear()
 v = m.ght_build(PR)

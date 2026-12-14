@@ -3168,7 +3168,7 @@ happens. Allowed actions, exactly these:
      Propose it when a session's work is done and pushed (instead of asking the user to close it by hand).
    "open": open that session as a tile ("id"). Or open a panel tile (shown as a tile beside the terminals):
      {"do": "open", "kind": "sketch", "target": "<sketch id>"}    one of your sketches
-     {"do": "open", "kind": "gh", "target": "owner/repo#run/<id>" | "owner/repo#pr/<n>" | a github.com run or PR URL}
+     {"do": "open", "kind": "gh", "target": "owner/repo#run/<id>" | "owner/repo#pr/<n>" | "owner/repo#issue/<n>" | its github.com URL}
        baton's own live view of a GitHub Actions run (job graph, steps, failures, log tail) or a PR's checks; it
        refreshes itself while it runs. Use it to show the user a deploy or CI run they care about.
      {"do": "open", "kind": "web", "target": "~/reports/x/" | "http://<host>:7460/x/", "title": "...", "tab": "Reports"}
@@ -9446,20 +9446,23 @@ def ght_target(s):
     m = re.match(rf"^https?://(?:www\.)?github\.com/({_GH_NAME})/pull/(\d+)(?:/(checks|files|commits))?/?(?:[?#].*)?$", s)
     if m:
         return f"{m.group(1)}#pr/{m.group(2)}", ({"ghtab": m.group(3)} if m.group(3) in ("checks", "files") else {}), ""
-    m = re.match(rf"^({_GH_NAME})#(run|pr)/(\d+)$", s)
+    m = re.match(rf"^https?://(?:www\.)?github\.com/({_GH_NAME})/issues/(\d+)/?(?:[?#].*)?$", s)
+    if m:
+        return f"{m.group(1)}#issue/{m.group(2)}", {}, ""
+    m = re.match(rf"^({_GH_NAME})#(run|pr|issue)/(\d+)$", s)
     if m:
         return f"{m.group(1)}#{m.group(2)}/{m.group(3)}", {}, ""
     m = re.match(rf"^({_GH_NAME})#(\d+)$", s)
     if m:
         return f"{m.group(1)}#pr/{m.group(2)}", {}, ""
-    return "", {}, "not a GitHub run or pull request (owner/repo#run/<id>, owner/repo#pr/<n> or its github.com URL)"
+    return "", {}, "not a GitHub run, pull request or issue (owner/repo#run/<id>, #pr/<n>, #issue/<n> or its github.com URL)"
 
 
 def ght_url(target):
     """the page on github.com"""
     repo, _, rest = target.partition("#")
     kind, _, n = rest.partition("/")
-    return f"https://github.com/{repo}/" + {"run": "actions/runs/", "pr": "pull/"}.get(kind, "") + n
+    return f"https://github.com/{repo}/" + {"run": "actions/runs/", "pr": "pull/", "issue": "issues/"}.get(kind, "") + n
 
 
 def _ght_fixture(path):
