@@ -1,0 +1,15 @@
+› fix the flaky upload test
+
+• Ran npm test -- upload
+  └ 42 passing
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+• The upload test was flaky because it raced the temp-dir cleanup; it now awaits the cleanup first. All 42 tests pass.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+› Run /review on my current changes
+
+  gpt-6.3-astra medium · ~/Projects/app

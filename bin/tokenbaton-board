@@ -23,6 +23,10 @@ State comes from tokenbaton-hook (Claude Code hooks that claude-go passes with
   board --count          the status bar's count: "⏳3", or "⏳3 !1" when 1 needs you
 """
 import curses, os, re, subprocess, sys, time, unicodedata
+import importlib.machinery, importlib.util
+_hl = importlib.machinery.SourceFileLoader("harness", os.path.join(os.path.dirname(os.path.realpath(__file__)), "tokenbaton-harness"))
+harness = importlib.util.module_from_spec(importlib.util.spec_from_loader("harness", _hl))
+_hl.exec_module(harness)
 from datetime import datetime, timedelta
 
 REFRESH = float(os.environ.get("BOARD_REFRESH", "2"))
@@ -188,24 +192,7 @@ def hook_states():
 
 def runs_claude(pid, depth=4):
     """is a `claude` process running in this pane's process tree? (independent of what's on screen)"""
-    todo, seen = [str(pid)], set()
-    for _ in range(depth):
-        nxt = []
-        for p in todo:
-            if p in seen:
-                continue
-            seen.add(p)
-            try:
-                with open(f"/proc/{p}/comm") as f:
-                    if f.read().strip() == "claude":
-                        return True
-                for t in os.listdir(f"/proc/{p}/task"):
-                    with open(f"/proc/{p}/task/{t}/children") as f:
-                        nxt += f.read().split()
-            except OSError:
-                continue
-        todo = nxt
-    return False
+    return harness.find_proc(pid, depth, only="claude")[0] is not None
 
 
 def screen(plain):

@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""tokenbaton harnesses: one adapter per agent CLI (Claude Code, Codex, pi), so baton and tokenbaton never call a CLI
+by name. An adapter says how to recognise its process in a pane, how to start it, where its sessions, transcripts and
+limits live, what may be sent to it, and which of baton's actions it supports (caps). Code that acts on a pane asks the
+pane's adapter first and does nothing when the adapter lacks the capability, so a Claude command is never typed into
+another harness's pane.
+
+Loaded by tokenbaton-board and tokenbaton-board-web (SourceFileLoader, like tokenbaton-board itself). Claude Code is
+the default harness: anything without a harness is Claude, so state files from before this module keep working.
+
+  tokenbaton-harness list     the harnesses and whether each is installed here
+"""
+import os, shutil, sys
+
+CAPS = ("auto_approve", "bg_jobs", "limit_move", "owner_claim", "restart", "approvals")
+
+
+class Harness:
+    def __init__(self, name, label, procs, caps=(), cmdline=None, binary=None, exit_cmd="/exit"):
+        self.name, self.label, self.procs = name, label, tuple(procs)
+        self.caps = frozenset(caps)
+        self.cmdline = cmdline            # a further check on /proc/<pid>/cmdline when the comm alone is not enough
+        self.binary = binary or self.procs[0]
+        self.exit_cmd = exit_cmd
+        self.fn = {}                      # hooks bound by the program that loads this module (bind)
+
+    def can(self, cap):
+        return cap in self.caps
+
+    def bind(self, **fns):
+        self.fn.update(fns)
+        return self
+
+    def call(self, what, *a, default=None, **k):
+        f = self.fn.get(what)
+        return f(*a, **k) if f else default
+
+    def matches(self, pid, comm):
+        if comm not in self.procs:
+            return False
+        if not self.cmdline:
+            return True
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                return self.cmdline in f.read().decode("utf-8", "replace")
+        except OSError:
+            return False
+
+    def installed(self):
+        return bool(shutil.which(self.binary))
+
+    def __repr__(self):
+        return f"<harness {self.name}>"
+
+
+CLAUDE = Harness("claude", "Claude Code", ["claude"], caps=CAPS)
+HARNESSES = {"claude": CLAUDE}
+DEFAULT = CLAUDE
+
+
+def register(h):
+    HARNESSES[h.name] = h
+    return h
+
+
+def get(name):
+    """the adapter called name; Claude for none (state written before harnesses existed)"""
+    return HARNESSES.get(name or "claude") or DEFAULT
+
+
+def find_proc(ppid, depth=4, only=None):
+    """(harness, pid) of the first agent process in this pane's process tree, breadth first, or (None, None).
+    only: a harness name to look for (the others are walked through, not matched). Reads /proc only: no forks."""
+    want = [HARNESSES[only]] if only else list(HARNESSES.values())
+    todo, seen = [str(ppid)], set()
+    for _ in range(depth):
+        nxt = []
+        for p in todo:
+            if p in seen:
+                continue
+            seen.add(p)
+            try:
+                with open(f"/proc/{p}/comm") as f:
+                    comm = f.read().strip()
+                for h in want:
+                    if h.matches(p, comm):
+                        return h, p
+                for t in os.listdir(f"/proc/{p}/task"):
+                    with open(f"/proc/{p}/task/{t}/children") as f:
+                        nxt += f.read().split()
+            except OSError:
+                continue
+        todo = nxt
+    return None, None
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["list"]:
+        for h in HARNESSES.values():
+            print(f"{h.name:8} {h.label:14} {'installed' if h.installed() else 'not installed'}")
+    else:
+        print(__doc__.strip().split("\n\n")[-1])

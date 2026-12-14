@@ -31,6 +31,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 _loader = importlib.machinery.SourceFileLoader("board", os.path.join(HERE, "tokenbaton-board"))
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", _loader))
 _loader.exec_module(board)
+harness = board.harness                       # the agent CLI adapters (bin/tokenbaton-harness)
 _tcl = importlib.machinery.SourceFileLoader("tempclean", os.path.join(HERE, "tokenbaton-tempclean"))
 tempclean = importlib.util.module_from_spec(importlib.util.spec_from_loader("tempclean", _tcl))
 _tcl.exec_module(tempclean)
@@ -365,20 +366,18 @@ def bg_tasks(path):
 
 def claude_proc(ppid, depth=4):
     """the claude process in this pane's tree: (pid, start epoch) or (None, 0)"""
-    todo = [str(ppid)]
-    for _ in range(depth):
-        nxt = []
-        for p in todo:
-            try:
-                if open(f"/proc/{p}/comm").read().strip() == "claude":
-                    st = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()
-                    return p, _BOOT + int(st[19]) / _HZ
-                for t in os.listdir(f"/proc/{p}/task"):
-                    nxt += open(f"/proc/{p}/task/{t}/children").read().split()
-            except (OSError, IndexError, ValueError):
-                continue
-        todo = nxt
-    return None, 0
+    _h, p = harness.find_proc(ppid, depth, only="claude")
+    t = proc_start(p) if p else 0
+    return (p, t) if t else (None, 0)
+
+
+def proc_start(p):
+    """a process's start time (epoch s), 0 when it is gone"""
+    try:
+        st = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()
+        return _BOOT + int(st[19]) / _HZ
+    except (OSError, IndexError, ValueError):
+        return 0
 
 
 try:
@@ -2435,6 +2434,18 @@ def new_session(req):
     pid = board.tmux(*args).strip()
     if not pid.startswith("%"):
         raise ValueError("tmux could not open a window")
+    cmd = harness.get(req.get("harness")).call("launch_cmd", req)
+    time.sleep(0.3)                                 # let the shell start
+    board.tmux("send-keys", "-t", pid, *board.lit(cmd))
+    board.tmux("send-keys", "-t", pid, "Enter")
+    tags = [t.strip() for t in str(req.get("tags") or "").split(",") if t.strip()][:8]
+    meta_update(pid, label=name or None, auto=False if name else None,
+                group=str(req.get("group") or "").strip()[:24] or None, tags=tags or None)
+    return pid
+
+
+def claude_launch_cmd(req):
+    """the command typed into a new window to start Claude Code: tokenbaton [account] ['prompt']"""
     # a test instance may start a stand-in instead of Claude (TOKENBATON_TEST_LAUNCH, same arguments)
     cmd = shlex.quote(os.environ.get("TOKENBATON_TEST_LAUNCH") or TOKENBATON if TEST_MODE else TOKENBATON)
     if TEST_MODE:      # the shell's rc file may export the real TOKENBATON_HOME: the session's hooks must write the test's
@@ -2447,13 +2458,7 @@ def new_session(req):
     prompt = str(req.get("prompt") or "").strip()
     if prompt:
         cmd += " " + shlex.quote(prompt)
-    time.sleep(0.3)                                 # let the shell start
-    board.tmux("send-keys", "-t", pid, *board.lit(cmd))
-    board.tmux("send-keys", "-t", pid, "Enter")
-    tags = [t.strip() for t in str(req.get("tags") or "").split(",") if t.strip()][:8]
-    meta_update(pid, label=name or None, auto=False if name else None,
-                group=str(req.get("group") or "").strip()[:24] or None, tags=tags or None)
-    return pid
+    return cmd
 
 
 # ── a session started from a card: in a fresh git worktree if asked, labelled, its task and session on a tracker ──
@@ -14596,6 +14601,11 @@ def perf_loop():
                 _auto_kick.set()
         except Exception as e:
             print("perf:", e, file=sys.stderr, flush=True)
+
+
+# ── harness adapters: what each agent CLI's adapter does here (bin/tokenbaton-harness) ──
+harness.CLAUDE.bind(launch_cmd=claude_launch_cmd, proc=claude_proc, session_id=session_id_for,
+                    transcript_path=transcript_path, transcript_items=transcript_items)
 
 
 def main():

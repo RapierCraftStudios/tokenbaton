@@ -1,0 +1,803 @@
+{
+ "dirs": [
+  "~/Projects/app"
+ ],
+ "groups": [],
+ "sessions": [
+  {
+   "acct": "",
+   "archived": false,
+   "ask_from": "general-purpose",
+   "auto": false,
+   "cwd": "~/Projects/app",
+   "dir": "app",
+   "draft": "",
+   "fullscreen": false,
+   "group": "",
+   "hung": null,
+   "id": "%5",
+   "job": "",
+   "label": "",
+   "labeling": false,
+   "loc": "5.0",
+   "options": [
+    [
+     "1",
+     "Yes"
+    ],
+    [
+     "2",
+     "Yes, and don't ask again for npm test commands in /home/u/p"
+    ],
+    [
+     "3",
+     "No"
+    ]
+   ],
+   "paras": [
+    [
+     "text",
+     "● I'll run the suite through a background agent so the main thread stays free."
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "● Agent(Run the unit tests)"
+    ],
+    [
+     "meta",
+     "⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "● The agent is running the tests; I'll report when it's back."
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "meta",
+     "✻ Worked for 12s · done 5:44 PM"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "────────────────────────────────────────────────────────────────────────────── Bash command · from the general-purpose agent"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "cd /home/u/p && npm test -- --runInBand Run the unit tests"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "Do you want to proceed?"
+    ],
+    [
+     "text",
+     "❯ 1. Yes"
+    ],
+    [
+     "text",
+     "2. Yes, and don't ask again for npm test commands in /home/u/p"
+    ],
+    [
+     "text",
+     "3. No"
+    ]
+   ],
+   "queue": 0,
+   "restart": "",
+   "since": "scan-time",
+   "state": "ask",
+   "stuck": "",
+   "suggest": "",
+   "tags": [],
+   "title": "app",
+   "tmux": "golden",
+   "unarchive_req": null
+  },
+  {
+   "acct": "",
+   "archived": false,
+   "ask_from": "",
+   "auto": false,
+   "cwd": "~/Projects/app",
+   "dir": "app",
+   "draft": "",
+   "fullscreen": false,
+   "group": "",
+   "hung": null,
+   "id": "%2",
+   "job": "",
+   "label": "",
+   "labeling": false,
+   "loc": "2.0",
+   "options": [
+    [
+     "1",
+     "Yes"
+    ],
+    [
+     "2",
+     "Yes, and don't ask again for npm test commands in /home/u/p"
+    ],
+    [
+     "3",
+     "No"
+    ]
+   ],
+   "paras": [
+    [
+     "meta",
+     "✻ Worked for 12s · done 5:44 PM"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "● Bash(npm test -- --runInBand)"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "────────────────────────────────────────────────────────────────────────────── Bash command"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "cd /home/u/p && npm test -- --runInBand Run the unit tests"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "Do you want to proceed?"
+    ],
+    [
+     "text",
+     "❯ 1. Yes"
+    ],
+    [
+     "text",
+     "2. Yes, and don't ask again for npm test commands in /home/u/p"
+    ],
+    [
+     "text",
+     "3. No"
+    ]
+   ],
+   "queue": 0,
+   "restart": "",
+   "since": "scan-time",
+   "state": "ask",
+   "stuck": "",
+   "suggest": "",
+   "tags": [],
+   "title": "app",
+   "tmux": "golden",
+   "unarchive_req": null
+  },
+  {
+   "acct": "",
+   "archived": false,
+   "ask_from": "",
+   "auto": false,
+   "cwd": "~/Projects/app",
+   "dir": "app",
+   "draft": "",
+   "fullscreen": false,
+   "group": "",
+   "hung": null,
+   "id": "%4",
+   "job": "",
+   "label": "",
+   "labeling": false,
+   "loc": "4.0",
+   "options": [
+    [
+     "1",
+     "Staging"
+    ],
+    [
+     "2",
+     "Production"
+    ],
+    [
+     "3",
+     "Both, staging first"
+    ],
+    [
+     "4",
+     "Type something."
+    ]
+   ],
+   "paras": [
+    [
+     "meta",
+     "✻ Worked for 12s · done 5:44 PM"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "● I need one decision before deploying."
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "────────────────────────────────────────────────────────────────────────────── ☐ Target"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "Which environment should I deploy the fix to?"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "❯ 1. Staging Deploy to staging first and smoke-test"
+    ],
+    [
+     "text",
+     "2. Production Ship straight to production"
+    ],
+    [
+     "text",
+     "3. Both, staging first Staging, then production after checks"
+    ],
+    [
+     "text",
+     "4. Type something."
+    ]
+   ],
+   "queue": 0,
+   "restart": "",
+   "since": "hook-time",
+   "state": "ask",
+   "stuck": "",
+   "suggest": "",
+   "tags": [],
+   "title": "app",
+   "tmux": "golden",
+   "unarchive_req": null
+  },
+  {
+   "acct": "account 2",
+   "archived": false,
+   "ask_from": "",
+   "auto": false,
+   "cwd": "~/Projects/app",
+   "dir": "app",
+   "draft": "ship it to staging",
+   "fullscreen": false,
+   "group": "",
+   "hung": null,
+   "id": "%3",
+   "job": "",
+   "label": "",
+   "labeling": false,
+   "loc": "3.0",
+   "options": [],
+   "paras": [
+    [
+     "text",
+     "● Earlier you picked:"
+    ],
+    [
+     "meta",
+     "⎿  ❯ 1. Yes"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "● Done. Do you want to proceed with the deploy?"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "meta",
+     "✻ Worked for 3s · done 5:50 PM"
+    ],
+    [
+     "blank",
+     ""
+    ]
+   ],
+   "queue": 0,
+   "restart": "",
+   "since": "hook-time",
+   "state": "idle",
+   "stuck": "",
+   "suggest": "",
+   "tags": [],
+   "title": "app",
+   "tmux": "golden",
+   "unarchive_req": null
+  },
+  {
+   "acct": "account 2",
+   "archived": false,
+   "ask_from": "",
+   "auto": false,
+   "cwd": "~/Projects/app",
+   "dir": "app",
+   "draft": "1. merge it",
+   "fullscreen": false,
+   "group": "",
+   "hung": null,
+   "id": "%7",
+   "job": "2 background tasks running",
+   "label": "",
+   "labeling": false,
+   "loc": "7.0",
+   "options": [],
+   "paras": [
+    [
+     "text",
+     "    xxx      xxxxx xxxx = x ? xxx.xxxxx[x - x].xxx : xxx.xxxxxxxx; xxx      xxx { xxx        xxxxxxxx(xxx, xxxxxxx);"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "● xxx xxx xxxxx xxxxxxx xxxxx (xxx-x/xxx-x), xx xxx xxxxxxxx xxxxxx xxxxx xxxxx xxxx xxxx:"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "● xxxx(xxx -x xxx,xxxx xxx/xxxx/xxxxxxx-xxxxx.xxx | xxx -xx-xxx; xxx -x xx,xxx xxx/xxxx/xxxxxxx-xxxxx.xxx | xxx -xx-xxx)"
+    ],
+    [
+     "meta",
+     "⎿    xxx { xxxxxxxxxxxxxxxxx({ xxxxxxxx: xxxx.xxxxxxxx,"
+    ],
+    [
+     "text",
+     "    xxxx: xxx.xxxx, xxx: xxx.xxx, xxxxxx: { ...(xxxx.xx xxxx ?? {}), xxxxx_xxx: \"x\".xxxxxx(xx), xxxxx: xxxxx … +xx xxxxx (xxxx+x xx xxxxxx)"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "xxxx(xxxxxxx - <<'xxx' x='xxx/xxxx/xxxxxxx-xxxxx.xxx'…)"
+    ],
+    [
+     "meta",
+     "⎿  \"./xxxxxxx-xxxxxx.xxx\";"
+    ],
+    [
+     "text",
+     "   xx:xxxxxx { xxxxxxxxxxx, xxxxxxxxx } xxxx \"./xxxxxxx-xxxxxxxx.xxx\"; xx:xxxxxx { xxxxxxxxxxx, xxxxxxxxxxxxx, xxxxxxxxxxx } xxxx \"./xxxxxxx-xxxxxx.xxx\"; … +x xxxx (xx · xxxxxxx xxx) (xxxx+x xxxxx xx xxx xx xxxxxxxxxx)"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "you",
+     "1. Yes"
+    ],
+    [
+     "text",
+     "2. No, rerun it"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "● Rerunning the suite. Want me to merge after?"
+    ],
+    [
+     "blank",
+     ""
+    ]
+   ],
+   "queue": 0,
+   "restart": "",
+   "since": "hook-time",
+   "state": "job",
+   "stuck": "",
+   "suggest": "",
+   "tags": [],
+   "title": "app",
+   "tmux": "golden",
+   "unarchive_req": null
+  },
+  {
+   "acct": "account 2",
+   "archived": false,
+   "ask_from": "",
+   "auto": false,
+   "cwd": "~/Projects/app",
+   "dir": "app",
+   "draft": "",
+   "fullscreen": false,
+   "group": "",
+   "hung": null,
+   "id": "%8",
+   "job": "2 sub-agents running: general-purpose waiting on 1 shell · Phase 3b: Stripe Usage plans · sin…; general-purpose Inspecting migration-shadow-dr… 22m 14s · ↓ 236.1k tokens",
+   "label": "",
+   "labeling": false,
+   "loc": "8.0",
+   "options": [],
+   "paras": [
+    [
+     "text",
+     "  - The v46 backup-contract file, where both sides added tables."
+    ],
+    [
+     "text",
+     "  - The two test conftest files."
+    ],
+    [
+     "text",
+     "- Agent's job: resolve those conflicts, run the full test suites on Legion at low priority, and open the PR to staging marked \"do not merge until the current release is cut\". It then watches the Shadow-DB migration dry run low priority, and open the PR to staging marked \"do not merge until the current release is cut\". It then watches the Shadow-DB migration dry run and the other guard checks, and fixes anything red."
+    ],
+    [
+     "text",
+     "- Migration risks (0800–0813): not checked yet. The agent is checking for clashes with staging's migrations, locks on big tables, backfills, new constraints on existing data, and old code running against the new schema during the switchover."
+    ],
+    [
+     "text",
+     "- Next: once the PR is open I'll run the full staging review and fix what it finds. Nothing will be merged into staging, so the release being cut now is unaffected."
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "meta",
+     "✻ Waiting for 1 background agent to finish"
+    ],
+    [
+     "blank",
+     ""
+    ]
+   ],
+   "queue": 0,
+   "restart": "",
+   "since": "hook-time",
+   "state": "job",
+   "stuck": "",
+   "suggest": "",
+   "tags": [],
+   "title": "app",
+   "tmux": "golden",
+   "unarchive_req": null
+  },
+  {
+   "acct": "account 1",
+   "archived": false,
+   "ask_from": "",
+   "auto": false,
+   "cwd": "~/Projects/app",
+   "dir": "app",
+   "draft": "1. ship it after the rebase",
+   "fullscreen": false,
+   "group": "",
+   "hung": null,
+   "id": "%6",
+   "job": "",
+   "label": "",
+   "labeling": false,
+   "loc": "6.0",
+   "options": [],
+   "paras": [
+    [
+     "text",
+     "● I'll check the open pull requests and run the suite."
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "● Agent(Check open PRs)"
+    ],
+    [
+     "meta",
+     "⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)"
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "● While that runs, here is the plan: rebase, rerun CI, then merge."
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "text",
+     "● The sub-agent asked \"Do you want to proceed?\" with ❯ 1. Yes / 2. No; I answered it."
+    ],
+    [
+     "blank",
+     ""
+    ],
+    [
+     "meta",
+     "✻ Worked for 1m 2s"
+    ],
+    [
+     "blank",
+     ""
+    ]
+   ],
+   "queue": 0,
+   "restart": "",
+   "since": null,
+   "state": "idle",
+   "stuck": "",
+   "suggest": "",
+   "tags": [],
+   "title": "app",
+   "tmux": "golden",
+   "unarchive_req": null
+  },
+  {
+   "acct": "account 1",
+   "archived": false,
+   "ask_from": "",
+   "auto": false,
+   "cwd": "~/Projects/app",
+   "dir": "app",
+   "draft": "",
+   "fullscreen": false,
+   "group": "",
+   "hung": null,
+   "id": "%0",
+   "job": "",
+   "label": "",
+   "labeling": false,
+   "loc": "0.0",
+   "options": [],
+   "paras": [
+    [
+     "text",
+     "xxx x xxxxx xxxxxxx"
+    ],
+    [
+     "text",
+     "● x'x xxxxxxxxx xxx xxxxxxx xx x xxxxxxxxx xxxxxx xxx xxxxxx_xxxx xx xxxx xxx xxxx xxxx xxxxxxxx, xxxxxxx xxxxxxx'x xxxxxxx xxxx xxxxxx, xxx xxxxxxxx xxx xxxxxx xxxx'x xxxxxx xxx xxxx. · xxxxxxx xxx x xxxxx xxxxxxx"
+    ],
+    [
+     "text",
+     "● xxxxxxx xxxx xxxxx xxxxxxx x xxxx xxxxxxxx. xx'x x xxxxx, xxxxx xxxxx, xx xx xxxx xxxx xxxxx xxxx xxxx x xxxxx xxxxxxxxx xxxxxxxxx:"
+    ],
+    [
+     "text",
+     "● xxxxxxx xxxx xxxxx xxxxx xxxxxxx xxxx xxxxxxxx · xxx"
+    ],
+    [
+     "meta",
+     "⎿  $ x=/xxx/xxxxxx-xxxx/x/xxxxxxxxxxxx/xxxxxxxxxx/xxxxxxx;"
+    ],
+    [
+     "text",
+     "   x=/xxxx/xxx/xxxxxxxx/xxxxxxxx-xx/xx-xxxxxx; xxxxxx xx -x xxxxx-xx >/xxx/xxxx x>&x; xxxx -xxx xxxxxx xxx -x --xxxx xxxxx-xx -x xxxxxxxx_xxxxxxxx=xx -x xxx.x.x.x::xxxx xxxxxxxx:xx-xxxxxx >/xxx/xxxx && xxxxx x; x=$(xxxxxx xxxx xxxxx-xx xxxx | xxx… (xxx) (xxxx+x xxxxx xx xxx xx xxxxxxxxxx)"
+    ],
+    [
+     "text",
+     "✢ Thinking… (4m 56s · ↓ 5.6k tokens) xxx xxx xxxxxxx xxxxxxxxx xxxx x xx xxxxxx xxxxx xx xx xxx… ─"
+    ],
+    [
+     "you",
+     ""
+    ],
+    [
+     "text",
+     "──────────────────────────────────────────────────────────────"
+    ],
+    [
+     "text",
+     "✢ Thinking… (4m 56s · ↓ 5.6k tokens)"
+    ]
+   ],
+   "queue": 0,
+   "restart": "",
+   "since": null,
+   "state": "busy",
+   "stuck": "",
+   "suggest": "",
+   "tags": [],
+   "title": "app",
+   "tmux": "golden",
+   "unarchive_req": null
+  },
+  {
+   "acct": "account 4",
+   "archived": false,
+   "ask_from": "",
+   "auto": false,
+   "cwd": "~/Projects/app",
+   "dir": "app",
+   "draft": "",
+   "fullscreen": false,
+   "group": "",
+   "hung": null,
+   "id": "%1",
+   "job": "",
+   "label": "",
+   "labeling": false,
+   "loc": "1.0",
+   "options": [],
+   "paras": [
+    [
+     "text",
+     "    xxx      xxxxx xxxx = x ? xxx.xxxxx[x - x].xxx : xxx.xxxxxxxx; xxx      xxx { xxx        xxxxxxxx(xxx, xxxxxxx);"
+    ],
+    [
+     "text",
+     "● xxx xxx xxxxx xxxxxxx xxxxx (xxx-x/xxx-x), xx xxx xxxxxxxx xxxxxx xxxxx xxxxx xxxx xxxx:"
+    ],
+    [
+     "text",
+     "● xxxx(xxx -x xxx,xxxx xxx/xxxx/xxxxxxx-xxxxx.xxx | xxx -xx-xxx; xxx -x xx,xxx xxx/xxxx/xxxxxxx-xxxxx.xxx | xxx -xx-xxx)"
+    ],
+    [
+     "meta",
+     "⎿    xxx { xxxxxxxxxxxxxxxxx({ xxxxxxxx: xxxx.xxxxxxxx,"
+    ],
+    [
+     "text",
+     "    xxxx: xxx.xxxx, xxx: xxx.xxx, xxxxxx: { ...(xxxx.xx xxxx ?? {}), xxxxx_xxx: \"x\".xxxxxx(xx), xxxxx: xxxxx … +xx xxxxx (xxxx+x xx xxxxxx) xxxx(xxxxxxx - <<'xxx' x='xxx/xxxx/xxxxxxx-xxxxx.xxx'…)"
+    ],
+    [
+     "meta",
+     "⎿  \"./xxxxxxx-xxxxxx.xxx\";"
+    ],
+    [
+     "text",
+     "   xx:xxxxxx { xxxxxxxxxxx, xxxxxxxxx } xxxx \"./xxxxxxx-xxxxxxxx.xxx\"; xx:xxxxxx { xxxxxxxxxxx, xxxxxxxxxxxxx, xxxxxxxxxxx } xxxx \"./xxxxxxx-xxxxxx.xxx\"; … +x xxxx (xx · xxxxxxx xxx) (xxxx+x xxxxx xx xxx xx xxxxxxxxxx)"
+    ],
+    [
+     "text",
+     "✶ Bloviating… (1m 34s · ↓ 6.5k tokens)"
+    ],
+    [
+     "text",
+     "✶ Bloviating… (1m 34s · ↓ 6.5k tokens)"
+    ]
+   ],
+   "queue": 0,
+   "restart": "",
+   "since": null,
+   "state": "busy",
+   "stuck": "",
+   "suggest": "",
+   "tags": [],
+   "title": "app",
+   "tmux": "golden",
+   "unarchive_req": null
+  },
+  {
+   "acct": "account 4",
+   "archived": false,
+   "ask_from": "",
+   "auto": false,
+   "cwd": "~/Projects/app",
+   "dir": "app",
+   "draft": "",
+   "fullscreen": false,
+   "group": "",
+   "hung": null,
+   "id": "%9",
+   "job": "",
+   "label": "",
+   "labeling": false,
+   "loc": "9.0",
+   "options": [],
+   "paras": [
+    [
+     "text",
+     "    xxx      xxxxx xxxx = x ? xxx.xxxxx[x - x].xxx : xxx.xxxxxxxx; xxx      xxx { xxx        xxxxxxxx(xxx, xxxxxxx);"
+    ],
+    [
+     "text",
+     "● xxx xxx xxxxx xxxxxxx xxxxx (xxx-x/xxx-x), xx xxx xxxxxxxx xxxxxx xxxxx xxxxx xxxx xxxx:"
+    ],
+    [
+     "text",
+     "● xxxx(xxx -x xxx,xxxx xxx/xxxx/xxxxxxx-xxxxx.xxx | xxx -xx-xxx; xxx -x xx,xxx xxx/xxxx/xxxxxxx-xxxxx.xxx | xxx -xx-xxx)"
+    ],
+    [
+     "meta",
+     "⎿    xxx { xxxxxxxxxxxxxxxxx({ xxxxxxxx: xxxx.xxxxxxxx,"
+    ],
+    [
+     "text",
+     "    xxxx: xxx.xxxx, xxx: xxx.xxx, xxxxxx: { ...(xxxx.xx xxxx ?? {}), xxxxx_xxx: \"x\".xxxxxx(xx), xxxxx: xxxxx … +xx xxxxx (xxxx+x xx xxxxxx) xxxx(xxxxxxx - <<'xxx' x='xxx/xxxx/xxxxxxx-xxxxx.xxx'…)"
+    ],
+    [
+     "meta",
+     "⎿  \"./xxxxxxx-xxxxxx.xxx\";"
+    ],
+    [
+     "text",
+     "   xx:xxxxxx { xxxxxxxxxxx, xxxxxxxxx } xxxx \"./xxxxxxx-xxxxxxxx.xxx\"; xx:xxxxxx { xxxxxxxxxxx, xxxxxxxxxxxxx, xxxxxxxxxxx } xxxx \"./xxxxxxx-xxxxxx.xxx\"; … +x xxxx (xx · xxxxxxx xxx) (xxxx+x xxxxx xx xxx xx xxxxxxxxxx)"
+    ],
+    [
+     "text",
+     "✶ Bloviating… (1m 34s · ↓ 6.5k tokens)"
+    ],
+    [
+     "text",
+     "✶ Bloviating… (1m 34s · ↓ 6.5k tokens)"
+    ]
+   ],
+   "queue": 0,
+   "restart": "",
+   "since": null,
+   "state": "busy",
+   "stuck": "",
+   "suggest": "",
+   "tags": [],
+   "title": "app",
+   "tmux": "golden",
+   "unarchive_req": null
+  }
+ ],
+ "tags": [],
+ "tmux": [
+  "golden"
+ ]
+}
