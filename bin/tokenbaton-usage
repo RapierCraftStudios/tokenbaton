@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""tokenbaton-usage: token use and estimated spend from every Claude Code transcript on this machine.
+"""tokenbaton-usage: token use and estimated spend from every Claude Code transcript on this machine, and token use
+from every Codex rollout (Codex runs on a ChatGPT plan: tokens and the plan's credits, no $).
 
   tokenbaton-usage scan [--state DIR]    incremental scan; writes DIR/cache.json and DIR/summary.json
   tokenbaton-usage show [--state DIR]    print the headline numbers of the last summary
@@ -10,6 +11,10 @@ DIR defaults to $TOKENBATON_HOME/usage. Read-only towards everything but DIR:
   only usage records (assistant messages with a usage block) and session-owner records are used.
 - account names: from each profile's .claude.json only oauthAccount.accountUuid, to tell which profile a
   session-owner record means. Credentials, tokens and .env files are never opened.
+- Codex rollouts: every rollout-*.jsonl under sessions/ of ~/.codex and ~/.codex-N (one folder shared by symlinks is read
+  once); only token_count, turn_context and session_meta records. Codex reports a thread's cumulative tokens: each growth
+  of that total is one record (input counts its cached part apart, as cache read). Its account is "Codex (ChatGPT)":
+  the logins share one sessions folder, so a record can't be told apart by login. auth.json is never opened.
 Each scan reads only the bytes appended since the last one (offset, size and inode per file, in cache.json).
 A message that appears in several files (resumed or forked sessions, subagents, backups) counts once:
 its key is message id + request id.
@@ -37,6 +42,9 @@ PRICES = {
                           "long": {"over": 100_000, "in": 0.50, "out": 2.50, "cw5m": 0.625, "cw1h": 1.00, "cr": 0.05}},
 }
 FREE_MODELS = {"<synthetic>"}          # Claude Code's own placeholder messages: no API call, no spend
+# other harnesses' accounts (owner strings "harness:<name>"): on a subscription plan, counted in tokens, never in $ and
+# never as "no known price"
+HARNESS_ACCTS = {"harness:codex": "Codex (ChatGPT)"}
 # ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 CACHE_V = 1
@@ -82,6 +90,23 @@ def roots():
             if r not in out:
                 out.append(r)
     return sorted(out)
+
+
+def codex_files():
+    """every Codex rollout on this machine: sessions/ of ~/.codex (or TOKENBATON_CODEX_HOME1) and ~/.codex-N, each real
+       folder once (tokenbaton login codex links the logins' sessions folders together)"""
+    if "TOKENBATON_USAGE_CODEX" in os.environ:        # tests: these Codex homes only (colon-separated; empty = none)
+        homes = [h for h in os.environ["TOKENBATON_USAGE_CODEX"].split(":") if h]
+    else:
+        homes = [os.environ.get("TOKENBATON_CODEX_HOME1") or os.path.join(HOME, ".codex")] + sorted(glob.glob(os.path.join(HOME, ".codex-[0-9]*")))
+    seen, out = set(), []
+    for h in homes:
+        d = os.path.realpath(os.path.join(h, "sessions"))
+        if d in seen or not os.path.isdir(d):
+            continue
+        seen.add(d)
+        out += sorted(glob.glob(os.path.join(d, "*", "*", "*", "rollout-*.jsonl")))
+    return out
 
 
 def transcripts(rs):
@@ -249,6 +274,81 @@ def scan_file(c, path, stats):
     c.files[path] = [st.st_size if off >= st.st_size else off, st.st_ino, off, owner, cwd]
 
 
+def scan_codex_file(c, path, stats):
+    """read what was appended to one Codex rollout. files entry: [size, ino, offset, owner, cwd, model, last total
+       [input, cached, output], thread id]"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return
+    ent = c.files.get(path)
+    if ent and ent[1] == st.st_ino and ent[0] == st.st_size:
+        return
+    if not ent or ent[1] != st.st_ino or st.st_size < ent[2] or len(ent) < 8:
+        m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", path)
+        ent = [0, st.st_ino, 0, "harness:codex", None, "unknown", None, m.group(1) if m else os.path.basename(path)]
+    off, cwd, model, last, sid = ent[2], ent[4], ent[5], ent[6], ent[7]
+    try:
+        with open(path, "rb") as f:
+            f.seek(off)
+            for line in f:
+                if not line.endswith(b"\n"):
+                    break
+                off += len(line)
+                stats["bytes"] += len(line)
+                if b'"token_count"' not in line and b'"turn_context"' not in line and b'"session_meta"' not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                p = d.get("payload") if isinstance(d, dict) else None
+                if not isinstance(p, dict):
+                    continue
+                if d.get("type") == "session_meta":
+                    cwd = p.get("cwd") or cwd
+                    continue
+                if d.get("type") == "turn_context":
+                    model, cwd = norm_model(p.get("model") or model), p.get("cwd") or cwd
+                    continue
+                if p.get("type") != "token_count":
+                    continue
+                t = ts(d.get("timestamp")) or st.st_mtime
+                rl = p.get("rate_limits")
+                if isinstance(rl, dict) and (rl.get("primary") or rl.get("credits") or rl.get("plan_type")):
+                    cx = c.meta.get("codex") or {}
+                    if t >= cx.get("t", 0):
+                        c.meta["codex"] = {"t": t, "plan": rl.get("plan_type"), "credits": rl.get("credits"),
+                                           **{k: {"used": (rl.get(k) or {}).get("used_percent"), "resets": (rl.get(k) or {}).get("resets_at"),
+                                                  "minutes": (rl.get(k) or {}).get("window_minutes")} for k in ("primary", "secondary") if rl.get(k)}}
+                info = p.get("info")
+                tot = info.get("total_token_usage") if isinstance(info, dict) else None
+                if not isinstance(tot, dict):
+                    continue
+                n = lambda k: int(tot.get(k) or 0) if isinstance(tot.get(k) or 0, (int, float)) else 0
+                now_t = [n("input_tokens"), n("cached_input_tokens"), n("output_tokens")]
+                if last and all(a >= b for a, b in zip(now_t, last)):
+                    delta = [a - b for a, b in zip(now_t, last)]
+                else:                                      # the first count, or a total that restarted (a new process)
+                    delta = now_t
+                last = now_t
+                if not any(delta):
+                    continue
+                stats["lines"] += 1
+                # one key per count: a forked thread's copy of these lines is the same record
+                key = f"cx:{d.get('timestamp')}:{n('total_tokens') or sum(now_t)}"
+                if key in c.recs:
+                    stats["dups"] += 1
+                    continue
+                cached = min(delta[1], delta[0])
+                c.recs[key] = [int(t), c.s(model), c.s("harness:codex"), c.s(cwd or ""), c.s(sid),
+                               delta[0] - cached, delta[2], 0, 0, cached, 0]
+                stats["new"] += 1
+    except OSError:
+        return
+    c.files[path] = [st.st_size if off >= st.st_size else off, st.st_ino, off, "harness:codex", cwd, model, last, sid]
+
+
 def scan_all(c):
     """one incremental pass over every transcript; returns the run's stats"""
     t0, c0 = time.time(), time.process_time()
@@ -258,6 +358,10 @@ def scan_all(c):
     files = transcripts(rs)
     for p in files:
         scan_file(c, p, stats)
+    cx = codex_files()
+    for p in cx:
+        scan_codex_file(c, p, stats)
+    files = files + cx
     run = {"at": time.time(), "secs": round(time.time() - t0, 2), "cpu": round(time.process_time() - c0, 2), "files": len(files), **stats}
     if first:
         c.meta["first"] = run
@@ -287,6 +391,8 @@ def ledger_read(state):
 
 def rec_cost(S, r):
     """(estimated USD, unpriced tokens) of one cached message"""
+    if S[r[2]] in HARNESS_ACCTS:                   # a subscription harness: tokens only
+        return (0.0, 0)
     c = price(S[r[1]], r[5], r[6], r[7], r[8], r[9])
     return (0.0, r[5] + r[6] + r[7] + r[8] + r[9]) if c is None else (c, 0)
 
@@ -407,6 +513,8 @@ def add(a, g):
 def acct_label(uuid, prof):
     if not uuid:
         return "unattributed"
+    if uuid in HARNESS_ACCTS:
+        return HARNESS_ACCTS[uuid]
     p = prof.get(uuid)
     return f"account {p}" if p and p != "default" else ("default (~/.claude)" if p else f"other account {uuid[:8]}")
 
@@ -423,6 +531,8 @@ def group(c):
         i, o, w5, w1, cr = r[5], r[6], r[7], r[8], r[9]
         g[0] += i; g[1] += o; g[2] += w5; g[3] += w1; g[4] += cr; g[5] += 1
         mi = r[1]
+        if S[r[2]] in HARNESS_ACCTS:              # a subscription harness: tokens only, never "no known price"
+            continue
         p = priced.get(mi, 0)
         if p == 0:
             p = priced[mi] = PRICES.get(S[mi]) or (False if S[mi] in FREE_MODELS else None)
@@ -452,6 +562,8 @@ def summarize(c, prof, now, ledger=()):
     days = [(midnight - datetime.timedelta(days=k)).strftime("%Y-%m-%d") for k in range(29, -1, -1)]
     q0 = int(now // 900) - 8 * 24 * 4                   # quarter-hour buckets for the last 8 days: the limit windows
     head = {"today": zero(), "d7": zero(), "all": zero()}
+    hx = {name: {"today": zero(), "d7": zero(), "all": zero()} for name in HARNESS_ACCTS.values()}
+    sub_models = {}
     by = {k: {} for k in ("model", "acct", "project", "session")}
     day = {d: zero() for d in days}
     hourly, sess_meta, labels, first_t = {}, {}, {}, None
@@ -459,7 +571,16 @@ def summarize(c, prof, now, ledger=()):
         t = h * 900
         acct = labels.get(ai) or labels.setdefault(ai, acct_label(S[ai], prof))
         model, proj, sess = S[mi], S[pi], S[si]
-        if not led:
+        sub = acct in hx                          # another harness: its own figures, not in Claude's headline and days
+        if sub:
+            sub_models.setdefault(model, acct)
+            if not led:
+                add(hx[acct]["all"], g)
+                if t >= t_7:
+                    add(hx[acct]["d7"], g)
+                    if t >= t_today:
+                        add(hx[acct]["today"], g)
+        if not led and not sub:
             add(head["all"], g)
             if t >= t_7:
                 add(head["d7"], g)
@@ -477,7 +598,7 @@ def summarize(c, prof, now, ledger=()):
         m["first"], m["last"] = min(m["first"], t), max(m["last"], t + 899)
         m["acct"][acct] = m["acct"].get(acct, 0) + g[5]
         m["model"][model] = m["model"].get(model, 0) + g[5]
-        if t >= t_30 and not led:
+        if t >= t_30 and not led and not sub:
             dk = datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d")
             if dk in day:
                 add(day[dk], g)
@@ -489,14 +610,19 @@ def summarize(c, prof, now, ledger=()):
     d7 = (midnight - datetime.timedelta(days=6)).strftime("%Y-%m-%d")
     ldays = sorted({l["day"] for l in ledger})
     for l in ledger:
-        addl(head["all"], l)
-        if l["day"] >= d7:
-            addl(head["d7"], l)
-        if l["day"] in day:
-            addl(day[l["day"]], l)
+        own = [x for n_, x in (l.get("accounts") or {}).items() if n_ in hx]      # another harness's part of the day
+        for tgt in [head["all"]] + ([head["d7"]] if l["day"] >= d7 else []) + ([day[l["day"]]] if l["day"] in day else []):
+            addl(tgt, l)
+            for x in own:
+                addl(tgt, {k: -v for k, v in x.items() if isinstance(v, (int, float))})
         for k, part in (("model", "models"), ("acct", "accounts")):
             for v, x in (l.get(part) or {}).items():
                 addl(by[k].get(v) or by[k].setdefault(v, zero()), x)
+        for name, x in (l.get("accounts") or {}).items():
+            if name in hx:
+                addl(hx[name]["all"], x)
+                if l["day"] >= d7:
+                    addl(hx[name]["d7"], x)
     if ldays:
         t1 = datetime.datetime.strptime(ldays[0], "%Y-%m-%d").timestamp()
         first_t = t1 if first_t is None or t1 < first_t else first_t
@@ -520,6 +646,10 @@ def summarize(c, prof, now, ledger=()):
     models = rows(by["model"], "model")
     for m in models:
         m["priced"] = m["model"] in PRICES or m["model"] in FREE_MODELS
+        if not m["priced"] and (m["model"] in sub_models or (m["tok"] and not m["unpriced"])):
+            # on a subscription harness (tokens only, by design); a day in the ledger keeps no account per model, but
+            # its subscription tokens were never counted as unpriced
+            m["plan"] = sub_models.get(m["model"], "subscription")
     accts = rows(by["acct"], "acct")
     for a in accts:
         num = re.match(r"account ([\d+]+)$", a["acct"])
@@ -528,7 +658,12 @@ def summarize(c, prof, now, ledger=()):
         "v": 1, "generated": now, "prices_date": PRICES_DATE,
         "prices": {k: {kk: vv for kk, vv in v.items() if kk != "long"} for k, v in PRICES.items()},
         "headline": head, "first_t": first_t,
-        "models": models, "unpriced": [m["model"] for m in models if not m["priced"]],
+        "models": models, "unpriced": [m["model"] for m in models if not m["priced"] and not m.get("plan")],
+        "harnesses": {name: {**v, "models": sorted(k for k, a in sub_models.items() if a == name),
+                             **({"plan": (c.meta.get("codex") or {}).get("plan"), "credits": (c.meta.get("codex") or {}).get("credits"),
+                                 "limits": {k: v2 for k, v2 in (c.meta.get("codex") or {}).items() if k in ("primary", "secondary")},
+                                 "limits_at": (c.meta.get("codex") or {}).get("t")} if name == "Codex (ChatGPT)" else {})}
+                      for name, v in hx.items() if v["all"]["msgs"] or name in sub_models.values()},
         "accounts": accts, "projects": projs[:25], "projects_total": len(projs),
         "days": [{"day": d, **day[d]} for d in days],
         "sessions": sessions, "sessions_total": len(by["session"]),

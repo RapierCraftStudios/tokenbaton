@@ -12,6 +12,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 FIX = os.path.join(HERE, "fixtures", "usage")
 os.environ["TOKENBATON_USAGE_ROOTS"] = f"{FIX}/a/projects:{FIX}/b/projects:{FIX}/a/projects"   # listed twice: one root
 os.environ["TOKENBATON_USAGE_PROFILES"] = "uuid-one=1,uuid-two=2"
+os.environ["TOKENBATON_USAGE_CODEX"] = ""                   # no Codex rollouts here (tests/usage-codex.py has them)
 L = importlib.machinery.SourceFileLoader("usage", os.path.join(HERE, "..", "bin", "tokenbaton-usage"))
 u = importlib.util.module_from_spec(importlib.util.spec_from_loader("usage", L))
 L.exec_module(u)
