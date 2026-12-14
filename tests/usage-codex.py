@@ -19,7 +19,7 @@ os.makedirs(CX2)
 os.symlink(os.path.join(CX1, "sessions"), os.path.join(CX2, "sessions"))
 FIXC = os.path.join(HERE, "fixtures", "usage")
 os.environ.update(TOKENBATON_HOME=T, TOKENBATON_USAGE_ROOTS=f"{FIXC}/a/projects", TOKENBATON_USAGE_PROFILES="uuid-one=1,uuid-two=2",
-                  TOKENBATON_USAGE_CODEX=f"{CX1}:{CX2}")
+                  TOKENBATON_USAGE_CODEX=f"{CX1}:{CX2}", TOKENBATON_USAGE_PI="")
 L = importlib.machinery.SourceFileLoader("usage", os.path.join(HERE, "..", "bin", "tokenbaton-usage"))
 u = importlib.util.module_from_spec(importlib.util.spec_from_loader("usage", L)); L.exec_module(u)
 NOW = 1796904000.0        # 2026-12-10T12:00:00Z

@@ -435,7 +435,7 @@ def pi_argv(provider, model, resume, prompt):
     if model:
         argv += (["--provider", provider] if provider and "/" not in model else []) + ["--model", model]
     if resume:
-        argv += ["--session", resume]
+        argv += ["--session", resume]                 # an id, or a session file (a move to another agent dir)
     if prompt:
         argv += ["--", prompt]
     return argv
@@ -478,6 +478,8 @@ def run_pi(which, rest):
         print("tokenbaton: pi is not installed here (pi not found on PATH)", file=sys.stderr)
         return 127
     dp, dm = pi_default(acct.home)
+    if not model and resume and acct.provider == dp and dm:
+        model = dm               # a resumed session would otherwise go back to its last model, maybe another provider's
     if not model and acct.provider != dp:
         model = pi_first_model(acct.provider, acct.home)
         if not model:

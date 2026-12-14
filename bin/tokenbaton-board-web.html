@@ -6646,10 +6646,15 @@ function usageHtml(S) {
     const hx = Object.entries(sm.harnesses || {});
     if (hx.length) h += `<div class="kpis uhx">${hx.map(([name, x]) => {
       const lim = Object.entries(x.limits || {}).map(([k, w]) => `${w.minutes === 300 ? "5h" : w.minutes === 10080 ? "7d" : k} ${Math.round(w.used ?? 0)}%`).join(" · ");
+      if (x.estimate) {                  // pi: the cost pi records per message, its own estimate
+        const pv = Object.entries(x.providers || {}).map(([p, a]) => `${esc(p)} ${fmtUsd(a.cost)}`).join(" · ");
+        return `<div class="kpi" title="${esc(tokTitle(x.all))} · models: ${esc((x.models || []).join(", "))}"><div class="v">${fmtUsd(x.today.cost)}</div><div class="l">${esc(name)} estimate · today</div>
+          <div class="x">${fmtUsd(x.d7.cost)} in 7 days · ${fmtUsd(x.all.cost)} all time · ${fmtTok(x.today.tok)} tokens today, ${fmtTok(x.all.tok)} all time${pv ? " · " + pv : ""}</div></div>`;
+      }
       const cr = x.credits && x.credits.balance != null ? ` · credits ${Math.round(+x.credits.balance).toLocaleString("en-US")}` : x.credits?.unlimited ? " · credits unlimited" : "";
       return `<div class="kpi" title="${esc(tokTitle(x.all))} · models: ${esc((x.models || []).join(", "))}"><div class="v">${fmtTok(x.today.tok)}</div><div class="l">${esc(name)} tokens · today</div>
         <div class="x">${fmtTok(x.d7.tok)} in 7 days · ${fmtTok(x.all.tok)} all time${x.plan ? " · plan " + esc(x.plan) : ""}${cr}${lim ? " · " + esc(lim) : ""}</div></div>`; }).join("")}</div>
-      <div class="small unote">${hx.map(([n]) => esc(n)).join(", ")}: a subscription plan, counted in tokens only (no $); the spend above is Claude's.</div>`;
+      <div class="small unote">${hx.filter(([, x]) => !x.estimate).map(([n]) => esc(n)).join(", ")}${hx.some(([, x]) => !x.estimate) ? ": a subscription plan, counted in tokens only (no $). " : ""}${hx.some(([, x]) => x.estimate) ? "pi estimate: the cost pi records for each message from its own price table (on the ChatGPT login an API-equivalent figure, not a bill). " : ""}The spend above is Claude's.</div>`;
   } else h += `<div class="small unote">${U ? (U.scanning ? "Scanning every transcript on this machine for the first time (in the background; this can take a few minutes)…" : "No usage summary yet: the scanner is " + esc(U.scanner) + ".") : "Loading usage…"}</div>`;
   // limits: per account and in total, the 5-hour and the weekly window side by side
   const lim = L.filter(a => a.at);
@@ -6674,10 +6679,10 @@ function usageHtml(S) {
   // breakdowns
   const det = (k, title, body) => `<details class="ubd" data-uk="${k}"${UOPEN.has(k) ? " open" : ""}><summary>${title}</summary><div class="uscroll">${body}</div></details>`;
   const th = `<th class="n ut">Tokens</th><th class="n uo">Output</th><th class="n uo">Cache read</th><th class="n">Est. spend</th>`;
-  const plan = a => a.plan || (sm.harnesses || {})[a.acct];
+  const plan = a => a.plan || ((sm.harnesses || {})[a.acct] && !(sm.harnesses || {})[a.acct].estimate);
   const td = a => `<td class="n ut" title="${esc(tokTitle(a))}">${fmtTok(a.tok)}</td><td class="n uo">${fmtTok(a.out)}</td><td class="n uo">${fmtTok(a.cr)}</td><td class="n">${plan(a) ? `<span class="small">plan</span>` : fmtUsd(a.cost, a.unpriced)}</td>`;
   const tbl = (head, rows, cls = "") => `<table class="stbl utbl ${cls}"><tr>${head}${th}</tr>${rows}</table>`;
-  h += det("model", `By model <small>${sm.models.length}</small>`, tbl("<th>Model</th>", sm.models.map(m => `<tr><td>${esc(m.model)}${m.priced ? "" : m.plan ? ` <span class="mode" title="${esc(m.plan)}: a subscription plan, tokens only">PLAN</span>` : ` <span class="mode">NO KNOWN PRICE</span>`}</td>${td(m)}</tr>`).join("")) +
+  h += det("model", `By model <small>${sm.models.length}</small>`, tbl("<th>Model</th>", sm.models.map(m => `<tr><td>${esc(m.model)}${m.priced ? "" : m.estimate ? ` <span class="mode" title="the cost pi records per message">PI ESTIMATE</span>` : m.plan ? ` <span class="mode" title="${esc(m.plan)}: a subscription plan, tokens only">PLAN</span>` : ` <span class="mode">NO KNOWN PRICE</span>`}</td>${td(m)}</tr>`).join("")) +
     `<div class="small unote">Prices (USD per million tokens, as of ${esc(sm.prices_date)}): ${Object.entries(sm.prices).map(([k, p]) => `${esc(k)} in ${p.in} · out ${p.out} · cache write ${p.cw5m}/${p.cw1h} (5 m/1 h) · cache read ${p.cr}`).join("; ")}.${sm.unpriced.length ? " No known price: " + sm.unpriced.map(esc).join(", ") + " (counted in tokens, not in spend; marked *)." : ""}</div>`);
   h += det("acct", `By account <small>${sm.accounts.length}</small>`, tbl("<th>Account</th>", sm.accounts.map(a => `<tr><td>${esc(a.acct)}</td>${td(a)}</tr>`).join("")) +
     `<div class="small unote">From each transcript's session-owner records; "unattributed" is use before a session had one.</div>`);

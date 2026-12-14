@@ -7,8 +7,11 @@
 // A prompt runs a turn: agent_start, then a bash tool call (`git push origin main` when the prompt says "push",
 // else `npm test`) through the extensions' tool_call handlers, then a reply and agent_settled.
 // --list-models prints a model table; --session <id> reopens that session; `-- prompt` is submitted at once.
+// A turn fails on the provider's limit (as pi records it: stopReason "error", errorMessage) when the account is listed in
+// $FAKE_LIMITED or the file $FAKE_LIMITED_FILE (comma-separated, read each turn) or the prompt says LIMIT; "OVERLOAD" fails with a transient error; "FLAKY" fails on the
+// limit, then a retry gets through. --session takes an id or a session file.
 // $FAKE_OUT gets one JSON line per start: argv, account, the agent dir, the number of ask rules.
-import { appendFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -34,7 +37,8 @@ const cwd = process.cwd();
 const sdir = join(agentDir, "sessions", "--" + cwd.replace(/^\/+|\/+$/g, "").replace(/\//g, "-") + "--");
 mkdirSync(sdir, { recursive: true });
 let sid = opt.session || randomUUID();
-let sfile = opt.session ? readdirSync(sdir).filter(f => f.endsWith(`_${opt.session}.jsonl`)).map(f => join(sdir, f))[0] : null;
+let sfile = opt.session?.endsWith(".jsonl") ? opt.session : opt.session ? readdirSync(sdir).filter(f => f.endsWith(`_${opt.session}.jsonl`)).map(f => join(sdir, f))[0] : null;
+if (opt.session?.endsWith(".jsonl")) sid = opt.session.match(/_([0-9a-f-]+)\.jsonl$/)?.[1] || sid;
 if (!sfile) sfile = join(sdir, `${new Date().toISOString().replace(/[:.]/g, "-")}_${sid}.jsonl`);
 const rec = o => appendFileSync(sfile, JSON.stringify({ id: randomUUID().slice(0, 8), timestamp: new Date().toISOString(), ...o }) + "\n");
 if (!existsSync(sfile)) rec({ type: "session", version: 3, id: sid, cwd });
@@ -81,8 +85,39 @@ const ctx = {
 const emit = async (e, ev = {}) => { let r; for (const f of handlers[e] || []) { const x = await f(ev, ctx); if (x !== undefined) r = x; } return r; };
 for (const p of exts) (await import(resolve(p))).default(pi);
 
+const account = process.env.TOKENBATON_PI_ACCOUNT || "";
+const limitMsg = () => provider === "openai-codex" ? "You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min."
+  : '429: {"type":"GoUsageLimitError","message":"5-hour usage limit reached. Resets in 41min. To continue using this model, wait."}';
+async function failTurn(text, errorMessage) {
+  const m = { role: "assistant", content: [], provider, model, stopReason: "error", errorMessage,
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } } };
+  rec({ type: "message", message: m });
+  await emit("message_end", { message: m });
+  log.push(" Error: " + errorMessage);
+}
+
 async function run(text) {
   turn++;
+  let lim = process.env.FAKE_LIMITED || "";
+  try { if (process.env.FAKE_LIMITED_FILE) lim = readFileSync(process.env.FAKE_LIMITED_FILE, "utf8"); } catch {}
+  const limited = lim.split(",").map(x => x.trim()).includes(account) || /LIMIT|FLAKY/.test(text);
+  const overload = /OVERLOAD/.test(text);
+  if (limited || overload) {
+    log.push(" > " + text);
+    rec({ type: "message", message: { role: "user", content: [{ type: "text", text }], timestamp: Date.now() } });
+    working = true; await emit("agent_start");
+    await failTurn(text, overload ? "Codex error: Our servers are currently overloaded. Please try again later." : limitMsg());
+    if (/FLAKY/.test(text)) {               // pi retries, and this time it gets through
+      await new Promise(res => setTimeout(res, 300));
+      const ok = { role: "assistant", content: [{ type: "text", text: `Reply ${turn}: done after a retry.` }], provider, model, stopReason: "stop",
+        usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12, cost: { total: 0.001 } } };
+      rec({ type: "message", message: ok }); await emit("message_end", { message: ok });
+      log.push(" " + ok.content[0].text);
+    }
+    working = false; await emit("agent_settled");
+    draw();
+    return;
+  }
   log.push(" > " + text);
   rec({ type: "message", message: { role: "user", content: [{ type: "text", text }], timestamp: Date.now() } });
   working = true; await emit("agent_start");
@@ -95,8 +130,10 @@ async function run(text) {
   log.push(r?.block ? ` ✗ bash ${command} (blocked)` : ` ✓ bash ${command}`);
   await new Promise(res => setTimeout(res, 700));
   const reply = `Reply ${turn}: ${r?.block ? "I did not push." : "done."}`;
-  rec({ type: "message", message: { role: "assistant", content: [{ type: "text", text: reply }], provider, model,
-    usage: { input: 120, output: 12, cacheRead: 0, cacheWrite: 0, totalTokens: 132, cost: { total: 0 } } } });
+  const fin = { role: "assistant", content: [{ type: "text", text: reply }], provider, model, stopReason: "stop",
+    usage: { input: 120, output: 12, cacheRead: 0, cacheWrite: 0, totalTokens: 132, cost: { total: 0 } } };
+  rec({ type: "message", message: fin });
+  await emit("message_end", { message: fin });
   log.push(" " + reply, "");
   working = false; await emit("agent_settled");
   draw();

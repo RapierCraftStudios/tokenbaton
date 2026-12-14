@@ -69,7 +69,7 @@ CLAUDE = Harness("claude", "Claude Code", ["claude"], caps=CAPS)
 CODEX = Harness("codex", "Codex", ["codex"], caps=("approvals", "restart", "limit_move"), exit_cmd="/quit")
 # pi runs on node and names its process "pi" (comm and command line, checked on 1.0.2); approvals come from
 # tokenbaton-pi.mjs in sessions tokenbaton starts; limit moves for pi are not built yet
-PI = Harness("pi", "pi", ["pi"], caps=("approvals", "restart"), binary="pi", exit_cmd="/quit", exe=("node", "bun"))
+PI = Harness("pi", "pi", ["pi"], caps=("approvals", "restart", "limit_move"), binary="pi", exit_cmd="/quit", exe=("node", "bun"))
 HARNESSES = {"claude": CLAUDE, "codex": CODEX, "pi": PI}
 DEFAULT = CLAUDE
 

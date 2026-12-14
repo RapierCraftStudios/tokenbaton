@@ -2790,7 +2790,7 @@ def harness_restart(pid, h, sid):
     RESTARTS[pid] = "resuming"
     if h.name == "pi":
         acct = s.acct if re.fullmatch(r"pi(:[1-9]\d?)?(:[a-z0-9][a-z0-9._-]{0,40})?", s.acct or "") else "pi"
-        codex_type_cmd(pid, f"TOKENBATON_HOME={shlex.quote(ACC)} {shlex.quote(TOKENBATON)} {acct} --resume {shlex.quote(sid)}")
+        codex_type_cmd(pid, pi_cmd(acct, sid, model=getattr(s, "model", "")))
     else:
         acct = s.acct if re.fullmatch(r"codex(:[1-9]\d?)?", s.acct or "") else "codex"
         codex_type_cmd(pid, codex_cmd(acct, sid=sid))
@@ -2828,6 +2828,22 @@ def codex_type_cmd(pid, cmd):
     board.tmux("send-keys", "-t", pid, *board.lit(cmd))
     time.sleep(0.1)
     board.tmux("send-keys", "-t", pid, "Enter")
+
+
+def pi_cmd(acct, session, model="", prompt=None):
+    """tokenbaton pi[:N][:provider] [--model M] --resume <id or session file> ['prompt'], typed into a shell (a restart
+       or a limit move; baton's TOKENBATON_HOME)"""
+    if not re.fullmatch(r"pi(:[1-9]\d?)?(:[a-z0-9][a-z0-9._-]{0,40})?", acct or "") or acct.split(":")[-1].startswith(harness.PI_REFUSED):
+        raise ValueError("bad pi account")
+    if not (re.fullmatch(r"[0-9a-f-]{8,40}", session or "") or (session.endswith(".jsonl") and os.path.isfile(session))):
+        raise ValueError("bad pi session")
+    cmd = f"TOKENBATON_HOME={shlex.quote(ACC)} {shlex.quote(TOKENBATON)} {acct}"
+    if model and re.fullmatch(r"[\w.:/-]{1,80}", model) and not model.lower().startswith("claude"):
+        cmd += " --model " + shlex.quote(model)
+    cmd += " --resume " + shlex.quote(session)
+    if prompt:
+        cmd += " " + shlex.quote(prompt)
+    return cmd
 
 
 def pi_launch_cmd(req):
@@ -7648,13 +7664,15 @@ def limit_tick(ss=None, now=None):
             _limit_seen.pop(pid, None)
             _limit_tried.pop(pid, None)
     cx = codex_limit_tick(ss, now)                 # Codex sessions: their own signal (the rollout) and their own move
+    cx += pi_limit_tick(ss, now)                   # pi sessions: baton's extension saw the provider's limit
     by_id = {x.id: x for x in ss}
-    cx_stuck = {r["pane"]: (by_id[r["pane"]], {"kind": "Codex usage", "resets": r.get("resets", "")})
+    cx_stuck = {r["pane"]: (by_id[r["pane"]], {"kind": "Codex usage" if r.get("harness") == "codex" else "pi usage",
+                                               "resets": r.get("resets", "")})
                 for r in cx if r.get("why") == "no account has room" and r.get("pane") in by_id}
     if not stuck:
         if cx_stuck:
             limit_notice(cx_stuck)
-        elif not _cx_seen:
+        elif not _cx_seen and not _pi_seen:
             _limit_notice.clear()                  # the episode is over: a later one gets its own notice
         return cx
     limited = set()                                # accounts a session is stopped on right now: never a target
@@ -7766,6 +7784,89 @@ def codex_limit_move(s, now):
     CX_MOVES[s.id] = {"t": time.time(), "sid": rec["sid"], "from": cur, "to": to, "rollout": getattr(s, "rollout", ""),
                       "state": "resumed"}
     rec.update(ok=True, how=f"resumed the thread on {to}")
+    limit_log(rec)
+    sessions_stale()
+    return rec
+
+
+# ── pi on a provider's limit. baton's extension records it in pi's state file when a turn ends on a limit or quota
+# error (and pi has settled: no retry left). baton marks that account's pool full (pi's openai-codex login is the
+# ChatGPT account codex:1 uses: one pool, so Codex sees it full too), quits pi and reopens the same session file in the
+# same pane on the pi account with the most room in another pool: the same provider in another agent dir (~/.pi-N)
+# first, so the model stays, then another provider. Never a Claude Code or Codex account: a session stays in its harness.
+PI_MOVES = {}                     # pane -> {"t", "file", "from", "to"}
+_pi_seen, _pi_tried = {}, {}
+
+
+def pi_limit_tick(ss, now):
+    out = []
+    live = {s.id: s for s in ss if getattr(s, "harness", "") == "pi"}
+    for pid in list(_pi_seen):
+        if pid not in live or not getattr(live[pid], "limit_hit", ""):
+            _pi_seen.pop(pid, None)
+            _pi_tried.pop(pid, None)
+    for pid, mv in list(PI_MOVES.items()):
+        if now - mv["t"] > 3600:
+            PI_MOVES.pop(pid, None)
+    for s in live.values():
+        if not getattr(s, "limit_hit", "") or s.state != "idle":
+            continue                               # still retrying (busy), or asking: not yet
+        t0 = _pi_seen.setdefault(s.id, now)
+        if now - t0 < CX_LIMIT_GRACE_S or now - _pi_tried.get(s.id, 0) < LIMIT_RETRY_S:
+            continue
+        _pi_tried[s.id] = now
+        try:
+            out.append(pi_limit_move(s, now))
+        except Exception as e:                      # noqa: BLE001  one pane's failure never stops the others
+            out.append({"pane": s.id, "ok": False, "why": str(e)[:200], "harness": "pi"})
+            print("limit (pi):", s.id, e, file=sys.stderr, flush=True)
+    return out
+
+
+def pi_limit_targets(cur, now):
+    """pi accounts with room outside cur's pool, best first: cur's provider in another agent dir (the model stays), then
+       the other providers, each in harness.ranked's order"""
+    a = harness.account(cur)
+    best = harness.ranked("pi", skip=(cur,), now=now)
+    same = [b for b in best if a and b.provider == a.provider]
+    return same + [b for b in best if b not in same]
+
+
+def pi_limit_move(s, now):
+    cur = s.acct if re.fullmatch(r"pi(:[1-9]\d?)?:[a-z0-9][a-z0-9._-]{0,40}", s.acct or "") else ""
+    msg = s.limit_hit
+    m = re.search(r"(?:resets?|try again) in ~?\s*[^.]*", msg, re.I)
+    rec = {"t": round(now), "pane": s.id, "name": _limit_name(s), "harness": "pi", "kind": "usage",
+           "resets": m.group(0) if m else "", "from": cur or s.acct, "sid": getattr(s, "sid", "")}
+    if not cur:
+        rec = {**rec, "ok": False, "why": "can't tell which pi account this session runs on"}
+        limit_log(rec)
+        return rec
+    pool = account_pool(cur)
+    if pool:
+        until = getattr(s, "limit_until", 0) or 0
+        harness.mark_limited(pool, until if until > now else now + 3600)   # pickers, status and Codex see it full
+    cur_acct = harness.account(cur)
+    tos = pi_limit_targets(cur, now)
+    if not tos:
+        rec = {**rec, "ok": False, "why": "no account has room"}
+        limit_log(rec)
+        return rec
+    f = getattr(s, "rollout", "")
+    if not (f and f.endswith(".jsonl") and os.path.isfile(f)):
+        rec = {**rec, "ok": False, "why": "can't tell which pi session file runs here"}
+        limit_log(rec)
+        return rec
+    s2 = find(s.id)                                # look again right before acting
+    if s2 is None or getattr(s2, "harness", "") != "pi" or not getattr(s2, "limit_hit", "") or s2.state != "idle":
+        return {**rec, "ok": False, "why": "no longer stopped on its limit", "quiet": True}
+    to = tos[0]
+    model = s.model if cur_acct and to.provider == cur_acct.provider else ""
+    rec.update(to=to.id, pool_from=pool, pool_to=to.pool)
+    codex_quit_to_shell(s.id, s2)
+    codex_type_cmd(s.id, pi_cmd(to.id, f, model=model, prompt="continue"))
+    PI_MOVES[s.id] = {"t": time.time(), "file": f, "from": cur, "to": to.id}
+    rec.update(ok=True, how=f"reopened the session on {to.id}" + (f" ({model})" if model else ""))
     limit_log(rec)
     sessions_stale()
     return rec

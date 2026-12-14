@@ -605,9 +605,11 @@ def scan_pi(pid, loc, cwd, ppid, pipid, cap, plain):
     s = Sess(id=pid, loc=loc, title=os.path.basename(cwd) or cwd, acct=st.get("account") or (f"pi:{prov}" if prov else "pi"),
              state=state, since=since if state != "busy" else None, body=body, draft=draft, suggest="",
              foot="\n".join(plain[box[1] + 1:]) if box else "", bg="", ppid=ppid, harness="pi", model=model, cpid=pipid,
-             sid=st.get("sid", ""), rollout=st.get("file", ""), limits=None, limits_at=0, limit_hit="", ask_from="",
-             turn_err="", turn_err_at=0.0, turn_ok_at=0.0)
+             sid=st.get("sid", ""), rollout=st.get("file", ""), limits=None, limits_at=0,
+             limit_hit=(st.get("limit") or {}).get("message", "") if isinstance(st.get("limit"), dict) else "", ask_from="", turn_err="", turn_err_at=0.0, turn_ok_at=0.0)
     s.codex_options = pr["options"] if pr else []      # a non-Claude prompt's options (the name dates from Codex)
+    # a turn that ended on the provider's limit (the extension saw it): when it lifts, if the message said
+    s.limit_until = (st.get("limit") or {}).get("until", 0) if isinstance(st.get("limit"), dict) else 0
     return s
 
 def scan(only=None):

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """tokenbaton-usage: token use and estimated spend from every Claude Code transcript on this machine, and token use
-from every Codex rollout (Codex runs on a ChatGPT plan: tokens and the plan's credits, no $).
+from every Codex rollout (Codex runs on a ChatGPT plan: tokens and the plan's credits, no $), and token use and pi's own
+recorded cost from every pi session (shown as "pi estimate", never added to Claude's spend).
 
   tokenbaton-usage scan [--state DIR]    incremental scan; writes DIR/cache.json and DIR/summary.json
   tokenbaton-usage show [--state DIR]    print the headline numbers of the last summary
@@ -15,6 +16,10 @@ DIR defaults to $TOKENBATON_HOME/usage. Read-only towards everything but DIR:
   once); only token_count, turn_context and session_meta records. Codex reports a thread's cumulative tokens: each growth
   of that total is one record (input counts its cached part apart, as cache read). Its account is "Codex (ChatGPT)":
   the logins share one sessions folder, so a record can't be told apart by login. auth.json is never opened.
+- pi sessions: every *.jsonl under sessions/ of ~/.pi/agent and ~/.pi-N (subagent runs included; one folder shared by
+  symlinks read once); only assistant messages with a usage block. pi records each message's tokens and its cost (from
+  its own model table): that cost is the "pi estimate". The model is named provider/model (openai-codex/gpt-6-luna).
+  A message copied into a fork counts once (its response id). auth.json is never opened.
 Each scan reads only the bytes appended since the last one (offset, size and inode per file, in cache.json).
 A message that appears in several files (resumed or forked sessions, subagents, backups) counts once:
 its key is message id + request id.
@@ -45,6 +50,9 @@ FREE_MODELS = {"<synthetic>"}          # Claude Code's own placeholder messages:
 # other harnesses' accounts (owner strings "harness:<name>"): on a subscription plan, counted in tokens, never in $ and
 # never as "no known price"
 HARNESS_ACCTS = {"harness:codex": "Codex (ChatGPT)"}
+# harnesses whose own records carry a cost (pi): their $ is that harness's estimate, kept apart from Claude's spend
+ESTIMATE_ACCTS = {"harness:pi": "pi"}
+SUB_ACCTS = {**HARNESS_ACCTS, **ESTIMATE_ACCTS}
 # ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 CACHE_V = 1
@@ -349,6 +357,84 @@ def scan_codex_file(c, path, stats):
     c.files[path] = [st.st_size if off >= st.st_size else off, st.st_ino, off, "harness:codex", cwd, model, last, sid]
 
 
+def pi_files():
+    """every pi session file on this machine: sessions/ of ~/.pi/agent (or TOKENBATON_PI_HOME1) and ~/.pi-N, subfolders
+       (subagent runs, forks) included, each real folder once"""
+    if "TOKENBATON_USAGE_PI" in os.environ:           # tests: these pi agent dirs only (colon-separated; empty = none)
+        homes = [h for h in os.environ["TOKENBATON_USAGE_PI"].split(":") if h]
+    else:
+        homes = [os.environ.get("TOKENBATON_PI_HOME1") or os.path.join(HOME, ".pi", "agent")] + sorted(
+            h for h in glob.glob(os.path.join(HOME, ".pi-[0-9]*")) if h.rsplit("-", 1)[-1].isdigit())
+    seen, out = set(), []
+    for h in homes:
+        d = os.path.realpath(os.path.join(h, "sessions"))
+        if d in seen or not os.path.isdir(d):
+            continue
+        seen.add(d)
+        for root, _dirs, fs in os.walk(d):
+            out += sorted(os.path.join(root, f) for f in fs if f.endswith(".jsonl"))
+    return out
+
+
+def scan_pi_file(c, path, stats):
+    """read what was appended to one pi session file. files entry: [size, ino, offset, "harness:pi", cwd, session id].
+       A record is [t, provider/model, "harness:pi", cwd, session, in, out, cache write, 0, cache read, ledger, cost]"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return
+    ent = c.files.get(path)
+    if ent and ent[1] == st.st_ino and ent[0] == st.st_size:
+        return
+    if not ent or ent[1] != st.st_ino or st.st_size < ent[2] or len(ent) < 6:
+        m = re.search(r"_([0-9a-f-]{20,})\.jsonl$", path)
+        ent = [0, st.st_ino, 0, "harness:pi", None, m.group(1) if m else os.path.basename(path).removesuffix(".jsonl")]
+    off, cwd, sid = ent[2], ent[4], ent[5]
+    num = lambda v: v if isinstance(v, (int, float)) and v > 0 else 0
+    try:
+        with open(path, "rb") as f:
+            f.seek(off)
+            for line in f:
+                if not line.endswith(b"\n"):
+                    break
+                off += len(line)
+                stats["bytes"] += len(line)
+                if b'"type":"session"' in line[:80]:
+                    try:
+                        d = json.loads(line)
+                        cwd, sid = d.get("cwd") or cwd, d.get("id") or sid
+                    except ValueError:
+                        pass
+                    continue
+                if b'"usage"' not in line or b'"assistant"' not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                msg = d.get("message") if isinstance(d, dict) else None
+                u = msg.get("usage") if isinstance(msg, dict) and msg.get("role") == "assistant" else None
+                if not isinstance(u, dict):
+                    continue
+                i, o, cw, cr = num(u.get("input")), num(u.get("output")), num(u.get("cacheWrite")), num(u.get("cacheRead"))
+                cost = num((u.get("cost") or {}).get("total")) if isinstance(u.get("cost"), dict) else 0
+                if not (i or o or cw or cr or cost):
+                    continue
+                stats["lines"] += 1
+                key = "pi:" + (msg.get("responseId") or f"{msg.get('timestamp') or d.get('timestamp')}:{u.get('totalTokens')}:{msg.get('model')}")
+                if key in c.recs:
+                    stats["dups"] += 1
+                    continue
+                t = msg.get("timestamp")
+                t = t / 1000 if isinstance(t, (int, float)) and t > 1e11 else (ts(d.get("timestamp")) or st.st_mtime)
+                model = f"{msg.get('provider') or 'unknown'}/{str(msg.get('model') or 'unknown').lower()}"
+                c.recs[key] = [int(t), c.s(model), c.s("harness:pi"), c.s(cwd or ""), c.s(sid), i, o, cw, 0, cr, 0, round(cost, 8)]
+                stats["new"] += 1
+    except OSError:
+        return
+    c.files[path] = [st.st_size if off >= st.st_size else off, st.st_ino, off, "harness:pi", cwd, sid]
+
+
 def scan_all(c):
     """one incremental pass over every transcript; returns the run's stats"""
     t0, c0 = time.time(), time.process_time()
@@ -361,7 +447,10 @@ def scan_all(c):
     cx = codex_files()
     for p in cx:
         scan_codex_file(c, p, stats)
-    files = files + cx
+    px = pi_files()
+    for p in px:
+        scan_pi_file(c, p, stats)
+    files = files + cx + px
     run = {"at": time.time(), "secs": round(time.time() - t0, 2), "cpu": round(time.process_time() - c0, 2), "files": len(files), **stats}
     if first:
         c.meta["first"] = run
@@ -393,6 +482,8 @@ def rec_cost(S, r):
     """(estimated USD, unpriced tokens) of one cached message"""
     if S[r[2]] in HARNESS_ACCTS:                   # a subscription harness: tokens only
         return (0.0, 0)
+    if S[r[2]] in ESTIMATE_ACCTS:                  # pi: the cost it recorded
+        return (r[11] if len(r) > 11 else 0.0, 0)
     c = price(S[r[1]], r[5], r[6], r[7], r[8], r[9])
     return (0.0, r[5] + r[6] + r[7] + r[8] + r[9]) if c is None else (c, 0)
 
@@ -513,8 +604,8 @@ def add(a, g):
 def acct_label(uuid, prof):
     if not uuid:
         return "unattributed"
-    if uuid in HARNESS_ACCTS:
-        return HARNESS_ACCTS[uuid]
+    if uuid in SUB_ACCTS:
+        return SUB_ACCTS[uuid]
     p = prof.get(uuid)
     return f"account {p}" if p and p != "default" else ("default (~/.claude)" if p else f"other account {uuid[:8]}")
 
@@ -532,6 +623,9 @@ def group(c):
         g[0] += i; g[1] += o; g[2] += w5; g[3] += w1; g[4] += cr; g[5] += 1
         mi = r[1]
         if S[r[2]] in HARNESS_ACCTS:              # a subscription harness: tokens only, never "no known price"
+            continue
+        if S[r[2]] in ESTIMATE_ACCTS:             # pi: the cost it recorded per message
+            g[6] += r[11] if len(r) > 11 else 0.0
             continue
         p = priced.get(mi, 0)
         if p == 0:
@@ -562,7 +656,7 @@ def summarize(c, prof, now, ledger=()):
     days = [(midnight - datetime.timedelta(days=k)).strftime("%Y-%m-%d") for k in range(29, -1, -1)]
     q0 = int(now // 900) - 8 * 24 * 4                   # quarter-hour buckets for the last 8 days: the limit windows
     head = {"today": zero(), "d7": zero(), "all": zero()}
-    hx = {name: {"today": zero(), "d7": zero(), "all": zero()} for name in HARNESS_ACCTS.values()}
+    hx = {name: {"today": zero(), "d7": zero(), "all": zero()} for name in SUB_ACCTS.values()}
     sub_models = {}
     by = {k: {} for k in ("model", "acct", "project", "session")}
     day = {d: zero() for d in days}
@@ -649,7 +743,10 @@ def summarize(c, prof, now, ledger=()):
         if not m["priced"] and (m["model"] in sub_models or (m["tok"] and not m["unpriced"])):
             # on a subscription harness (tokens only, by design); a day in the ledger keeps no account per model, but
             # its subscription tokens were never counted as unpriced
-            m["plan"] = sub_models.get(m["model"], "subscription")
+            if sub_models.get(m["model"]) in ESTIMATE_ACCTS.values():
+                m["estimate"] = sub_models[m["model"]]        # its own recorded cost: "pi estimate"
+            else:
+                m["plan"] = sub_models.get(m["model"], "subscription")
     accts = rows(by["acct"], "acct")
     for a in accts:
         num = re.match(r"account ([\d+]+)$", a["acct"])
@@ -658,11 +755,12 @@ def summarize(c, prof, now, ledger=()):
         "v": 1, "generated": now, "prices_date": PRICES_DATE,
         "prices": {k: {kk: vv for kk, vv in v.items() if kk != "long"} for k, v in PRICES.items()},
         "headline": head, "first_t": first_t,
-        "models": models, "unpriced": [m["model"] for m in models if not m["priced"] and not m.get("plan")],
+        "models": models, "unpriced": [m["model"] for m in models if not m["priced"] and not m.get("plan") and not m.get("estimate")],
         "harnesses": {name: {**v, "models": sorted(k for k, a in sub_models.items() if a == name),
                              **({"plan": (c.meta.get("codex") or {}).get("plan"), "credits": (c.meta.get("codex") or {}).get("credits"),
                                  "limits": {k: v2 for k, v2 in (c.meta.get("codex") or {}).items() if k in ("primary", "secondary")},
-                                 "limits_at": (c.meta.get("codex") or {}).get("t")} if name == "Codex (ChatGPT)" else {})}
+                                 "limits_at": (c.meta.get("codex") or {}).get("t")} if name == "Codex (ChatGPT)" else {}),
+                             **({"estimate": True, "providers": pi_providers(models, name)} if name in ESTIMATE_ACCTS.values() else {})}
                       for name, v in hx.items() if v["all"]["msgs"] or name in sub_models.values()},
         "accounts": accts, "projects": projs[:25], "projects_total": len(projs),
         "days": [{"day": d, **day[d]} for d in days],
@@ -672,6 +770,16 @@ def summarize(c, prof, now, ledger=()):
         "ledger": {"days": len(ldays), "lines": len(ledger), "first": ldays[0] if ldays else None,
                    "last": ldays[-1] if ldays else None},
     }
+
+
+def pi_providers(models, name):
+    """pi's tokens and recorded cost per provider (its models are named provider/model)"""
+    out = {}
+    for m in models:
+        if m.get("estimate") == name:
+            a = out.setdefault(m["model"].split("/")[0], {"tok": 0, "cost": 0.0, "msgs": 0})
+            a["tok"] += m["tok"]; a["cost"] += m["cost"]; a["msgs"] += m["msgs"]
+    return dict(sorted(out.items(), key=lambda kv: -kv[1]["cost"]))
 
 
 def main(argv):

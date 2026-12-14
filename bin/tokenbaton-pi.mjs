@@ -14,6 +14,18 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 const YES = "Yes, run it";
+
+// a provider's limit or quota (seen in pi sessions here: opencode-go's GoUsageLimitError "5-hour usage limit reached.
+// Resets in 41min", ChatGPT's "You have hit your ChatGPT usage limit ... Try again in ~12 min", opencode's CreditsError
+// "Insufficient balance"); not a transient error (overloaded, fetch failed, WebSocket error)
+export const LIMIT_RE = /usage limit|UsageLimitError|CreditsError|Insufficient balance|insufficient_quota|exceeded your current quota|quota exceeded/i;
+
+// seconds until the limit lifts, from the message ("Resets in 1hr 5min", "Try again in ~12 min"), or 0 when it doesn't say
+export function resetsIn(msg) {
+  const m = String(msg || "").match(/(?:resets?|try again) in ~?\s*(?:(\d+)\s*(?:hr|hours?|h)\b)?\s*(?:(\d+)\s*(?:min|minutes?|m)\b)?/i);
+  if (!m || (!m[1] && !m[2])) return 0;
+  return (+(m[1] || 0)) * 3600 + (+(m[2] || 0)) * 60;
+}
 const NO = "No, and tell pi what to do instead";
 
 // the ask list: [[words...], why] (from tokenbaton-agent, the same list Codex gets as command rules)
@@ -84,7 +96,17 @@ export default function (pi) {
   const now = () => Date.now() / 1000;
 
   pi.on("session_start", async (_e, ctx) => save({ state: "idle", since: now(), ask: null }, ctx));
-  pi.on("agent_start", async (_e, ctx) => save({ state: "busy", since: now(), ask: null }, ctx));
+  pi.on("agent_start", async (_e, ctx) => save({ state: "busy", since: now(), ask: null, limit: null }, ctx));
+  // a turn that ended on the provider's limit: baton moves the session to a pi account with room (another pool)
+  pi.on("message_end", async (e, ctx) => {
+    const m = e?.message;
+    if (m?.role === "assistant" && m.stopReason !== "error" && st.limit) save({ limit: null }, ctx);   // a retry got through
+    if (m?.role === "assistant" && m.stopReason === "error" && LIMIT_RE.test(String(m.errorMessage || ""))) {
+      const secs = resetsIn(m.errorMessage);
+      save({ limit: { message: String(m.errorMessage).slice(0, 240), provider: m.provider || ctx?.model?.provider || "",
+                      at: now(), until: secs ? now() + secs : 0 } }, ctx);
+    }
+  });
   pi.on("agent_settled", async (_e, ctx) => save({ state: "idle", since: now(), ask: null }, ctx));
   pi.on("session_shutdown", async () => { try { rmSync(file, { force: true }); } catch {} });
 

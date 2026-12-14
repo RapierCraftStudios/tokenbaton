@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Codex in the usage section, in a real browser (tests/usage-codex/page.mjs) against a test instance of its own (unit
-# tokenbaton-board-test-ucx, tmux -L baton-test-ucx); the summary is tests/usage-codex.py's, from synthetic rollouts.
+# Codex and pi in the usage section, in a real browser (tests/usage-codex/page.mjs) against a test instance of its own (unit
+# tokenbaton-board-test-ucx, tmux -L baton-test-ucx); the summary is tests/usage-codex.py's (synthetic rollouts)
+# with tests/usage-pi.py's pi part (synthetic pi sessions).
 # The instance runs here; the browser on Legion at nice 19 (LOCAL=1: here at nice 19).   tests/usage-codex/page.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -13,6 +14,15 @@ while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+10)); done
 O="$(mktemp -d "$HOME/.cache/ucx-XXXXXX")"
 trap 'nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; tmux -L "$S" kill-server 2>/dev/null; rm -rf "$O"' EXIT
 nice -n19 python3 tests/usage-codex.py --summary "$O/summary.json" >/dev/null || { echo "FAIL tests/usage-codex.py"; exit 1; }
+nice -n19 python3 tests/usage-pi.py --summary "$O/pi.json" >/dev/null || { echo "FAIL tests/usage-pi.py"; exit 1; }
+python3 - "$O/summary.json" "$O/pi.json" <<'PY'
+import json, sys                       # one summary with both: Codex's, plus pi's card, models and account row
+s, p = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+s["harnesses"]["pi"] = p["harnesses"]["pi"]
+s["models"] += [m for m in p["models"] if "/" in m["model"]]
+s["accounts"] += [a for a in p["accounts"] if a["acct"] == "pi"]
+json.dump(s, open(sys.argv[1], "w"))
+PY
 URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start"; exit 1; }
 BASE="${URL%%/?t=*}"
 for i in $(seq 1 60); do curl -sf -o /dev/null "$BASE/" && break; sleep 0.5; done
