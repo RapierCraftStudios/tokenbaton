@@ -240,7 +240,10 @@ Kinds come from a small registry (`batonPanels.register(name, def)` in the page)
   (`owner/repo#issue/<n>`: its body, labels, milestone, assignees, the PRs that reference it, the timeline), a commit
   (`#commit/<sha>`), a compare (`#compare/<base>...<head>`: commits, then the files) or a file or folder at a ref
   (`#blob/<ref>/<path>`: code with line numbers, a `#L12-L20` link marks and scrolls to its lines; Markdown as GitHub
-  renders it; images through the proxy). github.com can't
+  renders it; images through the proxy). GitHub links in reports shown in baton (a web tile, the phone's page sheet)
+  open these tiles too: baton adds a few lines of script to each report page it serves under `/r/`, which tell
+  baton about a plain click on such a link (modifier and middle clicks, links the page handles itself and pages
+  opened on their own are left alone). github.com can't
   be framed, so the server reads the API with `gh api` (conditional requests: a repeat costs a 304, not rate limit),
   once per target however many tiles show it: every 10 s while it runs (`TOKENBATON_GHT_EVERY`), every 120 s for an
   open PR whose checks finished, and never again once a run finished (⟳ asks once more). Any github.com run or PR

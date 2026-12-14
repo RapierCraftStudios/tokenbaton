@@ -2249,7 +2249,7 @@ function webSheet(url, title) {                     // a phone: a web tile opens
   el.innerHTML = `<div class="wfh"><b title="${esc(url)}">${esc(title || url)}</b><a class="ib" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Open in a new browser tab">↗</a><button class="ib" data-webx title="Close (Esc)" aria-label="Close">✕</button></div>`
     + `<iframe class="ptf" sandbox="${WEB_SANDBOX}" credentialless referrerpolicy="no-referrer" src="${esc(url)}" title="${esc(title || "web page")}"></iframe>`;
 }
-document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#webfull")) { e.preventDefault(); webSheet(null); } });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#webfull") && !$("#ghfull")) { e.preventDefault(); webSheet(null); } });   // (a GitHub sheet over it closes first)
 function ptToBoard(id) {                           // "open in its own tab": the Board tab, made or found
   const cur = curTab();
   let b = ws.tabs.find(t => t.board) || ws.tabs.find(t => t.kind === "manual" && t.name === "Board");
@@ -2774,6 +2774,16 @@ function ghSheet(t, sel, how, ghtab) {               // how: "push" (from a chec
   $("[data-ghx]", el).focus({preventScroll: true});
 }
 document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#ghfull")) { e.preventDefault(); ghSheet(null); } });
+// a GitHub link clicked in a report shown in baton (its page tells us: report_inject on the server). Only from one of
+// our report frames (/r/...), and only a link baton has a view for; anything else is offered as a link to follow
+window.addEventListener("message", e => {
+  const m = e.data; if (!m || m.src !== "baton-report" || m.t !== "gh" || typeof m.url !== "string") return;
+  const f = [...document.querySelectorAll("iframe")].find(x => x.contentWindow === e.source);
+  if (!f || !/^\/r\/[0-9a-f]{20}\//.test(f.getAttribute("src") || "")) return;
+  const g = ghTarget(m.url.slice(0, 600));
+  if (g) { ghOpen(g[0], g[1], {ghtab: g[2] || "", push: !!$("#ghfull")}); return; }
+  if (/^https:\/\/github\.com\//.test(m.url)) { toast("baton has no view of this page · tap to open it on GitHub ↗", false, 6000); const t = $("#toast"); t.classList.add("act"); t.onclick = () => { window.open(m.url, "_blank", "noopener,noreferrer"); t.classList.add("hidden"); }; }
+});
 // open a GitHub view: the sheet on a phone, else a tile in the tab on screen (already there: focused); sel: a job
 function ghOpen(t, sel, o = {}) {
   if (phone()) { ghSheet(t, sel, o.push ? "push" : "", o.ghtab); return {tab: curTab(), sheet: true}; }

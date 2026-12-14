@@ -25,11 +25,35 @@ const proc = spawn(chrome, ["--headless=new", "--no-first-run", "--no-default-br
   `--remote-debugging-port=${port}`, "--window-size=1440,900", ...(process.env.CHROME_FLAGS || "").split(" ").filter(Boolean), "about:blank"], {stdio: "ignore"});
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let ws, seq = 0; const pend = {};
-const cdp = (method, params = {}) => new Promise((res, rej) => { const id = ++seq; pend[id] = {res, rej}; ws.send(JSON.stringify({id, method, params}));
+const cdp = (method, params = {}, sessionId) => new Promise((res, rej) => { const id = ++seq; pend[id] = {res, rej}; ws.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})}));
   setTimeout(() => { if (pend[id]) { delete pend[id]; rej(new Error("no answer to " + method)); } }, 30000); });
 const ev = async expr => { const r = await cdp("Runtime.evaluate", {expression: expr, awaitPromise: true, returnByValue: true}); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
 async function until(expr, ms, every = 150) { const end = Date.now() + ms; while (Date.now() < end) { const v = await ev(expr).catch(() => null); if (v) return v; await sleep(every); } throw new Error("timed out: " + expr); }
-let ok = true;
+// a report frame is sandboxed (an opaque origin, its own process): read it through its own target, else an isolated world
+async function tev(match, expr) {
+  const t = (await cdp("Target.getTargets")).targetInfos.filter(x => x.type === "iframe" && match(x)).pop(); if (!t) return null;
+  const {sessionId} = await cdp("Target.attachToTarget", {targetId: t.targetId, flatten: true});
+  try { const r = await cdp("Runtime.evaluate", {expression: expr, returnByValue: true}, sessionId); return r.exceptionDetails ? null : r.result.value; }
+  finally { cdp("Target.detachFromTarget", {sessionId}).catch(() => {}); }
+}
+async function fev(match, expr) {
+  const walk = t => [t, ...(t.childFrames || []).flatMap(walk)];
+  const fr = walk((await cdp("Page.getFrameTree")).frameTree).find(f => match(f.frame)); if (!fr) return null;
+  const {executionContextId} = await cdp("Page.createIsolatedWorld", {frameId: fr.frame.id, worldName: "e2e"});
+  const r = await cdp("Runtime.evaluate", {expression: expr, contextId: executionContextId, returnByValue: true, awaitPromise: true});
+  return r.exceptionDetails ? null : r.result.value;
+}
+async function funtil(match, expr, ms) { const end = Date.now() + ms; while (Date.now() < end) { const v = await tev(match, expr).catch(() => null) ?? await fev(match, expr).catch(() => null); if (v) return v; await sleep(300); } return null; }
+const isRep = f => /\/r\/[0-9a-f]{20}\/ghlinks\//.test(f.url);
+// a real click (or tap) on a link inside the report frame: the link's box in the frame plus the frame's box on the page
+async function repClick(frameSel, id, {mods = 0, touch = false} = {}) {
+  const fr = await ev(`(() => { const r = document.querySelector(${JSON.stringify(frameSel)}).getBoundingClientRect(); return {x: r.left, y: r.top}; })()`);
+  const lr = await funtil(isRep, `(() => { const e = document.getElementById(${JSON.stringify(id)}); e?.scrollIntoView({block: "center"}); const r = e?.getBoundingClientRect(); return r && r.width ? {x: r.left + 20, y: r.top + r.height / 2} : null; })()`, 10000);
+  const x = fr.x + lr.x, y = fr.y + lr.y;
+  if (touch) { await cdp("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [{x, y}]}); await cdp("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []}); }
+  else for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", {type, x, y, button: "left", clickCount: 1, modifiers: mods});
+}
+let ok = true, MAIN = "";
 const check = (name, cond, info) => { if (!cond) ok = false; console.log(`${cond ? "PASS" : "FAIL"}  ${name}${info !== undefined && !cond ? "  · " + JSON.stringify(info).slice(0, 600) : ""}`); };
 async function shot(name) {
   if (!SHOTS) return; mkdirSync(SHOTS, {recursive: true});
@@ -54,10 +78,13 @@ async function phoneView() {
 try {
   let list;
   for (let i = 0; i < 40 && !list; i++) { await sleep(250); list = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json()).catch(() => null); }
+  MAIN = list.find(t => t.type === "page").id;
   ws = new WebSocket(list.find(t => t.type === "page").webSocketDebuggerUrl);
   ws.onmessage = m => { const j = JSON.parse(m.data); if (j.id && pend[j.id]) { (j.error ? pend[j.id].rej : pend[j.id].res)(j.result || j.error); delete pend[j.id]; } };
   await new Promise(r => ws.onopen = r);
   await cdp("Page.enable"); await cdp("Runtime.enable");
+  // real clicks give the page a user activation, so baton's leave-page guard asks before a navigation: say yes
+  ws.addEventListener("message", m => { const j = JSON.parse(m.data); if (j.method === "Page.javascriptDialogOpening" && !j.sessionId) cdp("Page.handleJavaScriptDialog", {accept: true}).catch(() => {}); });
   ws.addEventListener("message", m => { const j = JSON.parse(m.data); if (j.method === "Runtime.exceptionThrown") console.log("page error:", (j.params.exceptionDetails.exception?.description || j.params.exceptionDetails.text || "").slice(0, 400)); });
 
   if (SHOTS_ONLY) {               // screenshots of another set of recordings (a real repo's): run and PR, desktop maximised and phone
@@ -203,6 +230,33 @@ try {
     const r = mk[0]?.getBoundingClientRect(), vr = v.getBoundingClientRect(); return {rows: t.querySelectorAll("tr").length, mk: mk.map(x => x.id), code: t.querySelector("#L3 td:last-child").textContent, inview: r && r.top >= vr.top && r.bottom <= vr.bottom}; })()`, 10000).catch(() => null);
   check("a file's #L30-L32 link: numbered lines, those three marked and in view, text shown as text", fl3 && fl3.rows === 40 && fl3.mk.join() === "L30,L31,L32" && fl3.inview && fl3.code === "line 3 <b>&amp;</b>", fl3);
   await shot("4e-file-lines");
+  // a report shown in baton (a web tile: a sandboxed frame): a plain click on a GitHub link opens baton's tile here
+  const RK = process.env.GHT_RKEY, RF = 'iframe.ptf[src*="/ghlinks/"]';
+  await ev(`ptOpen("web", "/r/${RK}/ghlinks/", {title: "links"}); true`);
+  check("a report tile shows the page", !!(await funtil(isRep, `document.getElementById("h")?.textContent`, 15000)));
+  const focusWeb = () => ev(`(() => { const i = curTab().slots.findIndex(s => /^@web:/.test(s.pin || "")); focusSlot(i); return curTab().slots[curTab().focus].pin; })()`);
+  await focusWeb();
+  await repClick(RF, "iss");
+  const ri = await until(`curTab().slots[curTab().focus]?.pin === ${JSON.stringify(key("acme/shop#issue/81"))} && ${P("acme/shop#issue/81")}?.querySelector(".ghmd") && true`, 8000).catch(() => null);
+  check("a click on an issue link in the report opens baton's issue tile in this tab", !!ri);
+  check("and the report stays where it was (not sent to github.com)", (await funtil(isRep, `document.getElementById("h") ? location.pathname : null`, 5000) || "").endsWith("/ghlinks/"));
+  await focusWeb(); await repClick(RF, "job");
+  check("a job link opens its run tile with that job selected", !!(await until(`curTab().slots[curTab().focus]?.pin === ${JSON.stringify(key(RUN))} && ${P(RUN)}.querySelector(".ghv").dataset.sel === "900003"`, 8000).catch(() => null)));
+  const nsl = await ev(`ws.tabs.flatMap(t => t.slots).length`); await focusWeb();
+  // ctrl/cmd-click: the page's script lets it through (a later listener sees it not prevented, then stops it so no tab opens)
+  const cc = await funtil(isRep, `(() => { let seen = "none"; addEventListener("click", e => { seen = e.defaultPrevented ? "prevented" : "passed"; e.preventDefault(); }, {once: true});
+    const a = document.getElementById("cmt"); for (const k of ["ctrlKey", "metaKey"]) { a.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true, button: 0, [k]: true})); if (seen !== "passed") return "x:" + seen; seen = "none"; addEventListener("click", e => { seen = e.defaultPrevented ? "prevented" : "passed"; e.preventDefault(); }, {once: true}); }
+    a.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true, button: 1})); return seen; })()`, 5000);
+  await sleep(500);
+  check("ctrl/cmd and middle clicks are left to the browser (no tile)", cc === "passed" && await ev(`curTab().slots[curTab().focus]?.pin?.startsWith("@web:") && ws.tabs.flatMap(t => t.slots).length === ${nsl}`), cc);
+  await focusWeb(); await sleep(500); await repClick(RF, "own");
+  const own = await funtil(isRep, `document.body.dataset.own`, 5000);
+  await repClick(RF, "root");
+  const root = await funtil(isRep, `document.body.dataset.root`, 5000);
+  check("a link the page handles itself, and a repo link baton has no view of, are left alone", own === "yes" && root === "stayed" && await ev(`curTab().slots[curTab().focus]?.pin?.startsWith("@web:")`), {own, root});
+  await ev(`window.postMessage({src: "baton-report", t: "gh", url: "https://github.com/acme/shop/issues/81"}, "*"); true`); await sleep(300);
+  check("a message that isn't from a report frame is ignored", await ev(`curTab().slots[curTab().focus]?.pin?.startsWith("@web:")`));
+  await shot("4f-report-link");
   await ev(`${P(PR)}.querySelector('[data-ghtab="files"]').click(); true`);
   const fl = await until(`(() => { const p = ${P(PR)}; const fs = [...p.querySelectorAll(".ghf")]; if (fs.length < 3) return null;
     return {n: fs.length, open: fs.map(f => f.classList.contains("on")), add: fs[0].querySelectorAll("tr.a").length, del: fs[0].querySelectorAll("tr.d").length, ln: fs[0].querySelector("tr.a td:nth-child(2)")?.textContent,
@@ -291,6 +345,17 @@ try {
   await shot("6b-phone-issue");
   await ev(`document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true})); true`);
   check("phone: Escape closes it", await ev(`!document.querySelector("#ghfull")`));
+  // phone: a report in the page sheet; a tap on a GitHub link opens baton's sheet over it, Escape goes back to the report
+  await ev(`webSheet("/r/${process.env.GHT_RKEY}/ghlinks/", "links"); true`);
+  await funtil(isRep, `document.getElementById("h")?.textContent`, 15000);
+  await repClick("#webfull iframe", "iss", {touch: true});
+  const rps = await until(`(() => { const g = document.querySelector("#ghfull"), w = document.querySelector("#webfull"); if (!g?.querySelector(".ghmd")) return null; const r = g.getBoundingClientRect(), x = g.querySelector("[data-ghx], .wfh .ib:last-child").getBoundingClientRect(), v = g.querySelector(".ghv");
+    return {t: g.dataset.ght, full: r.left === 0 && r.top === 0 && r.width === innerWidth && r.height === innerHeight, top: document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest("#ghfull") === g, under: !!w, x: Math.round(x.height), wide: v.scrollWidth - v.clientWidth}; })()`, 10000).catch(() => null);
+  check("phone: a tap on a GitHub link in a report opens baton's sheet over it (full screen, 44 px close, fits 390 px)", rps && rps.t === "acme/shop#issue/81" && rps.full && rps.top && rps.under && rps.x >= 44 && rps.wide <= 0, rps);
+  await shot("6c-phone-report-link");
+  await ev(`document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true})); true`);
+  check("phone: Escape closes the GitHub sheet and leaves the report open", await ev(`!document.querySelector("#ghfull") && !!document.querySelector("#webfull")`));
+  await ev(`webSheet(null); true`);
   await ev(`addEventListener("click", e => { window.__dp = e.defaultPrevented; e.preventDefault(); }); true`);
   const tl = await ev(`(() => { const a = document.createElement("a"); a.href = "https://github.com/acme/shop/pull/88"; document.body.appendChild(a); const e = new MouseEvent("click", {bubbles: true, cancelable: true, button: 0}); window.__dp = "taken"; a.dispatchEvent(e); a.remove(); return window.__dp === "taken" && e.defaultPrevented && document.querySelector("#ghfull")?.dataset.ght; })()`);
   check("phone: a GitHub link opens the sheet", tl === PR, tl);
