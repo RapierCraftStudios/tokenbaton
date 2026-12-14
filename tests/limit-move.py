@@ -124,6 +124,10 @@ r = tick(T + bw.LIMIT_GRACE_S + 1)
 check("moved once grace has passed", len(r) == 1 and r[0].get("ok"), r)
 check("the account it is stopped on is never picked, even with a stale meter", r and r[0].get("to") == "3", r)
 check("pick ran with --not 4 and the window's TOKENBATON_HOME", picks()[-1] == {"not": ["4"], "home": TMP}, picks())
+for _ in range(40):                       # the window's SIGUSR1 handler writes its marker when the signal lands
+    if os.path.exists(USR1):
+        break
+    time.sleep(0.05)
 check("the window is told why (auto file) and signalled",
       open(os.path.join(TMP, f"go.{win.pid}.auto")).read() == "4 100 waiting\n" and os.path.exists(USR1))
 check("its claude was stopped (the window then resumes it with 'continue')", stopped == ["111"], stopped)

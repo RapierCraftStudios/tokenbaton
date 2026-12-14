@@ -9,9 +9,12 @@ Claude Code keeps bin/tokenbaton and its ~/.claude-N profiles; `tokenbaton` hand
   tokenbaton login codex [N|--new]         sign in another ChatGPT account in ~/.codex-N (device code, works
                                            over SSH); everything but its login is shared with ~/.codex
   tokenbaton login pi [N]                  open pi on ~/.pi-N to /login a provider (never an Anthropic one)
+  tokenbaton codex[:N] [--model M] [--resume ID] [prompt]
+                                           Codex on that account (default: the best with room), with baton's
+                                           approval mode (on request, workspace sandbox, network on) and rules
 Never prints a token.
 """
-import importlib.machinery, importlib.util, json, os, shutil, subprocess, sys, time
+import importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 _hl = importlib.machinery.SourceFileLoader("harness", os.path.join(HERE, "tokenbaton-harness"))
@@ -200,9 +203,185 @@ def cmd_login(args):
     return 0
 
 
+# ── running Codex ───────────────────────────────────────────────────────────────────────────────────────────────────
+# Baton starts Codex with an approval mode that stops for risky actions (owner, 2026-12-14): on-request approvals in a
+# workspace-write sandbox with the network on, /tmp and $TMPDIR not writable (Codex allows both by default: seen live,
+# a touch in /tmp ran unasked), and command rules that ask before pushing, merging, releasing, dispatching workflows
+# and deploying. A write or rm outside the workspace fails in the sandbox and can only run through an approval.
+# Every session runs in a run home of its own ($TOKENBATON_HOME/codex-run/<pid>): symlinks to its account's home
+# (sessions, config, databases, login), plus rules/ with baton's rules, so your own Codex windows keep your config.
+CODEX_FLAGS = ["--no-alt-screen", "-a", "on-request", "-s", "workspace-write",
+               "-c", "sandbox_workspace_write.network_access=true",
+               "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+               "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true"]
+ASK = [(["git", "push"], "pushes to a remote"),
+       (["gh", "pr", "merge"], "merges a pull request"),
+       (["gh", "release"], "a GitHub release command"),
+       (["gh", "workflow", "run"], "starts a GitHub workflow")]
+DEPLOY = [["npm", "run", "deploy"], ["pnpm", "deploy"], ["pnpm", "run", "deploy"], ["yarn", "deploy"], ["yarn", "run", "deploy"],
+          ["bun", "run", "deploy"], ["make", "deploy"], ["vercel"], ["wrangler", "deploy"], ["wrangler", "publish"],
+          ["fly", "deploy"], ["flyctl", "deploy"], ["firebase", "deploy"], ["netlify", "deploy"], ["kubectl", "apply"],
+          ["helm", "upgrade"], ["helm", "install"], ["terraform", "apply"], ["docker", "push"], ["ssh", "marcode2"]]
+
+
+def repo_deploys(d):
+    """this repo's own deploy commands: files named deploy*, package.json scripts and make targets with 'deploy' in
+       their name, as the command prefixes that run them"""
+    out = []
+    try:
+        top = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10).stdout.strip()
+        files = subprocess.run(["git", "-C", top or d, "ls-files"], capture_output=True, text=True, timeout=20).stdout.split("\n") if top else []
+    except (OSError, subprocess.SubprocessError):
+        top, files = "", []
+    top = top or d
+    for f in files[:200000]:
+        b = os.path.basename(f)
+        if b.lower().startswith("deploy") and not b.endswith((".md", ".txt", ".json", ".yml", ".yaml", ".toml", ".lock")):
+            for rel in {f, os.path.relpath(os.path.join(top, f), d)}:
+                out += [[rel], ["./" + rel], ["bash", rel], ["sh", rel], [os.path.join(top, f)]]
+    try:
+        scripts = (json.load(open(os.path.join(d, "package.json"))).get("scripts") or {})
+    except (OSError, ValueError, AttributeError):
+        scripts = {}
+    for name in scripts:
+        if "deploy" in name.lower():
+            out += [["npm", "run", name], ["pnpm", name], ["pnpm", "run", name], ["yarn", name], ["yarn", "run", name], ["bun", "run", name]]
+    try:
+        for line in open(os.path.join(d, "Makefile")):
+            m = re.match(r"^([\w.-]*deploy[\w.-]*)\s*:", line, re.I)
+            if m:
+                out.append(["make", m.group(1)])
+    except OSError:
+        pass
+    seen, uniq = set(), []
+    for p in out:
+        k = tuple(p)
+        if k not in seen:
+            seen.add(k); uniq.append(p)
+    return uniq[:400]
+
+
+def rules_text(d):
+    """baton's command rules for a Codex session started in folder d (Codex execpolicy, Starlark prefix_rule)"""
+    def rule(pat, why):
+        return "prefix_rule(pattern=%s, decision=\"prompt\", justification=%s)\n" % (json.dumps(pat), json.dumps("tokenbaton: " + why))
+    out = "# written by tokenbaton for this session: these commands stop for approval\n"
+    out += "".join(rule(p, w) for p, w in ASK)
+    out += "".join(rule(p, "deploys") for p in DEPLOY)
+    out += "".join(rule(p, "this repo's deploy script") for p in repo_deploys(d))
+    return out
+
+
+def run_home(acct, d, base=None):
+    """a run home for one Codex session on this account: the account home's entries as symlinks, its own rules/"""
+    base = base or os.path.join(H.ACC, "codex-run")
+    home = os.path.join(base, str(os.getpid()))
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(os.path.join(home, "rules"), exist_ok=True)
+    os.chmod(home, 0o700)
+    src = acct.home
+    for e in os.listdir(src):
+        if e in ("rules",):
+            continue
+        os.symlink(os.path.join(src, e), os.path.join(home, e))
+    try:
+        for e in os.listdir(os.path.join(src, "rules")):
+            os.symlink(os.path.join(src, "rules", e), os.path.join(home, "rules", e))
+    except OSError:
+        pass
+    with open(os.path.join(home, "rules", "tokenbaton.rules"), "w") as f:
+        f.write(rules_text(d))
+    with open(os.path.join(home, "tokenbaton-account"), "w") as f:
+        f.write(acct.id + "\n")
+    return home
+
+
+def fold_back(home, acct):
+    """Codex may have replaced the login symlink with a file (a token refresh written by rename): keep that login"""
+    p = os.path.join(home, "auth.json")
+    if os.path.isfile(p) and not os.path.islink(p):
+        dst = os.path.join(acct.home, "auth.json")
+        if not os.path.exists(dst) or os.path.getmtime(p) > os.path.getmtime(dst):
+            shutil.copy2(p, dst + ".tb.tmp")
+            os.chmod(dst + ".tb.tmp", 0o600)
+            os.replace(dst + ".tb.tmp", dst)
+
+
+def add_dirs(d):
+    """writable besides the workspace: the main repo's .git when d is a worktree (commits there need it)"""
+    try:
+        g = subprocess.run(["git", "-C", d, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return []
+    top = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10).stdout.strip()
+    return ["--add-dir", g] if g and top and not g.startswith(top + os.sep) else []
+
+
+def codex_argv(model=None, resume=None, prompt=None, d=None):
+    argv = [os.environ.get("TOKENBATON_CODEX_BIN") or "codex"]
+    if resume:
+        argv += ["resume", resume]
+    argv += CODEX_FLAGS + add_dirs(d or os.getcwd())
+    if model:
+        argv += ["-m", model]
+    if prompt:
+        argv += [prompt]
+    return argv
+
+
+def cmd_run(args):
+    """tokenbaton codex[:N] [--model M] [--resume ID] [prompt...]: Codex in this terminal on that account (or the best
+       one with room), with baton's approval mode and rules"""
+    if not args:
+        return 2
+    which, rest = args[0], args[1:]
+    if not which.startswith("codex"):
+        print("tokenbaton: only Codex runs here so far", file=sys.stderr)
+        return 2
+    model = resume = None
+    words = []
+    i = 0
+    while i < len(rest):
+        if rest[i] in ("--model", "-m") and i + 1 < len(rest):
+            model = rest[i + 1]; i += 2
+        elif rest[i] in ("--resume", "-r") and i + 1 < len(rest):
+            resume = rest[i + 1]; i += 2
+        else:
+            words.append(rest[i]); i += 1
+    prompt = " ".join(words).strip() or None
+    if ":" in which:
+        acct = H.account(which)
+        if not acct or not acct.logged_in:
+            print(f"tokenbaton: {which} is not logged in (tokenbaton login codex)", file=sys.stderr)
+            return 1
+    else:
+        best = H.ranked("codex")
+        acct = best[0] if best else H.account("codex:1")
+        if not best:
+            print("tokenbaton: no Codex account has room; starting on codex:1", file=sys.stderr)
+    d = os.getcwd()
+    argv = codex_argv(model, resume, prompt, d)
+    if not shutil.which(argv[0]):
+        print("tokenbaton: Codex is not installed here (codex not found on PATH)", file=sys.stderr)
+        return 127
+    home = run_home(acct, d)
+    print(f"tokenbaton: {acct.id} ({acct.who or acct.kind}) · approvals on request · sandbox: this folder, network on",
+          file=sys.stderr)
+    env = dict(os.environ, CODEX_HOME=home)
+    try:
+        rc = subprocess.call(argv, env=env)
+    except KeyboardInterrupt:
+        rc = 130
+    finally:
+        fold_back(home, acct)
+        shutil.rmtree(home, ignore_errors=True)
+    return rc
+
+
 def main(argv):
     cmd, args = (argv[1], argv[2:]) if len(argv) > 1 else ("", [])
-    fn = {"status": cmd_status, "pick": cmd_pick, "--pick": cmd_pick, "login": cmd_login}.get(cmd)
+    fn = {"status": cmd_status, "pick": cmd_pick, "--pick": cmd_pick, "login": cmd_login, "run": cmd_run}.get(cmd)
     if not fn:
         print(__doc__.strip(), file=sys.stderr)
         return 2

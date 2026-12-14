@@ -500,6 +500,10 @@ def _rescan():
         for s_ in ss:
             _with_job(s_)
         try:
+            harness_meters(ss)
+        except Exception as e:            # noqa: BLE001  a meter must never break the scan
+            print("harness meters failed:", e, file=sys.stderr)
+        try:
             frag = _snap_build(ss)
         except Exception as e:            # the request path falls back to building it itself
             print("sessions snapshot build failed:", e, file=sys.stderr)
@@ -628,7 +632,7 @@ def _with_job(s_, now=None):
     """'job' when a finished turn only waits on its own background work; an idle session whose job died or went
        silent keeps 'idle' (your move) with s_.stuck saying why"""
     s_.job, s_.stuck = "", ""
-    if s_.state != "idle":
+    if s_.state != "idle" or getattr(s_, "harness", "claude") != "claude":
         return s_
     try:
         s_.job, s_.stuck = bg_state(s_, now)
@@ -678,6 +682,8 @@ def options(s):
     """numbered choices of a permission prompt, question or menu on screen"""
     if s.state != "ask":
         return []
+    if getattr(s, "harness", "claude") != "claude":
+        return [(n, t) for n, t, _k in getattr(s, "codex_options", [])]
     out = []
     for l in s.body[-15:]:
         m = OPT_RE.match(l)
@@ -700,6 +706,7 @@ def ser(s, info, meta):
         "fullscreen": i.get("alt", False), "restart": RESTARTS.get(s.id, ""), "archived": bool(e.get("archived")),
         "queue": _queue_now.get(s.id, (0, 0))[0], "hung": hung_info(s.id) if s.state == "busy" else None,
         "job": getattr(s, "job", ""), "stuck": getattr(s, "stuck", ""), "unarchive_req": e.get("unarchive_req") if e.get("archived") else None,
+        **({"harness": s.harness, "model": getattr(s, "model", "")} if getattr(s, "harness", "claude") != "claude" else {}),
     }
 
 
@@ -980,6 +987,15 @@ def task_turns(path):
     """[{k: you|ai|tool, t, ts(epoch)}] of the main conversation, queued sends included; parsed incrementally
     (transcripts grow to megabytes and are re-checked every few seconds). A tool item carries open=True until
     its result arrives."""
+    if is_codex_path(path):
+        try:
+            out = []
+            for it in codex_items(path):
+                if it["k"] in ("you", "ai", "tool"):
+                    out.append({"k": it["k"], "t": it["t"], "ts": _iso(it["ts"]), **({"open": it.get("open", False)} if it["k"] == "tool" else {})})
+            return out
+        except OSError:
+            return []
     try:
         st = os.stat(path)
     except OSError:
@@ -1993,6 +2009,9 @@ def session_id_for(pid):
                 best = d
     if best:
         return best.get("sessionId")
+    cx = codex_sid(pid)
+    if cx:
+        return cx
     try:
         parts = open(os.path.join(board.PANES, pid.lstrip("%"))).read().split()
         return parts[2] if len(parts) > 2 and parts[2] != "-" else None
@@ -2000,9 +2019,112 @@ def session_id_for(pid):
         return None
 
 
+def codex_sid(pid):
+    """the Codex thread running in this pane (from the rollout it has open), or None"""
+    s_ = session_peek(pid, 30)
+    if s_ is not None and getattr(s_, "harness", "claude") != "codex":
+        return None
+    if s_ is not None and getattr(s_, "sid", ""):
+        _cx_paths[s_.sid] = s_.rollout
+        return s_.sid
+    ppid = board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip()
+    h, cp = board.agent_of(ppid) if ppid else (None, None)
+    if not h or h.name != "codex":
+        return None
+    info = board.codex_proc_info(cp)
+    sid = board.codex_tail(info.get("path")).get("sid") if info.get("path") else ""
+    if sid:
+        _cx_paths[sid] = info["path"]
+    return sid or None
+
+
+_cx_paths = {}                                 # Codex thread id -> its rollout
+
+
+def codex_rollout(sid):
+    """a Codex thread's rollout: known from a pane, else found by name under ~/.codex/sessions (newest first)"""
+    p = _cx_paths.get(sid)
+    if p and os.path.exists(p):
+        return p
+    for base in [os.path.expanduser("~/.codex")] + sorted(glob.glob(os.path.expanduser("~/.codex-[0-9]*"))):
+        hits = sorted(glob.glob(os.path.join(base, "sessions", "*", "*", "*", f"rollout-*-{sid}.jsonl")), reverse=True)
+        if hits:
+            _cx_paths[sid] = hits[0]
+            return hits[0]
+    return None
+
+
+def is_codex_path(path):
+    return bool(path) and os.path.basename(path).startswith("rollout-")
+
+
+CX_CMD_RE = re.compile(r'(?:cmd|command)["\']?\s*[:=]\s*\[?\s*["\'`]((?:[^"\'`\\]|\\.){1,400})')
+
+
+def codex_tool_line(p):
+    """one line for a Codex tool call: its name and the command or path it was given"""
+    name = p.get("name") or "tool"
+    arg = str(p.get("input") or p.get("arguments") or "")
+    m = CX_CMD_RE.search(arg)
+    if m:
+        arg = m.group(1).encode().decode("unicode_escape", "ignore") if "\\" in m.group(1) else m.group(1)
+    arg = " ".join(arg.split())
+    return name + (": " + arg[:160] if arg else "")
+
+
+def codex_items(path):
+    """[{k: you|ai|tool|meta, t, ts (ISO), id?, done?}] from a Codex rollout, cached by size (the transcript_items shape)"""
+    st = os.stat(path)
+    c = _hist_cache.get(path)
+    if c and c[0] == (st.st_size, st.st_mtime):
+        return c[1]
+    items, calls = [], {}
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if '"response_item"' not in line and '"compacted"' not in line and '"context_compacted"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            p, ts = d.get("payload") or {}, d.get("timestamp", "")
+            if not isinstance(p, dict):
+                continue
+            if d.get("type") == "compacted" or p.get("type") == "context_compacted":
+                items.append({"k": "meta", "t": "context compacted", "ts": ts}); continue
+            t = p.get("type")
+            if t == "message" and p.get("role") in ("user", "assistant"):
+                text = "\n".join(b.get("text") or "" for b in p.get("content") or [] if isinstance(b, dict)
+                                 and b.get("type") in ("input_text", "output_text", "text")).strip()
+                if not text or (p["role"] == "user" and (text.startswith("<") or NOISE_RE.match(text))):
+                    continue                     # environment context, skills and instructions Codex adds as 'user'
+                items.append({"k": "you" if p["role"] == "user" else "ai", "t": text, "ts": ts})
+            elif t in ("function_call", "custom_tool_call", "local_shell_call", "web_search_call"):
+                it = {"k": "tool", "t": codex_tool_line(p), "ts": ts, "open": True}
+                items.append(it)
+                calls[p.get("call_id")] = it
+            elif t in ("function_call_output", "custom_tool_call_output"):
+                it = calls.pop(p.get("call_id"), None)
+                if it:
+                    it["open"] = False
+    out = []
+    for it in items:
+        if it["k"] == "tool" and out and out[-1]["k"] == "tool":
+            out[-1].setdefault("more", []).append(it["t"])
+            out[-1]["open"] = it["open"]
+        else:
+            out.append(it)
+    _hist_cache[path] = ((st.st_size, st.st_mtime), out)
+    if len(_hist_cache) > 24:
+        _hist_cache.pop(next(iter(_hist_cache)))
+    return out
+
+
 def transcript_path(sid):
     if not sid or not re.fullmatch(r"[0-9a-f-]{36}", sid):
         return None
+    if sid in _cx_paths:
+        return codex_rollout(sid)
     hits = []
     for base in [os.path.expanduser("~/.claude")] + sorted(
             os.path.join(HOME, d) for d in os.listdir(HOME) if d.startswith(".claude-")):
@@ -2015,7 +2137,7 @@ def transcript_path(sid):
                 hits.append(f)
         if hits:
             break
-    return max(hits, key=os.path.getmtime) if hits else None
+    return max(hits, key=os.path.getmtime) if hits else codex_rollout(sid)
 
 
 def tool_line(b):
@@ -2027,7 +2149,9 @@ def tool_line(b):
 
 
 def transcript_items(path):
-    """[{k: you|ai|tool|meta, t, ts}] from a Claude Code transcript, cached by size"""
+    """[{k: you|ai|tool|meta, t, ts}] from a Claude Code transcript, cached by size (a Codex rollout: codex_items)"""
+    if is_codex_path(path):
+        return codex_items(path)
     st = os.stat(path)
     c = _hist_cache.get(path)
     if c and c[0] == (st.st_size, st.st_mtime):
@@ -2428,13 +2552,17 @@ def new_session(req):
     if target not in board.tmux("list-sessions", "-F", "#{session_name}").split():
         raise ValueError(f"no tmux session {target!r}")
     name = str(req.get("name") or "").strip()[:48]
+    # the command first: a bad harness, account or model is refused before a window opens
+    hn = str(req.get("harness") or "").strip() or str(req.get("account") or "").split(":")[0]
+    if hn and hn not in harness.HARNESSES and not hn.isdigit():
+        raise ValueError(f"no harness {hn!r} here")
+    cmd = harness.get(None if hn.isdigit() else hn).call("launch_cmd", req)
     args = ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"{target}:", "-c", d]
     if name:
         args += ["-n", name[:24]]
     pid = board.tmux(*args).strip()
     if not pid.startswith("%"):
         raise ValueError("tmux could not open a window")
-    cmd = harness.get(req.get("harness")).call("launch_cmd", req)
     time.sleep(0.3)                                 # let the shell start
     board.tmux("send-keys", "-t", pid, *board.lit(cmd))
     board.tmux("send-keys", "-t", pid, "Enter")
@@ -2442,6 +2570,67 @@ def new_session(req):
     meta_update(pid, label=name or None, auto=False if name else None,
                 group=str(req.get("group") or "").strip()[:24] or None, tags=tags or None)
     return pid
+
+
+_pool_of = {}                          # account id -> (pool, when looked)
+
+
+def account_pool(aid, now=None):
+    """the usage pool of a non-Claude account (cached a minute: it reads the login file)"""
+    now = now or time.time()
+    c = _pool_of.get(aid)
+    if c and now - c[1] < 60:
+        return c[0]
+    a = harness.account(aid)
+    _pool_of[aid] = (a.pool if a else "", now)
+    return _pool_of[aid][0]
+
+
+def harness_meters(ss, now=None):
+    """Codex panes carry their account's 5-hour and weekly meters (the rollout's newest token_count): saved per usage
+       pool when newer than what is saved, so the picker and the limit moves see them"""
+    now = now or time.time()
+    for s_ in ss:
+        rl = getattr(s_, "limits", None)
+        if getattr(s_, "harness", "claude") != "codex" or not rl:
+            continue
+        pool = account_pool(s_.acct, now)
+        if not pool:
+            continue
+        at = int(getattr(s_, "limits_at", 0) or 0)
+        if harness.meter(pool, now)["at"] >= at:
+            continue
+        w5 = rl.get("primary") or {}
+        w7 = rl.get("secondary") or {}
+        if (w5.get("window_minutes") or 300) > (w7.get("window_minutes") or 10080):
+            w5, w7 = w7, w5
+        harness.meter_write(pool, w5.get("used_percent") or 0, w5.get("resets_at") or 0,
+                            w7.get("used_percent") or 0, w7.get("resets_at") or 0, at)
+
+
+def harness_restart(pid, h, sid):
+    raise ValueError(f"baton can't restart a {h.label} session yet")
+
+
+def codex_launch_cmd(req):
+    """the command typed into a new window to start Codex: tokenbaton codex[:N] [--model M] ['prompt'] (tokenbaton-agent
+       picks the account when none is given, and starts Codex with baton's approval mode and command rules)"""
+    cmd = shlex.quote(os.environ.get("TOKENBATON_TEST_LAUNCH") or TOKENBATON if TEST_MODE else TOKENBATON)
+    if TEST_MODE:
+        cmd = f"TOKENBATON_HOME={shlex.quote(ACC)} " + cmd
+    acct = str(req.get("account") or "").strip()
+    if acct and not re.fullmatch(r"codex(:[1-9]\d?)?", acct):
+        raise ValueError("bad Codex account")
+    cmd += " " + (acct or "codex")
+    model = str(req.get("model") or "").strip()
+    if model:
+        if not re.fullmatch(r"[\w.:/-]{1,64}", model):
+            raise ValueError("bad model name")
+        cmd += " --model " + shlex.quote(model)
+    prompt = str(req.get("prompt") or "").strip()
+    if prompt:
+        cmd += " " + shlex.quote(prompt)
+    return cmd
 
 
 def claude_launch_cmd(req):
@@ -2592,9 +2781,9 @@ def exit_session(pid):
     why = exit_block(pid, s)
     if why:
         raise ValueError("not ending it: " + why)
-    type_text(s, "/exit", enter=True)
+    type_text(s, harness.get(getattr(s, "harness", None)).exit_cmd, enter=True)
     sessions_stale()
-    return "sent /exit"
+    return "sent " + harness.get(getattr(s, "harness", None)).exit_cmd
 
 
 def clear_input(pid, draft=""):
@@ -2609,9 +2798,15 @@ def clear_input(pid, draft=""):
 
 def type_text(s, text, enter):
     """replace whatever is in the session's input box with text; Enter to send it"""
+    codex = getattr(s, "harness", "claude") == "codex"
     if s.state == "ask":               # a question on screen: a reply goes to it as before; no drafting into it
         if not enter:
             raise ValueError("that session is showing a prompt; answer it first")
+        if codex and text.strip() not in [o[0] for o in getattr(s, "codex_options", [])]:
+            raise ValueError("that Codex session is showing a prompt: answer it with one of its options ("
+                             + ", ".join(f"{n}. {t}" for n, t, _k in s.codex_options) + ")")
+        if codex:                      # Codex takes an option's number as its key; an Enter after it would be typed on
+            board.tmux("send-keys", "-t", s.id, text.strip()); kick(s.id); return
         board.send(s, text); kick(s.id); return
     clear_input(s.id, s.draft or "x")
     if "\n" in text:                   # paste, so newlines don't submit early
@@ -2622,7 +2817,9 @@ def type_text(s, text, enter):
         board.tmux("send-keys", "-t", s.id, *board.lit(text))
     if enter:
         was_busy = s.state == "busy"
-        time.sleep(0.05)
+        # Codex reads an Enter that comes right after fast typing as part of a paste, a new line instead of a send
+        # (seen live on 0.177.4): it gets a pause first
+        time.sleep(CODEX_ENTER_S if codex else 0.05)
         board.tmux("send-keys", "-t", s.id, "Enter")
         ends = text.strip().split(" ")[0] in EXIT_CMDS
         if not send_confirmed(s.id, was_busy, EXIT_CONFIRM_S if ends else None, ends):
@@ -2640,6 +2837,7 @@ def type_text(s, text, enter):
 
 
 SEND_CONFIRM_S = float(os.environ.get("TOKENBATON_SEND_CONFIRM_S") or 3)
+CODEX_ENTER_S = float(os.environ.get("TOKENBATON_CODEX_ENTER_S") or 0.4)
 EXIT_CONFIRM_S = float(os.environ.get("TOKENBATON_EXIT_CONFIRM_S") or 15)    # Claude's own shutdown (hooks) takes a while
 EXIT_CMDS = ("/exit", "/quit")
 
@@ -2649,7 +2847,7 @@ def claude_here(pid):
     went away. After that the pane's last screen can still show Claude's final frame (live 2026-12-14 15:17: the box
     with '❯ /exit' and its slash menu, above tokenbaton's resume prompt), which must not read as 'not submitted'"""
     ppid = board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip()
-    return bool(ppid) and board.runs_claude(ppid)
+    return bool(ppid) and (board.runs_claude(ppid) or board.agent_of(ppid)[0] is not None)
 
 
 def send_look(pid):
@@ -2659,6 +2857,13 @@ def send_look(pid):
     plain = [l.rstrip() for l in board.unlink(cap)]
     while plain and not plain[-1]:
         plain.pop()
+    box = board.codex_box(plain) if plain else None
+    if box:                            # a Codex screen: its '›' box between two rules, its working line above them
+        above = plain[max(0, box[0] - 8):box[0]]
+        busy = any(board.CX_WORKING_RE.match(l.strip()) for l in above)
+        after = cap[box[0] + 1].split("›", 1)[-1] if box[0] + 1 < len(cap) else ""
+        text = board.unlink([after])[0].strip()
+        return ("" if "\x1b[2m" in after or text in board.CX_PLACEHOLDER else text), busy
     busy = board.screen(plain)[0] if plain else False
     if not plain or not board.input_box(plain):
         return None, busy
@@ -2671,10 +2876,13 @@ def send_gone(pid):
     """no input box on screen after Enter: submitted if a prompt took its place, or Claude exited (a /exit). A Claude
     that is restarting (an account switch: live 2026-12-14 14:40, where the Enter was lost) has neither: not yet"""
     cap = board.tmux("capture-pane", "-p", "-t", pid).rstrip("\n").split("\n")
-    if board.prompt_at([l.rstrip() for l in cap]):
+    plain = [l.rstrip() for l in cap]
+    while plain and not plain[-1]:
+        plain.pop()
+    if board.prompt_at(plain) or board.codex_prompt(plain):
         return True
     ppid = board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip()
-    return not (ppid and board.runs_claude(ppid))
+    return not (ppid and (board.runs_claude(ppid) or board.agent_of(ppid)[0] is not None))
 
 
 def send_confirmed(pid, was_busy, wait=None, ends=False):
@@ -3163,6 +3371,12 @@ def restart_session(pid):
     """/exit, decline tokenbaton's offer to continue, then `claude-go --resume <id>` in the same pane"""
     sid = session_id_for(pid)
     try:
+        s_ = session_peek(pid, 60)
+        h = harness.get(getattr(s_, "harness", None)) if s_ is not None else harness.CLAUDE
+        if h is not harness.CLAUDE:
+            if not h.can("restart"):
+                raise ValueError(f"baton can't restart a {h.label} session yet")
+            return harness_restart(pid, h, sid)
         if not sid:
             raise ValueError("can't tell which Claude session runs here")
         cp = _claude_pid(pid)
@@ -3737,6 +3951,9 @@ happens. Allowed actions, exactly these:
      "worktree": true (baton makes a git worktree <repo>-wt/<slug> on a fresh branch named after "name", off a
      freshly fetched origin/main, and starts the session there; "dir" must be in a git repository with an origin).
      Use worktree for any session that will edit code in a repo other sessions are also working in.
+     "harness": "codex" (or "account": "codex" / "codex:2") starts OpenAI Codex instead of Claude Code, with an optional
+     "model"; Codex sessions ask before risky commands, Claude slash commands don't apply to them, and they answer
+     their prompts by option number (a key card), never by free text.
      {"do": "new", "dir": "~/Projects/x", "name": "fix login", "group": "x", "track": "k1", "worktree": true, "prompt": "..."}
    "exit": end a finished session: {"do": "exit", "to": "%54", "why": "..."}. baton types /exit only if, at that
      moment, the session is "your move" with an empty input box, its folder is a git worktree with nothing uncommitted
@@ -4138,6 +4355,7 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
             extra = f"  (prompt raised by its background {d['ask_from']} agent; a key card answers it)" + extra
         sl = [f"- {d['id']} \"{name}\"{' ARCHIVED' if d['archived'] else ''} [{d['group'] or 'no group'}] {tag.get(d['state'], d['state'])} for "
               f"{A(d['since'])} · {d['cwd']} ⎇{_branch(d['cwd']) or '-'} · acct {d['acct'] or '?'}"
+              + (f" · {harness.get(d['harness']).label}{' (' + d['model'] + ')' if d.get('model') else ''}" if d.get("harness") else "")
               + (f" · queue {queue[d['id']][0]} (oldest {A(queue[d['id']][1])})" if d["id"] in queue else " · queue 0")
               + extra]
         h = hung_info(d["id"]) if d["state"] == "busy" else None
@@ -7161,6 +7379,8 @@ def limit_tick(ss=None, now=None):
     ss = sessions_last() if ss is None else ss
     stuck = {}
     for s in ss:
+        if getattr(s, "harness", "claude") != "claude":
+            continue                               # Claude Code's limit dialog and its resume (other harnesses: harness_limits)
         lp = limit_prompt(list(getattr(s, "body", []) or []) + (getattr(s, "foot", "") or "").split("\n"))
         if lp:
             stuck[s.id] = (s, lp)
@@ -12577,7 +12797,7 @@ def goal_spawn(g, item):
     """start one session for a goal"""
     d = str(item.get("dir") or "~/Projects")
     acct = str(item.get("account") or "")
-    if acct and not re.fullmatch(r"[1-9]", acct):
+    if acct and not re.fullmatch(r"[1-9]|codex(:[1-9]\d?)?", acct):
         raise ValueError("bad account")
     tmux_t = board.tmux("list-sessions", "-F", "#{session_name}").split()
     if not tmux_t:
@@ -14607,6 +14827,8 @@ def perf_loop():
 # ── harness adapters: what each agent CLI's adapter does here (bin/tokenbaton-harness) ──
 harness.CLAUDE.bind(launch_cmd=claude_launch_cmd, proc=claude_proc, session_id=session_id_for,
                     transcript_path=transcript_path, transcript_items=transcript_items)
+harness.CODEX.bind(launch_cmd=codex_launch_cmd, session_id=codex_sid, transcript_path=codex_rollout,
+                   transcript_items=codex_items)
 
 
 def main():

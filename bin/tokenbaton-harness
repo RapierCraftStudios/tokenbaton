@@ -55,11 +55,11 @@ class Harness:
 
 CLAUDE = Harness("claude", "Claude Code", ["claude"], caps=CAPS)
 # Codex: approvals are answered by you or baton's rules; restarts and limit moves go through tokenbaton-agent
-CODEX = Harness("codex", "Codex", ["codex"], caps=("approvals", "limit_move", "restart"), exit_cmd="/quit")
+CODEX = Harness("codex", "Codex", ["codex"], caps=("approvals",), exit_cmd="/quit")     # restart, limit_move: step 5
 # pi runs on node; its command line names the package
 PI = Harness("pi", "pi", ["node", "pi"], caps=("approvals", "limit_move", "restart"), cmdline="pi-coding-agent",
              binary="pi", exit_cmd="/quit")
-HARNESSES = {"claude": CLAUDE}          # Codex and pi are registered by the step that teaches baton to read them
+HARNESSES = {"claude": CLAUDE, "codex": CODEX}     # pi is registered by the step that teaches baton to read it
 DEFAULT = CLAUDE
 
 

@@ -11,6 +11,7 @@
 #   tokenbaton [N] [claude args...]   (N = starting profile; default: last used)
 #   tokenbaton --pick                  print the account with the most room right now
 #   tokenbaton --pick --harness codex|pi   the same among that harness's accounts (bin/tokenbaton-agent)
+#   tokenbaton codex[:N] [--model M] [--resume ID] [prompt]   Codex instead of Claude Code (bin/tokenbaton-agent)
 #   tokenbaton status | keepalive|prime [--dry-run|--install|--uninstall] | login <N>|--new
 #   tokenbaton login codex|pi [N|--new]   another harness's login (bin/tokenbaton-agent)
 #   tokenbaton board [--popup]         the Claude panes in tmux that are waiting for you
@@ -49,6 +50,7 @@ mkdir -p "$ACC"
 
 # Account management subcommands (no Claude window): see tokenbaton-ctl.
 case "${1:-}" in
+  codex|codex:*) exec "$(dirname "$(readlink -f "$0")")/tokenbaton-agent" run "$@" ;;
   keepalive|prime|login|status) exec "$(dirname "$(readlink -f "$0")")/tokenbaton-ctl" "$@" ;;
   board) shift; exec "$(dirname "$(readlink -f "$0")")/tokenbaton-board" "$@" ;;
   rewatch) REWATCH=1 ;;

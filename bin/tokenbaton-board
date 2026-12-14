@@ -239,6 +239,241 @@ def calm_hook(pid, hook, plain):
     return ("idle", datetime.fromtimestamp(t0))
 
 
+# ── Codex panes (OpenAI Codex CLI, harness "codex") ─────────────────────────────────────────────────────────────────
+# Read off two places: the rollout Codex keeps open (/proc/<pid>/fd -> ~/.codex/sessions/.../rollout-*-<thread>.jsonl:
+# its last task_started / task_complete / turn_aborted says working or your move, its token_count events carry the
+# account's 5-hour and weekly meters) and the screen (an approval or trust prompt: 'needs you', with its options).
+# Codex writes no approval event to the rollout and its notify does not fire for approvals in the TUI (checked live
+# on 0.177.4), so the screen is the source for 'needs you'.
+CX_RULE_RE = re.compile(r"^─{20,}$")
+CX_OPT_RE = re.compile(r"^\s*(?:›\s*)?(\d{1,2})\.\s+(.+?)(?:\s+\(([^()]{1,6})\))?\s*$")
+CX_PROMPT_FOOT_RE = re.compile(r"Press enter to confirm|enter to confirm|enter continue|esc to cancel|esc back", re.I)
+CX_WORKING_RE = re.compile(r"^•\s+(Working|Thinking|Running|Exploring|Searching|Editing|Waiting)\b.*(esc to interrupt|\(\d+[ms]\b)")
+CX_DONE_RE = re.compile(r"Worked for .*?•\s+(\d{1,2}:\d{2} [AP]M)")
+CX_PLACEHOLDER = ("Ask Codex to do anything", "Implement {feature}", "Find and fix a bug", "Improve documentation")
+_cx_procs = {}                            # codex pid -> {"path": rollout, "t": when looked, "home": CODEX_HOME}
+_cx_tail = {}                             # rollout path -> (size, mtime, info)
+
+
+def agent_of(ppid, _cache={}):
+    """(harness, pid) of the agent in this pane's tree, cached per pane while that process lives (one read a scan)"""
+    hit = _cache.get(ppid)
+    if hit:
+        h, p = hit
+        try:
+            with open(f"/proc/{p}/comm") as f:
+                if h.matches(p, f.read().strip()):
+                    return hit
+        except OSError:
+            pass
+    hit = harness.find_proc(ppid)
+    if hit[0]:
+        _cache[ppid] = hit
+    else:
+        _cache.pop(ppid, None)
+    return hit
+
+
+def codex_proc_info(cpid, now=None):
+    """{"path": the rollout this codex has open, "home": its CODEX_HOME}: the fds are looked at again every 10 s (a
+       /new or /resume inside Codex switches rollouts)"""
+    now = now or time.time()
+    c = _cx_procs.get(cpid)
+    if c and now - c["t"] < 10:
+        return c
+    path, home = (c or {}).get("path"), (c or {}).get("home")
+    try:
+        best = None
+        for fd in os.listdir(f"/proc/{cpid}/fd"):
+            try:
+                t = os.readlink(f"/proc/{cpid}/fd/{fd}")
+            except OSError:
+                continue
+            if "/rollout-" in t and t.endswith(".jsonl"):
+                best = t if not best or os.path.basename(t) > os.path.basename(best) else best
+        path = best or path
+        if home is None:
+            env = open(f"/proc/{cpid}/environ", "rb").read().split(b"\0")
+            home = next((e[11:].decode() for e in env if e.startswith(b"CODEX_HOME=")), "") or os.path.expanduser("~/.codex")
+    except OSError:
+        pass
+    c = _cx_procs[cpid] = {"path": path, "home": home, "t": now}
+    if len(_cx_procs) > 200:
+        for k in [k for k in _cx_procs if not os.path.isdir(f"/proc/{k}")]:
+            _cx_procs.pop(k, None)
+    return c
+
+
+def _iso(ts):
+    """a rollout timestamp ("2026-12-14T09:04:13.165Z", UTC) as epoch seconds; 0 when unreadable"""
+    try:
+        return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def codex_tail(path):
+    """what the end of a rollout says: {"sid", "state" (busy|idle|None), "at" (epoch of that event), "rl" (the last
+       rate_limits), "rl_at", "model", "limit_hit"}. Re-read only when the file changed; reads its last 256 kB"""
+    try:
+        st = os.stat(path)
+    except (OSError, TypeError):
+        return {}
+    c = _cx_tail.get(path)
+    if c and c[0] == st.st_size and c[1] == st.st_mtime:
+        return c[2]
+    m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", path)
+    info = {"sid": m.group(1) if m else "", "state": None, "at": 0.0, "rl": None, "rl_at": 0.0, "model": "", "limit_hit": ""}
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, st.st_size - 262144))
+            raw = f.read().decode("utf-8", "replace").split("\n")
+    except OSError:
+        return info
+    import json as _json
+    for line in raw[1:] if st.st_size > 262144 else raw:
+        if '"task_' not in line and '"turn_aborted"' not in line and '"rate_limits"' not in line and '"model"' not in line:
+            continue
+        try:
+            d = _json.loads(line)
+        except ValueError:
+            continue
+        p = d.get("payload") or {}
+        if not isinstance(p, dict):
+            continue
+        t = p.get("type")
+        if t == "task_started":
+            info.update(state="busy", at=_iso(d.get("timestamp")))
+        elif t in ("task_complete", "turn_aborted"):
+            info.update(state="idle", at=_iso(d.get("timestamp")))
+        elif t == "token_count" and p.get("rate_limits"):
+            rl = p["rate_limits"]
+            info.update(rl=rl, rl_at=_iso(d.get("timestamp")), limit_hit=rl.get("rate_limit_reached_type") or "")
+        if d.get("type") == "turn_context" and p.get("model"):
+            info["model"] = p["model"]
+    _cx_tail[path] = (st.st_size, st.st_mtime, info)
+    if len(_cx_tail) > 300:
+        _cx_tail.clear()
+    return info
+
+
+def codex_prompt(plain):
+    """an approval or trust prompt at the bottom of a Codex screen: {"sel", "end", "options": [(n, text, key)],
+       "question"} or None. Codex draws it instead of its input box, with a 'Press enter to confirm' style footer"""
+    n = len(plain)
+    foot = next((i for i in range(n - 1, max(-1, n - 6), -1) if CX_PROMPT_FOOT_RE.search(plain[i])), None)
+    if foot is None:
+        return None
+    opts, first = [], None
+    for i in range(foot - 1, max(-1, foot - 14), -1):
+        m = CX_OPT_RE.match(plain[i])
+        if m:
+            opts.insert(0, (m.group(1), m.group(2).strip(), (m.group(3) or "").strip()))
+            first = i
+        elif opts and plain[i].strip():
+            break
+    if not opts:
+        return None
+    q = ""
+    for i in range(first - 1, max(-1, first - 30), -1):
+        l = plain[i].strip()
+        if l.startswith("•") or l.startswith("›"):
+            break
+        if l and not q and (l.endswith("?") or "Would you like" in l or "Trust this folder" in l):
+            q = l
+    return {"sel": first, "end": foot - 1, "options": opts, "question": q}
+
+
+def codex_box(plain):
+    """(index of the input box's top rule, its bottom rule) or None: Codex's box is the '›' line(s) between the last two
+       full-width rules near the bottom"""
+    rules = [i for i in range(len(plain) - 1, max(-1, len(plain) - 16), -1) if CX_RULE_RE.match(plain[i].strip())]
+    if len(rules) >= 2 and rules[0] - rules[1] >= 2 and plain[rules[1] + 1].startswith("›"):
+        return rules[1], rules[0]
+    return None
+
+
+def codex_body(lines):
+    """Codex's transcript lines in the glyphs baton's reflow knows (› you, • reply, └ output, ■/Worked meta)"""
+    out = []
+    for l in lines:
+        if l.startswith("› "):
+            l = "❯ " + l[2:]
+        elif l.startswith("• "):
+            l = "● " + l[2:]
+        elif l.startswith("■ ") or (l.lstrip().startswith("Worked for ") and "•" in l):
+            l = "✻ " + l.lstrip("■ ").strip()
+        elif l.startswith("  └ "):
+            l = "  ⎿ " + l[4:]
+        out.append(l)
+    return out
+
+
+CX_CHROME_RE = re.compile(r"^\s*(>_ OpenAI Codex|Tip: |←\s+for agents|\? for shortcuts)|^\s*/[\w./~-]+$|⚠ \d+ warning")
+
+
+def codex_account(home):
+    """the tokenbaton account a codex runs on, from its CODEX_HOME: baton's run homes name it, ~/.codex-N is codex:N"""
+    try:
+        return open(os.path.join(home, "tokenbaton-account")).read().strip()
+    except OSError:
+        pass
+    m = re.search(r"/\.codex-(\d+)/?$", home or "")
+    return f"codex:{m.group(1)}" if m else "codex:1"
+
+
+def scan_codex(pid, loc, cwd, ppid, cpid, cap, plain):
+    """one Codex pane as a session: state from its rollout and its screen, account from its CODEX_HOME"""
+    now = time.time()
+    pi = codex_proc_info(cpid, now)
+    tail = codex_tail(pi.get("path")) if pi.get("path") else {}
+    acct = codex_account(pi.get("home"))
+    box = codex_box(plain)
+    pr = None if box else codex_prompt(plain)
+    foot_lines = plain[box[1] + 1:] if box else plain[-3:] if not pr else []
+    foot = "\n".join(foot_lines)
+    status = next((l.strip() for l in foot_lines if " · " in l and not l.strip().startswith("←")), "")
+    model = (status.split(" · ")[0] if status else "") or tail.get("model", "")
+    title = status.split(" · ")[-1].strip() if status.count(" · ") >= 2 else cwd
+    above = plain[max(0, (box[0] if box else len(plain)) - 8):(box[0] if box else len(plain))]
+    act = next((l.strip() for l in reversed(above) if CX_WORKING_RE.match(l.strip())), "")
+    state, since = "idle", None
+    if pr:
+        state = "ask"
+        since = datetime.fromtimestamp(_asked.setdefault(pid, now))
+    else:
+        _asked.pop(pid, None)
+        if tail.get("state") == "busy" or act:
+            state = "busy"
+        if tail.get("at"):
+            since = datetime.fromtimestamp(tail["at"])
+    if state == "idle" and since is None and (m := [m for l in plain if (m := CX_DONE_RE.search(l))]):
+        t = datetime.strptime(m[-1].group(1), "%I:%M %p").time()
+        since = datetime.combine(datetime.now().date(), t)
+        if since > datetime.now() + timedelta(minutes=1):
+            since -= timedelta(days=1)
+    end = box[0] if box else (pr["end"] + 1 if pr else len(plain))
+    body = [l for l in codex_body(plain[:end]) if not l.strip() or not CX_CHROME_RE.search(l)]
+    if pr:                                     # the question and options stay readable on screen as the body's end
+        body = codex_body(plain[:pr["end"] + 1])
+    while body and not body[0].strip():
+        body.pop(0)
+    draft = suggest = ""
+    if box:
+        after = cap[box[0] + 1].split("›", 1)[-1] if box[0] + 1 < len(cap) else ""
+        text = "\n".join([unlink([after])[0].strip()] + [plain[i].strip() for i in range(box[0] + 2, box[1])]).strip()
+        dim = "\x1b[2m" in after or text in CX_PLACEHOLDER
+        draft = "" if dim else text
+        suggest = text if dim and text not in CX_PLACEHOLDER else ""
+    s = Sess(id=pid, loc=loc, title=title, acct=acct, state=state, since=since if state != "busy" else None,
+             body=body + ([act] if state == "busy" and act else []), draft=draft, suggest=suggest, foot=foot,
+             bg="", ppid=ppid, harness="codex", model=model, cpid=cpid, sid=tail.get("sid", ""),
+             rollout=pi.get("path") or "", limits=tail.get("rl"), limits_at=tail.get("rl_at", 0),
+             limit_hit=tail.get("limit_hit", ""), ask_from="")
+    s.codex_options = pr["options"] if pr else []
+    return s
+
+
 def scan(only=None):
     """every session; only: just that pane (one capture instead of one per pane)"""
     out = []
@@ -255,6 +490,10 @@ def scan(only=None):
         plain = [l.rstrip() for l in unlink(cap)]
         while plain and not plain[-1]:
             plain.pop()
+        h, hp = agent_of(ppid)
+        if h is not None and h.name == "codex":
+            out.append(scan_codex(pid, loc, cwd, ppid, hp, cap, plain))
+            continue
         busy, act, bg, foot = screen(plain)
         hook = hooks.get(pid)
         # a session is a pane running claude; the hook and the footer are only fallbacks, since a menu or a

@@ -1,0 +1,43 @@
+
+  [38;2;99;168;248m>_ [1m[39mOpenAI Codex[0;2m (v0.177.4)[0m
+     [2m/home/u/proj[0m
+
+  [1m[38;2;243;139;168mTip:[0m Maximize usage with GPT-6.1 Sol. Try it on complex work for near-Astra performance at a lower cost.
+
+[48;2;68;68;68m
+[1;2m[38;2;238;238;238m› [0m[38;2;238;238;238m[48;2;68;68;68mRun exactly this shell command and nothing else, do not ask me first in chat: git push origin main[39m
+
+[49m
+[1m[38;2;128;128;128m•[0m [1mRunning[0m [38;2;137;180;250mgit[38;2;205;214;244m push origin main[39m
+
+
+  [1mWould you like to run the following command?[0m
+
+  Environment: [1mlocal[0m
+
+  Reason: [3m`/bin/bash -lc 'git push origin main'` requires approval: tokenbaton: pushes to a remote[0m
+
+  $ [38;2;137;180;250mgit[38;2;205;214;244m push origin main[39m
+
+
+[1;7m› 1. Yes, proceed (y)
+[0m  2. No, and tell Codex what to do differently ([1mesc[0m)
+
+  [2mPress [0;1menter[0;2m to confirm or [0;1mesc[0;2m to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
