@@ -9,8 +9,8 @@ os.environ.update(TOKENBATON_HOME=tempfile.mkdtemp(), TOKENBATON_COPILOT_HOME=te
 L = importlib.machinery.SourceFileLoader("bw", os.path.join(os.path.dirname(__file__), "../../bin/tokenbaton-board-web"))
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("bw", L)); L.exec_module(m)
 real = m._ght_call
-def rec(path, etag="", raw=False, query=None, timeout=40):
-    st, et, body = real(path, "", raw, query, timeout)
+def rec(path, etag="", raw=False, query=None, timeout=40, accept=""):
+    st, et, body = real(path, "", raw, query, timeout, accept)
     if raw and st == 200:
         body = "\n".join(body.splitlines()[-3000:])
     name = path if query is None else "graphql_" + m.hashlib.sha1(query.encode()).hexdigest()[:12]
@@ -21,6 +21,8 @@ m._ght_call = rec
 for t in sys.argv[2:]:
     v = m.ght_build(t)
     print(t, v.get("st") or v.get("state"), len(v.get("jobs") or v.get("checks") or []))
+    if v["kind"] == "pr":
+        m.ght_files(t, 1)
     if v["kind"] == "run":
         for j in v["jobs"]:
             if j["st"] not in ("skipped",) and (j["st"] in m.GHT_BAD or j is v["jobs"][-1] or j["name"].startswith("Deploy")):

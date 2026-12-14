@@ -34,7 +34,7 @@ T = lambda s: m.ght_target(s)[:2]
 ok(T("https://github.com/acme/shop/actions/runs/7001") == (RUN, {}), "a run URL")
 ok(T("https://github.com/acme/shop/actions/runs/7001/job/900003") == (RUN, {"sel": 900003}), "a job URL selects that job")
 ok(T("https://github.com/acme/shop/actions/runs/7001/attempts/2") == (RUN, {}), "an attempt URL")
-ok(T("https://github.com/acme/shop/pull/88") == (PR, {}) and T("https://github.com/acme/shop/pull/88/checks") == (PR, {}), "a PR URL, and its checks tab")
+ok(T("https://github.com/acme/shop/pull/88") == (PR, {}) and T("https://github.com/acme/shop/pull/88/checks") == (PR, {"ghtab": "checks"}), "a PR URL, and its checks tab")
 ok(T("acme/shop#run/7001")[0] == RUN and T("acme/shop#pr/88")[0] == PR and T("acme/shop#88")[0] == PR, "shorthand targets")
 ok(T("<https://github.com/acme/shop/pull/88>.")[0] == PR, "brackets and a trailing full stop are dropped")
 for bad in ("https://github.com/acme/shop/issues/3", "https://example.com/acme/shop/pull/1", "acme#run/1", "acme/shop#run/x", "", "javascript:alert(1)"):
@@ -155,6 +155,29 @@ card = m.cop_card({"do": "open", "kind": "gh", "target": "https://github.com/acm
 ok(card.get("kind") == "gh" and card["target"] == RUN and card.get("sel") == 900009 and not card.get("invalid"), "a copilot open card: the canonical target, the job selected", card)
 bad = m.cop_card({"do": "open", "kind": "gh", "target": "https://github.com/acme/shop/wiki"}, {})
 ok(bad.get("invalid"), "an unknown GitHub page: an invalid card, says why", bad)
+# ── phase 2: the PR page ──
+state("failed"); m._ght_etag.clear()
+v = m.ght_build(PR)
+ok(v["kind"] == "pr" and v["checks"] and "<strong>2026-12-14</strong>" in v["html"], "PR page: checks and GitHub's rendered description", v.get("html", "")[:80])
+ok((v["add"], v["rm"], v["files"], v["commits"]) == (120, 14, 3, 4) and v["labels"][0]["name"] == "release" and v["milestone"] == "December" and v["requested"] == ["carol"], "size, labels, milestone, requested reviewers")
+ks = [x["k"] for x in v["timeline"]]
+ok(ks == ["commits", "event", "comment", "review", "review", "ref"], "timeline: commits folded, a label, a comment, reviews, a reference", ks)
+ok(v["timeline"][0]["n"] == 2 and v["timeline"][0]["first"] == "feat: cart totals", "two pushes in a row are one entry (first line of each message)", v["timeline"][0])
+ok(v["reviews"] == {"dave": "changes_requested", "erin": "approved"}, "the latest review per reviewer", v["reviews"])
+ok(v["timeline"][-1]["num"] == 81 and not v["timeline"][-1]["pr"], "a cross-reference from an issue")
+f = m.ght_files(PR, 1)
+ok([x["name"] for x in f["files"]] == ["app/cart.py", "app/login.py", "assets/logo.png"] and not f["more"], "files: one page")
+ok(f["files"][1]["old"] == "app/auth.py" and f["files"][2]["nopatch"] and f["files"][0]["patch"].startswith("@@ -10,4"), "a rename, a binary without a diff, a patch")
+ok(m.ght_files(RUN, 1).get("error"), "files only for a PR")
+ok(m.ght_target("https://github.com/acme/shop/pull/88/files")[1] == {"ghtab": "files"} and m.ght_target("https://github.com/acme/shop/pull/88/checks")[1] == {"ghtab": "checks"}, "a PR's files or checks URL opens that tab")
+ok(m.ght_img_ok("https://github.com/acme/shop/blob/design/captures/cart-after.png?raw=true") and m.ght_img_ok("https://private-user-images.githubusercontent.com/1/2.png?jwt=x"), "image proxy: repo images and GitHub's image hosts")
+for bad in ("https://evil.example/x.png", "http://user-images.githubusercontent.com/x.png", "https://github.com/acme/shop/issues/1", "https://githubusercontent.com.evil.example/x.png", "javascript:x"):
+    ok(not m.ght_img_ok(bad), f"image proxy refuses {bad}")
+try:
+    m.ght_img("https://evil.example/x.png"); ok(False, "ght_img refuses another host")
+except ValueError:
+    ok(True, "ght_img refuses another host")
+
 print(f"\n{'all passed' if not fails else str(len(fails)) + ' failed'}")
 raise SystemExit(1 if fails else 0)
 PY

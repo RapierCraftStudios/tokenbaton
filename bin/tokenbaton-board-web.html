@@ -625,6 +625,30 @@ body.ptdrag .ptf,body.resizing .ptf{pointer-events:none}
 .ghc{display:flex;align-items:center;gap:8px;width:100%;min-height:30px;padding:0 10px;text-align:left;color:var(--body);text-decoration:none;font-size:12.5px} .ghc+.ghc{border-top:1px solid var(--line)}
 .ghc:hover{background:var(--hover)} .ghcn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .ghc.bad .ghcn{color:var(--text);font-weight:600}
 .ghcw{flex:none;max-width:30%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim);font-size:12px}
+.ghtabs{display:flex;gap:0;margin:12px 0 4px;border-bottom:1px solid var(--line)}
+.ghtab{height:32px;padding:0 12px;color:var(--dim);border-bottom:1px solid transparent;margin-bottom:-1px;font-size:13px} .ghtab:hover{color:var(--text2)} .ghtab.on{color:var(--text);border-bottom-color:var(--text)}
+.ghside{display:flex;flex-wrap:wrap;gap:4px 14px;margin:8px 0;color:var(--dim);font-size:12px} .ghside .ghs{font:inherit;font-weight:600}
+.ghlab{font-style:normal;border:1px solid var(--line2);padding:0 6px;margin-right:4px;color:var(--text2)}
+.ghtli{border-left:1px solid var(--line2);margin-left:6px;padding:6px 0 6px 14px} .ghtlh{color:var(--dim);font-size:12px} .ghtlh b{color:var(--text);font-weight:600}
+.ghcm{padding-bottom:10px} .ghcm .ghmd{margin-top:4px;border:1px solid var(--line);background:var(--panel2);padding:8px 12px}
+.ghev{color:var(--dim);font-size:12px} .ghev b{color:var(--text2);font-weight:600} .ghevs{display:flex;gap:4px;align-items:baseline;color:var(--body);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ghago{color:var(--dim)} .ghdim{color:var(--dim)}
+.ghmd{overflow-wrap:anywhere;line-height:1.55} .ghmd>:first-child{margin-top:0} .ghmd>:last-child{margin-bottom:0}
+.ghmd p,.ghmd ul,.ghmd ol,.ghmd pre,.ghmd table,.ghmd blockquote,.ghmd details{margin:0 0 10px} .ghmd ul,.ghmd ol{padding-left:22px}
+.ghmd h1,.ghmd h2,.ghmd h3,.ghmd h4{font-size:14px;font-weight:600;color:var(--text);margin:14px 0 6px} .ghmd h1,.ghmd h2{font-size:15px}
+.ghmd a{color:var(--hl)} .ghmd img{max-width:100%;height:auto;border:1px solid var(--line)}
+.ghmd code{font:12px var(--mono);background:var(--term);padding:0 3px} .ghmd pre{background:var(--term);border:1px solid var(--line);padding:8px 10px;overflow-x:auto} .ghmd pre code{padding:0;background:none}
+.ghmd blockquote{border-left:2px solid var(--line2);padding-left:10px;color:var(--text2)} .ghmd table{border-collapse:collapse;display:block;overflow-x:auto;max-width:100%}
+.ghmd td,.ghmd th{border:1px solid var(--line2);padding:3px 8px;overflow-wrap:normal;word-break:normal;min-width:4ch} .ghmd td a{white-space:nowrap} .ghmd th{font-weight:600} .ghmd hr{border:0;border-top:1px solid var(--line2)} .ghmd summary{cursor:pointer;color:var(--text2)}
+.ghfl{border:1px solid var(--line)} .ghf+.ghf{border-top:1px solid var(--line)}
+.ghfh{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:0 10px;text-align:left;color:var(--body);font-size:12.5px} .ghfh:hover{background:var(--hover)}
+.ghfc{width:12px;flex:none;color:var(--dim)} .ghfn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);font-size:12px} .ghfst{color:var(--dim);font-size:11px}
+.ghfh .ghs{font-size:11px}
+.ghdw{overflow-x:auto;border-top:1px solid var(--line);background:var(--term)}
+.ghdiff{border-collapse:collapse;font:11.5px/1.5 var(--mono);color:var(--tfg);min-width:100%}
+.ghdiff td{padding:0 8px;white-space:pre;vertical-align:top} .ghdiff td:nth-child(-n+2){color:var(--faint);text-align:right;user-select:none;width:1%;padding:0 6px}
+.ghdiff tr.a td:last-child{color:var(--busy);background:oklch(from var(--busy) l c h / .08)} .ghdiff tr.d td:last-child{color:var(--ask);background:oklch(from var(--ask) l c h / .08)} .ghdiff tr.h td{color:var(--dim);background:var(--panel)}
+@media (pointer:coarse){.ghtab{height:44px;flex:1} .ghfh{min-height:44px}}
 .ghfull .ghv{padding:10px 12px calc(16px + var(--safe-b))}
 .toast.act{pointer-events:auto!important;cursor:pointer}
 @media (pointer:coarse){.ghc,.ghpj,.ghsteps li{min-height:44px} .ghext{padding:10px 12px} .ghn{height:44px}}
@@ -2266,9 +2290,9 @@ ptRegister("web", {
 // or middle click (and a long press on a phone) still go to github.com, and every view has "Open on GitHub" ──
 const GH = {d: {}, log: {}, busy: new Set(), stack: [], t: 0, opens: {stamp: null, busy: false}};
 const GH_NAME = "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
-const GH_URL_RES = [[new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/actions/runs/(\\d+)(?:/job/(\\d+))?(?:/attempts/\\d+)?/?(?:[?#].*)?$`), m => [`${m[1]}#run/${m[2]}`, m[3] ? +m[3] : 0]],
-  [new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/pull/(\\d+)(?:/(?:checks|files|commits))?/?(?:[?#].*)?$`), m => [`${m[1]}#pr/${m[2]}`, 0]],
-  [new RegExp(`^(${GH_NAME})#(run|pr)/(\\d+)$`), m => [`${m[1]}#${m[2]}/${m[3]}`, 0]]];
+const GH_URL_RES = [[new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/actions/runs/(\\d+)(?:/job/(\\d+))?(?:/attempts/\\d+)?/?(?:[?#].*)?$`), m => [`${m[1]}#run/${m[2]}`, m[3] ? +m[3] : 0, ""]],
+  [new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/pull/(\\d+)(?:/(checks|files|commits))?/?(?:[?#].*)?$`), m => [`${m[1]}#pr/${m[2]}`, 0, m[3] === "checks" ? "checks" : m[3] === "files" ? "files" : ""]],
+  [new RegExp(`^(${GH_NAME})#(run|pr)/(\\d+)$`), m => [`${m[1]}#${m[2]}/${m[3]}`, 0, ""]]];
 function ghTarget(u) { const s = String(u || "").trim(); for (const [re, f] of GH_URL_RES) { const m = re.exec(s); if (m) return f(m); } return null; }
 const ghUrl = t => { const [repo, rest] = String(t).split("#"), [k, n] = (rest || "").split("/"); return `https://github.com/${repo}/${k === "run" ? "actions/runs" : "pull"}/${n}`; };
 const GH_LIVE = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
@@ -2365,20 +2389,126 @@ async function ghLog(t, job) {
   try { GH.log[k] = await api(`/api/gh/log?target=${encodeURIComponent(t)}&job=${job}`); } catch (e) { GH.log[k] = {error: String(e.message || e)}; }
   GH.busy.delete(k); ghPaint(t, true);
 }
-function ghPrHTML(t, v, narrow) {
-  const ext = `<a class="ghext" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer" data-ghout>Open on GitHub ↗</a>`;
-  const bad = v.checks.filter(c => GH_BAD.has(c.st)).length, run = v.checks.filter(c => GH_LIVE.has(c.st)).length, ok = v.checks.filter(c => c.st === "success").length;
-  const st = v.state !== "open" ? v.state : bad ? "failure" : run ? "in_progress" : "success";
-  const word = v.state === "merged" ? "merged" : v.state === "closed" ? "closed" : bad ? "checks failing" : run ? "checks running" : "checks passed";
+// ── GitHub tiles, phase 2: a pull request (Conversation · Checks · Files). GitHub's rendered markdown is sanitised again
+// here (an allow-list of tags and attributes, links out only, images through baton's /api/gh/img), then shown ──
+const GH_TAGS = new Set("a abbr b blockquote br code dd del details div dl dt em h1 h2 h3 h4 h5 h6 hr i img input ins kbd li mark ol p pre q s samp small span strike strong sub summary sup table tbody td tfoot th thead tr tt ul".split(" "));
+const GH_DROP = new Set("script style iframe object embed svg math form textarea select button link meta base template noscript video audio canvas".split(" "));
+const GH_IMG_OK = /^https:\/\/(?:(?:private-user-images|user-images|camo|avatars|raw|objects)\.githubusercontent\.com\/|github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:blob|raw)\/|github\.com\/user-attachments\/assets\/)/;
+function ghSafe(html) {
+  const doc = new DOMParser().parseFromString(`<body><div>${String(html || "")}</div></body>`, "text/html");   // parsed inert: nothing runs
+  const root = doc.body.firstChild;
+  const walk = el => {
+    for (const n of [...el.childNodes]) {
+      if (n.nodeType === 3) continue;
+      if (n.nodeType !== 1) { n.remove(); continue; }
+      const tag = n.tagName.toLowerCase();
+      if (GH_DROP.has(tag)) { n.remove(); continue; }
+      walk(n);
+      if (!GH_TAGS.has(tag)) { n.replaceWith(...n.childNodes); continue; }
+      const keep = {};
+      if (tag === "a") { const h = n.getAttribute("href") || ""; try { const u = new URL(h, "https://github.com/"); if (/^https?:$/.test(u.protocol)) keep.href = u.href; } catch (e) {} }
+      if (tag === "img") { let s = n.getAttribute("data-canonical-src") && GH_IMG_OK.test(n.getAttribute("src") || "") ? n.getAttribute("src") : n.getAttribute("src") || "";
+        try { s = new URL(s, "https://github.com/").href; } catch (e) { s = ""; }
+        if (!GH_IMG_OK.test(s)) { n.replaceWith(doc.createTextNode(n.getAttribute("alt") ? `[${n.getAttribute("alt")}]` : "")); continue; }
+        keep.src = "/api/gh/img?u=" + encodeURIComponent(s); keep.alt = n.getAttribute("alt") || ""; keep.loading = "lazy"; }
+      if (tag === "input") { if (n.getAttribute("type") !== "checkbox") { n.remove(); continue; } keep.type = "checkbox"; keep.disabled = ""; if (n.hasAttribute("checked")) keep.checked = ""; }
+      if ((tag === "td" || tag === "th") && /^(left|right|center)$/.test(n.getAttribute("align") || "")) keep.align = n.getAttribute("align");
+      if (tag === "ol" && /^\d+$/.test(n.getAttribute("start") || "")) keep.start = n.getAttribute("start");
+      if (tag === "details" && n.hasAttribute("open")) keep.open = "";
+      for (const a of [...n.attributes]) n.removeAttribute(a.name);
+      for (const [k, v] of Object.entries(keep)) n.setAttribute(k, v);
+      if (tag === "a" && keep.href) { n.setAttribute("target", "_blank"); n.setAttribute("rel", "noopener noreferrer"); }
+    }
+  };
+  walk(root);
+  return root.innerHTML;
+}
+const ghAgo = t => t ? (ghNow() - t < 60 ? "now" : dur(ghNow() - t) + " ago") : "";
+const GH_REV = {approved: "approved", changes_requested: "requested changes", commented: "commented", dismissed: "review dismissed"};
+function ghTl(x) {
+  const who = `<b>${esc(x.user || "someone")}</b>`, when = `<span class="ghago" title="${esc(new Date(x.t * 1000).toLocaleString())}">${esc(ghAgo(x.t))}</span>`;
+  if (x.k === "comment" || x.k === "review") {
+    const st = x.k === "review" ? x.state : "", cls = st === "approved" ? "ok" : st === "changes_requested" ? "bad" : "";
+    if (x.k === "review" && !x.html && st === "commented") return "";
+    return `<div class="ghtli ghcm"><div class="ghtlh">${who} <span class="${cls ? "ghs " + cls : ""}">${x.k === "review" ? esc(GH_REV[st] || st) : "commented"}</span> ${when}</div>${x.html ? `<div class="ghmd">${ghSafe(x.html)}</div>` : ""}</div>`;
+  }
+  if (x.k === "commits") return `<div class="ghtli ghev">${who} pushed ${x.n} commit${x.n > 1 ? "s" : ""} ${when}<div class="ghevs">${esc(x.n > 1 ? x.first + " … " + x.last : x.first)}</div></div>`;
+  if (x.k === "ref") return `<div class="ghtli ghev">${who} referenced this from <a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${x.pr ? "PR" : "issue"} #${x.num}</a> ${when}<div class="ghevs">${ghDot(x.merged ? "success" : x.state === "closed" ? "cancelled" : "queued")}${esc(x.title)}</div></div>`;
+  return `<div class="ghtli ghev">${who} ${esc(x.text)} ${when}</div>`;
+}
+function ghPrTabs(t, v, tab) {
+  const bad = v.checks.filter(c => GH_BAD.has(c.st)).length;
+  const T = [["conv", "Conversation"], ["checks", `Checks ${bad ? `<span class="ghs bad">${bad} ✕</span>` : v.checks.length}`], ["files", `Files ${v.files ?? ""}`]];
+  return `<div class="ghtabs" role="tablist">${T.map(([k, l]) => `<button class="ghtab ${tab === k ? "on" : ""}" role="tab" aria-selected="${tab === k}" data-ghtab="${k}">${l}</button>`).join("")}</div>`;
+}
+function ghPrConv(t, v) {
+  const rv = Object.entries(v.reviews || {}), req = (v.requested || []).filter(u => !(u in (v.reviews || {})));
+  const side = [rv.length || req.length ? `<span>reviews: ${rv.map(([u, s]) => `<b class="ghs ${s === "approved" ? "ok" : s === "changes_requested" ? "bad" : ""}">${esc(u)} ${esc(GH_REV[s] || s)}</b>`).join(", ")}${req.length ? `${rv.length ? " · " : ""}waiting on ${esc(req.join(", "))}` : ""}</span>` : "",
+    v.labels?.length ? `<span>${v.labels.map(l => `<i class="ghlab">${esc(l.name)}</i>`).join("")}</span>` : "",
+    v.milestone ? `<span>milestone ${esc(v.milestone)}</span>` : "", v.assignees?.length ? `<span>assigned ${esc(v.assignees.join(", "))}</span>` : ""].filter(Boolean).join("");
+  return (side ? `<div class="ghside">${side}</div>` : "")
+    + `<div class="ghtli ghcm"><div class="ghtlh"><b>${esc(v.author)}</b> opened this <span class="ghago">${esc(ghAgo(v.created))}</span></div><div class="ghmd">${v.html ? ghSafe(v.html) : `<p class="ghdim">No description.</p>`}</div></div>`
+    + (v.tl_more ? `<div class="ghtli ghev">Older activity is on <a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer" data-ghout>GitHub</a>.</div>` : "")
+    + (v.timeline || []).map(ghTl).join("");
+}
+// files: fetched a page at a time when the tab opens; a file's diff is drawn when it is opened (the first few are open)
+const GHF = {};                                 // target -> {files, page, more, busy, err, open: Set}
+async function ghFiles(t) {
+  const F = GHF[t] ||= {files: [], page: 0, more: true, busy: false, err: "", open: new Set()};
+  if (F.busy || !F.more) return; F.busy = true;
+  try { const j = await api(`/api/gh/files?target=${encodeURIComponent(t)}&page=${F.page + 1}`); F.files.push(...(j.files || [])); F.page = j.page || F.page + 1; F.more = !!j.more; F.err = j.error || "";
+    if (F.page === 1) F.files.slice(0, 5).filter(f => f.patch && f.patch.split("\n").length < 400).forEach(f => F.open.add(f.name)); }
+  catch (e) { F.err = String(e.message || e); F.more = false; }
+  F.busy = false; ghPaint(t, true);
+  if (F.more && F.files.length < 300) ghFiles(t);
+}
+function ghDiff(patch) {
+  let o = 0, n = 0; const rows = [];
+  for (const l of String(patch || "").split("\n")) {
+    const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(l);
+    if (h) { o = +h[1]; n = +h[2]; rows.push(`<tr class="h"><td></td><td></td><td>${esc(l)}</td></tr>`); continue; }
+    const c = l[0];
+    if (c === "+") rows.push(`<tr class="a"><td></td><td>${n++}</td><td>${esc(l)}</td></tr>`);
+    else if (c === "-") rows.push(`<tr class="d"><td>${o++}</td><td></td><td>${esc(l)}</td></tr>`);
+    else if (c === "\\") rows.push(`<tr class="h"><td></td><td></td><td>${esc(l)}</td></tr>`);
+    else rows.push(`<tr><td>${o++}</td><td>${n++}</td><td>${esc(l)}</td></tr>`);
+  }
+  return `<div class="ghdw"><table class="ghdiff">${rows.join("")}</table></div>`;
+}
+function ghFilesHTML(t, files, total, F) {
+  const add = files.reduce((a, f) => a + f.add, 0), rm = files.reduce((a, f) => a + f.rm, 0);
+  return `<div class="ghsec">files<span>${files.length}${total && total > files.length ? " of " + total : ""} · <b class="ghs ok">+${add}</b> <b class="ghs bad">−${rm}</b></span></div>`
+    + `<div class="ghfl">${files.map(f => { const on = F.open.has(f.name);
+      return `<div class="ghf ${on ? "on" : ""}"><button class="ghfh" data-ghfile="${esc(f.name)}" aria-expanded="${on}"><span class="ghfc">${on ? "▾" : "▸"}</span><span class="ghfn" title="${esc(f.name)}">${f.old ? `${esc(f.old)} → ` : ""}${esc(f.name)}</span><span class="ghfst">${esc(f.status === "modified" ? "" : f.status)}</span><b class="ghs ok">+${f.add}</b><b class="ghs bad">−${f.rm}</b></button>`
+        + (on ? (f.patch ? ghDiff(f.patch) + (f.cut ? `<div class="ghlogn">Cut here: the rest is on <a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer" data-ghout>GitHub</a>.</div>` : "")
+          : `<div class="ghlogn">${f.nopatch ? "No diff to show (binary or too big)." : "Empty."} <a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer" data-ghout>Open on GitHub</a></div>`) : "") + `</div>`; }).join("")}</div>`;
+}
+function ghPrFilesHTML(t, v) {
+  const F = GHF[t];
+  if (!F) { queueMicrotask(() => ghFiles(t)); return `<div class="ghlogn">loading files…</div>`; }
+  if (F.err && !F.files.length) return `<div class="ghlogn">${esc(F.err)}</div>`;
+  return ghFilesHTML(t, F.files, v.files, F) + (F.busy || F.more ? `<div class="ghlogn">loading more files…</div>` : "");
+}
+function ghPrChecks(t, v) {
   const order = c => GH_BAD.has(c.st) ? 0 : GH_LIVE.has(c.st) ? 1 : c.st === "success" ? 2 : 3;
   const row = c => { const a = c.target ? `data-ghrun="${esc(c.target)}" data-ghsel="${c.job || ""}"` : "";
     return `${c.target ? `<button class="ghc ${ghCls(c.st)}" ${a}` : `<a class="ghc ${ghCls(c.st)}" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer"`} title="${esc(c.name)} · ${esc(GH_WORD[c.st] || c.st)}">`
       + `${ghDot(c.st)}<span class="ghcn">${esc(c.name)}</span><span class="ghcw">${esc(c.wf)}</span>${c.started && c.st !== "skipped" ? ghLiveDur(c.started, c.ended) : `<span class="ghdur"></span>`}${c.target ? "</button>" : "</a>"}`; };
   const grp = (name, L) => L.length ? `<div class="ghsec">${name}<span>${L.length}</span></div><div class="ghcl">${L.slice().sort((a, b) => order(a) - order(b)).map(row).join("")}</div>` : "";
   const req = v.checks.filter(c => c.req), rest = v.checks.filter(c => !c.req);
+  return v.checks.length ? grp("required", req) + grp(req.length ? "not required" : "checks", rest) : `<div class="ghlogn">No checks on the latest commit.</div>`;
+}
+function ghPrHTML(t, v, narrow, tab) {
+  const ext = `<a class="ghext" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer" data-ghout>Open on GitHub ↗</a>`;
+  const bad = v.checks.filter(c => GH_BAD.has(c.st)).length, run = v.checks.filter(c => GH_LIVE.has(c.st)).length, ok = v.checks.filter(c => c.st === "success").length;
+  const st = v.state === "merged" ? "success" : v.state === "closed" ? "cancelled" : bad ? "failure" : run ? "in_progress" : "success";
+  const word = v.state === "merged" ? "merged" : v.state === "closed" ? "closed" : v.draft ? "draft" : bad ? "checks failing" : run ? "checks running" : "open · checks passed";
+  const full = v.html !== undefined;                     // the server's PR page (phase 2); else checks only
+  tab = full ? (tab || "conv") : "checks";
   return `<div class="ghh"><span class="ghs ${ghCls(st)}">${ghGlyph(st)} ${esc(word)}</span><b class="ghtt">${esc(v.title)} <span>#${v.n}</span></b>${ext}</div>
-    <div class="ghmeta"><span>${esc(v.head)} → ${esc(v.base)}${v.draft ? " · draft" : ""}${v.author ? " · " + esc(v.author) : ""}</span><span>${bad} failing · ${run} running · ${ok} passed · ${v.checks.length - bad - run - ok} other</span></div>`
-    + (v.checks.length ? grp("required", req) + grp(req.length ? "not required" : "checks", rest) : `<div class="ghlogn">No checks on the latest commit.</div>`);
+    <div class="ghmeta"><span>${esc(v.head)} → ${esc(v.base)}${v.author ? " · " + esc(v.author) : ""}</span>${full ? `<span><b class="ghs ok">+${v.add}</b> <b class="ghs bad">−${v.rm}</b> · ${v.files} files · ${v.commits} commits</span>` : ""}<span>${bad} failing · ${run} running · ${ok} passed · ${v.checks.length - bad - run - ok} other</span>${v.state === "merged" && v.merged_by ? `<span>merged by ${esc(v.merged_by)} ${esc(ghAgo(v.merged_at))}</span>` : ""}</div>`
+    + (full ? ghPrTabs(t, v, tab) : "")
+    + (tab === "conv" ? ghPrConv(t, v) : tab === "files" ? ghPrFilesHTML(t, v) : ghPrChecks(t, v));
 }
 function ghPaint(t, keep) {
   const d = GH.d[t], v = d?.view;
@@ -2389,7 +2519,7 @@ function ghPaint(t, keep) {
     let h;
     if (!v) h = d?.err ? `<div class="ghlogn">${esc(d.err)}</div><a class="ghext" href="${esc(ghUrl(t))}" target="_blank" rel="noopener noreferrer" data-ghout>Open on GitHub ↗</a>` : `<div class="ghlogn">loading ${esc(t)}…</div>`;
     else if (v.kind === "run") { let sel = +(b.dataset.sel || ghSel(t, sp) || 0); if (!v.jobs.some(j => j.id === sel)) sel = ghDefaultJob(v); b.dataset.sel = sel; h = ghRunHTML(t, v, sel, narrow); }
-    else h = ghPrHTML(t, v, narrow);
+    else h = ghPrHTML(t, v, narrow, b.dataset.tab || sp?.ghtab || "");
     if (d?.err && v) h = `<div class="ghwarn">couldn't refresh: ${esc(d.err)}</div>` + h;
     const sig = h.replace(/<span class="ghdur"[^>]*>[^<]*<\/span>/g, "");
     if (b.dataset.sig === sig) continue;
@@ -2417,15 +2547,15 @@ ptRegister("gh", {
   icon: sp => { const v = GH.d[sp.target]?.view, st = v ? (v.kind === "run" ? v.st : v.state !== "open" ? v.state : v.checks.some(c => GH_BAD.has(c.st)) ? "failure" : v.running ? "in_progress" : "success") : "queued";
     return `<i class="pic glyph ghi ${ghCls(st)}" title="${esc(GH_WORD[st] || st)}">${ghGlyph(st)}</i>`; },
   tools: () => `<button class="ib" data-pact="ghre" title="Refresh from GitHub now">⟳</button><button class="ib" data-pact="ghweb" title="Open on GitHub">↗</button>`,
-  body: (sp) => `<div class="ghv" data-ght="${esc(sp.target)}"${sp.sel ? ` data-sel="${+sp.sel}"` : ""}></div>`,
+  body: (sp) => `<div class="ghv" data-ght="${esc(sp.target)}"${sp.sel ? ` data-sel="${+sp.sel}"` : ""}${sp.ghtab ? ` data-tab="${esc(sp.ghtab)}"` : ""}></div>`,
   mount: (p, sp) => { queueMicrotask(() => { ghPaint(sp.target); ghFetch(sp.target); }); },
   act(act, p, sp) {
-    if (act === "ghre") { GH.log = Object.fromEntries(Object.entries(GH.log).filter(([k]) => !k.startsWith(sp.target + ":"))); ghFetch(sp.target, true); }
+    if (act === "ghre") { delete GHF[sp.target]; GH.log = Object.fromEntries(Object.entries(GH.log).filter(([k]) => !k.startsWith(sp.target + ":"))); ghFetch(sp.target, true); }
     else if (act === "ghweb") window.open(ghUrl(sp.target), "_blank", "noopener");
   },
 });
 // a phone: a GitHub view opens over everything (✕, 44 px); a check opens its run in the same sheet, ‹ goes back
-function ghSheet(t, sel, how) {               // how: "push" (from a check: ‹ comes back here), "back", or a fresh sheet
+function ghSheet(t, sel, how, ghtab) {               // how: "push" (from a check: ‹ comes back here), "back", or a fresh sheet
   let el = $("#ghfull");
   if (!t) { el?.remove(); GH.stack = []; return; }
   if (how === "push" && el?.dataset.ght) GH.stack.push([el.dataset.ght, +($(".ghv", el)?.dataset.sel || 0)]); else if (how !== "back") GH.stack = [];
@@ -2434,16 +2564,16 @@ function ghSheet(t, sel, how) {               // how: "push" (from a check: ‹ 
       else if (e.target.closest("[data-ghback]")) { const [bt, bs] = GH.stack.pop() || []; if (bt) ghSheet(bt, bs, "back"); } }); }
   el.dataset.ght = t;
   el.innerHTML = `<div class="wfh">${GH.stack.length ? `<button class="ib" data-ghback title="Back" aria-label="Back">‹</button>` : ""}<b>${esc(ghTitle(t))}</b><a class="ib" href="${esc(ghUrl(t))}" target="_blank" rel="noopener noreferrer" data-ghout title="Open on GitHub" aria-label="Open on GitHub">↗</a><button class="ib" data-ghx title="Close (Esc)" aria-label="Close">✕</button></div>`
-    + `<div class="ghv" data-ght="${esc(t)}"${sel ? ` data-sel="${+sel}"` : ""}></div>`;
+    + `<div class="ghv" data-ght="${esc(t)}"${sel ? ` data-sel="${+sel}"` : ""}${ghtab ? ` data-tab="${esc(ghtab)}"` : ""}></div>`;
   ghPaint(t); ghFetch(t);
   $("[data-ghx]", el).focus({preventScroll: true});
 }
 document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#ghfull")) { e.preventDefault(); ghSheet(null); } });
 // open a GitHub view: the sheet on a phone, else a tile in the tab on screen (already there: focused); sel: a job
 function ghOpen(t, sel, o = {}) {
-  if (phone()) { ghSheet(t, sel, o.push ? "push" : ""); return {tab: curTab(), sheet: true}; }
-  const r = ptOpen("gh", t, {tab: o.tab, tabObj: o.tabObj, focus: o.focus, init: {title: o.title || ""}, set: sel ? {sel} : {}});
-  if (r && sel) for (const b of ghBoxes(t)) { b.dataset.sel = sel; ghPaint(t); }
+  if (phone()) { ghSheet(t, sel, o.push ? "push" : "", o.ghtab); return {tab: curTab(), sheet: true}; }
+  const r = ptOpen("gh", t, {tab: o.tab, tabObj: o.tabObj, focus: o.focus, init: {title: o.title || ""}, set: {...(sel ? {sel} : {}), ...(o.ghtab ? {ghtab: o.ghtab} : {})}});
+  if (r && (sel || o.ghtab)) for (const b of ghBoxes(t)) { if (sel) b.dataset.sel = sel; if (o.ghtab) b.dataset.tab = o.ghtab; ghPaint(t); }
   return r;                                    // {id, tab} or null (that tab is full)
 }
 document.addEventListener("click", e => {
@@ -2451,6 +2581,12 @@ document.addEventListener("click", e => {
   if (b) { const box = b.closest(".ghv"), t = box.dataset.ght, id = +b.dataset.ghjob; box.dataset.sel = id;
     const p = box.closest(".ptile"), sp = p && ptSpec(p.dataset.key); if (sp) { sp.sel = id; saveWs(); }
     ghPaint(t); const jb = $(".ghjob", box); if (jb && b.closest(".ghprob, .ghstages")) jb.scrollIntoView({block: "start", behavior: "auto"}); return; }
+  const tb = e.target.closest?.(".ghv [data-ghtab]");
+  if (tb) { const box = tb.closest(".ghv"), t = box.dataset.ght; box.dataset.tab = tb.dataset.ghtab;
+    const p = box.closest(".ptile"), sp = p && ptSpec(p.dataset.key); if (sp) { sp.ghtab = tb.dataset.ghtab; saveWs(); }
+    ghPaint(t); box.scrollTop = 0; return; }
+  const fh = e.target.closest?.(".ghv [data-ghfile]");
+  if (fh) { const t = fh.closest(".ghv").dataset.ght, F = GHF[t], nm = fh.dataset.ghfile; if (F) { F.open.has(nm) ? F.open.delete(nm) : F.open.add(nm); ghPaint(t, true); } return; }
   const c = e.target.closest?.(".ghv [data-ghrun]");
   if (c) { if (e.ctrlKey || e.metaKey || e.shiftKey) { window.open(ghUrl(c.dataset.ghrun), "_blank", "noopener"); return; }
     ghOpen(c.dataset.ghrun, +c.dataset.ghsel || 0, {push: !!c.closest("#ghfull")}); return; }
@@ -2458,7 +2594,7 @@ document.addEventListener("click", e => {
   const a = e.target.closest?.("a[href]");
   if (!a || a.hasAttribute("data-ghout") || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.defaultPrevented) return;
   const g = ghTarget(a.getAttribute("href")); if (!g) return;
-  if (ghOpen(g[0], g[1])) { e.preventDefault(); e.stopPropagation(); }
+  if (ghOpen(g[0], g[1], {ghtab: g[2] || ""})) { e.preventDefault(); e.stopPropagation(); }
 }, true);
 // auto-open: the tracker poller saw a linked run start (a deploy after a merge too) or a PR's checks start; each opens
 // once as a tile in the tab holding its linked session, else its project's tab, else the tab on screen. A phone: a toast
@@ -2477,7 +2613,7 @@ async function ghOpensCheck(stamp) {
     if (phone()) { toast(`⎇ ${it.title || it.target}: ${it.why} · tap to open`, false, 8000); const el = $("#toast"); el.classList.add("act"); el.onclick = () => { el.classList.add("hidden"); ghSheet(it.target); }; continue; }
     const held = ptHolders("@gh:" + ghKey(it.target));
     if (held.length) { toast(`⎇ ${it.title || it.target}: ${it.why}`); continue; }
-    if (ghOpen(it.target, 0, {tabObj: tab || curTab(), focus: false, title: it.title})) toast(`⎇ ${it.title || it.target}: ${it.why} · opened in tab ${(tab || curTab()).name}`, false, 4000);
+    if (ghOpen(it.target, 0, {tabObj: tab || curTab(), focus: false, title: it.title, ghtab: /checks/.test(it.why) ? "checks" : ""})) toast(`⎇ ${it.title || it.target}: ${it.why} · opened in tab ${(tab || curTab()).name}`, false, 4000);
   }
   const ks = Object.keys(A.h); if (ks.length > 200) for (const k of ks.slice(0, ks.length - 150)) delete A.h[k];
   if (ch) saveWs();

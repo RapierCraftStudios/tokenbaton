@@ -9445,7 +9445,7 @@ def ght_target(s):
         return f"{m.group(1)}#run/{m.group(2)}", ({"sel": int(m.group(3))} if m.group(3) else {}), ""
     m = re.match(rf"^https?://(?:www\.)?github\.com/({_GH_NAME})/pull/(\d+)(?:/(checks|files|commits))?/?(?:[?#].*)?$", s)
     if m:
-        return f"{m.group(1)}#pr/{m.group(2)}", {}, ""
+        return f"{m.group(1)}#pr/{m.group(2)}", ({"ghtab": m.group(3)} if m.group(3) in ("checks", "files") else {}), ""
     m = re.match(rf"^({_GH_NAME})#(run|pr)/(\d+)$", s)
     if m:
         return f"{m.group(1)}#{m.group(2)}/{m.group(3)}", {}, ""
@@ -9473,7 +9473,7 @@ def _ght_fixture(path):
         return {"status": 404, "body": '{"message": "Not Found"}'}
 
 
-def _ght_call(path, etag="", raw=False, query=None, timeout=40):
+def _ght_call(path, etag="", raw=False, query=None, timeout=40, accept=""):
     """one `gh api -i` call → (status, etag, body text). query: a GraphQL query (path is then 'graphql')"""
     _ght_stats["calls"] += 1
     if GHT_FIX:
@@ -9484,6 +9484,8 @@ def _ght_call(path, etag="", raw=False, query=None, timeout=40):
     args = ["nice", "-n10", "gh", "api", "-i"] + (["--allow-escape-sequences"] if raw else []) + [path]
     if etag:
         args += ["-H", f"If-None-Match: {etag}"]
+    if accept:
+        args += ["-H", f"Accept: {accept}"]
     if query is not None:
         args += ["-f", f"query={query}"]
     r = subprocess.run(args, capture_output=True, timeout=timeout,
@@ -9497,14 +9499,16 @@ def _ght_call(path, etag="", raw=False, query=None, timeout=40):
     return st, et, m.group(3)
 
 
-def ght_get(path, raw=False, keep=True):
+def ght_get(path, raw=False, keep=True, accept=""):
     """GET a GitHub API path, cached by ETag: a repeat that GitHub answers 304 (free) gives the cached body.
     Returns the parsed JSON (raw: the text); raises LookupError on 404, RuntimeError on other failures"""
-    old = _ght_etag.get(path)
-    st, et, body = _ght_call(path, old[0] if old else "", raw)
+    ck = path + ("|" + accept if accept else "")
+    old = _ght_etag.get(ck)
+    st, et, body = (_ght_call(path, old[0] if old else "", raw, accept=accept) if accept else _ght_call(path, old[0] if old else "", raw))
     if st == 304 and old:
         _ght_stats["304"] += 1
-        _ght_etag[path] = old            # refreshed in the LRU order below
+        _ght_etag.pop(ck, None)
+        _ght_etag[ck] = old              # most recently used last
         return old[1]
     if st == 404 or st == 410:
         raise LookupError(f"{path}: not found (or gh can't see it)")
@@ -9516,8 +9520,8 @@ def ght_get(path, raw=False, keep=True):
         raise RuntimeError(f"GitHub {st}: {msg}"[:200])
     val = body if raw else json.loads(body or "null")
     if keep and et:
-        _ght_etag.pop(path, None)
-        _ght_etag[path] = (et, val)
+        _ght_etag.pop(ck, None)
+        _ght_etag[ck] = (et, val)
         while len(_ght_etag) > 400:
             _ght_etag.pop(next(iter(_ght_etag)))
     return val
@@ -9775,10 +9779,294 @@ def ght_pr_view(repo, n):
             "final": st in ("merged", "closed") and not running, "slow": st == "open" and not running}
 
 
+# ── GitHub tiles, phases 2-4: the pull request itself (description, reviews and comments, files changed), issues,
+# commits, compares and files at a ref. GitHub renders the markdown (body_html, the full+json media type: GitHub's own
+# sanitised HTML); the page sanitises it again and shows images through /api/gh/img (baton's CSP allows its own images
+# only). Every read is a GET through ght_get (ETag). ──
+GHT_FULL = "application/vnd.github.full+json"
+GHT_TL_PAGES = 5               # timeline pages read (100 items each); the newest GHT_TL_KEEP kept
+GHT_TL_KEEP = 200
+GHT_FILES_PAGES = 30           # a PR's files: 100 a page, up to 3000 (GitHub's own limit)
+GHT_PATCH_MAX = 60000          # a file's patch longer than this is sent cut (the tile offers the rest on GitHub)
+
+
+def _ght_user(u):
+    return (u or {}).get("login", "") if isinstance(u, dict) else ""
+
+
+def ght_timeline(repo, n):
+    """an issue's or PR's timeline, newest GHT_TL_KEEP: comments and reviews with their HTML, commits folded into runs
+    of pushes, and the events that matter (labels, assignments, references, merges, closes, renames, review requests)"""
+    items, page = [], 1
+    while page <= GHT_TL_PAGES:
+        part = ght_get(f"repos/{repo}/issues/{n}/timeline?per_page=100&page={page}", accept=GHT_FULL)
+        items += part or []
+        if len(part or []) < 100:
+            break
+        page += 1
+    out = []
+    for x in items:
+        ev = x.get("event") or ""
+        t = _t(x.get("created_at") or x.get("submitted_at") or (x.get("committer") or {}).get("date") or (x.get("author") or {}).get("date"))
+        if ev == "commented":
+            out.append({"k": "comment", "user": _ght_user(x.get("user")), "t": t, "html": x.get("body_html") or "", "url": x.get("html_url") or ""})
+        elif ev == "reviewed":
+            out.append({"k": "review", "user": _ght_user(x.get("user")), "t": t, "state": (x.get("state") or "").lower(), "html": x.get("body_html") or "",
+                        "url": x.get("html_url") or ""})
+        elif ev == "committed":
+            msg = (x.get("message") or "").split("\n")[0][:160]
+            if out and out[-1]["k"] == "commits":
+                out[-1]["n"] += 1
+                out[-1]["last"] = msg
+                out[-1]["shas"] = (out[-1]["shas"] + [(x.get("sha") or "")[:7]])[-3:]
+            else:
+                out.append({"k": "commits", "user": (x.get("author") or {}).get("name", ""), "t": t, "n": 1, "first": msg, "last": msg, "shas": [(x.get("sha") or "")[:7]]})
+        elif ev == "cross-referenced":
+            src = (x.get("source") or {}).get("issue") or {}
+            if src:
+                rr = (src.get("repository") or {}).get("full_name") or repo
+                out.append({"k": "ref", "user": _ght_user(x.get("actor")), "t": t, "num": src.get("number"), "title": (src.get("title") or "")[:160],
+                            "pr": bool(src.get("pull_request")), "state": src.get("state") or "", "merged": bool((src.get("pull_request") or {}).get("merged_at")),
+                            "url": src.get("html_url") or "", "repo": rr})
+        elif ev in ("labeled", "unlabeled"):
+            out.append({"k": "event", "user": _ght_user(x.get("actor")), "t": t, "text": f"{'added' if ev == 'labeled' else 'removed'} label {(x.get('label') or {}).get('name', '')}"})
+        elif ev in ("assigned", "unassigned"):
+            out.append({"k": "event", "user": _ght_user(x.get("actor")), "t": t, "text": f"{ev} {_ght_user(x.get('assignee'))}"})
+        elif ev in ("merged", "closed", "reopened", "ready_for_review", "convert_to_draft", "head_ref_force_pushed", "base_ref_changed", "milestoned", "demilestoned"):
+            extra = (x.get("milestone") or {}).get("title", "") if ev.endswith("milestoned") else ""
+            out.append({"k": "event", "user": _ght_user(x.get("actor")), "t": t, "text": ev.replace("_", " ") + (f" {extra}" if extra else ""), "ev": ev})
+        elif ev == "renamed":
+            r = x.get("rename") or {}
+            out.append({"k": "event", "user": _ght_user(x.get("actor")), "t": t, "text": f"renamed from “{(r.get('from') or '')[:80]}”"})
+        elif ev in ("review_requested", "review_request_removed"):
+            who = _ght_user(x.get("requested_reviewer")) or (x.get("requested_team") or {}).get("name", "")
+            out.append({"k": "event", "user": _ght_user(x.get("actor")), "t": t, "text": f"{'requested' if ev == 'review_requested' else 'removed the request for'} a review from {who}"})
+    return out[-GHT_TL_KEEP:], len(out) > GHT_TL_KEEP or page > GHT_TL_PAGES
+
+
+def ght_pr_full(repo, n):
+    """the PR page: what ght_pr_view gives (checks) plus the description, labels, reviewers, size and timeline"""
+    v = ght_pr_view(repo, n)
+    p = ght_get(f"repos/{repo}/pulls/{int(n)}", accept=GHT_FULL)
+    tl, more = ght_timeline(repo, n)
+    reviews = {}
+    for x in tl:
+        if x["k"] == "review" and x["state"] in ("approved", "changes_requested", "dismissed"):
+            reviews[x["user"]] = x["state"]
+    v.update(html=p.get("body_html") or "", labels=[{"name": l.get("name", ""), "color": l.get("color", "")} for l in p.get("labels") or []][:20],
+             add=p.get("additions") or 0, rm=p.get("deletions") or 0, files=p.get("changed_files") or 0, commits=p.get("commits") or 0,
+             created=_t(p.get("created_at")), merged_at=_t(p.get("merged_at")), merged_by=_ght_user(p.get("merged_by")),
+             requested=[_ght_user(u) for u in p.get("requested_reviewers") or []][:10], reviews=reviews,
+             mergeable=p.get("mergeable_state") or "", milestone=(p.get("milestone") or {}).get("title", ""),
+             assignees=[_ght_user(u) for u in p.get("assignees") or []][:10], timeline=tl, tl_more=more)
+    return v
+
+
+def ght_files(target, page):
+    """a page of a PR's (or a compare's) files: [{name, old, status, add, rm, patch, cut}]; lazy: the Files tab asks"""
+    repo, _, rest = target.partition("#")
+    kind, _, n = rest.partition("/")
+    if kind != "pr":
+        return {"error": "files come with this view"}
+    page = max(1, min(int(page), GHT_FILES_PAGES))
+    fs = ght_get(f"repos/{repo}/pulls/{int(n)}/files?per_page=100&page={page}")
+    return {"files": [_ght_file(f) for f in fs or []], "page": page, "more": len(fs or []) == 100 and page < GHT_FILES_PAGES}
+
+
+def _ght_file(f):
+    patch = f.get("patch")
+    return {"name": f.get("filename") or "", "old": f.get("previous_filename") or "", "status": f.get("status") or "", "add": f.get("additions") or 0,
+            "rm": f.get("deletions") or 0, "patch": (patch or "")[:GHT_PATCH_MAX], "cut": bool(patch and len(patch) > GHT_PATCH_MAX),
+            "nopatch": patch is None, "url": f.get("blob_url") or ""}
+
+
+def ght_issue_view(repo, n):
+    i = ght_get(f"repos/{repo}/issues/{int(n)}", accept=GHT_FULL)
+    if i.get("pull_request"):
+        raise LookupError("PR")                       # ght_build sends it to the PR view
+    tl, more = ght_timeline(repo, n)
+    st = (i.get("state") or "").lower()
+    return {"kind": "issue", "repo": repo, "n": int(n), "title": i.get("title") or "", "state": st, "reason": i.get("state_reason") or "",
+            "author": _ght_user(i.get("user")), "created": _t(i.get("created_at")), "closed": _t(i.get("closed_at")), "html": i.get("body_html") or "",
+            "labels": [{"name": l.get("name", ""), "color": l.get("color", "")} for l in i.get("labels") or []][:20],
+            "milestone": (i.get("milestone") or {}).get("title", ""), "assignees": [_ght_user(u) for u in i.get("assignees") or []][:10],
+            "comments": i.get("comments") or 0, "timeline": tl, "tl_more": more,
+            "prs": [x for x in tl if x["k"] == "ref" and x["pr"]], "url": i.get("html_url") or "", "final": False, "slow": True}
+
+
+def ght_commit_view(repo, sha):
+    c = ght_get(f"repos/{repo}/commits/{sha}")
+    files = c.get("files") or []
+    cm = c.get("commit") or {}
+    return {"kind": "commit", "repo": repo, "sha": c.get("sha") or sha, "title": (cm.get("message") or "").split("\n")[0][:200],
+            "message": (cm.get("message") or "")[:6000], "author": _ght_user(c.get("author")) or (cm.get("author") or {}).get("name", ""),
+            "t": _t((cm.get("author") or {}).get("date")), "parents": [p.get("sha", "")[:7] for p in c.get("parents") or []],
+            "add": (c.get("stats") or {}).get("additions", 0), "rm": (c.get("stats") or {}).get("deletions", 0),
+            "files": [_ght_file(f) for f in files[:300]], "nfiles": len(files), "url": c.get("html_url") or "", "final": True}
+
+
+def ght_compare_view(repo, spec):
+    c = ght_get(f"repos/{repo}/compare/{quote(spec, safe='.^~/:')}?per_page=100")
+    base, _, head = spec.partition("...")
+    return {"kind": "compare", "repo": repo, "base": base, "head": head, "status": c.get("status") or "", "ahead": c.get("ahead_by") or 0,
+            "behind": c.get("behind_by") or 0, "commits": [{"sha": (x.get("sha") or "")[:7], "msg": ((x.get("commit") or {}).get("message") or "").split("\n")[0][:160],
+                                                          "user": _ght_user(x.get("author")) or ((x.get("commit") or {}).get("author") or {}).get("name", "")}
+                                                         for x in (c.get("commits") or [])[-100:]],
+            "ncommits": c.get("total_commits") or 0, "files": [_ght_file(f) for f in (c.get("files") or [])[:300]], "nfiles": len(c.get("files") or []),
+            "url": c.get("html_url") or f"https://github.com/{repo}/compare/{spec}", "final": False, "slow": True}
+
+
+GHT_TEXT_MAX = 400000
+
+
+def ght_blob_view(repo, rest):
+    """a file at a ref: 'ref/path' where the ref may itself hold slashes (tried shortest first)"""
+    parts = rest.split("/")
+    last = None
+    for k in range(1, min(len(parts), 6)):
+        ref, path = "/".join(parts[:k]), "/".join(parts[k:])
+        if not path:
+            break
+        try:
+            j = ght_get(f"repos/{repo}/contents/{quote(path)}?ref={quote(ref, safe='')}")
+        except LookupError as ex:
+            last = ex
+            continue
+        if isinstance(j, list):
+            return {"kind": "blob", "repo": repo, "ref": ref, "path": path, "dir": [{"name": x.get("name"), "type": x.get("type"), "size": x.get("size") or 0}
+                                                                                   for x in j[:500]],
+                    "url": f"https://github.com/{repo}/tree/{ref}/{path}", "final": bool(re.fullmatch(r"[0-9a-f]{40}", ref)), "slow": True}
+        size = j.get("size") or 0
+        text, binary = "", False
+        if j.get("encoding") == "base64" and size <= GHT_TEXT_MAX:
+            import base64
+            raw = base64.b64decode(j.get("content") or "")
+            binary = b"\0" in raw[:8000]
+            text = "" if binary else raw.decode("utf-8", "replace")
+        html = ""
+        if not binary and re.search(r"\.(md|markdown|mdx)$", path, re.I) and size <= GHT_TEXT_MAX:
+            try:
+                html = ght_get(f"repos/{repo}/contents/{quote(path)}?ref={quote(ref, safe='')}", raw=True, accept="application/vnd.github.html+json")
+            except Exception:
+                html = ""
+        return {"kind": "blob", "repo": repo, "ref": ref, "path": path, "size": size, "text": text, "binary": binary, "big": size > GHT_TEXT_MAX,
+                "html": html, "image": bool(re.search(r"\.(png|jpe?g|gif|webp|svg)$", path, re.I)),
+                "raw": j.get("download_url") or "", "url": j.get("html_url") or f"https://github.com/{repo}/blob/{ref}/{path}",
+                "final": bool(re.fullmatch(r"[0-9a-f]{40}", ref)), "slow": True}
+    raise last or LookupError(f"{repo}: no such file at {rest}")
+
+
+# images in rendered markdown: fetched for the page (baton's CSP allows only its own images), from GitHub's image hosts
+# only, never more than GHT_IMG_MAX bytes, kept in memory (GHT_IMG_KEEP bytes in all). The gh token goes to github.com
+# only (its user-attachments redirect to a signed address, which gets no token)
+GHT_IMG_HOSTS = re.compile(r"^(?:private-user-images|user-images|camo|avatars|raw|objects)\.githubusercontent\.com$")
+GHT_IMG_MAX, GHT_IMG_KEEP = 8 << 20, 48 << 20
+_ght_img, _ght_tok = collections.OrderedDict(), [None, 0]
+
+
+GHT_IMG_REPO = re.compile(rf"^https://(?:github\.com/({_GH_NAME})/(?:blob|raw)/|raw\.githubusercontent\.com/({_GH_NAME})/)([^?#]+)")
+GHT_IMG_EXT = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "svg": "image/svg+xml"}
+
+
+def ght_img_ok(u):
+    p = urlparse(u or "")
+    return p.scheme == "https" and (bool(GHT_IMG_HOSTS.match(p.hostname or "")) or bool(GHT_IMG_REPO.match(u or ""))
+                                    or (p.hostname == "github.com" and p.path.startswith("/user-attachments/assets/")))
+
+
+def _ght_img_repo(u):
+    """an image in a repo (github.com/<repo>/blob/<ref>/<path>?raw=true, raw.githubusercontent.com/...): read through
+    gh (the repo may be private), the ref tried shortest first"""
+    m = GHT_IMG_REPO.match(u)
+    repo, rest = m.group(1) or m.group(2), unquote(m.group(3))
+    ct = GHT_IMG_EXT.get(rest.rsplit(".", 1)[-1].lower())
+    if not ct:
+        raise ValueError("not an image file")
+    parts = rest.split("/")
+    for k in range(1, min(len(parts), 6)):
+        ref, path = "/".join(parts[:k]), "/".join(parts[k:])
+        r = subprocess.run(["nice", "-n10", "gh", "api", "-H", "Accept: application/vnd.github.raw",
+                            f"repos/{repo}/contents/{quote(path)}?ref={quote(ref, safe='')}"], capture_output=True, timeout=30,
+                           env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
+        if r.returncode == 0 and r.stdout:
+            if len(r.stdout) > GHT_IMG_MAX:
+                raise ValueError("image too big")
+            return r.stdout, ct
+    raise ValueError("no such image in the repo")
+
+
+def ght_img(u):
+    """(bytes, content type) of an image in GitHub markdown, or raises ValueError"""
+    if not ght_img_ok(u):
+        raise ValueError("not a GitHub image address")
+    key = u.split("?")[0] if "private-user-images" not in u else re.sub(r"[?&]jwt=[^&]+", "", u)
+    if key in _ght_img:
+        _ght_img.move_to_end(key)
+        return _ght_img[key]
+    if GHT_FIX and os.environ.get("TOKENBATON_GHT_IMG_LIVE") != "1":    # (screenshots of real recordings: live images)
+        raise ValueError("no network in tests")
+    if GHT_IMG_REPO.match(u):
+        data, ct = _ght_img_repo(u)
+        _ght_img[key] = (data, ct)
+        while sum(len(v[0]) for v in _ght_img.values()) > GHT_IMG_KEEP:
+            _ght_img.popitem(last=False)
+        return data, ct
+    import urllib.request, urllib.error
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    op = urllib.request.build_opener(NoRedirect)
+    for _ in range(4):
+        h = {"User-Agent": "baton"}
+        if urlparse(u).hostname == "github.com":
+            if not _ght_tok[0] or time.time() - _ght_tok[1] > 3600:
+                r = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=10)
+                _ght_tok[:] = [r.stdout.strip(), time.time()]
+            h["Authorization"] = f"token {_ght_tok[0]}"
+        try:
+            resp = op.open(urllib.request.Request(u, headers=h), timeout=20)
+        except urllib.error.HTTPError as ex:
+            if ex.code in (301, 302, 303, 307, 308) and ex.headers.get("Location"):
+                u = ex.headers["Location"]
+                if urlparse(u).scheme != "https":
+                    raise ValueError("an image redirected off https")
+                continue
+            raise ValueError(f"image: HTTP {ex.code}")
+        ct = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if not ct.startswith("image/"):
+            raise ValueError("not an image")
+        data = resp.read(GHT_IMG_MAX + 1)
+        if len(data) > GHT_IMG_MAX:
+            raise ValueError("image too big")
+        _ght_img[key] = (data, ct)
+        while sum(len(v[0]) for v in _ght_img.values()) > GHT_IMG_KEEP:
+            _ght_img.popitem(last=False)
+        return data, ct
+    raise ValueError("too many redirects")
+
+
 def ght_build(target):
     repo, _, rest = target.partition("#")
     kind, _, n = rest.partition("/")
-    return ght_run_view(repo, n) if kind == "run" else ght_pr_view(repo, n)
+    if kind == "run":
+        return ght_run_view(repo, n)
+    if kind == "pr":
+        return ght_pr_full(repo, n)
+    if kind == "issue":
+        try:
+            return ght_issue_view(repo, n)
+        except LookupError as ex:
+            if str(ex) == "PR":
+                return {**ght_pr_full(repo, n), "moved": f"{repo}#pr/{n}"}
+            raise
+    if kind == "commit":
+        return ght_commit_view(repo, n)
+    if kind == "compare":
+        return ght_compare_view(repo, n)
+    if kind == "blob":
+        return ght_blob_view(repo, n)
+    raise LookupError(f"no view for {target}")
 
 
 def ght_refresh(key, force=False):
@@ -11283,6 +11571,23 @@ class H(BaseHTTPRequestHandler):
             if err or not job.isdigit():
                 return self.json({"error": err or "no job"}, 400)
             return self.json(ght_log_view(t, job))
+        if u.path == "/api/gh/files":                # a PR's files changed, a page at a time (the Files tab asks)
+            t, _, err = ght_target((q.get("target") or [""])[0])
+            pg = (q.get("page") or ["1"])[0]
+            if err or not pg.isdigit():
+                return self.json({"error": err or "bad page"}, 400)
+            try:
+                return self.json(ght_files(t, int(pg)))
+            except Exception as ex:
+                return self.json({"error": str(ex)[:200]}, 502)
+        if u.path == "/api/gh/img":                  # an image in GitHub markdown (GitHub's image hosts and repos only)
+            try:
+                data, ct = ght_img((q.get("u") or [""])[0])
+            except Exception as ex:
+                return self.reply(str(ex)[:120], "text/plain", 404)
+            return self.reply(data, ct, 200, [("X-Content-Type-Options", "nosniff"),
+                                              ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")],
+                              cache="private, max-age=86400")
         if u.path == "/api/gh/opens":
             return self.json({**ght_opens(), "now": time.time()})
         if u.path == "/api/artifacts":

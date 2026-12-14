@@ -136,6 +136,29 @@ SMOKE_LOG = "\n".join([f"2026-12-14T05:43:{s:02d}.1000000Z {l}" for s, l in enum
 OK_LOG = "\n".join(f"2026-12-14T05:40:{s:02d}.0000000Z {l}" for s, l in enumerate(["##[group]Run deploy", "pulling images", "switched traffic to green", "##[endgroup]", "done"]))
 
 
+# the PR's description as GitHub renders it (body_html), with what a sanitiser must drop: a script, an event handler, a
+# javascript: link, an iframe, a style, an image on another host; and what it keeps: a repo image, a task list, a table
+BODY = ('<p dir="auto">Release <strong>2026-12-14</strong>: staging -&gt; main.</p>'
+        '<p><img src="https://github.com/acme/shop/blob/design/captures/cart-after.png?raw=true" alt="cart after" style="max-width:100%"></p>'
+        '<ul class="contains-task-list"><li class="task-list-item"><input type="checkbox" class="task-list-item-checkbox" checked disabled> migrations rehearsed</li></ul>'
+        '<table><tr><th align="left">lane</th><th>PR</th></tr><tr><td>checkout</td><td><a href="/acme/shop/pull/81">#81</a></td></tr></table>'
+        '<script>window.__pwned = 1</script><img src="x" onerror="window.__pwned = 2"><a href="javascript:window.__pwned=3">click</a>'
+        '<iframe src="https://evil.example"></iframe><p style="position:fixed;inset:0" onclick="window.__pwned=4">styled</p>'
+        '<img src="https://evil.example/track.png" alt="tracker"><svg><script>window.__pwned=5</script></svg>')
+TIMELINE = [{"event": "committed", "sha": "a" * 40, "message": "feat: cart totals\n\nlong body", "author": {"name": "dev", "date": iso(T0 - 3500)}},
+            {"event": "committed", "sha": "b" * 40, "message": "fix: login redirect", "author": {"name": "dev", "date": iso(T0 - 3400)}},
+            {"event": "labeled", "actor": {"login": "owner"}, "label": {"name": "release"}, "created_at": iso(T0 - 3300)},
+            {"event": "commented", "user": {"login": "carol"}, "created_at": iso(T0 - 3000), "body_html": "<p>Looks good, one question about <code>cart.py</code>.</p>", "html_url": "https://github.com/acme/shop/pull/88#issuecomment-1"},
+            {"event": "reviewed", "user": {"login": "dave"}, "submitted_at": iso(T0 - 2000), "state": "CHANGES_REQUESTED", "body_html": "<p>The total rounds wrong.</p>"},
+            {"event": "reviewed", "user": {"login": "erin"}, "submitted_at": iso(T0 - 1000), "state": "APPROVED", "body_html": ""},
+            {"event": "cross-referenced", "actor": {"login": "dev"}, "created_at": iso(T0 - 900), "source": {"issue": {"number": 81, "title": "Cart total rounding", "state": "open", "html_url": "https://github.com/acme/shop/issues/81", "repository": {"full_name": "acme/shop"}}}}]
+FILES = [{"filename": "app/cart.py", "status": "modified", "additions": 3, "deletions": 1, "blob_url": "https://github.com/acme/shop/blob/x/app/cart.py",
+          "patch": "@@ -10,4 +10,6 @@ def total(items):\n     s = sum(i.price for i in items)\n-    return round(s, 1)\n+    # round half up to cents\n+    return round(s, 2)\n+\n     # done"},
+         {"filename": "app/login.py", "previous_filename": "app/auth.py", "status": "renamed", "additions": 1, "deletions": 0, "blob_url": "https://github.com/acme/shop/blob/x/app/login.py",
+          "patch": "@@ -1,2 +1,3 @@\n import os\n+import time\n x = 1"},
+         {"filename": "assets/logo.png", "status": "added", "additions": 0, "deletions": 0, "blob_url": "https://github.com/acme/shop/blob/x/assets/logo.png"}]
+
+
 def checks(state):
     ck = []
     for i, (key, name, s0, ln) in enumerate(JOBS[:8]):
@@ -189,7 +212,12 @@ for state in ("running", "failed", "success"):
                                                                             "contexts": {"nodes": checks(state)}}}}]}}}}}
     put(d, "graphql_" + hashlib.sha1(q.encode()).hexdigest()[:12], pr, "")
     # a merged PR's merge commit and the runs on it (the merge watch that opens deploy runs)
-    put(d, f"repos/{R}/pulls/{PR}", {"number": PR, "merge_commit_sha": SHA if state == "success" else None, "base": {"ref": "main"}}, f'W/"pull-{state}"')
+    put(d, f"repos/{R}/pulls/{PR}", {"number": PR, "merge_commit_sha": SHA if state == "success" else None, "base": {"ref": "main"},
+        "body_html": BODY, "labels": [{"name": "release", "color": "0e8a16"}], "additions": 120, "deletions": 14, "changed_files": 3, "commits": 4,
+        "created_at": iso(T0 - 3600), "merged_at": iso(T0) if state == "success" else None, "merged_by": {"login": "owner"} if state == "success" else None,
+        "requested_reviewers": [{"login": "carol"}], "assignees": [{"login": "release-bot"}], "milestone": {"title": "December"}}, f'W/"pull-{state}"')
+    put(d, f"repos/{R}/issues/{PR}/timeline?per_page=100&page=1", TIMELINE, 'W/"tl"')
+    put(d, f"repos/{R}/pulls/{PR}/files?per_page=100&page=1", FILES, 'W/"files"')
     put(d, f"repos/{R}/actions/runs?head_sha={SHA}&per_page=50", {"workflow_runs": [
         {"id": RID, "name": "Deploy to Production (Blue-Green)", "head_branch": "main"},
         {"id": 7003, "name": "Sync OpenAPI Spec", "head_branch": "main"},

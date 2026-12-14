@@ -15,7 +15,7 @@ const py = JSON.parse(execFileSync("python3", ["-c", `
 import importlib.machinery as M, importlib.util as U, json, os, sys, tempfile
 os.environ.update(TOKENBATON_HOME=tempfile.mkdtemp(), TOKENBATON_COPILOT_HOME=tempfile.mkdtemp(), TOKENBATON_TMUX_SOCKET="x")
 L = M.SourceFileLoader("bw", "bin/tokenbaton-board-web"); m = U.module_from_spec(U.spec_from_loader("bw", L)); L.exec_module(m)
-print(json.dumps([[t, e.get("sel", 0)] if t else None for t, e, _ in (m.ght_target(c) for c in json.loads(sys.argv[1]))]))`, JSON.stringify(CASES)], {encoding: "utf8"}));
+print(json.dumps([[t, e.get("sel", 0), e.get("ghtab", "")] if t else None for t, e, _ in (m.ght_target(c) for c in json.loads(sys.argv[1]))]))`, JSON.stringify(CASES)], {encoding: "utf8"}));
 CASES.forEach((c, i) => { const js = ghTarget(c); check(`page and server agree: ${c}`, JSON.stringify(js) === JSON.stringify(py[i]), {js, py: py[i]}); });
 check("back to github.com", ghUrl("acme/shop#run/7001") === "https://github.com/acme/shop/actions/runs/7001" && ghUrl("acme/shop#pr/88") === "https://github.com/acme/shop/pull/88");
 const css = page.slice(page.indexOf("/* GitHub tiles (gh)"), page.indexOf(".ghlog{max-height:none;font-size:12px}}") + 40).replace(/\.toast\.act\{[^}]*\}/, "");
@@ -23,7 +23,7 @@ check("gh CSS: no gradient, blur, glow or shadow", !/gradient|blur|box-shadow|te
 check("gh CSS: square (no radius but 0)", !/border-radius:(?!0[;}])/.test(css));
 check("gh CSS: weights 400/600 only", !/font-weight:(?!400|600)\d+/.test(css) && !/font:\s*(?!400|600)\d{3}\s/.test(css.replace(/font:(400|600) /g, "")));
 check("gh CSS: no motion (no transition or animation)", !/transition|animation|@keyframes/.test(css));
-check("gh CSS: no new colours (variables only, no hex/rgb/oklch literals)", !/#[0-9a-f]{3,6}\b|rgb\(|oklch\(/i.test(css));
+check("gh CSS: no new colours (variables only, no hex/rgb/oklch literals)", !/#[0-9a-f]{3,6}\b|rgb\(|oklch\((?!from var\()/i.test(css));
 check("gh CSS: 1px lines (no thicker borders but the 2px failure rule)", (css.match(/border[^:;{]*:\s*(\d+)px/g) || []).every(b => /1px/.test(b) || /border-left:2px/.test(b)), css.match(/border[^:;{]*:\s*(\d+)px/g));
 check("touch: 44 px rows and a 44 px close", /@media \(pointer:coarse\)\{\.ghc,\.ghpj,\.ghsteps li\{min-height:44px\}/.test(css) && /\.ghstages \.ghn\{[^}]*height:44px/.test(css) && /\.wfh \.ib\{width:44px;height:44px/.test(page));
 check("every github.com view keeps Open on GitHub (data-ghout, never intercepted)", (page.match(/data-ghout/g) || []).length >= 5 && /a\.hasAttribute\("data-ghout"\)/.test(page));

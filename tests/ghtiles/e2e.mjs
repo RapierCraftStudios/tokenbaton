@@ -58,6 +58,7 @@ try {
   ws.onmessage = m => { const j = JSON.parse(m.data); if (j.id && pend[j.id]) { (j.error ? pend[j.id].rej : pend[j.id].res)(j.result || j.error); delete pend[j.id]; } };
   await new Promise(r => ws.onopen = r);
   await cdp("Page.enable"); await cdp("Runtime.enable");
+  ws.addEventListener("message", m => { const j = JSON.parse(m.data); if (j.method === "Runtime.exceptionThrown") console.log("page error:", (j.params.exceptionDetails.exception?.description || j.params.exceptionDetails.text || "").slice(0, 400)); });
 
   if (SHOTS_ONLY) {               // screenshots of another set of recordings (a real repo's): run and PR, desktop maximised and phone
     await desktop();
@@ -69,13 +70,19 @@ try {
     await shot("real-run-desktop-job");
     await ev(`(() => { const p = ${P(RUN)}; p.querySelector('[data-pact="max"]').click(); return true; })()`);
     await ev(`ghOpen(${JSON.stringify(PR)}); true`);
-    await until(`${P(PR)}?.querySelector(".ghc") && true`, 30000);
-    await ev(`(() => { const p = ${P(PR)}; p.querySelector('[data-pact="max"]').click(); return true; })()`); await sleep(1000);
+    await until(`${P(PR)}?.querySelector(".ghmd") && true`, 30000);
+    await ev(`(() => { const p = ${P(PR)}; p.querySelector('[data-pact="max"]').click(); return true; })()`); await sleep(2500);
+    await shot("real-pr-conversation");
+    await ev(`${P(PR)}.querySelector('[data-ghtab="files"]')?.click(); true`); await sleep(2500);
+    await shot("real-pr-files");
+    await ev(`${P(PR)}.querySelector('[data-ghtab="checks"]')?.click(); true`); await sleep(800);
     await shot("real-pr-desktop");
     await phoneView();
     await ev(`ghOpen(${JSON.stringify(RUN)}); true`); await until(`document.querySelector("#ghfull .ghn") && true`, 30000); await sleep(800);
     await shot("real-run-phone");
-    await ev(`ghSheet(${JSON.stringify(PR)}); true`); await until(`document.querySelector("#ghfull .ghc") && true`, 30000); await sleep(500);
+    await ev(`ghSheet(${JSON.stringify(PR)}); true`); await until(`document.querySelector("#ghfull .ghmd") && true`, 30000); await sleep(2500);
+    await shot("real-pr-phone-conversation");
+    await ev(`document.querySelector('#ghfull [data-ghtab="checks"]').click(); true`); await sleep(800);
     await shot("real-pr-phone");
     throw "done";
   }
@@ -131,8 +138,32 @@ try {
   const r2 = await ev(`(() => { const r = ${P(RUN)}.getBoundingClientRect(); return [r.width, r.height]; })()`);
   check("restore puts it back", Math.abs(r2[0] - r0[0]) < 3 && Math.abs(r2[1] - r0[1]) < 3, {r0, r2});
 
-  // PR: required first; a check opens its run with its job selected
+  // PR page (phase 2): the conversation first; GitHub's HTML sanitised again; files on demand
   await ev(`ghOpen(${JSON.stringify(PR)}); true`);
+  const cv = await until(`(() => { const p = ${P(PR)}; const md = p?.querySelector(".ghmd"); if (!md) return null; const all = [...p.querySelectorAll(".ghmd *")];
+    return {tab: p.querySelector(".ghtab.on")?.dataset.ghtab, strong: md.querySelector("strong")?.textContent, img: md.querySelector("img")?.getAttribute("src"), imgs: p.querySelectorAll(".ghmd img").length,
+      bad: all.filter(e => /^(script|iframe|svg|style|object|embed)$/i.test(e.tagName)).length, attrs: all.flatMap(e => [...e.attributes].map(a => a.name)).filter(a => /^on|^style$/.test(a)),
+      js: all.filter(e => e.tagName === "A" && /^javascript:/i.test(e.getAttribute("href") || "")).length, tracker: md.textContent.includes("[tracker]"), pwned: window.__pwned,
+      box: !!md.querySelector('input[type="checkbox"][disabled][checked]'), table: !!md.querySelector("table th[align=left]"), rel: md.querySelector('a[href="https://github.com/acme/shop/pull/81"]')?.rel,
+      tl: [...p.querySelectorAll(".ghtli")].length, rev: [...p.querySelectorAll(".ghcm .ghs")].map(x => x.className + ":" + x.textContent), meta: p.querySelector(".ghmeta").textContent,
+      side: p.querySelector(".ghside")?.textContent}; })()`, 15000);
+  check("a PR opens on its conversation: the description as GitHub renders it", cv.tab === "conv" && cv.strong === "2026-12-14" && /\+120/.test(cv.meta) && /3 files/.test(cv.meta), cv);
+  check("sanitised: no script, iframe, svg or style, no on* or style attributes, no javascript: links, nothing ran", cv.bad === 0 && cv.attrs.length === 0 && cv.js === 0 && cv.pwned === undefined, cv);
+  check("images: a repo image through baton's proxy; another host's dropped to its alt text", cv.imgs === 1 && /^\/api\/gh\/img\?u=https%3A%2F%2Fgithub\.com%2Facme%2Fshop%2Fblob%2Fdesign/.test(cv.img) && cv.tracker, cv);
+  check("kept: task boxes (read-only), tables, links out (relative ones to github.com)", cv.box && cv.table && cv.rel === "noopener noreferrer", cv);
+  check("timeline: the opening post, pushes, label, comment, reviews and a reference; reviewers summarised", cv.tl === 7 && cv.rev.some(r => /bad.*requested changes/.test(r)) && cv.rev.some(r => /ok.*approved/.test(r)) && /waiting on carol/.test(cv.side), cv);
+  await shot("4a-pr-conversation");
+  await ev(`${P(PR)}.querySelector('[data-ghtab="files"]').click(); true`);
+  const fl = await until(`(() => { const p = ${P(PR)}; const fs = [...p.querySelectorAll(".ghf")]; if (fs.length < 3) return null;
+    return {n: fs.length, open: fs.map(f => f.classList.contains("on")), add: fs[0].querySelectorAll("tr.a").length, del: fs[0].querySelectorAll("tr.d").length, ln: fs[0].querySelector("tr.a td:nth-child(2)")?.textContent,
+      ren: fs[1].querySelector(".ghfn").textContent, bin: fs[2].textContent}; })()`, 10000);
+  check("files: loaded when the tab opens; small diffs open, with line numbers", fl.n === 3 && fl.open.join() === "true,true,false" && fl.add === 3 && fl.del === 1 && fl.ln === "11", fl);
+  check("a rename shows both names", fl.ren === "app/auth.py → app/login.py", fl);
+  await ev(`[...${P(PR)}.querySelectorAll(".ghfh")][2].click(); [...${P(PR)}.querySelectorAll(".ghfh")][0].click(); true`);
+  const fl2 = await ev(`[...${P(PR)}.querySelectorAll(".ghf")].map(f => f.classList.contains("on") + ":" + (f.querySelector(".ghlogn")?.textContent || ""))`);
+  check("a file opens and closes on click; a binary says so and links to GitHub", fl2[0].startsWith("false") && /No diff to show/.test(fl2[2]) && fl2[2].startsWith("true"), fl2);
+  await shot("4b-pr-files");
+  await ev(`${P(PR)}.querySelector('[data-ghtab="checks"]').click(); true`);
   const pr = await until(`(() => { const p = ${P(PR)}; if (!p || !p.querySelector(".ghc")) return null; const secs = [...p.querySelectorAll(".ghsec")].map(s => s.textContent);
     return {title: p.querySelector(".tl .x").textContent, secs, first: p.querySelector(".ghcl .ghc .ghcn").textContent, firstBad: p.querySelector(".ghcl .ghc").classList.contains("bad"),
       second: [...p.querySelectorAll(".ghcl")][1]?.querySelector(".ghc .ghcn").textContent, out: !!p.querySelector('a.ghc[href^="https://ci.example.com"]'), status: p.querySelector(".ghs").textContent}; })()`, 15000);
@@ -152,6 +183,8 @@ try {
   check("a github.com run link opens baton's tile (the job it names selected), not a new browser tab", lk && lk2.focus === key(RUN) && lk2.sel === 900009, {lk, lk2});
   const ck = await ev(`(() => { const e = new MouseEvent("click", {bubbles: true, cancelable: true, button: 0, ctrlKey: true}); document.querySelector("#ghl").dispatchEvent(e); return window.__dp; })()`);
   check("ctrl-click still goes to github.com", ck === false);
+  await ev(`(() => { const a = document.createElement("a"); a.href = "https://github.com/acme/shop/pull/88/files"; document.body.appendChild(a); a.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true, button: 0})); a.remove(); return true; })()`);
+  check("a PR's /files link opens its Files tab", !!(await until(`${P(PR)}?.querySelector(".ghtab.on")?.dataset.ghtab === "files"`, 5000).catch(() => null)));
   const oth = await ev(`(() => { const a = document.createElement("a"); a.href = "https://github.com/acme/shop/wiki/Home"; document.body.appendChild(a); const e = new MouseEvent("click", {bubbles: true, cancelable: true, button: 0}); a.dispatchEvent(e); a.remove(); return window.__dp; })()`);
   check("an unknown GitHub page stays a normal link", oth === false);
   await ev(`${P(RUN)}.querySelector('[data-pact="ghweb"]').click(); true`);
@@ -188,6 +221,11 @@ try {
   check("phone: nothing wider than the screen", ph.wide <= 0 && ph.doc <= 390, ph);
   await shot("5-phone-run");
   await ev(`ghSheet(${JSON.stringify(PR)}); true`);
+  const pt = await until(`(() => { const s = document.querySelector("#ghfull"); const t = s?.querySelector(".ghtab"); if (!t || !s.querySelector(".ghmd")) return null; const v = s.querySelector(".ghv");
+    return {h: Math.round(t.getBoundingClientRect().height), wide: v.scrollWidth - v.clientWidth, img: Math.round(s.querySelector(".ghmd img")?.getBoundingClientRect().width || 0)}; })()`, 10000);
+  check("phone: the PR's tabs are 44 px, the conversation fits the screen", pt.h >= 44 && pt.wide <= 0 && pt.img <= 366, pt);
+  await shot("6a-phone-pr-conv");
+  await ev(`document.querySelector('#ghfull [data-ghtab="checks"]').click(); true`);
   await until(`document.querySelector("#ghfull .ghc") && true`, 10000);
   const rh = await ev(`Math.round(document.querySelector("#ghfull .ghc").getBoundingClientRect().height)`);
   check("phone: check rows are 44 px", rh >= 44, rh);
