@@ -57,7 +57,11 @@ class Harness:
             return False
 
     def installed(self):
-        # baton runs as a service with a short PATH; your shells add ~/.local/node_modules/.bin (where npm puts pi)
+        # baton runs as a service with a short PATH; your shells add ~/.local/node_modules/.bin (where npm puts pi).
+        # TOKENBATON_CODEX_BIN / TOKENBATON_PI_BIN name the binary tokenbaton-agent runs instead (tests: a stand-in)
+        o = os.environ.get(f"TOKENBATON_{self.name.upper()}_BIN")
+        if o:
+            return bool(shutil.which(o))
         return bool(shutil.which(self.binary) or shutil.which(self.binary, path=os.pathsep.join(EXTRA_BIN)))
 
     def __repr__(self):

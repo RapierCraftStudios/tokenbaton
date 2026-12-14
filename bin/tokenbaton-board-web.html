@@ -3181,6 +3181,9 @@ function cardOutdated(mi) {
   if (it.at && Date.now() / 1000 - it.at > CARD_OLD) return `written ${age(it.at)} ago`;
   return "";
 }
+// a new-session card's harness, account and model, as it will start (Claude Code shows only a chosen account)
+const newHx = c => { const h = c.harness && c.harness !== "claude" ? ((D.harnesses || []).find(x => x.name === c.harness)?.label || c.harness) : "";
+  return h ? "<b>" + esc(h) + "</b>" + (c.account ? " on " + esc(c.account) : "") + (c.model ? " · model " + esc(c.model) : "") : c.account ? "Claude Code on account " + esc(c.account) : ""; };
 function cardFold(c, mi, ci, s) {         // a spent card as one line (done, auto-run, dismissed, couldn't run, undone)
   const who = c.do === "new" ? c.dir : c.do === "tab" || c.do === "layout" || c.do === "watch" ? "" : s ? nm(s) : c.goal && !c.to ? goalName(c.goal) : c.to || "";
   const st = c.invalid ? "couldn't run: " + c.invalid : c.auto === "undone" ? "undone" : c.dismissed ? "dismissed" : (c.done || "done") + (c.auto === "done" || c.aauto === "ran" ? " · automatically" : "");
@@ -3193,7 +3196,7 @@ function cardHTML(c, mi, ci, opt) {      // opt: a question's option card: no bu
   const od = !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" ? cardOutdated(mi) : "";
   const left = (c.do === "send" || c.do === "draft") && s && s.draft && !c.done ? `<div class="cwarn">its input box has “${esc(s.draft.slice(0, 80))}”: this replaces it</div>` : "";
   const body = left + (c.do === "goal" || GOAL_DO.has(c.do) ? `<div class="gbody">${goalBody(c, s)}</div>` : c.do === "send" || c.do === "draft" ? `<textarea class="cbody" rows="${Math.min(8, 1 + (c.text.match(/\n/g) || []).length + Math.ceil(c.text.length / 60))}">${esc(c.text)}</textarea>`
-    : c.do === "new" ? `<textarea class="cbody" rows="3">${esc(c.prompt)}</textarea>${[c.name && "name " + esc(c.name), c.group && "group " + esc(c.group), c.worktree && "new worktree off origin/main", c.track && tkName(c.track)].filter(Boolean).join(" · ").replace(/^(.+)$/, '<div class="cline small">$1</div>')}`
+    : c.do === "new" ? `<textarea class="cbody" rows="3">${esc(c.prompt)}</textarea>${[newHx(c), c.name && "name " + esc(c.name), c.group && "group " + esc(c.group), c.worktree && "new worktree off origin/main", c.track && tkName(c.track)].filter(Boolean).join(" · ").replace(/^(.+)$/, '<div class="cline small">$1</div>')}`
     : c.do === "exit" ? `<div class="cline">sends /exit once it is idle, its worktree clean and every commit pushed</div>${s && s.cwd ? `<div class="cline small">${esc(s.cwd)}${s.branch ? " · " + esc(s.branch) : ""}</div>` : ""}`
     : c.do === "watch" ? `<div class="cline">${esc(c.shown || [c.kind, c.target, c.until].filter(Boolean).join(" "))}</div>`
     : c.do === "unwatch" ? `<div class="cline">${esc(c.id)} ${esc(watchSum((D.watches || []).find(w => w.id === c.id)))}</div>`
@@ -3648,7 +3651,7 @@ async function copApproveAll(mi, allBtn) {
     if (c.do === "key" && s.state !== "ask") { c.invalid = "it isn't waiting on that prompt any more"; continue; }
     c.moved = s && (s.state !== c.state || (c.since && s.since && s.since !== c.since)) ? ` (it had changed: was ${TAG[c.state] || c.state}, now ${TAG[s.state] || s.state})` : "";
     c.stale = ""; c.done = "approved · queued"; c.user = ask; c.bid = c.bid || Math.random().toString(36).slice(2) + Date.now().toString(36);
-    batch.push({card: Object.assign({}, c, {done: ""}), moved: c.moved || "", ...(c.wake ? {wake: c.wake, wi: c.wi} : {}), i: ci, bid: c.bid, do: c.do, to: c.to || "", text: c.text, key: c.key, label: c.label, group: c.group, dir: c.dir, prompt: c.prompt, name: c.name, track: c.track, worktree: c.worktree, tmux: D.tmux?.[0] || "", cop: {why: c.why || "", user: ask}});
+    batch.push({card: Object.assign({}, c, {done: ""}), moved: c.moved || "", ...(c.wake ? {wake: c.wake, wi: c.wi} : {}), i: ci, bid: c.bid, do: c.do, to: c.to || "", text: c.text, key: c.key, label: c.label, group: c.group, dir: c.dir, prompt: c.prompt, name: c.name, track: c.track, worktree: c.worktree, harness: c.harness, account: c.account, model: c.model, tmux: D.tmux?.[0] || "", cop: {why: c.why || "", user: ask}});
     if (el) { el.classList.add("spent"); const a = el.querySelector(".cacts"); if (a) a.innerHTML = `<span class="cst ok">✓ approved · queued</span>`; }
   }
   const bar = allBtn?.closest(".cacts"); if (bar) bar.style.display = "none";
@@ -3732,7 +3735,7 @@ async function copApprove(mi, ci, btn, pick) {
       c.done = "typed into its input box, not sent";
     }
     else if (c.do === "archive" || c.do === "unarchive") { await archive(c.to, c.do === "archive"); c.done = c.do === "archive" ? "archived" : "unarchived"; }
-    else if (c.do === "new") { const j = await api("/api/new", Object.assign({dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}, c.name ? {name: c.name} : {}, c.group ? {group: c.group} : {}, c.track ? {track: c.track} : {}, c.worktree ? {worktree: true} : {}, K)); if (j.id) pendingNew.push(c.newid = j.id); setTimeout(poll, 600); c.done = (j.done || "started") + dupNote(j); }
+    else if (c.do === "new") { const j = await api("/api/new", Object.assign({dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}, c.name ? {name: c.name} : {}, c.group ? {group: c.group} : {}, c.track ? {track: c.track} : {}, c.worktree ? {worktree: true} : {}, c.harness ? {harness: c.harness} : {}, c.account ? {account: c.account} : {}, c.model ? {model: c.model} : {}, K)); if (j.id) pendingNew.push(c.newid = j.id); setTimeout(poll, 600); c.done = (j.done || "started") + dupNote(j); }
     else if (c.do === "exit") { const j = await api("/api/exit", Object.assign({id: c.to}, K)); c.done = (j.done || "sent /exit") + dupNote(j); }
     else if (c.do === "open" && c.kind) {
       if (ws.mode !== "term") setMode("term");
@@ -3782,7 +3785,10 @@ function decItems() {
   const S = decD().items, L = decLocal([...S, ...(decD().later || [])]), run = (COP.items || []).flatMap(it => (it.acts || []).filter(c => !c.q && c.do !== "ask" && (aaBusy(c) || c.aauto === "queued" || c.auto === "queued")));
   return [...S.filter(x => !DEC.gone.has(x.id) && !decChatDone(x) && !(x.kind === "approval" && run.some(c => decSame(x.card || {}, c)))), ...L.filter(x => !DEC.gone.has(x.id))].sort((a, b) => b.t - a.t);
 }
-const decSame = (c, a) => c.wake ? a.wake === c.wake && a.wi === c.wi : a.do === c.do && (a.to || "") === (c.to || "") && (a.why || "") === (c.why || "") && (a.text || a.prompt || "") === (c.text || c.prompt || "");
+// two 'new' cards are one only when they start the same session the same way (two prompt-less cards for one folder
+// on different harnesses are two cards: approving one must not mark the other done)
+const decSame = (c, a) => c.wake ? a.wake === c.wake && a.wi === c.wi : a.do === c.do && (a.to || "") === (c.to || "") && (a.why || "") === (c.why || "") && (a.text || a.prompt || "") === (c.text || c.prompt || "")
+  && (a.do !== "new" || ["dir", "name", "harness", "account", "model"].every(k => String(a[k] || "") === String(c[k] || "")));
 // answered, approved or dismissed in the chat on this page: it leaves the queue at once, not at the next poll
 function decChatDone(x) {
   const I = COP.items; if (!I || (x.kind !== "approval" && x.kind !== "question")) return false;
@@ -3810,7 +3816,7 @@ function decGone(id) { DEC.gone.set(id, Date.now()); DEC.v++; }
 // what the chat's card showed besides its text (the tray is the card's only place since the chat labels): a new
 // session's name, group, worktree and tracker; when an exit card sends /exit, and the session's folder
 function decCardMeta(c) {
-  if (c.do === "new") { const m = [c.name && "name " + esc(c.name), c.group && "group " + esc(c.group), c.worktree && "new worktree off origin/main", c.track && tkName(c.track)].filter(Boolean);   // tkName escapes
+  if (c.do === "new") { const m = [newHx(c), c.name && "name " + esc(c.name), c.group && "group " + esc(c.group), c.worktree && "new worktree off origin/main", c.track && tkName(c.track)].filter(Boolean);   // tkName escapes
     return m.length ? `<div class="decc decmeta">${m.join(" · ")}</div>` : ""; }
   if (c.do === "exit") { const s = c.to ? byId(c.to) : null;
     return `<div class="decc decmeta">sends /exit once it is idle, its worktree clean and every commit pushed${s?.cwd ? " · " + esc(s.cwd) + (s.branch ? " · " + esc(s.branch) : "") : ""}</div>`; }
@@ -3928,7 +3934,7 @@ async function decApproveBatch(its) {         // one /api/copilot/batch request 
     if (c.do === "key" && s.state !== "ask") { decFail(x, "it isn't waiting on that prompt any more"); continue; }
     const moved = s && (s.state !== c.state || (c.since && s.since && s.since !== c.since)) ? ` (it had changed: was ${TAG[c.state] || c.state}, now ${TAG[s.state] || s.state})` : "";
     c.bid = c.bid || Math.random().toString(36).slice(2) + Date.now().toString(36);
-    batch.push({card: Object.assign({}, c), moved, ...(c.wake ? {wake: c.wake, wi: c.wi} : {}), i: batch.length, bid: c.bid, do: c.do, to: c.to || "", text: c.text, key: c.key, label: c.label, group: c.group, dir: c.dir, prompt: c.prompt, name: c.name, track: c.track, worktree: c.worktree, tmux, cop: {why: c.why || "", user: ""}});
+    batch.push({card: Object.assign({}, c), moved, ...(c.wake ? {wake: c.wake, wi: c.wi} : {}), i: batch.length, bid: c.bid, do: c.do, to: c.to || "", text: c.text, key: c.key, label: c.label, group: c.group, dir: c.dir, prompt: c.prompt, name: c.name, track: c.track, worktree: c.worktree, harness: c.harness, account: c.account, model: c.model, tmux, cop: {why: c.why || "", user: ""}});
     idx.push(x);
   }
   if (!batch.length) return;

@@ -178,6 +178,7 @@ try:
             H.CODEX.call("launch_cmd", bad); check(f"launch refuses {bad}", False)
         except ValueError:
             check(f"launch refuses {bad}", True)
+    os.environ["TOKENBATON_CODEX_BIN"] = FAKE         # baton checks Codex is installed before it opens a window
     n0 = len(tmux("list-windows", "-a").splitlines())
     try:
         bw.new_session({"dir": APP, "tmux": "t", "harness": "codex", "model": "bad model!"})

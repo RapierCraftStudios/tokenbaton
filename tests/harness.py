@@ -59,8 +59,9 @@ try:
             check("launch: a bad account is refused", False)
         except ValueError:
             check("launch: a bad account is refused", True)
-    check("new_session asks the adapter (no harness = Claude)", ".call(\"launch_cmd\", req)" in
-          open(os.path.join(HERE, "..", "bin", "tokenbaton-board-web")).read())
+    src = open(os.path.join(HERE, "..", "bin", "tokenbaton-board-web")).read()
+    check("new_session asks the adapter (no harness = Claude)", "harness.get(hn).call(\"launch_cmd\"" in src
+          and bw.new_harness({}) == ({"harness": "claude"}, ""))
     check("the adapter is bound to today's transcript code",
           H.CLAUDE.fn["transcript_path"] is bw.transcript_path and H.CLAUDE.fn["session_id"] is bw.session_id_for)
     out = subprocess.run([os.path.join(HERE, "..", "bin", "tokenbaton-harness"), "list"], capture_output=True, text=True).stdout

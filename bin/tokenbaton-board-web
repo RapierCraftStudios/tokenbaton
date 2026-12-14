@@ -2711,6 +2711,64 @@ def project_detail(d):
 
 
 # ── actions ─────────────────────────────────────────────────────────────────
+CODEX_ACCT_RE = r"codex(:[1-9]\d?)?"
+PI_ACCT_RE = r"pi(:[1-9]\d?)?(:[a-z0-9][a-z0-9._-]{0,40})?"
+NEW_KEYS = ("dir", "prompt", "tmux", "name", "group", "tags", "track", "worktree", "harness", "account", "model")
+
+
+def new_harness(a):
+    """a new session's harness, account and model, as a card, a goal spawn or the start dialog gives them, in either
+       form ("harness": "codex" | "pi", or "account": "codex" / "codex:2" / "pi" / "pi:<provider>" / a Claude account
+       number), checked and normalised: ({"harness", "account"?, "model"?}, error). Nothing is ever dropped: a field
+       that can't be honoured is an error, never a silent Claude Code start"""
+    hn = str(a.get("harness") or "").strip().lower()
+    acct = str(a.get("account") or "").strip()
+    model = str(a.get("model") or "").strip()
+    kind = "" if not acct else "claude" if re.fullmatch(r"[1-9]", acct) else "codex" if re.fullmatch(CODEX_ACCT_RE, acct) \
+        else "pi" if re.fullmatch(PI_ACCT_RE, acct) else None
+    if kind is None:
+        return {}, f"no account {acct!r} (Claude: 1-9; Codex: codex or codex:N; pi: pi or pi:<provider>)"
+    if hn and hn not in harness.HARNESSES:
+        return {}, f"no harness {hn!r} here (claude, codex or pi)"
+    hn = hn or kind or "claude"
+    if kind and kind != hn:
+        return {}, f"account {acct} is a {harness.get(kind).label} account, not {harness.get(hn).label}"
+    if model:
+        if hn == "claude":
+            return {}, "a model can be chosen only for Codex or pi; Claude Code starts on its own default"
+        if not re.fullmatch(r"[\w.:/-]{1,80}", model):
+            return {}, "bad model name"
+    out = {"harness": hn}
+    if acct:
+        out["account"] = acct
+    if model:
+        out["model"] = model
+    return out, ""
+
+
+def harness_ready(hn, acct=""):
+    """why a session of this harness on this account can't start here now (empty: it can): its CLI missing, or no
+       login for it. Reads a few small login files, no forks: cheap enough for every card"""
+    if hn == "claude":
+        return ""
+    h = harness.get(hn)
+    if not h.installed():
+        return f"{h.label} isn't installed here ({h.binary} not found on PATH); not starting Claude Code instead"
+    if hn == "pi" and acct.split(":")[-1].startswith(harness.PI_REFUSED):
+        return "pi is never run on an Anthropic provider here"
+    if acct and acct != hn:
+        a = harness.account(acct)
+        if not a or not a.logged_in:
+            return f"{acct} is not logged in (tokenbaton login {hn}); not starting Claude Code instead"
+        return ""
+    accs = [a for a in harness.accounts(hn) if a.logged_in]
+    if not accs:
+        return f"no {h.label} login here (tokenbaton login {hn}); not starting Claude Code instead"
+    if hn == "pi" and not harness.ranked("pi"):
+        return "no pi account has room right now"
+    return ""
+
+
 def new_session(req):
     d = os.path.realpath(os.path.expanduser(str(req.get("dir") or "~/Projects").strip()))
     if not (d == HOME or d.startswith(HOME + os.sep)) or not os.path.isdir(d):
@@ -2719,11 +2777,17 @@ def new_session(req):
     if target not in board.tmux("list-sessions", "-F", "#{session_name}").split():
         raise ValueError(f"no tmux session {target!r}")
     name = str(req.get("name") or "").strip()[:48]
-    # the command first: a bad harness, account or model is refused before a window opens
-    hn = str(req.get("harness") or "").strip() or str(req.get("account") or "").split(":")[0]
-    if hn and hn not in harness.HARNESSES and not hn.isdigit():
-        raise ValueError(f"no harness {hn!r} here")
-    cmd = harness.get(None if hn.isdigit() else hn).call("launch_cmd", req)
+    # the command first: a bad or missing harness, account, login or model is refused before a window opens
+    hx, err = new_harness(req)
+    if err:
+        raise ValueError(err)
+    hn = hx["harness"]
+    err = harness_ready(hn, hx.get("account", ""))
+    if err:
+        raise ValueError(err)
+    cmd = harness.get(hn).call("launch_cmd", {**req, "account": hx.get("account", ""), "model": hx.get("model", "")})
+    if not cmd:
+        raise ValueError(f"baton can't start {harness.get(hn).label} sessions")
     args = ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"{target}:", "-c", d]
     if name:
         args += ["-n", name[:24]]
@@ -2967,6 +3031,9 @@ def start_session(req, cop=None, t0=None):
     to it). Returns {"id", "worktree"?, "branch"?, "track"?, "note"?}"""
     t0 = t0 or time.time()
     req, out, notes = dict(req), {}, []
+    why = new_block(req)                  # before a worktree is made: a missing harness or login leaves nothing behind
+    if why:
+        raise ValueError(why)
     if req.get("worktree") in (True, "true", 1, "1"):
         d = os.path.realpath(os.path.expanduser(str(req.get("dir") or "~/Projects").strip()))
         if not (d == HOME or d.startswith(HOME + os.sep)) or not os.path.isdir(d):
@@ -2976,6 +3043,10 @@ def start_session(req, cop=None, t0=None):
         notes += [note] if note else []
     pid = new_session(req)
     out["id"] = pid
+    hx, _ = new_harness(req)
+    if hx.get("harness", "claude") != "claude":
+        out["harness"] = hx["harness"]
+        out["account"] = hx.get("account", "")
     if TEST_MODE:
         test_own(add=pid)
     if wt := out.get("worktree"):
@@ -3240,7 +3311,7 @@ BATCH_DO = ("send", "draft", "key", "label", "archive", "unarchive", "new", "exi
 
 def new_done(r):
     """what a started session's card says"""
-    return "started" + (f" in worktree {os.path.basename(r['worktree'])} ({r['branch']})" if r.get("worktree") else "") \
+    return "started" + (f" {harness.get(r['harness']).label}" + (f" on {r['account']}" if r.get("account") else "") if r.get("harness") else "") + (f" in worktree {os.path.basename(r['worktree'])} ({r['branch']})" if r.get("worktree") else "") \
         + (f" · on tracker {r['track']}" if r.get("track") else "") + (f" · {r['note']}" if r.get("note") else "")
 
 
@@ -3249,7 +3320,7 @@ def batch_card(c, seen=None):
     do, pid = c.get("do"), str(c.get("to") or "")
     cop = c.get("cop") if isinstance(c.get("cop"), dict) else None
     if do == "new":
-        r = start_session({k: c.get(k) for k in ("dir", "prompt", "tmux", "name", "group", "track", "worktree")}, cop)
+        r = start_session({k: c.get(k) for k in NEW_KEYS}, cop)
         return {"done": new_done(r), "id": r["id"]}
     if not test_may(pid):
         raise ValueError("test instance: only sessions this test created")
@@ -4417,7 +4488,8 @@ until they approve it:
 Limits you may propose: max_live (default 3), max_total (8), budget in $ (15), hours (8), overnight (false). Once a
 goal is approved it appears in GOALS, and you drive it, mostly in wake turns, with these actions (all carry "goal"):
 - {"do": "spawn", "goal": "g1", "task": "s1", "dir": "~/Projects/x", "account": "2", "prompt": "...", "name": "..."}
-  (account is optional; leave it out to let tokenbaton pick; "group", "track" and "worktree" work as for "new")
+  (account is optional; leave it out to let tokenbaton pick; "group", "track", "worktree", and "harness" / "account" /
+  "model" for a Codex or pi session, work as for "new")
 - {"do": "spawn_many", "goal": "g1", "items": [{same fields as spawn}, ...]} for parallel work
 - {"do": "send", "goal": "g1", "to": "%N", "text": "..."} to follow up with a goal session
 - {"do": "answer", "goal": "g1", "to": "%N", "key": "2"} to pick an option of a question it asks (not a permission prompt)
@@ -5428,7 +5500,15 @@ def new_extras(a):
         out["track"] = str(a["track"]).strip()[:20]
     if a.get("worktree") in (True, "true", 1, "1"):
         out["worktree"] = True
+    hx, _ = new_harness(a)        # the harness, account and model: kept as asked (an error makes the card invalid)
+    out.update({k: v for k, v in hx.items() if not (k == "harness" and v == "claude")})
     return out
+
+
+def new_block(a):
+    """why a new session asked for this way can't start (empty: it can): shown on the card at once"""
+    hx, err = new_harness(a)
+    return err or harness_ready(hx["harness"], hx.get("account", ""))
 
 
 def cop_card(a, live):
@@ -5452,11 +5532,12 @@ def cop_card(a, live):
             card["invalid"] = "a goal needs a title and a description"
         return card
     if do in ("spawn", "spawn_many", "goal_done") or (do in ("retry", "reassign") and not (a.get("to") or a.get("id"))):
-        items = [a] if do == "spawn" else [i for i in (a.get("items") or []) if isinstance(i, dict)][:6]
+        # a reassign without a "to" carries the new session's fields itself (as the copilot's docs say), like a spawn
+        items = [a] if do == "spawn" or (do == "reassign" and not a.get("items")) else [i for i in (a.get("items") or []) if isinstance(i, dict)][:6]
         card.update(task=str(a.get("task", ""))[:12], text=str(a.get("text", ""))[:3000], report=str(a.get("report", ""))[:4000])
         if do in ("spawn", "spawn_many", "reassign"):
             card["items"] = [{"task": str(i.get("task", ""))[:12], "dir": str(i.get("dir") or "~/Projects")[:200],
-                              "account": str(i.get("account") or "")[:2], "prompt": str(i.get("prompt", ""))[:6000],
+                              "prompt": str(i.get("prompt", ""))[:6000],
                               "name": str(i.get("name", ""))[:48], **new_extras(i)} for i in items]
             if do in ("spawn", "reassign"):
                 card.update(card["items"][0] if card["items"] else {})
@@ -5464,6 +5545,9 @@ def cop_card(a, live):
                     card.pop("items", None)
             if do != "reassign" and not all(i["prompt"].strip() for i in (card.get("items") or [card])):
                 card["invalid"] = "a session needs a prompt"
+            why = next((w for w in map(new_block, items) if w), "")
+            if why:
+                card["invalid"] = why
         if not card.get("goal") or not goal_get(card["goal"]):
             card["invalid"] = "no such goal"
         return card
@@ -5508,6 +5592,9 @@ def cop_card(a, live):
     if do == "new":
         card.update(dir=str(a.get("dir") or "~/Projects"), prompt=str(a.get("prompt", "")),
                     **({"name": str(a["name"]).strip()[:48]} if str(a.get("name") or "").strip() else {}), **new_extras(a))
+        why = new_block(a)
+        if why:
+            card["invalid"] = why
         return card
     if do == "open" and a.get("kind") in ("web", "sketch", "gh"):     # a panel tile, not a session
         card.update(kind=a["kind"], target=str(a.get("target") or "")[:2000], tab=_sk_text(a.get("tab"), 40),
@@ -9221,7 +9308,7 @@ def aa_run_card(c):
         return "cancelled"
     if do == "new":
         tm = (board.tmux("list-sessions", "-F", "#{session_name}").split() or ["0"])[0]
-        r = start_session({**{k: c.get(k) for k in ("dir", "prompt", "name", "group", "track", "worktree")}, "tmux": tm},
+        r = start_session({**{k: c.get(k) for k in NEW_KEYS}, "tmux": tm},
                           {"why": c.get("why", ""), "user": "(automatic: auto mode)"})
         sessions(fresh=True)
         return new_done(r).replace("started", "started " + r["id"], 1)
@@ -13284,9 +13371,10 @@ def goal_block(c, st, manual=False):
 def goal_spawn(g, item):
     """start one session for a goal"""
     d = str(item.get("dir") or "~/Projects")
-    acct = str(item.get("account") or "")
-    if acct and not re.fullmatch(r"[1-9]|codex(:[1-9]\d?)?", acct):
-        raise ValueError("bad account")
+    hx, err = new_harness(item)
+    if err:
+        raise ValueError(err)
+    acct = hx.get("account", "")
     tmux_t = board.tmux("list-sessions", "-F", "#{session_name}").split()
     if not tmux_t:
         raise ValueError("no tmux session to start it in")
@@ -13294,7 +13382,7 @@ def goal_spawn(g, item):
     task = str(item.get("task") or "")
     prompt = str(item.get("prompt", ""))
     r = start_session({"dir": d, "prompt": prompt, "tmux": tmux_t[0], "name": str(item.get("name") or "")[:48],
-                       "group": str(item.get("group") or "").strip()[:24] or "goal " + g["id"], "account": acct,
+                       "group": str(item.get("group") or "").strip()[:24] or "goal " + g["id"], **hx,
                        "worktree": item.get("worktree"), "track": item.get("track")},
                       {"why": f"goal {g['id']}: {task or 'task'}", "user": f"goal: {g['title']}"} if prompt.strip() else None, t0)
     pid = r["id"]
@@ -13304,7 +13392,7 @@ def goal_spawn(g, item):
     def m(dd):
         for x in dd["goals"]:
             if x["id"] == g["id"]:
-                x["sessions"].append({"pid": pid, "dir": d, "account": acct, "task": task, "name": item.get("name", ""),
+                x["sessions"].append({"pid": pid, "dir": d, "account": acct, "harness": hx["harness"], "task": task, "name": item.get("name", ""),
                                       "started": time.time(), "cost": 0.0})
                 for t in x["tasks"]:
                     if t["id"] == task:
@@ -13357,6 +13445,7 @@ def goal_run(c, manual=False):
         text = str(c.get("text") or (t or {}).get("text") or "")
         if do == "reassign" and not tgt:
             return "started " + goal_spawn(g, {"task": c.get("task"), "dir": c.get("dir"), "account": c.get("account"),
+                                               "harness": c.get("harness"), "model": c.get("model"),
                                                "prompt": text, "name": c.get("name"), "group": c.get("group"),
                                                "track": c.get("track"), "worktree": c.get("worktree")})
         s = find(tgt)

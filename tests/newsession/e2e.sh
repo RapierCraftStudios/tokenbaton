@@ -49,7 +49,7 @@ R="$(api /api/new "$(jq -nc --arg d "$O/projects/app" '{dir:$d, tmux:"test", har
 ok '[[ "$(jq -r .ok <<<"$R")" != true ]]' "a bad model is refused ($(jq -r '.error // .ok' <<<"$R"))"
 ok '[[ "$(tmux -L "$S" list-windows -a 2>/dev/null | wc -l)" -le 1 ]]' "…before any window opens"
 R="$(api /api/new "$(jq -nc --arg d "$O/projects/app" '{dir:$d, tmux:"test", account:"codex:3"}')")"
-ok '[[ "$(jq -r .ok <<<"$R")" == true ]]' "an account that is not logged in still starts (tokenbaton codex:3 says so in the window)"
+ok '[[ "$(jq -r .ok <<<"$R")" != true && "$(jq -r .error <<<"$R")" == *"codex:3 is not logged in"* ]]' "an account that is not logged in is refused with the reason ($(jq -r '.error // .ok' <<<"$R"))"
 
 # the browser
 LOG="$O/page.log"
