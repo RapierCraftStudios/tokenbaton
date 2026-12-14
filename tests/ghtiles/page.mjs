@@ -9,7 +9,10 @@ const src = page.slice(page.indexOf("const GH_NAME ="), page.indexOf("const GH_L
 const {ghTarget, ghUrl} = new Function(src + "; return {ghTarget, ghUrl};")();
 const CASES = ["https://github.com/acme/shop/actions/runs/7001", "https://github.com/acme/shop/actions/runs/7001/job/900003", "https://github.com/acme/shop/actions/runs/7001/attempts/2",
   "https://github.com/acme/shop/pull/88", "https://github.com/acme/shop/pull/88/files", "https://github.com/acme/shop/pull/88#issuecomment-1", "https://www.github.com/a.b/c-d/pull/1?x=1",
-  "acme/shop#run/7001", "acme/shop#pr/88", "https://github.com/acme/shop/issues/3", "https://github.com/acme/shop/issues/3#issuecomment-9", "acme/shop#issue/3", "https://github.com/acme/shop/wiki/Home", "https://github.com/acme/shop", "https://example.com/acme/shop/pull/1",
+  "acme/shop#run/7001", "acme/shop#pr/88", "https://github.com/acme/shop/issues/3", "https://github.com/acme/shop/issues/3#issuecomment-9", "acme/shop#issue/3", "https://github.com/acme/shop/wiki/Home", "https://github.com/acme/shop/commit/5be4c2d0a1f3e9b8c7d6e5f4a3b2c1d0e9f8a7b6", "https://github.com/acme/shop/pull/88/commits/5be4c2d0a1",
+  "https://github.com/acme/shop/compare/main...feature/x", "https://github.com/acme/shop/compare/v1.2..v1.3?expand=1", "https://github.com/acme/shop/blob/main/app/cart.py#L12-L20",
+  "https://github.com/acme/shop/blob/main/app/cart.py#L7", "https://github.com/acme/shop/blob/release/2026-12/a%20b.md", "https://github.com/acme/shop/tree/main/app/", "https://github.com/acme/shop/tree/main",
+  "https://github.com/acme/shop", "https://github.com/acme/shop/commit/xyz", "acme/shop#compare/main...feature/x", "acme/shop#blob/main/app/cart.py", "https://github.com/acme/shop/blob/main/x.md?plain=1", "https://github.com/acme/shop", "https://example.com/acme/shop/pull/1",
   "http://github.com/acme/shop/pull/9", "https://github.com/acme/shop/pull/x", "javascript:alert(1)"];
 const py = JSON.parse(execFileSync("python3", ["-c", `
 import importlib.machinery as M, importlib.util as U, json, os, sys, tempfile

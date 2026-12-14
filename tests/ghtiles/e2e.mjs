@@ -77,6 +77,13 @@ try {
     await shot("real-pr-files");
     await ev(`${P(PR)}.querySelector('[data-ghtab="checks"]')?.click(); true`); await sleep(800);
     await shot("real-pr-desktop");
+    for (const [i, u] of (process.env.GHT_MORE || "").split(" ").filter(Boolean).entries()) {     // more real pages: "url url ..." → real-more-<i>.png
+      const g = await ev(`ghTarget(${JSON.stringify(u)})`);
+      await ev(`ghOpen(${JSON.stringify(g[0])}, 0, {ghtab: ${JSON.stringify(g[2])}}); true`); await until(`${P(g[0])}?.querySelector(".ghh") && true`, 30000);
+      await ev(`${P(g[0])}.querySelector('[data-pact="max"]').click(); true`); await sleep(2500);
+      await shot(`real-more-${i}`);
+      await ev(`${P(g[0])}.querySelector('[data-pact="max"]').click(); true`); await sleep(300);
+    }
     if (process.env.GHT_ISSUE) {
       await ev(`ghOpen(${JSON.stringify(process.env.GHT_ISSUE)}); true`); await until(`${P(process.env.GHT_ISSUE)}?.querySelector(".ghmd") && true`, 30000);
       await ev(`${P(process.env.GHT_ISSUE)}.querySelector('[data-pact="max"]').click(); true`); await sleep(2500);
@@ -170,6 +177,32 @@ try {
   await shot("4c-issue");
   await ev(`${P("acme/shop#issue/81")}.querySelector(".ghcl .ghc").click(); true`);
   check("a linked PR opens its PR tile", !!(await until(`curTab().slots[curTab().focus]?.pin === "${key(PR)}"`, 5000).catch(() => null)));
+  // phase 4: a compare, a commit from it, a README (relative image and link), a folder, a file's #L lines
+  const click = u => ev(`(() => { const a = document.createElement("a"); a.href = ${JSON.stringify(u)}; document.body.appendChild(a); a.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true, button: 0})); a.remove(); return true; })()`);
+  const CMP = "acme/shop#compare/main...feature/x", COM = "acme/shop#commit/5be4c2d0a1f3e9b8c7d6e5f4a3b2c1d0e9f8a7b6";
+  await click("https://github.com/acme/shop/compare/main...feature/x");
+  const cp = await until(`(() => { const p = ${P(CMP)}; if (!p?.querySelector(".ghf")) return null; return {title: p.querySelector(".tl .x").textContent, meta: p.querySelector(".ghmeta").textContent,
+    commits: [...p.querySelectorAll(".ghcl .ghc")].map(c => c.textContent), files: p.querySelectorAll(".ghf").length, open: p.querySelectorAll(".ghf.on").length}; })()`, 10000).catch(() => null);
+  check("a compare link: ahead/behind, its commits newest first, its files (diffs drawn when open)", cp && cp.title === "main…feature/x" && /2 ahead, 0 behind/.test(cp.meta) && cp.commits.length === 2 && /^5be4c2d/.test(cp.commits[0]) && cp.files === 3 && cp.open === 2, cp);
+  await ev(`${P(CMP)}.querySelector(".ghcl .ghc").click(); true`);
+  const co = await until(`(() => { const p = ${P(COM)}; if (!p?.querySelector(".ghf")) return null; return {title: p.querySelector(".tl .x").textContent, msg: p.querySelector(".ghmsg")?.textContent, scripts: document.querySelectorAll(".ghv script").length,
+    meta: p.querySelector(".ghmeta").textContent, files: p.querySelectorAll(".ghf").length, focus: curTab().slots[curTab().focus]?.pin}; })()`, 10000).catch(() => null);
+  check("a commit in it opens the commit tile: message (as text), parent, its diffs", co && co.title === "5be4c2d fix: cart totals round to cents" && /window.__pwned=7/.test(co.msg) && co.scripts === 0 && /parent ccccccc/.test(co.meta) && co.files === 2 && co.focus === key(COM), co);
+  await shot("4d-commit");
+  const RD = "acme/shop#blob/main/docs/README.md";
+  await click("https://github.com/acme/shop/blob/main/docs/README.md");
+  const rd = await until(`(() => { const p = ${P(RD)}; const md = p?.querySelector(".ghreadme"); if (!md) return null; return {h1: md.querySelector("h1")?.textContent, img: md.querySelector("img")?.getAttribute("src"),
+    a: md.querySelector("a")?.getAttribute("href"), scripts: md.querySelectorAll("script").length, pwned: window.__pwned}; })()`, 10000).catch(() => null);
+  check("a README shows as GitHub renders it: a relative image through the proxy, a relative link resolved, nothing run", rd && rd.h1 === "Shop" && rd.img === "/api/gh/img?u=" + encodeURIComponent("https://github.com/acme/shop/blob/main/docs/arch.png")
+    && rd.a === "https://github.com/acme/shop/blob/main/app/cart.py" && rd.scripts === 0 && rd.pwned === undefined, rd);
+  await click("https://github.com/acme/shop/tree/main/app");
+  const dr = await until(`(() => { const p = ${P("acme/shop#blob/main/app")}; if (!p?.querySelector(".ghcl")) return null; return [...p.querySelectorAll(".ghcl .ghc")].map(c => c.querySelector(".ghcn").textContent + "|" + c.getAttribute("href")); })()`, 10000).catch(() => null);
+  check("a folder: folders first, each entry a link baton opens", dr && dr[0] === "templates/|https://github.com/acme/shop/tree/main/app/templates" && dr[1] === "auth.py|https://github.com/acme/shop/blob/main/app/auth.py", dr);
+  await click("https://github.com/acme/shop/blob/main/app/cart.py#L30-L32");
+  const fl3 = await until(`(() => { const p = ${P("acme/shop#blob/main/app/cart.py")}; const t = p?.querySelector(".ghcode"); if (!t) return null; const v = p.querySelector(".ghv"), mk = [...t.querySelectorAll("tr.mk")];
+    const r = mk[0]?.getBoundingClientRect(), vr = v.getBoundingClientRect(); return {rows: t.querySelectorAll("tr").length, mk: mk.map(x => x.id), code: t.querySelector("#L3 td:last-child").textContent, inview: r && r.top >= vr.top && r.bottom <= vr.bottom}; })()`, 10000).catch(() => null);
+  check("a file's #L30-L32 link: numbered lines, those three marked and in view, text shown as text", fl3 && fl3.rows === 40 && fl3.mk.join() === "L30,L31,L32" && fl3.inview && fl3.code === "line 3 <b>&amp;</b>", fl3);
+  await shot("4e-file-lines");
   await ev(`${P(PR)}.querySelector('[data-ghtab="files"]').click(); true`);
   const fl = await until(`(() => { const p = ${P(PR)}; const fs = [...p.querySelectorAll(".ghf")]; if (fs.length < 3) return null;
     return {n: fs.length, open: fs.map(f => f.classList.contains("on")), add: fs[0].querySelectorAll("tr.a").length, del: fs[0].querySelectorAll("tr.d").length, ln: fs[0].querySelector("tr.a td:nth-child(2)")?.textContent,

@@ -99,7 +99,7 @@ PY
   ok 'python3 -c "import sys; sys.exit(0 if $ON <= $OFF * 1.15 + 2 else 1)"' "/api/sessions p95 with GitHub views polling: ${ON} ms vs ${OFF} ms without (budget off*1.15+2)"
   curl -s -o /dev/null -X POST -H "X-Ctl: $SECRET" -d '{"clear": 1}' "http://$HOST:$CP/calls"
 fi
-E=(env GHT_CTL="http://$HOST:$CP" GHT_CTL_SECRET="$SECRET" GHT_RUN="${GHT_RUN:-acme/shop#run/7001}" GHT_PR="${GHT_PR:-acme/shop#pr/88}" SHOTS_ONLY="${SHOTS_ONLY:-}" GHT_ISSUE="${GHT_ISSUE:-}")
+E=(env GHT_CTL="http://$HOST:$CP" GHT_CTL_SECRET="$SECRET" GHT_RUN="${GHT_RUN:-acme/shop#run/7001}" GHT_PR="${GHT_PR:-acme/shop#pr/88}" SHOTS_ONLY="${SHOTS_ONLY:-}" GHT_ISSUE="${GHT_ISSUE:-}" GHT_MORE="${GHT_MORE:-}")
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 "${E[@]}" node tests/ghtiles/e2e.mjs "$URL" "$@" || fails=$((fails+1))
 else timeout 600 legion-run "${E[@]}" node tests/ghtiles/e2e.mjs "$URL" "$@" || fails=$((fails+1)); fi
 echo; [[ $fails == 0 ]] && echo "ghtiles e2e: all passed" || { echo "ghtiles e2e: $fails failed"; exit 1; }

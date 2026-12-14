@@ -10040,6 +10040,9 @@ _ght_thread = []
 _GH_NAME = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 
 
+GHT_REF = r"[A-Za-z0-9_.~^%-][A-Za-z0-9_./~^%-]{0,199}?"     # a branch, tag or sha (a branch may hold slashes)
+
+
 def ght_target(s):
     """a GitHub URL or 'owner/repo#kind/n' → (canonical target, extra, '') or ('', {}, why not). extra: {'sel': job id}"""
     s = str(s or "").strip().rstrip(".,;)").strip("<>\"'`").rstrip(".,;)")
@@ -10055,17 +10058,30 @@ def ght_target(s):
     m = re.match(rf"^({_GH_NAME})#(run|pr|issue)/(\d+)$", s)
     if m:
         return f"{m.group(1)}#{m.group(2)}/{m.group(3)}", {}, ""
+    # phase 4: a commit (also one inside a PR), a compare, a file or folder at a ref (#L12 or #L12-L20 marks lines)
+    m = re.match(rf"^https?://(?:www\.)?github\.com/({_GH_NAME})/(?:pull/\d+/)?commits?/([0-9a-f]{{7,40}})/?(?:[?#].*)?$", s)
+    if m:
+        return f"{m.group(1)}#commit/{m.group(2)}", {}, ""
+    m = re.match(rf"^https?://(?:www\.)?github\.com/({_GH_NAME})/compare/({GHT_REF}\.\.\.?{GHT_REF})/?(?:[?#].*)?$", s)
+    if m:
+        return f"{m.group(1)}#compare/{unquote(m.group(2))}", {}, ""
+    m = re.match(rf"^https?://(?:www\.)?github\.com/({_GH_NAME})/(?:blob|tree)/({GHT_REF}/[^?#]+?)/?(?:\?[^#]*)?(?:#L(\d+)(?:-L(\d+))?)?$", s)
+    if m:
+        return f"{m.group(1)}#blob/{unquote(m.group(2))}", ({"ghtab": f"L{m.group(3)}" + (f"-{m.group(4)}" if m.group(4) else "")} if m.group(3) else {}), ""
+    m = re.match(rf"^({_GH_NAME})#(commit/[0-9a-f]{{7,40}}|compare/{GHT_REF}\.\.\.?{GHT_REF}|blob/{GHT_REF}/[^#]+)$", s)
+    if m:
+        return f"{m.group(1)}#{m.group(2)}", {}, ""
     m = re.match(rf"^({_GH_NAME})#(\d+)$", s)
     if m:
         return f"{m.group(1)}#pr/{m.group(2)}", {}, ""
-    return "", {}, "not a GitHub run, pull request or issue (owner/repo#run/<id>, #pr/<n>, #issue/<n> or its github.com URL)"
+    return "", {}, "not a GitHub run, pull request, issue, commit, compare or file (owner/repo#run/<id>, #pr/<n>, #issue/<n>, #commit/<sha>, #compare/<a>...<b>, #blob/<ref>/<path> or its github.com URL)"
 
 
 def ght_url(target):
     """the page on github.com"""
     repo, _, rest = target.partition("#")
     kind, _, n = rest.partition("/")
-    return f"https://github.com/{repo}/" + {"run": "actions/runs/", "pr": "pull/", "issue": "issues/"}.get(kind, "") + n
+    return f"https://github.com/{repo}/" + {"run": "actions/runs/", "pr": "pull/", "issue": "issues/", "commit": "commit/", "compare": "compare/", "blob": "blob/"}.get(kind, "") + n
 
 
 def _ght_fixture(path):
@@ -10079,11 +10095,16 @@ def _ght_fixture(path):
         return {"status": 404, "body": '{"message": "Not Found"}'}
 
 
+def _ght_fixkey(path, query=None, accept=""):
+    """a recorded reply's name: the path (a GraphQL query: its hash; GitHub's rendered HTML of a file: path + @html)"""
+    return "graphql_" + hashlib.sha1(query.encode()).hexdigest()[:12] if query is not None else path + ("@html" if "vnd.github.html" in accept else "")
+
+
 def _ght_call(path, etag="", raw=False, query=None, timeout=40, accept=""):
     """one `gh api -i` call → (status, etag, body text). query: a GraphQL query (path is then 'graphql')"""
     _ght_stats["calls"] += 1
     if GHT_FIX:
-        fx = _ght_fixture(path if query is None else "graphql_" + hashlib.sha1(query.encode()).hexdigest()[:12])
+        fx = _ght_fixture(_ght_fixkey(path, query, accept))
         if etag and fx.get("etag") == etag:
             return 304, etag, ""
         return int(fx.get("status", 200)), fx.get("etag", ""), fx["body"] if isinstance(fx.get("body"), str) else json.dumps(fx.get("body"))
@@ -10472,9 +10493,15 @@ def ght_files(target, page):
     """a page of a PR's (or a compare's) files: [{name, old, status, add, rm, patch, cut}]; lazy: the Files tab asks"""
     repo, _, rest = target.partition("#")
     kind, _, n = rest.partition("/")
+    page = max(1, min(int(page), GHT_FILES_PAGES))
+    if kind == "commit":
+        fs = ght_get(f"repos/{repo}/commits/{n}?per_page=100&page={page}").get("files") or []
+        return {"files": [_ght_file(f) for f in fs], "page": page, "more": len(fs) == 100 and page < GHT_FILES_PAGES}
+    if kind == "compare":                               # GitHub sends a compare's files (up to 300) with its first page
+        fs = (ght_get(f"repos/{repo}/compare/{quote(n, safe='.^~/:')}?per_page=100").get("files") or [])[(page - 1) * 100:page * 100]
+        return {"files": [_ght_file(f) for f in fs], "page": page, "more": len(fs) == 100 and page < 3}
     if kind != "pr":
         return {"error": "files come with this view"}
-    page = max(1, min(int(page), GHT_FILES_PAGES))
     fs = ght_get(f"repos/{repo}/pulls/{int(n)}/files?per_page=100&page={page}")
     return {"files": [_ght_file(f) for f in fs or []], "page": page, "more": len(fs or []) == 100 and page < GHT_FILES_PAGES}
 
@@ -10501,24 +10528,25 @@ def ght_issue_view(repo, n):
 
 
 def ght_commit_view(repo, sha):
-    c = ght_get(f"repos/{repo}/commits/{sha}")
+    c = ght_get(f"repos/{repo}/commits/{sha}?per_page=100&page=1")    # the Files list's first page: one fetch for both
     files = c.get("files") or []
     cm = c.get("commit") or {}
     return {"kind": "commit", "repo": repo, "sha": c.get("sha") or sha, "title": (cm.get("message") or "").split("\n")[0][:200],
             "message": (cm.get("message") or "")[:6000], "author": _ght_user(c.get("author")) or (cm.get("author") or {}).get("name", ""),
-            "t": _t((cm.get("author") or {}).get("date")), "parents": [p.get("sha", "")[:7] for p in c.get("parents") or []],
+            "t": _t((cm.get("author") or {}).get("date")), "parents": [p.get("sha", "") for p in c.get("parents") or []],
             "add": (c.get("stats") or {}).get("additions", 0), "rm": (c.get("stats") or {}).get("deletions", 0),
-            "files": [_ght_file(f) for f in files[:300]], "nfiles": len(files), "url": c.get("html_url") or "", "final": True}
+            "nfiles": len(files) if len(files) < 100 else None, "url": c.get("html_url") or "", "final": True}    # (None: 100 or more, counted as pages come)
 
 
 def ght_compare_view(repo, spec):
     c = ght_get(f"repos/{repo}/compare/{quote(spec, safe='.^~/:')}?per_page=100")
     base, _, head = spec.partition("...")
     return {"kind": "compare", "repo": repo, "base": base, "head": head, "status": c.get("status") or "", "ahead": c.get("ahead_by") or 0,
-            "behind": c.get("behind_by") or 0, "commits": [{"sha": (x.get("sha") or "")[:7], "msg": ((x.get("commit") or {}).get("message") or "").split("\n")[0][:160],
+            "behind": c.get("behind_by") or 0, "commits": [{"sha": x.get("sha") or "", "msg": ((x.get("commit") or {}).get("message") or "").split("\n")[0][:160],
                                                           "user": _ght_user(x.get("author")) or ((x.get("commit") or {}).get("author") or {}).get("name", "")}
                                                          for x in (c.get("commits") or [])[-100:]],
-            "ncommits": c.get("total_commits") or 0, "files": [_ght_file(f) for f in (c.get("files") or [])[:300]], "nfiles": len(c.get("files") or []),
+            "ncommits": c.get("total_commits") or 0, "nfiles": len(c.get("files") or []),
+            "add": sum(f.get("additions") or 0 for f in c.get("files") or []), "rm": sum(f.get("deletions") or 0 for f in c.get("files") or []),
             "url": c.get("html_url") or f"https://github.com/{repo}/compare/{spec}", "final": False, "slow": True}
 
 

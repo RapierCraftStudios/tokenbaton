@@ -649,6 +649,12 @@ body.ptdrag .ptf,body.resizing .ptf{pointer-events:none}
 .ghdiff td{padding:0 8px;white-space:pre;vertical-align:top} .ghdiff td:nth-child(-n+2){color:var(--faint);text-align:right;user-select:none;width:1%;padding:0 6px}
 .ghdiff tr.a td:last-child{color:var(--busy);background:oklch(from var(--busy) l c h / .08)} .ghdiff tr.d td:last-child{color:var(--ask);background:oklch(from var(--ask) l c h / .08)} .ghdiff tr.h td{color:var(--dim);background:var(--panel)}
 @media (pointer:coarse){.ghtab{height:44px;flex:1} .ghfh{min-height:44px}}
+.ghmsg{margin:10px 0 0;padding:8px 12px;border:1px solid var(--line);background:var(--panel2);font:12px/1.5 var(--mono);color:var(--text2);white-space:pre-wrap;overflow-wrap:anywhere}
+.ghsha{font-family:var(--mono);flex:none} .ghpath a{color:var(--text2)} .ghpath{overflow-wrap:anywhere}
+.ghimg{margin-top:12px;border:1px solid var(--line);padding:8px;background:var(--term)} .ghimg img{max-width:100%;height:auto;display:block}
+.ghreadme{margin-top:12px;border:1px solid var(--line);padding:12px 16px}
+.ghcode{margin-top:12px;border:1px solid var(--line)} .ghcode .ghdiff td:nth-child(2){color:var(--tfg);text-align:left;width:auto;user-select:text;padding:0 8px}
+.ghcode tr.mk td{background:oklch(from var(--idle) l c h / .12)} .ghcode tr.mk td:first-child{color:var(--idle)}
 .ghfull .ghv{padding:10px 12px calc(16px + var(--safe-b))}
 .toast.act{pointer-events:auto!important;cursor:pointer}
 @media (pointer:coarse){.ghc,.ghpj,.ghsteps li{min-height:44px} .ghext{padding:10px 12px} .ghn{height:44px}}
@@ -2324,12 +2330,19 @@ ptRegister("web", {
 // or middle click (and a long press on a phone) still go to github.com, and every view has "Open on GitHub" ──
 const GH = {d: {}, log: {}, busy: new Set(), stack: [], t: 0, opens: {stamp: null, busy: false}};
 const GH_NAME = "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
+const GH_REF = "[A-Za-z0-9_.~^%-][A-Za-z0-9_./~^%-]{0,199}?";     // a branch, tag or sha (a branch may hold slashes)
+const ghDec = x => { try { return decodeURIComponent(x); } catch (e) { return x; } };
 const GH_URL_RES = [[new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/actions/runs/(\\d+)(?:/job/(\\d+))?(?:/attempts/\\d+)?/?(?:[?#].*)?$`), m => [`${m[1]}#run/${m[2]}`, m[3] ? +m[3] : 0, ""]],
   [new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/pull/(\\d+)(?:/(checks|files|commits))?/?(?:[?#].*)?$`), m => [`${m[1]}#pr/${m[2]}`, 0, m[3] === "checks" ? "checks" : m[3] === "files" ? "files" : ""]],
   [new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/issues/(\\d+)/?(?:[?#].*)?$`), m => [`${m[1]}#issue/${m[2]}`, 0, ""]],
-  [new RegExp(`^(${GH_NAME})#(run|pr|issue)/(\\d+)$`), m => [`${m[1]}#${m[2]}/${m[3]}`, 0, ""]]];
+  [new RegExp(`^(${GH_NAME})#(run|pr|issue)/(\\d+)$`), m => [`${m[1]}#${m[2]}/${m[3]}`, 0, ""]],
+  [new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/(?:pull/\\d+/)?commits?/([0-9a-f]{7,40})/?(?:[?#].*)?$`), m => [`${m[1]}#commit/${m[2]}`, 0, ""]],
+  [new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/compare/(${GH_REF}\\.\\.\\.?${GH_REF})/?(?:[?#].*)?$`), m => [`${m[1]}#compare/${ghDec(m[2])}`, 0, ""]],
+  [new RegExp(`^https?://(?:www\\.)?github\\.com/(${GH_NAME})/(?:blob|tree)/(${GH_REF}/[^?#]+?)/?(?:\\?[^#]*)?(?:#L(\\d+)(?:-L(\\d+))?)?$`), m => [`${m[1]}#blob/${ghDec(m[2])}`, 0, m[3] ? `L${m[3]}${m[4] ? "-" + m[4] : ""}` : ""]],
+  [new RegExp(`^(${GH_NAME})#(commit/[0-9a-f]{7,40}|compare/${GH_REF}\\.\\.\\.?${GH_REF}|blob/${GH_REF}/[^#]+)$`), m => [`${m[1]}#${m[2]}`, 0, ""]]];
 function ghTarget(u) { const s = String(u || "").trim(); for (const [re, f] of GH_URL_RES) { const m = re.exec(s); if (m) return f(m); } return null; }
-const ghUrl = t => { const [repo, rest] = String(t).split("#"), [k, n] = (rest || "").split("/"); return `https://github.com/${repo}/${({run: "actions/runs", pr: "pull", issue: "issues"})[k] || "pull"}/${n}`; };
+const ghUrl = t => { const [repo, rest = ""] = String(t).split("#"), i = rest.indexOf("/"), k = rest.slice(0, i), n = rest.slice(i + 1);
+  return `https://github.com/${repo}/${({run: "actions/runs", pr: "pull", issue: "issues", commit: "commit", compare: "compare", blob: "blob"})[k] || "pull"}/${n}`; };
 const GH_LIVE = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
 const GH_BAD = new Set(["failure", "timed_out", "startup_failure", "action_required"]);
 const GH_WORD = {success: "passed", failure: "failed", cancelled: "cancelled", skipped: "skipped", in_progress: "running", queued: "queued", waiting: "waiting",
@@ -2429,7 +2442,7 @@ async function ghLog(t, job) {
 const GH_TAGS = new Set("a abbr b blockquote br code dd del details div dl dt em h1 h2 h3 h4 h5 h6 hr i img input ins kbd li mark ol p pre q s samp small span strike strong sub summary sup table tbody td tfoot th thead tr tt ul".split(" "));
 const GH_DROP = new Set("script style iframe object embed svg math form textarea select button link meta base template noscript video audio canvas".split(" "));
 const GH_IMG_OK = /^https:\/\/(?:(?:private-user-images|user-images|camo|avatars|raw|objects)\.githubusercontent\.com\/|github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:blob|raw)\/|github\.com\/user-attachments\/assets\/)/;
-function ghSafe(html) {
+function ghSafe(html, base = "https://github.com/") {
   const doc = new DOMParser().parseFromString(`<body><div>${String(html || "")}</div></body>`, "text/html");   // parsed inert: nothing runs
   const root = doc.body.firstChild;
   const walk = el => {
@@ -2441,9 +2454,9 @@ function ghSafe(html) {
       walk(n);
       if (!GH_TAGS.has(tag)) { n.replaceWith(...n.childNodes); continue; }
       const keep = {};
-      if (tag === "a") { const h = n.getAttribute("href") || ""; try { const u = new URL(h, "https://github.com/"); if (/^https?:$/.test(u.protocol)) keep.href = u.href; } catch (e) {} }
+      if (tag === "a") { const h = n.getAttribute("href") || ""; try { const u = new URL(h, base); if (/^https?:$/.test(u.protocol)) keep.href = u.href; } catch (e) {} }
       if (tag === "img") { let s = n.getAttribute("data-canonical-src") && GH_IMG_OK.test(n.getAttribute("src") || "") ? n.getAttribute("src") : n.getAttribute("src") || "";
-        try { s = new URL(s, "https://github.com/").href; } catch (e) { s = ""; }
+        try { s = new URL(s, base).href; } catch (e) { s = ""; }
         if (!GH_IMG_OK.test(s)) { n.replaceWith(doc.createTextNode(n.getAttribute("alt") ? `[${n.getAttribute("alt")}]` : "")); continue; }
         keep.src = "/api/gh/img?u=" + encodeURIComponent(s); keep.alt = n.getAttribute("alt") || ""; keep.loading = "lazy"; }
       if (tag === "input") { if (n.getAttribute("type") !== "checkbox") { n.remove(); continue; } keep.type = "checkbox"; keep.disabled = ""; if (n.hasAttribute("checked")) keep.checked = ""; }
@@ -2540,6 +2553,37 @@ function ghIssueHTML(t, v) {
     + (v.tl_more ? `<div class="ghtli ghev">Older activity is on <a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer" data-ghout>GitHub</a>.</div>` : "")
     + (v.timeline || []).map(ghTl).join("");
 }
+// phase 4: a commit, a compare (base...head), a file or folder at a ref
+const ghExt = v => `<a class="ghext" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer" data-ghout>Open on GitHub ↗</a>`;
+const ghCUrl = (v, sha) => `https://github.com/${v.repo}/commit/${sha}`;
+function ghCommitHTML(t, v) {
+  const body = v.message.split("\n").slice(1).join("\n").trim();
+  return `<div class="ghh"><span class="ghs off">commit</span><b class="ghtt">${esc(v.title)} <span>${esc(v.sha.slice(0, 7))}</span></b>${ghExt(v)}</div>
+    <div class="ghmeta"><span>${esc(v.author)} · ${esc(ghAgo(v.t))}</span><span><b class="ghs ok">+${v.add}</b> <b class="ghs bad">−${v.rm}</b></span>${v.parents.length ? `<span>parent${v.parents.length > 1 ? "s" : ""} ${v.parents.map(p => `<a href="${esc(ghCUrl(v, p))}">${esc(p.slice(0, 7))}</a>`).join(" ")}</span>` : ""}</div>`
+    + (body ? `<pre class="ghmsg">${esc(body)}</pre>` : "") + ghPrFilesHTML(t, {files: v.nfiles});
+}
+function ghCompareHTML(t, v) {
+  const word = {ahead: "ahead", behind: "behind", identical: "identical", diverged: "diverged"}[v.status] || v.status;
+  return `<div class="ghh"><span class="ghs off">compare</span><b class="ghtt">${esc(v.base)} … ${esc(v.head)}</b>${ghExt(v)}</div>
+    <div class="ghmeta"><span>${esc(word)} · ${v.ahead} ahead, ${v.behind} behind</span><span>${v.ncommits} commit${v.ncommits === 1 ? "" : "s"} · ${v.nfiles} files · <b class="ghs ok">+${v.add}</b> <b class="ghs bad">−${v.rm}</b></span></div>`
+    + (v.commits.length ? `<div class="ghsec">commits<span>${v.commits.length < v.ncommits ? `last ${v.commits.length} of ${v.ncommits}` : v.ncommits}</span></div>
+      <div class="ghcl">${v.commits.slice().reverse().map(c => `<a class="ghc off" href="${esc(ghCUrl(v, c.sha))}"><span class="ghcw ghsha">${esc(c.sha.slice(0, 7))}</span><span class="ghcn">${esc(c.msg)}</span><span class="ghcw">${esc(c.user)}</span></a>`).join("")}</div>` : "")
+    + (v.nfiles ? ghPrFilesHTML(t, {files: v.nfiles}) : `<div class="ghlogn">No changes.</div>`);
+}
+function ghBlobHTML(t, v, mark) {
+  const crumbs = v.path.split("/"), up = crumbs.slice(0, -1).join("/");
+  const head = `<div class="ghh"><span class="ghs off">${v.dir ? "folder" : "file"}</span><b class="ghtt">${esc(crumbs.at(-1))} <span>${esc(v.ref.length === 40 ? v.ref.slice(0, 7) : v.ref)}</span></b>${ghExt(v)}</div>
+    <div class="ghmeta"><span class="ghpath">${esc(v.repo)} / ${crumbs.map((c, i) => i < crumbs.length - 1 ? `<a href="https://github.com/${esc(v.repo)}/tree/${esc(v.ref)}/${esc(crumbs.slice(0, i + 1).join("/"))}">${esc(c)}</a>` : esc(c)).join(" / ")}</span>${v.size ? `<span>${v.size > 9999 ? Math.round(v.size / 1024) + " kB" : v.size + " B"}</span>` : ""}</div>`;
+  if (v.dir) return head + `<div class="ghcl">${v.dir.slice().sort((a, b) => (a.type === "dir" ? 0 : 1) - (b.type === "dir" ? 0 : 1) || a.name.localeCompare(b.name)).map(x =>
+    `<a class="ghc off" href="https://github.com/${esc(v.repo)}/${x.type === "dir" ? "tree" : "blob"}/${esc(v.ref)}/${esc(v.path)}/${esc(x.name)}"><span class="ghcw">${x.type === "dir" ? "▸" : ""}</span><span class="ghcn">${esc(x.name)}${x.type === "dir" ? "/" : ""}</span><span class="ghcw">${x.type === "dir" ? "" : x.size > 9999 ? Math.round(x.size / 1024) + " kB" : x.size + " B"}</span></a>`).join("")}</div>`;
+  const raw = `https://github.com/${v.repo}/blob/${v.ref}/${v.path}`;
+  if (v.image) return head + `<div class="ghimg"><img src="/api/gh/img?u=${encodeURIComponent(raw)}" alt="${esc(v.path)}"></div>`;
+  if (v.binary || v.big) return head + `<div class="ghlogn">${v.big ? "Too big to show here." : "A binary file."} <a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer" data-ghout>Open on GitHub</a></div>`;
+  if (v.html && !mark) return head + `<div class="ghmd ghreadme">${ghSafe(v.html, `https://github.com/${v.repo}/blob/${v.ref}/${up ? up + "/" : ""}`)}</div>`;
+  const L = v.text.replace(/\n$/, "").split("\n"), CAP = 5000, [a, b] = mark ? mark.slice(1).split("-").map(Number) : [0, 0];
+  return head + `<div class="ghdw ghcode"><table class="ghdiff">${L.slice(0, CAP).map((l, i) => `<tr${a && i + 1 >= a && i + 1 <= (b || a) ? ` class="mk"` : ""} id="L${i + 1}"><td>${i + 1}</td><td>${esc(l)}</td></tr>`).join("")}</table></div>`
+    + (L.length > CAP ? `<div class="ghlogn">First ${CAP} of ${L.length} lines; the rest on <a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer" data-ghout>GitHub</a>.</div>` : "");
+}
 function ghPrChecks(t, v) {
   const order = c => GH_BAD.has(c.st) ? 0 : GH_LIVE.has(c.st) ? 1 : c.st === "success" ? 2 : 3;
   const row = c => { const a = c.target ? `data-ghrun="${esc(c.target)}" data-ghsel="${c.job || ""}"` : "";
@@ -2571,6 +2615,9 @@ function ghPaint(t, keep) {
     if (!v) h = d?.err ? `<div class="ghlogn">${esc(d.err)}</div><a class="ghext" href="${esc(ghUrl(t))}" target="_blank" rel="noopener noreferrer" data-ghout>Open on GitHub ↗</a>` : `<div class="ghlogn">loading ${esc(t)}…</div>`;
     else if (v.kind === "run") { let sel = +(b.dataset.sel || ghSel(t, sp) || 0); if (!v.jobs.some(j => j.id === sel)) sel = ghDefaultJob(v); b.dataset.sel = sel; h = ghRunHTML(t, v, sel, narrow); }
     else if (v.kind === "issue") h = ghIssueHTML(t, v);
+    else if (v.kind === "commit") h = ghCommitHTML(t, v);
+    else if (v.kind === "compare") h = ghCompareHTML(t, v);
+    else if (v.kind === "blob") h = ghBlobHTML(t, v, /^L\d/.test(b.dataset.tab || sp?.ghtab || "") ? (b.dataset.tab || sp?.ghtab) : "");
     else h = ghPrHTML(t, v, narrow, b.dataset.tab || sp?.ghtab || "");
     if (d?.err && v) h = `<div class="ghwarn">couldn't refresh: ${esc(d.err)}</div>` + h;
     const sig = h.replace(/<span class="ghdur"[^>]*>[^<]*<\/span>/g, "");
@@ -2578,6 +2625,7 @@ function ghPaint(t, keep) {
     b.dataset.sig = sig; b.innerHTML = h;
     const g2 = $(".ghgw", b); if (g2) { g2.scrollLeft = sx || 0; if (!sx && !keep) { const s = $(".ghn.sel", g2); if (s && s.offsetLeft > g2.clientWidth - 60) g2.scrollLeft = s.offsetLeft - 40; } }
     const l2 = $(".ghlog", b); if (l2) l2.scrollTop = ly === null || ylog ? l2.scrollHeight : ly;
+    const mk = !keep && $("tr.mk", b); if (mk) b.scrollTop += mk.getBoundingClientRect().top - b.getBoundingClientRect().top - b.clientHeight / 3;   // a #L12 link: its lines in view
   }
   for (const p of document.querySelectorAll("#ws > .panel.ptile")) if (p.dataset.key === "@gh:" + ghKey(t)) {   // the tile's header follows
     const sp = ptSpec(p.dataset.key), K = PT.kinds.gh, x = $(".tl .x", p), ti = K.title(sp);
@@ -2591,12 +2639,16 @@ function ghTitle(t, sp) {
   const v = GH.d[t]?.view;
   if (v?.kind === "run") return `${v.name} #${v.num}`;
   if (v?.kind === "pr" || v?.kind === "issue") return `#${v.n} ${v.title}`;
+  if (v?.kind === "commit") return `${v.sha.slice(0, 7)} ${v.title}`;
+  if (v?.kind === "compare") return `${v.base}…${v.head}`;
+  if (v?.kind === "blob") return `${v.path.split("/").pop()}${v.dir ? "/" : ""} @ ${v.ref.length === 40 ? v.ref.slice(0, 7) : v.ref}`;
   return sp?.title || t;
 }
 ptRegister("gh", {
   key: ghKey,
   title: sp => ghTitle(sp.target, sp),
   icon: sp => { const v = GH.d[sp.target]?.view, st = !v ? "queued" : v.kind === "run" ? v.st : v.kind === "issue" ? (v.state === "open" ? "in_progress" : "success")
+      : /^(commit|compare|blob)$/.test(v.kind) ? "neutral"
       : v.state === "merged" ? "success" : v.state === "closed" ? "cancelled" : v.checks.some(c => GH_BAD.has(c.st)) ? "failure" : v.running ? "in_progress" : "success";
     return `<i class="pic glyph ghi ${ghCls(st)}" title="${esc(GH_WORD[st] || st)}">${ghGlyph(st)}</i>`; },
   tools: () => `<button class="ib" data-pact="ghre" title="Refresh from GitHub now">⟳</button><button class="ib" data-pact="ghweb" title="Open on GitHub">↗</button>`,

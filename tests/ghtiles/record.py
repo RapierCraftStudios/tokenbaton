@@ -13,7 +13,7 @@ def rec(path, etag="", raw=False, query=None, timeout=40, accept=""):
     st, et, body = real(path, "", raw, query, timeout, accept)
     if raw and st == 200:
         body = "\n".join(body.splitlines()[-3000:])
-    name = path if query is None else "graphql_" + m.hashlib.sha1(query.encode()).hexdigest()[:12]
+    name = m._ght_fixkey(path, query, accept)
     f = os.path.join(out, re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_")[:200] + ".json")
     json.dump({"status": st, "etag": et, "body": body}, open(f, "w"))
     return st, et, body
@@ -21,7 +21,7 @@ m._ght_call = rec
 for t in sys.argv[2:]:
     v = m.ght_build(t)
     print(t, v.get("st") or v.get("state"), len(v.get("jobs") or v.get("checks") or []))
-    if v["kind"] == "pr":
+    if v["kind"] in ("pr", "commit", "compare"):
         m.ght_files(t, 1)
     if v["kind"] == "run":
         for j in v["jobs"]:

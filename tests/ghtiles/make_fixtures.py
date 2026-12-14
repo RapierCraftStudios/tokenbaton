@@ -231,6 +231,20 @@ for state in ("running", "failed", "success"):
         {"event": "cross-referenced", "actor": {"login": "dev"}, "created_at": iso(T0 - 3500), "source": {"issue": {"number": 90, "title": "Discussion", "state": "open", "html_url": f"https://github.com/{R}/issues/90", "repository": {"full_name": R}}}},
         {"event": "assigned", "actor": {"login": "owner"}, "assignee": {"login": "dev"}, "created_at": iso(T0 - 3400)}] + ([{"event": "closed", "actor": {"login": "release-bot"}, "created_at": iso(T0)}] if state == "success" else []), 'W/"tl81"')
     put(d, f"repos/{R}/issues/{PR}", {"number": PR, "title": "Release 2026-12-14: staging -> main", "pull_request": {"url": "x"}, "state": "open"}, 'W/"i88"')
+    # phase 4: a commit, a compare, a README (with GitHub's HTML of it), a folder, a code file
+    put(d, f"repos/{R}/commits/{SHA}?per_page=100&page=1", {"sha": SHA, "html_url": f"https://github.com/{R}/commit/{SHA}", "author": {"login": "dev"},
+        "commit": {"message": "fix: cart totals round to cents\n\nThe smoke suite caught 41.5 vs 42.0.\n<script>window.__pwned=7</script>", "author": {"name": "dev", "date": iso(T0 - 600)}},
+        "parents": [{"sha": "c" * 40}], "stats": {"additions": 4, "deletions": 1, "total": 5}, "files": FILES[:2]}, 'W/"c1"')
+    put(d, f"repos/{R}/compare/main...feature/x?per_page=100", {"status": "ahead", "ahead_by": 2, "behind_by": 0, "total_commits": 2,
+        "html_url": f"https://github.com/{R}/compare/main...feature/x", "files": FILES,
+        "commits": [{"sha": "a" * 40, "author": {"login": "dev"}, "commit": {"message": "feat: cart totals\nbody", "author": {"name": "dev"}}},
+                    {"sha": SHA, "author": None, "commit": {"message": "fix: cart totals round to cents", "author": {"name": "Dev Person"}}}]}, 'W/"cmp"')
+    put(d, f"repos/{R}/contents/docs/README.md?ref=main", {"type": "file", "size": 120, "encoding": "base64", "content": base64.b64encode(b"# Shop\n\nSee ![arch](arch.png)\n").decode(),
+        "html_url": f"https://github.com/{R}/blob/main/docs/README.md", "download_url": "x"}, 'W/"rd"')
+    put(d, f"repos/{R}/contents/docs/README.md?ref=main@html", '<div id="file"><article class="markdown-body"><h1>Shop</h1><p>See <img src="arch.png" alt="arch"> and <a href="../app/cart.py">the cart</a>.</p><script>window.__pwned=8</script></article></div>', 'W/"rdh"')
+    put(d, f"repos/{R}/contents/app?ref=main", [{"name": "cart.py", "type": "file", "size": 812}, {"name": "templates", "type": "dir", "size": 0}, {"name": "auth.py", "type": "file", "size": 20480}], 'W/"dir"')
+    put(d, f"repos/{R}/contents/app/cart.py?ref=main", {"type": "file", "size": 812, "encoding": "base64",
+        "content": base64.b64encode("\n".join(f"line {i} <b>&amp;</b>" for i in range(1, 41)).encode()).decode(), "html_url": f"https://github.com/{R}/blob/main/app/cart.py"}, 'W/"cart"')
     put(d, f"repos/{R}/actions/runs?head_sha={SHA}&per_page=50", {"workflow_runs": [
         {"id": RID, "name": "Deploy to Production (Blue-Green)", "head_branch": "main"},
         {"id": 7003, "name": "Sync OpenAPI Spec", "head_branch": "main"},

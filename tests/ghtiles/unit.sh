@@ -167,6 +167,34 @@ ok(iv["slow"] and not iv["final"], "an issue is looked at every GHT_SLOW while a
 mv = m.ght_build("acme/shop#issue/88")
 ok(mv["kind"] == "pr" and mv["moved"] == "acme/shop#pr/88", "an issue URL that is a PR shows the PR")
 
+# ── phase 4: commits, compares, files at a ref ──
+FXSHA = "5be4c2d0a1f3e9b8c7d6e5f4a3b2c1d0e9f8a7b6"
+C = "acme/shop#commit/" + FXSHA
+for u, want in [(f"https://github.com/acme/shop/commit/{FXSHA}", (C, {})), (f"https://github.com/acme/shop/pull/88/commits/{FXSHA[:10]}", ("acme/shop#commit/" + FXSHA[:10], {})),
+                ("https://github.com/acme/shop/compare/main...feature/x", ("acme/shop#compare/main...feature/x", {})), ("https://github.com/acme/shop/compare/v1.2..v1.3?expand=1", ("acme/shop#compare/v1.2..v1.3", {})),
+                ("https://github.com/acme/shop/blob/main/app/cart.py#L12-L20", ("acme/shop#blob/main/app/cart.py", {"ghtab": "L12-20"})), ("https://github.com/acme/shop/blob/release/2026-12/a%20b.md", ("acme/shop#blob/release/2026-12/a b.md", {})),
+                ("https://github.com/acme/shop/tree/main/app/", ("acme/shop#blob/main/app", {})), ("acme/shop#compare/main...feature/x", ("acme/shop#compare/main...feature/x", {}))]:
+    ok(m.ght_target(u)[:2] == want, f"target {u}", m.ght_target(u))
+for u in ("https://github.com/acme/shop/tree/main", "https://github.com/acme/shop", "https://github.com/acme/shop/commit/xyz", "https://github.com/acme/shop/compare/main"):
+    ok(not m.ght_target(u)[0], f"not a view (stays a link): {u}")
+ok(m.ght_url("acme/shop#compare/main...feature/x") == "https://github.com/acme/shop/compare/main...feature/x" and m.ght_url("acme/shop#blob/main/app/cart.py") == "https://github.com/acme/shop/blob/main/app/cart.py", "back to github.com")
+cv = m.ght_build(C)
+ok(cv["kind"] == "commit" and cv["title"] == "fix: cart totals round to cents" and (cv["add"], cv["rm"], cv["nfiles"]) == (4, 1, 2) and cv["parents"] == ["c" * 40] and cv["final"], "commit: message, size, parent; final", {k: cv.get(k) for k in ("title", "add", "rm", "nfiles")})
+ok("files" not in cv and [f["name"] for f in m.ght_files(C, 1)["files"]] == ["app/cart.py", "app/login.py"], "a commit's diffs come a page at a time, not in its view")
+pv = m.ght_build("acme/shop#compare/main...feature/x")
+ok(pv["kind"] == "compare" and (pv["ahead"], pv["ncommits"], pv["nfiles"], pv["add"]) == (2, 2, 3, 4) and [c["user"] for c in pv["commits"]] == ["dev", "Dev Person"] and pv["slow"], "compare: ahead, commits, files", pv.get("commits"))
+ok(len(m.ght_files("acme/shop#compare/main...feature/x", 1)["files"]) == 3, "a compare's files")
+rv = m.ght_build("acme/shop#blob/main/docs/README.md")
+ok(rv["kind"] == "blob" and rv["ref"] == "main" and rv["path"] == "docs/README.md" and "<h1>Shop</h1>" in rv["html"] and rv["text"].startswith("# Shop"), "a README: its text and GitHub's HTML of it", rv.get("html", "")[:60])
+dv = m.ght_build("acme/shop#blob/main/app")
+ok([x["name"] for x in dv["dir"]] == ["cart.py", "templates", "auth.py"], "a folder lists its entries")
+fv = m.ght_build("acme/shop#blob/main/app/cart.py")
+ok(fv["text"].count("\n") == 39 and not fv["binary"] and not fv["html"] and not fv["final"], "a code file at a branch (looked at again; at a sha it's final)")
+try:
+    m.ght_build("acme/shop#blob/main/nope.py"); ok(False, "a missing file errors")
+except LookupError:
+    ok(True, "a missing file errors")
+
 # ── phase 2: the PR page ──
 state("failed"); m._ght_etag.clear()
 v = m.ght_build(PR)
