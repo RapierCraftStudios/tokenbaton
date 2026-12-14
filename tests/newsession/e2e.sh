@@ -25,7 +25,8 @@ b = lambda o: base64.urlsafe_b64encode(json.dumps(o).encode()).decode().rstrip("
 json.dump({"auth_mode": "chatgpt", "tokens": {"id_token": "x." + b({"email": "dev@example.com"}) + ".y", "access_token": "TEST",
            "refresh_token": "TEST", "account_id": "acct-test"}}, open(sys.argv[1], "w"))
 PY
-export PATH="$O/bin:$PATH" TOKENBATON_CODEX_HOME1="$O/codex" TOKENBATON_TEST_PROJECTS="$O/projects"
+mkdir -p "$O/pi"                     # pi with no logins: not offered here (tests/pi-sessions.py covers pi)
+export PATH="$O/bin:$PATH" TOKENBATON_CODEX_HOME1="$O/codex" TOKENBATON_PI_HOME1="$O/pi" TOKENBATON_TEST_PROJECTS="$O/projects"
 URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start"; exit 1; }
 BASE="${URL%%/?t=*}"
 for i in $(seq 1 60); do curl -sf -o /dev/null "$BASE/" && break; sleep 0.5; done

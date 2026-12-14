@@ -533,7 +533,7 @@ def harness_choices(now=None):
     out = [{"name": "claude", "label": "Claude Code", "accounts": [
         {"id": str(a["n"]), "label": f"account {a['n']}", "p5": r5(a["p5"]), "p7": r5(a["p7"]),
          "usable": max(a["p5"], a["p7"]) < 99} for a in accounts()]}]
-    for name in ("codex",):
+    for name in ("codex", "pi"):
         h = harness.HARNESSES.get(name)
         if not h or not h.installed():
             continue
@@ -1023,10 +1023,10 @@ def task_turns(path):
     """[{k: you|ai|tool, t, ts(epoch)}] of the main conversation, queued sends included; parsed incrementally
     (transcripts grow to megabytes and are re-checked every few seconds). A tool item carries open=True until
     its result arrives."""
-    if is_codex_path(path):
+    if is_harness_path(path):
         try:
             out = []
-            for it in codex_items(path):
+            for it in harness_items(path):
                 if it["k"] in ("you", "ai", "tool"):
                     out.append({"k": it["k"], "t": it["t"], "ts": _iso(it["ts"]), **({"open": it.get("open", False)} if it["k"] == "tool" else {})})
             return out
@@ -2045,7 +2045,7 @@ def session_id_for(pid):
                 best = d
     if best:
         return best.get("sessionId")
-    cx = codex_sid(pid)
+    cx = codex_sid(pid) or pi_sid(pid)
     if cx:
         return cx
     try:
@@ -2092,6 +2092,110 @@ def codex_rollout(sid):
 
 def is_codex_path(path):
     return bool(path) and os.path.basename(path).startswith("rollout-")
+
+
+# ── pi sessions (harness step 7): ~/.pi/agent/sessions/--<folder>--/<time>_<id>.jsonl (pi:N: ~/.pi-N/sessions) ──
+_pi_paths = {}                                 # pi session id -> its file
+
+
+def pi_sid(pid):
+    """the pi session running in this pane (from baton's extension's state file), or None"""
+    s_ = session_peek(pid, 30)
+    if s_ is not None and getattr(s_, "harness", "claude") != "pi":
+        return None
+    if s_ is not None and getattr(s_, "sid", ""):
+        if s_.rollout:
+            _pi_paths[s_.sid] = s_.rollout
+        return s_.sid
+    ppid = board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip()
+    h, pp = board.agent_of(ppid) if ppid else (None, None)
+    if not h or h.name != "pi":
+        return None
+    st = board.pi_state(pp)
+    if st.get("sid") and st.get("file"):
+        _pi_paths[st["sid"]] = st["file"]
+    return st.get("sid") or None
+
+
+def pi_session(sid):
+    p = _pi_paths.get(sid)
+    if p and os.path.exists(p):
+        return p
+    for base in [os.path.expanduser("~/.pi/agent")] + sorted(glob.glob(os.path.expanduser("~/.pi-[0-9]*"))):
+        hits = sorted(glob.glob(os.path.join(base, "sessions", "*", f"*_{sid}.jsonl")), reverse=True)
+        if hits:
+            _pi_paths[sid] = hits[0]
+            return hits[0]
+    return None
+
+
+def is_pi_path(path):
+    return bool(path) and "/sessions/--" in path and bool(re.search(r"_[0-9a-f-]{36}\.jsonl$", path))
+
+
+def is_harness_path(path):
+    return is_codex_path(path) or is_pi_path(path)
+
+
+def harness_items(path):
+    return codex_items(path) if is_codex_path(path) else pi_items(path)
+
+
+def pi_items(path):
+    """[{k: you|ai|tool|meta, t, ts (ISO)}] from a pi session file, cached by size (the transcript_items shape)"""
+    st = os.stat(path)
+    c = _hist_cache.get(path)
+    if c and c[0] == (st.st_size, st.st_mtime):
+        return c[1]
+    items, calls = [], {}
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if '"message"' not in line and '"compaction"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            ts = d.get("timestamp", "")
+            if d.get("type") == "compaction":
+                items.append({"k": "meta", "t": "context compacted", "ts": ts}); continue
+            m = d.get("message") if d.get("type") == "message" else None
+            if not isinstance(m, dict):
+                continue
+            role, content = m.get("role"), m.get("content")
+            blocks = content if isinstance(content, list) else [{"type": "text", "text": content}] if isinstance(content, str) else []
+            if role == "user":
+                text = "\n".join(b.get("text") or "" for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
+                if text:
+                    items.append({"k": "you", "t": text, "ts": ts})
+            elif role == "assistant":
+                for b in blocks:
+                    if not isinstance(b, dict):
+                        continue
+                    if b.get("type") == "text" and (b.get("text") or "").strip():
+                        items.append({"k": "ai", "t": b["text"].strip(), "ts": ts})
+                    elif b.get("type") == "toolCall":
+                        a = b.get("arguments") or {}
+                        arg = a.get("command") or a.get("path") or a.get("file_path") or a.get("pattern") or "" if isinstance(a, dict) else str(a)
+                        it = {"k": "tool", "t": (b.get("name") or "tool") + (": " + " ".join(str(arg).split())[:160] if arg else ""),
+                              "ts": ts, "open": True}
+                        items.append(it)
+                        calls[b.get("id")] = it
+            elif role == "toolResult":
+                it = calls.pop(m.get("toolCallId"), None) or (calls.pop(next(iter(calls)), None) if calls else None)
+                if it:
+                    it["open"] = False
+    out = []
+    for it in items:
+        if it["k"] == "tool" and out and out[-1]["k"] == "tool":
+            out[-1].setdefault("more", []).append(it["t"])
+            out[-1]["open"] = it["open"]
+        else:
+            out.append(it)
+    _hist_cache[path] = ((st.st_size, st.st_mtime), out)
+    if len(_hist_cache) > 24:
+        _hist_cache.pop(next(iter(_hist_cache)))
+    return out
 
 
 CX_CMD_RE = re.compile(r'(?:cmd|command)["\']?\s*[:=]\s*\[?\s*["\'`]((?:[^"\'`\\]|\\.){1,400})')
@@ -2161,6 +2265,8 @@ def transcript_path(sid):
         return None
     if sid in _cx_paths:
         return codex_rollout(sid)
+    if sid in _pi_paths:
+        return pi_session(sid)
     hits = []
     for base in [os.path.expanduser("~/.claude")] + sorted(
             os.path.join(HOME, d) for d in os.listdir(HOME) if d.startswith(".claude-")):
@@ -2173,7 +2279,7 @@ def transcript_path(sid):
                 hits.append(f)
         if hits:
             break
-    return max(hits, key=os.path.getmtime) if hits else codex_rollout(sid)
+    return max(hits, key=os.path.getmtime) if hits else (codex_rollout(sid) or pi_session(sid))
 
 
 def tool_line(b):
@@ -2185,9 +2291,9 @@ def tool_line(b):
 
 
 def transcript_items(path):
-    """[{k: you|ai|tool|meta, t, ts}] from a Claude Code transcript, cached by size (a Codex rollout: codex_items)"""
-    if is_codex_path(path):
-        return codex_items(path)
+    """[{k: you|ai|tool|meta, t, ts}] from a Claude Code transcript, cached by size (Codex and pi: harness_items)"""
+    if is_harness_path(path):
+        return harness_items(path)
     st = os.stat(path)
     c = _hist_cache.get(path)
     if c and c[0] == (st.st_size, st.st_mtime):
@@ -2500,9 +2606,21 @@ CODEX_CMDS = [
 ]
 
 
+# pi 1.0.2's own slash commands (docs/slash-commands.md)
+PI_CMDS = [
+    ("model", "Select a model"), ("thinking", "Set the thinking level"), ("new", "Start a new session"),
+    ("resume", "Switch to another saved session"), ("name", "Name the session"), ("session", "Session information"),
+    ("tree", "Navigate the session tree"), ("fork", "New session from an earlier message"), ("compact", "Compact the context"),
+    ("copy", "Copy the last reply"), ("export", "Export the session"), ("settings", "Settings"), ("hotkeys", "Keyboard shortcuts"),
+    ("reload", "Reload extensions, skills and context files"), ("quit", "Quit pi"),
+]
+
+
 def slash_commands(cwd="", hname="claude"):
     if hname == "codex":
         return [{"name": n, "desc": d, "hint": "", "kind": "built-in"} for n, d in CODEX_CMDS]
+    if hname == "pi":
+        return [{"name": n, "desc": d, "hint": "", "kind": "built-in"} for n, d in PI_CMDS]
     key = cwd
     hit = _cmd_cache.get(key)
     if hit and time.time() - hit[0] < 120:
@@ -2659,31 +2777,36 @@ def harness_meters(ss, now=None):
 
 def harness_restart(pid, h, sid):
     """restart a non-Claude session in its pane: Codex quits (/quit) and resumes its thread on the same account"""
-    if h.name != "codex":
+    if h.name not in ("codex", "pi"):
         raise ValueError(f"baton can't restart a {h.label} session yet")
     s = find(pid)
-    if s is None or getattr(s, "harness", "") != "codex":
-        raise ValueError("Codex isn't running in this pane")
+    if s is None or getattr(s, "harness", "") != h.name:
+        raise ValueError(f"{h.label} isn't running in this pane")
     sid = sid or getattr(s, "sid", "")
     if not sid:
-        raise ValueError("can't tell which Codex thread runs here")
-    acct = s.acct if re.fullmatch(r"codex(:[1-9]\d?)?", s.acct or "") else "codex"
+        raise ValueError(f"can't tell which {h.label} session runs here")
     RESTARTS[pid] = "exiting"
     codex_quit_to_shell(pid, s)
     RESTARTS[pid] = "resuming"
-    codex_type_cmd(pid, codex_cmd(acct, sid=sid))
+    if h.name == "pi":
+        acct = s.acct if re.fullmatch(r"pi(:[1-9]\d?)?(:[a-z0-9][a-z0-9._-]{0,40})?", s.acct or "") else "pi"
+        codex_type_cmd(pid, f"TOKENBATON_HOME={shlex.quote(ACC)} {shlex.quote(TOKENBATON)} {acct} --resume {shlex.quote(sid)}")
+    else:
+        acct = s.acct if re.fullmatch(r"codex(:[1-9]\d?)?", s.acct or "") else "codex"
+        codex_type_cmd(pid, codex_cmd(acct, sid=sid))
     _wait(lambda: board.agent_of(board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip())[0] is not None, 20)
     RESTARTS.pop(pid, None)
 
 
 def codex_quit_to_shell(pid, s):
-    """/quit a Codex session and wait for the shell behind it to come back; raises (leaving it as it is) otherwise"""
+    """/quit a Codex (or pi) session and wait for the shell behind it to come back; raises (leaving it as it is) otherwise"""
+    h = harness.get(getattr(s, "harness", None))
     cpid = getattr(s, "cpid", None)
-    type_text(s, harness.CODEX.exit_cmd, enter=True)
+    type_text(s, h.exit_cmd, enter=True)
     if cpid and not _wait(lambda: not os.path.exists(f"/proc/{cpid}"), 15):
-        raise ValueError("Codex didn't exit; left it as it was")
+        raise ValueError(f"{h.label} didn't exit; left it as it was")
     if not _wait(lambda: board.tmux("display-message", "-p", "-t", pid, "#{pane_current_command}").strip() in SHELLS, 8):
-        raise ValueError("Codex stopped but no shell came back in this pane")
+        raise ValueError(f"{h.label} stopped but no shell came back in this pane")
 
 
 def codex_cmd(acct, sid=None, prompt=None):
@@ -2705,6 +2828,31 @@ def codex_type_cmd(pid, cmd):
     board.tmux("send-keys", "-t", pid, *board.lit(cmd))
     time.sleep(0.1)
     board.tmux("send-keys", "-t", pid, "Enter")
+
+
+def pi_launch_cmd(req):
+    """the command typed into a new window to start pi: tokenbaton pi[:N][:provider] [--model M] ['prompt']; never an
+       Anthropic provider or model"""
+    cmd = shlex.quote(os.environ.get("TOKENBATON_TEST_LAUNCH") or TOKENBATON if TEST_MODE else TOKENBATON)
+    if TEST_MODE:
+        cmd = f"TOKENBATON_HOME={shlex.quote(ACC)} " + cmd
+    acct = str(req.get("account") or "").strip() or "pi"
+    if not re.fullmatch(r"pi(:[1-9]\d?)?(:[a-z0-9][a-z0-9._-]{0,40})?", acct):
+        raise ValueError("bad pi account")
+    if acct.split(":")[-1].startswith(harness.PI_REFUSED):
+        raise ValueError("pi is never run on an Anthropic provider here")
+    cmd += " " + acct
+    model = str(req.get("model") or "").strip()
+    if model:
+        if not re.fullmatch(r"[\w.:/-]{1,80}", model):
+            raise ValueError("bad model name")
+        if model.split("/")[0].startswith(harness.PI_REFUSED) or model.lower().startswith("claude"):
+            raise ValueError("pi is never run on Anthropic models here")
+        cmd += " --model " + shlex.quote(model)
+    prompt = str(req.get("prompt") or "").strip()
+    if prompt:
+        cmd += " " + shlex.quote(prompt)
+    return cmd
 
 
 def codex_launch_cmd(req):
@@ -2893,13 +3041,18 @@ def clear_input(pid, draft=""):
 
 def type_text(s, text, enter):
     """replace whatever is in the session's input box with text; Enter to send it"""
-    codex = getattr(s, "harness", "claude") == "codex"
+    hn = getattr(s, "harness", "claude")
+    codex = hn in ("codex", "pi")          # answered by option number, a pause before Enter (pi: the same, see below)
     if s.state == "ask":               # a question on screen: a reply goes to it as before; no drafting into it
         if not enter:
             raise ValueError("that session is showing a prompt; answer it first")
         if codex and text.strip() not in [o[0] for o in getattr(s, "codex_options", [])]:
-            raise ValueError("that Codex session is showing a prompt: answer it with one of its options ("
+            hl = harness.get(hn).label
+            raise ValueError(f"that {hl} session is showing a prompt: answer it with one of its options ("
                              + ", ".join(f"{n}. {t}" for n, t, _k in s.codex_options) + ")")
+        if hn == "pi":                 # pi: a list moved with ↑↓ and picked with Enter (the option carries its keys)
+            keys = next(o[2] for o in s.codex_options if o[0] == text.strip())
+            board.tmux("send-keys", "-t", s.id, *keys); kick(s.id); return
         if codex:                      # Codex takes an option's number as its key; an Enter after it would be typed on
             board.tmux("send-keys", "-t", s.id, text.strip()); kick(s.id); return
         board.send(s, text); kick(s.id); return
@@ -2952,6 +3105,13 @@ def send_look(pid):
     plain = [l.rstrip() for l in board.unlink(cap)]
     while plain and not plain[-1]:
         plain.pop()
+    if plain and board.pi_prompt(plain):
+        # a pi question took the box's place: the text was taken. Never read it as text left in a box: a second
+        # Enter would pick its highlighted option (found in testing: it approved a git push)
+        return None, False
+    pbox = board.pi_box(plain) if plain and not board.codex_box(plain) and not board.input_box(plain) else None
+    if pbox and board.agent_of(board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip())[0] is harness.PI:
+        return board.pi_draft(plain, pbox), False      # pi's box (its working state comes from its extension, not here)
     box = board.codex_box(plain) if plain else None
     if box:                            # a Codex screen: its '›' box between two rules, its working line above them
         above = plain[max(0, box[0] - 8):box[0]]
@@ -2974,7 +3134,7 @@ def send_gone(pid):
     plain = [l.rstrip() for l in cap]
     while plain and not plain[-1]:
         plain.pop()
-    if board.prompt_at(plain) or board.codex_prompt(plain):
+    if board.prompt_at(plain) or board.codex_prompt(plain) or board.pi_prompt(plain):
         return True
     ppid = board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip()
     return not (ppid and (board.runs_claude(ppid) or board.agent_of(ppid)[0] is not None))
@@ -4050,8 +4210,9 @@ happens. Allowed actions, exactly these:
      freshly fetched origin/main, and starts the session there; "dir" must be in a git repository with an origin).
      Use worktree for any session that will edit code in a repo other sessions are also working in.
      "harness": "codex" (or "account": "codex" / "codex:2") starts OpenAI Codex instead of Claude Code, with an optional
-     "model"; Codex sessions ask before risky commands, Claude slash commands don't apply to them, and they answer
-     their prompts by option number (a key card), never by free text.
+     "model"; "harness": "pi" (or "account": "pi" / "pi:<provider>", e.g. "pi:opencode") starts pi the same way (never
+     on an Anthropic model). Codex and pi sessions ask before risky commands, Claude slash commands don't apply to
+     them, and they answer their prompts by option number (a key card), never by free text.
      {"do": "new", "dir": "~/Projects/x", "name": "fix login", "group": "x", "track": "k1", "worktree": true, "prompt": "..."}
    "exit": end a finished session: {"do": "exit", "to": "%54", "why": "..."}. baton types /exit only if, at that
      moment, the session is "your move" with an empty input box, its folder is a git worktree with nothing uncommitted
@@ -15057,6 +15218,7 @@ def perf_loop():
 # ── harness adapters: what each agent CLI's adapter does here (bin/tokenbaton-harness) ──
 harness.CLAUDE.bind(launch_cmd=claude_launch_cmd, proc=claude_proc, session_id=session_id_for,
                     transcript_path=transcript_path, transcript_items=transcript_items)
+harness.PI.bind(launch_cmd=pi_launch_cmd, session_id=pi_sid, transcript_path=pi_session, transcript_items=pi_items)
 harness.CODEX.bind(launch_cmd=codex_launch_cmd, session_id=codex_sid, transcript_path=codex_rollout,
                    transcript_items=codex_items)
 

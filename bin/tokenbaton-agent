@@ -336,8 +336,10 @@ def cmd_run(args):
     if not args:
         return 2
     which, rest = args[0], args[1:]
+    if which == "pi" or which.startswith("pi:"):
+        return run_pi(which, rest)
     if not which.startswith("codex"):
-        print("tokenbaton: only Codex runs here so far", file=sys.stderr)
+        print("tokenbaton: only Codex and pi run here", file=sys.stderr)
         return 2
     model = resume = None
     words = []
@@ -377,6 +379,121 @@ def cmd_run(args):
         fold_back(home, acct)
         shutil.rmtree(home, ignore_errors=True)
     return rc
+
+
+# ── pi (harness step 7) ──
+PI_EXT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "tokenbaton-pi.mjs")
+PI_MODELS_TTL = 86400
+
+
+def pi_rules(d):
+    """baton's ask list for a pi session in folder d, as tokenbaton-pi.mjs reads it: [[words...], why]"""
+    return ([[p, w] for p, w in ASK] + [[p, "deploys"] for p in DEPLOY]
+            + [[p, "this repo's deploy script"] for p in repo_deploys(d)])
+
+
+def pi_default(home):
+    try:
+        s = json.load(open(os.path.join(home, "settings.json")))
+        return s.get("defaultProvider") or "", s.get("defaultModel") or ""
+    except (OSError, ValueError, AttributeError):
+        return "", ""
+
+
+def pi_first_model(provider, home):
+    """a model of this provider for an account chosen without one: pi's own list (cached a day; listing takes seconds)"""
+    cache = os.path.join(H.ACC, "pi-models.json")
+    try:
+        c = json.load(open(cache))
+        if time.time() - c.get("at", 0) < PI_MODELS_TTL and provider in c.get("models", {}):
+            return c["models"][provider]
+    except (OSError, ValueError, AttributeError):
+        c = {}
+    try:
+        out = subprocess.run([PI_BIN(), "--offline", "--list-models"], capture_output=True, text=True, timeout=60,
+                             env=dict(os.environ, PI_CODING_AGENT_DIR=home)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    models = {}
+    for line in out.splitlines()[1:]:
+        w = line.split()
+        if len(w) >= 2:
+            models.setdefault(w[0], w[1])
+    try:
+        json.dump({"at": time.time(), "models": models}, open(cache, "w"))
+    except OSError:
+        pass
+    return models.get(provider, "")
+
+
+def PI_BIN():
+    return os.environ.get("TOKENBATON_PI_BIN") or "pi"
+
+
+def pi_argv(provider, model, resume, prompt):
+    argv = [PI_BIN(), "--tui-mode", "regular", "-e", PI_EXT]
+    if model:
+        argv += (["--provider", provider] if provider and "/" not in model else []) + ["--model", model]
+    if resume:
+        argv += ["--session", resume]
+    if prompt:
+        argv += ["--", prompt]
+    return argv
+
+
+def run_pi(which, rest):
+    """tokenbaton pi[:N][:provider] [--model M] [--resume ID] [prompt...]: pi in this terminal on that account (or the
+       best one with room), with baton's extension (state for baton, approvals for risky commands). Never an Anthropic
+       provider: pi is not pointed at the Claude subscription logins"""
+    model = resume = None
+    words, i = [], 0
+    while i < len(rest):
+        if rest[i] in ("--model", "-m") and i + 1 < len(rest):
+            model = rest[i + 1]; i += 2
+        elif rest[i] in ("--resume", "-r") and i + 1 < len(rest):
+            resume = rest[i + 1]; i += 2
+        else:
+            words.append(rest[i]); i += 1
+    prompt = " ".join(words).strip() or None
+    if model and (model.split("/")[0].startswith(H.PI_REFUSED) or model.lower().startswith("claude")):
+        print("tokenbaton: pi is never run on Anthropic models here (the Claude logins are Claude Code's)", file=sys.stderr)
+        return 1
+    if which == "pi":
+        best = H.ranked("pi")
+        home1 = H.pi_home(1)
+        dp, _dm = pi_default(home1)
+        acct = next((a for a in best if a.provider == dp), None) or (best[0] if best else None)
+        if acct is None:
+            print("tokenbaton: no pi account has room (tokenbaton login pi)", file=sys.stderr)
+            return 1
+    else:
+        acct = H.account(which)
+        if which.split(":")[-1].startswith(H.PI_REFUSED):
+            print("tokenbaton: pi is never run on an Anthropic provider here", file=sys.stderr)
+            return 1
+        if not acct or not acct.logged_in:
+            print(f"tokenbaton: {which} is not logged in (tokenbaton login pi)", file=sys.stderr)
+            return 1
+    if not shutil.which(PI_BIN()):
+        print("tokenbaton: pi is not installed here (pi not found on PATH)", file=sys.stderr)
+        return 127
+    dp, dm = pi_default(acct.home)
+    if not model and acct.provider != dp:
+        model = pi_first_model(acct.provider, acct.home)
+        if not model:
+            print(f"tokenbaton: no model found for {acct.provider}; give one with --model", file=sys.stderr)
+            return 1
+    d = os.getcwd()
+    env = dict(os.environ, TOKENBATON_PI_STATE=os.path.join(H.ACC, "pi"), TOKENBATON_PI_ACCOUNT=acct.id,
+               TOKENBATON_PI_RULES=json.dumps(pi_rules(d)))
+    if acct.n != 1 or os.environ.get("TOKENBATON_PI_HOME1"):
+        env["PI_CODING_AGENT_DIR"] = acct.home
+    print(f"tokenbaton: {acct.id} ({acct.provider}{', ' + model if model else ''}) · risky commands ask first",
+          file=sys.stderr)
+    try:
+        return subprocess.call(pi_argv(acct.provider, model, resume, prompt), env=env)
+    except KeyboardInterrupt:
+        return 130
 
 
 def main(argv):

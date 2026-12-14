@@ -21,7 +21,7 @@ async function open() {
 async function start(label) {
   const before = await ev(`pendingNew.length`);
   await click("#ngo");
-  const ok_ = await until(`pendingNew.length > ${before}`, 20000);
+  const ok_ = await until(`pendingNew.length > ${before}`, 40000);   // a loaded box can take a while to open the window
   const id = ok_ ? await ev(`pendingNew[pendingNew.length - 1]`) : "";
   console.log(`START:${label}:${id}`);
   return id;

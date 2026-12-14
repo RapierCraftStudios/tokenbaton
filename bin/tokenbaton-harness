@@ -16,12 +16,13 @@ CAPS = ("auto_approve", "bg_jobs", "limit_move", "owner_claim", "restart", "appr
 
 
 class Harness:
-    def __init__(self, name, label, procs, caps=(), cmdline=None, binary=None, exit_cmd="/exit"):
+    def __init__(self, name, label, procs, caps=(), cmdline=None, binary=None, exit_cmd="/exit", exe=()):
         self.name, self.label, self.procs = name, label, tuple(procs)
         self.caps = frozenset(caps)
         self.cmdline = cmdline            # a further check on /proc/<pid>/cmdline when the comm alone is not enough
         self.binary = binary or self.procs[0]
         self.exit_cmd = exit_cmd
+        self.exe = tuple(exe)             # a further check on /proc/<pid>/exe's name (pi: a node process named pi)
         self.fn = {}                      # hooks bound by the program that loads this module (bind)
 
     def can(self, cap):
@@ -38,6 +39,12 @@ class Harness:
     def matches(self, pid, comm):
         if comm not in self.procs:
             return False
+        if self.exe:
+            try:
+                if not os.path.basename(os.readlink(f"/proc/{pid}/exe")).startswith(self.exe):
+                    return False
+            except OSError:
+                return False
         if not self.cmdline:
             return True
         try:
@@ -56,10 +63,10 @@ class Harness:
 CLAUDE = Harness("claude", "Claude Code", ["claude"], caps=CAPS)
 # Codex: approvals are answered by you or baton's rules; restarts and limit moves go through tokenbaton-agent
 CODEX = Harness("codex", "Codex", ["codex"], caps=("approvals", "restart", "limit_move"), exit_cmd="/quit")
-# pi runs on node; its command line names the package
-PI = Harness("pi", "pi", ["node", "pi"], caps=("approvals", "limit_move", "restart"), cmdline="pi-coding-agent",
-             binary="pi", exit_cmd="/quit")
-HARNESSES = {"claude": CLAUDE, "codex": CODEX}     # pi is registered by the step that teaches baton to read it
+# pi runs on node and names its process "pi" (comm and command line, checked on 1.0.2); approvals come from
+# tokenbaton-pi.mjs in sessions tokenbaton starts; limit moves for pi are not built yet
+PI = Harness("pi", "pi", ["pi"], caps=("approvals", "restart"), binary="pi", exit_cmd="/quit", exe=("node", "bun"))
+HARNESSES = {"claude": CLAUDE, "codex": CODEX, "pi": PI}
 DEFAULT = CLAUDE
 
 
