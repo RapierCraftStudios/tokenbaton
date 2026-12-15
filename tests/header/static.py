@@ -42,7 +42,7 @@ for b in re.findall(r"<button[^>]*>", head):
     m = re.search(r'id="(\w+)"', b)
     check(f"button {m.group(1) if m else b[:40]} has a name", "aria-label=" in b or "title=" in b)
 
-css = SRC[SRC.index("/* ══ the top header (2026-12-13)"):SRC.index("</style></head>")]
+css = SRC[SRC.index("/* ══ the top header (2026-12-13)"):SRC.index("/* per-project copilots: the switcher")]
 rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
 weights = set(re.findall(r"font-weight:(\d+)", rules)) | set(re.findall(r"font:(\d{3}) ", rules))
 check("two font weights (400, 600)", weights <= {"400", "600"}, weights)

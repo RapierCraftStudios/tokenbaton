@@ -1426,13 +1426,15 @@ del.dstale{color:var(--faint);text-decoration-color:var(--dim)}
 @media (max-width:699px),(pointer:coarse){.clab{height:44px;font-size:15px;padding:0 12px}.cnotes{font-size:13px}}
 @media (prefers-reduced-motion:reduce){.clab{transition:none}}
 /* Workspace controls stay reachable with the keyboard up. */
+#decsheetb{overflow-anchor:none}
+#cop button,#decsheet button{touch-action:manipulation}
 #coplatest[hidden],#copconflict[hidden]{display:none!important}
 #coplatest{align-self:center;flex:none;border-radius:18px}
 #copconflict{padding:6px 10px;color:var(--text)}
 .roomnav{display:flex;flex:none;gap:4px;align-items:center;padding:2px 8px;border-top:1px solid var(--line2)}
 .roomnav button{flex:1;min-width:0;height:36px;font:inherit;color:var(--dim);background:transparent;border:0;cursor:pointer}
 .roomnav button:hover,.roomnav #copchat{color:var(--text);background:var(--panel)}
-#cop .coplog{min-height:0;overscroll-behavior:contain}
+#cop .coplog{min-height:0;overscroll-behavior:contain;scrollbar-gutter:stable}
 @media(max-width:820px){
   #copfocus{display:none}
   .roomnav button{height:40px;font-size:13px}
@@ -2414,6 +2416,7 @@ ptRegister("sketch", {
 // the tab on screen (the Sketch panel on a phone, outside the terminal view, or when the tab is full)
 function skArrived(ev) {
   if (!ev || ev.error || !ev.id) return;
+  skFresh([ev]);  // the stream can announce a new version before the next poll
   const id = "@sketch:" + ev.id, held = ptHolders(id);
   if (SK.open && SK.id === ev.id) skOpen(ev.id, 0, true);
   if (held.length) {
@@ -4224,7 +4227,14 @@ document.addEventListener("click", e => {
   if (act === "go") decGo(x);
   else if (act === "sketch") skShow(x.sketch);
   else if (act === "approve") decApprove(x);
-  else if (act === "answer") decAnswer(x, +b.dataset.o, "");
+  else if (act === "answer") {
+    const option = +b.dataset.o;
+    if (e.pointerType === "touch") {
+      // Paint the pressed state before rebuilding a long decisions sheet.
+      b.classList.add("tap");
+      setTimeout(() => { if (!DEC.gone.has(x.id)) decAnswer(x, option, ""); }, 0);
+    } else decAnswer(x, option, "");
+  }
   else if (act === "send") { const t = $("[data-dec-txt]", row).value.trim(); if (!t) return; delete DEC.txt[x.id]; decAnswer(x, -1, t); }
   else if (act === "key") decKey(x, b.dataset.k);
   else if (act === "dismiss") decOp(x, "dismiss");

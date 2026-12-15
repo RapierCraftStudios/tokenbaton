@@ -69,7 +69,7 @@ const STREAM = `(() => {
       const w = ms => new Promise(r => setTimeout(r, ms));
       for (const e of window.__evs) { c.enqueue(L(e)); await w(120); }
       for (const t0 = Date.now(); window.__hold && Date.now() - t0 < 120000;) await w(100);   // the answer goes on until the test lets it end
-      c.enqueue(L({t: "done", actions: [], memory: [], text: ""})); window.__done = true; c.close(); } }),
+      c.enqueue(L({t: "done", actions: [], memory: [], text: ""})); c.enqueue(L({t: "end"})); window.__done = true; c.close(); } }),
       {status: 200, headers: {"Content-Type": "application/x-ndjson"}}));
   };
   window.__play = evs => { window.__evs = evs; window.__done = false; window.__hold = true; COP.busy = false; copSend("e2e " + Math.random()); return true; };

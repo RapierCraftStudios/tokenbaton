@@ -57,7 +57,8 @@ class H(BaseHTTPRequestHandler):
         if p in ("/", "/index.html"):
             html = open(os.environ.get("COPMODE_HTML") or os.path.join(REPO, "bin", "tokenbaton-board-web.html"), encoding="utf-8").read()
             html = html.replace("<head>", "<head>" + HEAD, 1)
-            html = html.replace("</body>", '<script src="/__copmode/fixture.js"></script></body>', 1)
+            # The script also contains an inert HTML fragment with a closing body tag.
+            html = '<script src="/__copmode/fixture.js"></script></body>'.join(html.rsplit("</body>", 1))
             return self.send(200, html, MIME[".html"])
         if p == "/__copmode/data.json":
             return self.send(200, fixture())
@@ -82,7 +83,7 @@ class H(BaseHTTPRequestHandler):
             except OSError:
                 return
         F = fixture()
-        api = {"/api/sessions": F["sessions"], "/api/copilot/history": {"items": []}, "/api/copilot/questions": F["questions"],
+        api = {"/api/sessions": F["sessions"], "/api/copilot/draft": {"version": 0, "text": ""}, "/api/copilot/history": {"items": []}, "/api/copilot/questions": F["questions"],
                "/api/copilot/auto": STATIC["auto"], "/api/copilot/aa": STATIC["aa"], "/api/copilot/memory": F["memory"],
                "/api/sketches": F["sketches"], "/api/artifacts": F["artifacts"], "/api/work": {"items": []}, "/api/perf": {}}
         if p in api:
