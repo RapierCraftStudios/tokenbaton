@@ -3927,7 +3927,7 @@ async function copApprove(mi, ci, btn, pick) {
 // proposals nobody approved, sessions asking), rendered from D alone: no fetch to open it. One render function feeds
 // every place it shows: the copilot panel's top section (#copdec), panel tiles of kind "decisions", and the phone sheet
 // (#decsheet). A click hides the item in the same frame (DEC.gone) and the server confirms on the next poll ──
-const DEC = {gone: new Map(), ung: new Set(), x: new Set(), txt: {}, edit: new Set(), ed: {}, v: 0, later: false, open: LS("baton.decopen", true), sheet: false};
+const DEC = {gone: new Map(), ung: new Set(), x: new Set(), txt: {}, edit: new Set(), ed: {}, v: 0, later: false, open: LS("baton.decopen", true), sheet: false, hold: new Map(), last: null};
 const decD = () => D.decisions || {items: [], later: [], n: 0};
 // the server's items (minus those handled on this page, and the server's copy of a card about to run by itself) and this
 // page's own (decLocal: a chat card or question the server doesn't hold yet, or a card in its undo window)
@@ -3963,6 +3963,14 @@ const decFind = id => decD().items.find(x => x.id === id) || decD().later.find(x
 const decTr = (s, n) => { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
 const decUntil = u => { const d = new Date(u * 1000); return (d.toDateString() === new Date().toDateString() ? "" : d.toLocaleDateString([], {weekday: "short"}) + " ") + ghm(u); };
 function decGone(id) { DEC.gone.set(id, Date.now()); DEC.v++; }
+function decHeld(id, e) {                       // true: drop this tray action as the rest of a double tap; else arm the guard
+  const now = Date.now(), h = DEC.hold, L = DEC.last, pt = e.detail > 0 && (e.clientX || e.clientY);   // el.click() and keys: no spot
+  if (now < (h.get(id) || 0)) return true;
+  if (L && now < L.t + 500 && L.id !== id && (e.detail > 1 || pt && L.pt && Math.abs(e.clientX - L.x) < 24 && Math.abs(e.clientY - L.y) < 24)) return true;
+  for (const [k, t] of h) if (t <= now) h.delete(k);
+  h.set(id, now + 500); DEC.last = {id, t: now, pt, x: e.clientX, y: e.clientY};
+  return false;
+}
 // what the chat's card showed besides its text (the tray is the card's only place since the chat labels): a new
 // session's name, group, worktree and tracker; when an exit card sends /exit, and the session's folder
 function decCardMeta(c) {
@@ -4224,11 +4232,12 @@ document.addEventListener("click", e => {
   if (act === "all") return decApproveAll();
   if (act === "x" && x) { DEC.x.has(x.id) ? DEC.x.delete(x.id) : DEC.x.add(x.id); return; }        // the <details> toggles itself
   if (!x || DEC.gone.has(x.id) || x.retired) return;
-  // an item that answers leaves the queue and the next one slides under the pointer: the rest of a double or triple click
-  // (or an impatient second tap) must not answer that one too
+  // double-tap guard, per item (2026-12-15: one global hold dropped a quick action on a different card). A repeat tap on
+  // the same item within 500 ms is ignored, so a double tap never answers or approves twice. An item that answers leaves
+  // the queue and the next one slides under the pointer: the rest of that double or triple click (a pointer click with
+  // detail > 1, or one within 24 px of the last action's spot) must not act on the newcomer. Any other card goes through.
   const ACT = act === "approve" || act === "answer" || act === "send" || act === "key" || act === "dismiss";
-  if (ACT && Date.now() < (DEC.hold || 0)) return;
-  if (ACT) DEC.hold = Date.now() + 500;
+  if (ACT && decHeld(x.id, e)) return;
   if (act === "edit") { DEC.edit.add(x.id); DEC.v++; decDraw(); const f = $(`.deci[data-id="${CSS.escape(x.id)}"] [data-dec-ed]`, b.closest(".decbox,.decsheet")); f?.focus(); return; }
   if (act === "cancel") { DEC.edit.delete(x.id); delete DEC.ed[x.id]; DEC.v++; return decDraw(); }
   if (act === "save") return decSave(x, row);

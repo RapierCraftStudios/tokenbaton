@@ -12,13 +12,20 @@ const count = sel => ev(`document.querySelectorAll(${Q(sel)}).length`);
 const exists = sel => ev(`!!document.querySelector(${Q(sel)})`);
 const visible = sel => ev(`(() => { const e = document.querySelector(${Q(sel)}); if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })()`);
 const click = sel => ev(`(() => { const e = document.querySelector(${Q(sel)}); if (!e) return false; e.click(); return true; })()`);
-// Consecutive deliberate actions must be outside the tray's double-tap guard.
-const nextAction = async sel => {
-  if (!await until("Date.now() >= (DEC.hold || 0)", 2000, 25)) throw Error("tray action guard did not clear");
-  return click(sel);
-};
+// real input at a button's centre (CDP), like a hand: n mouse clicks (clickCount 1..n) or n touch taps, `gap` ms apart
+const spot = sel => ev(`(() => { const e = document.querySelector(${Q(sel)}); if (!e) return null; e.scrollIntoView({block: "center"}); const r = e.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
+const mouseClicks = async (sel, n, gap) => { const r = await spot(sel); if (!r) return false;
+  for (let i = 1; i <= n; i++) { await b.cdp("Input.dispatchMouseEvent", {type: "mousePressed", x: r.x, y: r.y, button: "left", clickCount: i});
+    await b.cdp("Input.dispatchMouseEvent", {type: "mouseReleased", x: r.x, y: r.y, button: "left", clickCount: i}); if (i < n) await sleep(gap); }
+  return true; };
+const taps = async (sel, n, gap) => { const r = await spot(sel); if (!r) return false;
+  for (let i = 1; i <= n; i++) { await b.cdp("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [{x: r.x, y: r.y}]});
+    await b.cdp("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []}); if (i < n) await sleep(gap); }
+  return true; };
 const gone = (id, ms = 8000) => until(`!document.querySelector(${Q(ITEM(id))}) || document.querySelector(${Q(ITEM(id))}).classList.contains("later")`, ms, 50);
 const reqs = (re) => requests.filter(r => re.test(r));
+const acts = () => reqs(/POST \/api\/(decisions|key|send|copilot\/(batch|question|approve))\b/);   // what a tray action posts
+const idsIn = (box = "") => ev(`[...new Set([...document.querySelectorAll(${Q((box ? box + " " : "") + SEL.item)})].filter(e => !e.classList.contains("later")).map(e => e.dataset.id))]`);   // open items, each once
 const apiDec = () => ev(`fetch("/api/decisions").then(r => r.json())`);
 const ids = {};   // filled from the tray itself
 try {
@@ -91,18 +98,52 @@ try {
   check("the badge count dropped to 7", await until(`document.querySelector(${Q(SEL.badgeN)})?.textContent.trim() === "7"`, 5000));
   const qs = await ev(`fetch("/api/copilot/questions").then(r => r.json())`).catch(() => null);
 
-  // approve one card (label) -> a batch request
+  // two different cards back to back, no wait between them: approve the label card, then dismiss the layout card.
+  // The tray's double-tap guard is per item, so the second action is never dropped (it was one global 500 ms hold).
   requests.length = 0;
-  await nextAction(`${ITEM(ids["label:" + cfg.I[1]])} ${SEL.b("approve")}`);
-  check("Approve on a card removes it", await gone(ids["label:" + cfg.I[1]]));
-  check("Approve went through /api/copilot/batch", reqs(/POST \/api\/copilot\/batch/).length >= 1, requests);
+  const lab = ids["label:" + cfg.I[1]], lay = ids["layout:"];
+  const both = await ev(`(() => { const a = document.querySelector(${Q(ITEM(lab) + " " + SEL.b("approve"))}), d = document.querySelector(${Q(ITEM(lay) + " " + SEL.b("dismiss"))});
+    if (!a || !d) return false; a.click(); document.querySelector(${Q(ITEM(lay) + " " + SEL.b("dismiss"))}).click(); return true; })()`);
+  check("approve card A and dismiss card B back to back: both buttons were there", both);
+  check("card A (label) leaves", await gone(lab));
+  check("card B (layout) leaves", await gone(lay));
+  await sleep(800);
+  check("A's approve went through /api/copilot/batch", reqs(/POST \/api\/copilot\/batch/).length >= 1, requests);
+  check("B's dismiss posted to /api/decisions (once)", reqs(/POST \/api\/decisions/).length === 1, requests);
   check("the session got its label", await until(`byId(${Q(cfg.I[1])})?.label === "Billing fix"`, 8000));
+  check("the server has neither card open any more", await until(`fetch("/api/decisions").then(r => r.json()).then(d => !d.items.some(x => x.id === ${Q(lab)} || x.id === ${Q(lay)}))`, 8000));
 
-  // dismiss the layout card
+  // a double click (real mouse, clickCount 1 then 2, 60 ms apart) on one card's Dismiss: exactly one request, and the
+  // card that slides into its place is not dismissed by the second click
+  await sleep(600);
   requests.length = 0;
-  await nextAction(`${ITEM(ids["layout:"])} ${SEL.b("dismiss")}`);
-  check("Dismiss removes the card", await gone(ids["layout:"]));
-  check("Dismiss posted to /api/decisions", reqs(/POST \/api\/decisions/).length === 1, requests);
+  const kid = ids["key:" + cfg.ask], n0 = await idsIn();
+  check("double click on the key card's Dismiss", await mouseClicks(`${ITEM(kid)} ${SEL.b("dismiss")}`, 2, 60));
+  check("the key card leaves", await gone(kid));
+  await sleep(1200);
+  check("the double click sent exactly one request (one POST /api/decisions, nothing else)", acts().length === 1 && reqs(/POST \/api\/decisions/).length === 1, requests);
+  const n1 = await idsIn();
+  check("only the key card left the tray", n0.filter(i => !n1.includes(i)).join() === kid && n1.length === n0.length - 1, [n0, n1, kid]);
+
+  // phone: a double tap (two real touch taps at one spot, 80 ms apart) on a send card's Dismiss in the Decisions sheet
+  await b.cdp("Emulation.setTouchEmulationEnabled", {enabled: true, maxTouchPoints: 1});
+  await b.viewport(390, 844, true); await b.goto();
+  await until(`!!document.querySelector(${Q(SEL.badge)})`, 15000);
+  await click(SEL.badge);
+  await until(`document.querySelectorAll(${Q(SEL.sheetBody + " " + SEL.item)}).length >= 1`, 5000);
+  const sid1 = ids["send:" + cfg.I[0]], p0 = await idsIn(SEL.sheetBody);
+  await sleep(600);
+  requests.length = 0;
+  check("phone: double tap on a send card's Dismiss in the sheet", await taps(`${SEL.sheetBody} ${ITEM(sid1)} ${SEL.b("dismiss")}`, 2, 80));
+  check("phone: the card leaves", await gone(sid1));
+  await sleep(1200);
+  check("phone: the double tap sent exactly one request", acts().length === 1 && reqs(/POST \/api\/decisions/).length === 1, requests);
+  const p1 = await idsIn(SEL.sheetBody);
+  check("phone: only that card left the sheet", p0.filter(i => !p1.includes(i)).join() === sid1 && p1.length === p0.length - 1, [p0, p1, sid1]);
+  await b.cdp("Emulation.setTouchEmulationEnabled", {enabled: false});
+  await b.viewport(1440, 900, false); await b.goto();
+  await ev(`(WAIT.open = true), localStorage.setItem("baton.waitopen", "true"), copToggle(true), 1`);
+  await until(`!!document.querySelector(${Q(SEL.item)})`, 15000, 100);
 
   // snooze the send to I3 for an hour
   const sid = ids["send:" + cfg.I[2]];
@@ -137,7 +178,7 @@ try {
   await sleep(1500);
   check("Approve all sent exactly one /api/copilot/batch request", reqs(/POST \/api\/copilot\/batch/).length === 1, requests);
   check("no per-card /api/key or /api/send requests", !reqs(/POST \/api\/(key|send)\b/).length, requests);
-  check("the approvals are gone (send I1, send I3, key)", await until(`!document.querySelector(${Q(SEL.item + '[data-kind="approval"]')})`, 15000));
+  check("the approvals are gone", await until(`!document.querySelector(${Q(SEL.item + '[data-kind="approval"]')})`, 15000));
   await shot("tray-after-all");
 } catch (e) { check("page run", false, String(e && e.stack || e)); }
 b.close();
