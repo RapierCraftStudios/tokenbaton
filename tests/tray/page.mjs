@@ -12,6 +12,11 @@ const count = sel => ev(`document.querySelectorAll(${Q(sel)}).length`);
 const exists = sel => ev(`!!document.querySelector(${Q(sel)})`);
 const visible = sel => ev(`(() => { const e = document.querySelector(${Q(sel)}); if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })()`);
 const click = sel => ev(`(() => { const e = document.querySelector(${Q(sel)}); if (!e) return false; e.click(); return true; })()`);
+// Consecutive deliberate actions must be outside the tray's double-tap guard.
+const nextAction = async sel => {
+  if (!await until("Date.now() >= (DEC.hold || 0)", 2000, 25)) throw Error("tray action guard did not clear");
+  return click(sel);
+};
 const gone = (id, ms = 8000) => until(`!document.querySelector(${Q(ITEM(id))}) || document.querySelector(${Q(ITEM(id))}).classList.contains("later")`, ms, 50);
 const reqs = (re) => requests.filter(r => re.test(r));
 const apiDec = () => ev(`fetch("/api/decisions").then(r => r.json())`);
@@ -88,14 +93,14 @@ try {
 
   // approve one card (label) -> a batch request
   requests.length = 0;
-  await click(`${ITEM(ids["label:" + cfg.I[1]])} ${SEL.b("approve")}`);
+  await nextAction(`${ITEM(ids["label:" + cfg.I[1]])} ${SEL.b("approve")}`);
   check("Approve on a card removes it", await gone(ids["label:" + cfg.I[1]]));
   check("Approve went through /api/copilot/batch", reqs(/POST \/api\/copilot\/batch/).length >= 1, requests);
   check("the session got its label", await until(`byId(${Q(cfg.I[1])})?.label === "Billing fix"`, 8000));
 
   // dismiss the layout card
   requests.length = 0;
-  await click(`${ITEM(ids["layout:"])} ${SEL.b("dismiss")}`);
+  await nextAction(`${ITEM(ids["layout:"])} ${SEL.b("dismiss")}`);
   check("Dismiss removes the card", await gone(ids["layout:"]));
   check("Dismiss posted to /api/decisions", reqs(/POST \/api\/decisions/).length === 1, requests);
 

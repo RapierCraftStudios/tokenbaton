@@ -1743,7 +1743,7 @@ addEventListener("resize", () => AC.close()); addEventListener("blur", () => AC.
 
 
 // ── copilot: side panel. It reads your sessions; anything it wants done becomes a card you approve ──
-const COP = {open: matchMedia("(max-width:699px)").matches || LS("baton.cop", false), busy: false, items: null, w: LS("baton.copw", 420), exp: new Set(), v: 0,
+const COP = {open: !POP && (matchMedia("(max-width:699px)").matches || LS("baton.cop", false)), busy: false, items: null, w: LS("baton.copw", 420), exp: new Set(), v: 0,
   cur: LS("baton.copcur", "")};     // which copilot the panel shows: "" the main one, else a project copilot's key
 // per-project copilots: every copilot call names the one the panel shows
 const copQ = (pre = "?") => COP.cur ? `${pre}cop=${encodeURIComponent(COP.cur)}` : "";
@@ -4072,7 +4072,15 @@ function decGo(x) {
   const L = () => $("#coplog"), find = x.local ? () => $(`#coplog .clab[data-lab="${x.mi}:${x.ci}"]`) : x.kind === "question"
     ? () => { const I = COP.items || []; for (let mi = I.length - 1; mi >= 0; mi--) { const ci = (I[mi].acts || []).findIndex(a => a.do === "ask" && a.q === x.q); if (ci >= 0) return $(`#coplog .clab[data-lab="${mi}:${ci}"]`); } return null; }
     : () => { const l = decFindCard(x); return !l ? null : l.ci !== undefined ? $(`#coplog .clab[data-lab="${l.mi}:${l.ci}"]`) || L()?.children[l.mi] : L()?.children[l.mi]; };
-  const go = n => { const el = find(); if (el) { el.scrollIntoView({block: "center"}); el.classList.add("dechl"); setTimeout(() => el.classList.remove("dechl"), 1800); }
+  const go = n => {
+    let el = find();
+    // After reload, a pending question can outlive its inline chat card.
+    if (!el && x.kind === "question" && (!COP.loading || !n)) {
+      if (narrow()) decSheet(true); else decOpen();
+      el = $(`${narrow() ? "#decsheetb" : "#copdec"} .deci[data-id="${CSS.escape(x.id)}"]`);
+      if (!el) return;
+    }
+    if (el) { el.scrollIntoView({block: "center"}); el.classList.add("dechl"); setTimeout(() => el.classList.remove("dechl"), 1800); }
     else if (n > 0) setTimeout(() => go(n - 1), 150); };           // the chat may still be loading
   go(12);
 }
@@ -4551,7 +4559,12 @@ function workspaceInit() {
     const d = draftFor(); d.text = d.conflict.text; d.conflict = null; d.dirty = false;
     localStorage.removeItem(d.storage); displayDraft(d);
   };
-  setInterval(() => { if (COP.open && !document.hidden && navigator.onLine) syncDraft(); }, 5000);
+  if (!POP) setInterval(() => {
+    if (!COP.open || document.hidden || !navigator.onLine) return;
+    const tile = document.activeElement?.closest(".tile.typing");
+    if (tile && performance.now() - PRED[tile.dataset.key]?.key < 1000) return;
+    syncDraft();
+  }, 5000);
   document.addEventListener("visibilitychange", () => { if (COP.open) syncDraft(); });
   window.addEventListener("online", () => { if (COP.open) syncDraft(); });
   $("#coplatest").onmousedown = e => e.preventDefault();
@@ -6209,7 +6222,8 @@ function wheelTo(p, lines, ev) {             // lines < 0: up
 }
 const takesMouse = p => !!screens[p?.dataset.key]?.mouse;
 function follow(id) {
-  $$(`.panel.tile[data-key="${CSS.escape(id)}"] .scrwrap`).forEach(w => { w.dataset.follow = "1"; w.scrollTop = w.scrollHeight; });
+  // Live tiles already follow each screen update. Only jump if the reader scrolled back.
+  $$(`.panel.tile[data-key="${CSS.escape(id)}"] .scrwrap[data-follow="0"]`).forEach(w => { w.dataset.follow = "1"; w.scrollTop = w.scrollHeight; });
 }
 function drawScreen(p, id, width, later) {     // width: the .scrwrap's clientWidth, if the caller measured it; later: collects scrolls
   const scr = screens[id]; if (!scr) return;
@@ -6322,6 +6336,8 @@ function ansiLines(text, cy, cx) {
     return s.href ? `<a class="ul" href="${esc(s.href)}" target="_blank" rel="noopener">${h}</a>` : h;
   };
   lines.forEach((line, y) => {
+    // Plain rows preserve the current style and need no per-cell cursor or escape parsing.
+    if (y !== cy && !line.includes("\x1b")) { outs.push(span(line, st)); return; }
     let col = 0, buf = "", i = 0;
     const flush = () => { out += span(buf, st); buf = ""; };
     while (i < line.length) {
@@ -6439,7 +6455,12 @@ function predCheck(id) {                          // the program never drew it (
   }, 250);
 }
 predCheck.t = {};
-function predDraw(id) { $$(`.panel.tile[data-key="${CSS.escape(id)}"]`).forEach(p => predPaint(p, id)); }
+function predDraw(id) {
+  // The queued draw paints both the new screen and the prediction in the same frame.
+  // Applying the new cursor to the previous DOM here can erase an echoed character.
+  if (drawRaf && dirtyScr.has(id)) return;
+  $$(`.panel.tile[data-key="${CSS.escape(id)}"]`).forEach(p => predPaint(p, id));
+}
 function predPaint(p, id) {                       // the guess on its row, after the row is drawn from the real screen
   const pre = $("pre.scr", p); if (!pre) return;
   for (const sp of $$(".pred", pre)) { const d = sp.closest("pre.scr > div"); if (d && d._h !== undefined) d.innerHTML = d._h; else sp.textContent = ""; }
@@ -7347,6 +7368,11 @@ ws_.addEventListener("compositionend", e => { const t = e.target; if (t.classLis
 ws_.addEventListener("beforeinput", e => {
   const t = e.target; if (!t.classList?.contains("kin")) return;
   const id = t.closest(".panel").dataset.key;
+  // Avoid editing and clearing the hidden textarea for each ordinary keystroke.
+  // Leave composing and non-cancelable input to the input/compositionend handlers.
+  if (e.inputType === "insertText" && e.cancelable && !e.isComposing && !t.value && e.data) {
+    e.preventDefault(); queueKey(id, {text: e.data}); return;
+  }
   if (e.inputType === "deleteContentBackward" && !t.value) { e.preventDefault(); queueKey(id, {key: "BSpace"}); }
   if (e.inputType === "insertLineBreak") { e.preventDefault(); queueKey(id, {key: "Enter"}); }
 });

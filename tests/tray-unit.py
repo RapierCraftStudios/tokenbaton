@@ -52,6 +52,10 @@ def item(pred, d=None):
     return next((x for x in d["items"] if pred(x)), None)
 
 
+# A fresh board can finish migration and poll before the first copilot turn.
+bw.dec_migrate()
+bw.dec_log_follow()
+
 # ── turn 1: two cards and a question; turn 2 (later) proposes something else ──
 A = {"do": "send", "to": "%38", "text": "run the tests", "why": "it finished the fix"}
 B = {"do": "label", "to": "%41", "label": "docs", "why": "unnamed"}

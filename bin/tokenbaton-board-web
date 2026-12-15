@@ -6662,6 +6662,11 @@ def dec_log_follow():
     F = _dec_follow
     try:
         st = os.stat(COP_LOG)
+    except FileNotFoundError:
+        # The first turn may create the log after migration. Its entire contents
+        # are new, so the first successful stat must start at byte zero.
+        F.update(ino=-1, off=0, head=b"")
+        return
     except OSError:
         return
     if F["ino"] is None:                          # first look in this process: from where the log ends now
@@ -15908,6 +15913,7 @@ def main():
     try:                                    # first start with the decision store: today's tray, questions and cards into it
         t0 = time.time()
         n = dec_migrate()
+        dec_log_follow()                       # establish the cursor before serving requests
         if n:
             print(f"decision store: migrated {n} cards and the questions in {time.time() - t0:.1f} s", flush=True)
         ds().prune()
