@@ -3459,6 +3459,7 @@ def batch_card(c, seen=None):
     if do == "archive":
         meta_update(pid, archived=True, archived_at=time.time(), unarchive_seen=time.time())
         meta_pop(pid, "unarchive_req")
+        _track_hook(track_release_archived, pid)
         return {"done": "archived"}
     if do == "unarchive":
         meta_update(pid, archived=False)
@@ -4602,9 +4603,11 @@ tracker: a live row at the top of the panel that answers "where is X right now".
 ```
    Short ids (k1, k2…); same id = update: send only what changed, with a "note" (one line: what happened). status is
    one of on track | waiting | blocked | done | failed; stage must be one of its stages; eta is free text, best as
-   "HH:MM" or "+40m"; links add to the existing ones. Link the sessions, tasks, watches and PR/run doing the work:
+   "HH:MM" or "+40m"; links add to the existing ones; "unlink": {"sessions": [...], "tasks": [...], "watches": [...],
+   "prs": [...], "runs": [...]} removes those links (a session that is no longer doing the work, say). Link the sessions, tasks, watches and PR/run doing the work:
    baton then updates the tracker by itself between your turns (a linked watch's result, a linked task's answer, a
-   linked session's state; it flags it blocked while a linked session needs the user). Linked PRs and Actions runs
+   linked session's state; it flags it blocked while a linked session needs the user, never for an archived session, and
+   never reopens a done or failed tracker: only your own status update does). Linked PRs and Actions runs
    baton polls on GitHub itself every few minutes: a PR opening, checks going green or red, a merge, a run finishing
    arrive as baton notes, and red required checks (those the base branch requires; a red check that isn't required is
    only noted as "non-required red") or a failed run flag it blocked (a PR closed unmerged: failed), so you need no
@@ -9545,6 +9548,7 @@ def auto_run_card(c):
         return "updated"
     if c["do"] == "archive":
         meta_update(s.id, archived=True)
+        _track_hook(track_release_archived, s.id)
         sessions(fresh=True)
         return "archived"
     raise ValueError("not an automatic action")
@@ -11958,10 +11962,21 @@ def track_one(a, now=None):
         old_k = next((k for k in trackers()["trackers"] if k["id"] == tid), None)
         sess += (old_k or {}).get("links", {}).get("sessions", [])
         links = track_links(raw, track_slugs(sess))
+    unlink = None
+    if "unlink" in a:
+        raw = a.get("unlink")
+        if not isinstance(raw, dict):
+            raise ValueError('unlink must be {"sessions": [...], "tasks": [...], "watches": [...], "prs": [...], "runs": [...]}')
+        old_k = next((k for k in trackers()["trackers"] if k["id"] == tid), None)
+        unlink = track_links(raw, track_slugs((old_k or {}).get("links", {}).get("sessions", [])))
+        for x in ("prs", "runs", "urls"):          # a PR or run matches whichever way it was written (URL or owner/repo#N)
+            unlink[x] = {_gh_key(u) for u in unlink[x]} | {u.lower() for u in unlink[x]}
     res = {}
 
     def up(d):
         k = next((k for k in d["trackers"] if k["id"] == tid), None)
+        if k is None and unlink is not None:
+            raise ValueError(f"no tracker {tid} to unlink from")
         new = k is None
         if new:
             title = _wclean(a.get("title"), 100)
@@ -12008,10 +12023,29 @@ def track_one(a, now=None):
         if links is not None:
             for x in TRACK_LINKS:
                 k["links"][x] = (k["links"].get(x, []) + [v for v in links[x] if v not in k["links"].get(x, [])])[-10:]
+        if unlink is not None:
+            gone = []
+            for x in TRACK_LINKS:
+                kill = unlink[x]
+                if x in ("prs", "runs", "urls"):
+                    keep = [v for v in k["links"].get(x, []) if not ((_gh_key(v)[0] and _gh_key(v) in kill) or v.lower() in kill)]
+                else:
+                    keep = [v for v in k["links"].get(x, []) if v not in kill]
+                gone += [v for v in k["links"].get(x, []) if v not in keep]
+                k["links"][x] = keep
+            ab = k.get("auto_block")                 # a blocked flag set by a link just removed goes with it
+            if ab and any(ab.get("why", "").lower() in (f"session {v}", f"watch {v}") or
+                          (_gh_key(v)[0] and ab.get("why", "").lower() == f"github {_gh_key(v)[1]}".lower()) for v in gone):
+                if k["status"] == "blocked":
+                    k["status"] = ab.get("prev") or "on track"
+                k.pop("auto_block", None)
+            res["unlinked"] = gone
         note = _wclean(a.get("note"), 300) or ("tracking started" if new else "")
         if note or new or status:
             _track_hist(k, note or f"status: {k['status']}", "copilot", now)
         res.update(op="tracking" if new else "updated", id=tid, title=k["title"])
+        if unlink is not None and not (note or status):
+            _track_hist(k, "unlinked " + (", ".join(res["unlinked"]) or "nothing (none of those were linked)"), "copilot", now)
     trackers(up)
     cop_log(ev="track", id=tid, a={x: a.get(x) for x in ("title", "stage", "status", "eta", "note") if x in a})
     return res
@@ -12071,6 +12105,8 @@ def track_on_session(e, now=None):
             "job": "is waiting on its own job", "gone": "closed"}.get(to, to)
     if frm == "busy" and to == "busy":
         return []
+    if meta_load()["panes"].get(pid, {}).get("archived"):
+        return track_release_archived(pid, now)  # archived: parked, never a status or a note on any tracker
 
     def st(k):
         ab = k.get("auto_block")
@@ -12082,6 +12118,25 @@ def track_on_session(e, now=None):
             k["status"] = ab.get("prev") or "on track"
             k.pop("auto_block", None)
     return _track_auto(lambda k: pid in k.get("links", {}).get("sessions", []), f"{name} {what}", st, f"session:{pid}", now)
+
+
+def track_release_archived(pid, now=None):
+    """an archived session changes no tracker: a 'blocked' it set before it was archived is lifted silently (the
+    previous status back, no note); everything else stays as the copilot left it"""
+    hit = []
+
+    def up(d):
+        for k in d["trackers"]:
+            ab = k.get("auto_block")
+            if ab and ab.get("why") == f"session {pid}":
+                if k["status"] == "blocked":
+                    k["status"] = ab.get("prev") or "on track"
+                k.pop("auto_block", None)
+                hit.append(k["id"])
+        return hit
+    if any((k.get("auto_block") or {}).get("why") == f"session {pid}" for k in trackers()["trackers"]):
+        trackers(up)
+    return hit
 
 
 def _track_hook(fn, *a):

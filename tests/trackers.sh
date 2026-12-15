@@ -90,6 +90,69 @@ ok("k1" not in m.trackers_section(), "done for over an hour: out of the snapshot
 ok(m.track_apply(blk({"do": "untrack", "id": "k2"}))[0]["op"] == "untracked" and K("k2") is None, "untrack drops it")
 m.trackers(lambda d: [x.update(ended=time.time() - 8 * 86400) for x in d["trackers"] if x["id"] == "k1"])
 ok(K("k1") is None, "closed for over 7 days: pruned")
+
+# ── archived sessions never move a tracker (owner 2026-12-15: k25/k43 flagged blocked by the archived batch drain) ──
+m.track_apply(blk({"do": "track", "id": "k5", "title": "Archived link", "status": "waiting", "links": {"sessions": ["%60", "%61"]}}))
+m.meta_update("%60", archived=True)
+n0 = len(K("k5")["hist"])
+ok(m.track_on_session({"id": "%60", "from": "idle", "to": "ask", "label": "Batch drain"}) == [], "archived session asks: no tracker touched")
+k = K("k5"); ok(k["status"] == "waiting" and "auto_block" not in k and len(k["hist"]) == n0, "archived: no blocked, no note")
+for to in ("busy", "idle", "job", "gone"):
+    m.track_on_session({"id": "%60", "from": "ask", "to": to})
+ok(len(K("k5")["hist"]) == n0 and K("k5")["status"] == "waiting", "archived: no working/finished notes either")
+ok(m.track_on_session({"id": "%61", "from": "busy", "to": "ask"}) == ["k5"] and K("k5")["status"] == "blocked", "a live linked session still blocks")
+m.track_on_session({"id": "%61", "from": "ask", "to": "busy"}); ok(K("k5")["status"] == "waiting", "… and lifts")
+# blocked before it was archived: archiving lifts it silently, both from the owner's archive and from the event path
+m.track_on_session({"id": "%61", "from": "busy", "to": "ask"}); ok(K("k5")["status"] == "blocked", "blocked by %61")
+n0 = len(K("k5")["hist"])
+m.meta_update("%61", archived=True)
+ok(m.track_release_archived("%61") == ["k5"], "archiving releases a block it set")
+k = K("k5"); ok(k["status"] == "waiting" and "auto_block" not in k and len(k["hist"]) == n0, "previous status back, no note")
+m.meta_update("%61", archived=False)
+m.track_on_session({"id": "%61", "from": "busy", "to": "ask"}); m.meta_update("%61", archived=True)
+ok(m.track_on_session({"id": "%61", "from": "ask", "to": "ask"}) == ["k5"] and K("k5")["status"] == "waiting", "event from an archived session also lifts its old block")
+ok(m.track_release_archived("%61") == [], "nothing to release: no write")
+m.meta_update("%61", archived=False)
+
+# ── done or failed never flips back from linked state; only the copilot reopens ──
+m.track_apply(blk({"do": "track", "id": "k6", "title": "Done stays done", "status": "on track",
+                   "links": {"sessions": ["%62"], "watches": ["w62"], "prs": ["Org/app#62"]}}))
+m.track_on_session({"id": "%62", "from": "busy", "to": "ask"}); ok(K("k6")["status"] == "blocked", "blocked by its session")
+m.track_apply(blk({"do": "track", "id": "k6", "status": "done", "note": "shipped"}))
+ok(K("k6")["status"] == "done" and "auto_block" not in K("k6"), "copilot's done replaces the block")
+n0 = len(K("k6")["hist"])
+m.track_on_session({"id": "%62", "from": "ask", "to": "busy"}); m.track_on_session({"id": "%62", "from": "busy", "to": "ask"})
+m.track_on_watch({"id": "w62", "kind": "timer", "target": "x"}, "failure", "x"); m.track_on_watch({"id": "w62", "kind": "timer", "target": "x"}, "success", "x")
+m.track_on_gh(("pr", "Org/app#62"), "checks red", "red"); m.track_on_gh(("pr", "Org/app#62"), "checks green", "green")
+m.track_on_gh(("pr", "Org/app#62"), "closed", "closed")
+k = K("k6"); ok(k["status"] == "done" and "auto_block" not in k and len(k["hist"]) == n0, "done: session, watch and GitHub changes leave it done, no notes")
+m.track_apply(blk({"do": "track", "id": "k7", "title": "Failed stays failed", "status": "failed", "links": {"sessions": ["%62"]}}))
+m.track_on_session({"id": "%62", "from": "busy", "to": "ask"}); ok(K("k7")["status"] == "failed", "failed stays failed")
+m.track_apply(blk({"do": "track", "id": "k6", "status": "on track", "note": "regression, reopened"}))
+k = K("k6"); ok(k["status"] == "on track" and not k.get("ended"), "copilot's own status reopens it")
+m.track_on_session({"id": "%62", "from": "ask", "to": "busy"}); m.track_on_session({"id": "%62", "from": "busy", "to": "ask"})
+ok(K("k6")["status"] == "blocked", "reopened: linked state counts again")
+
+# ── unlink ──
+m.track_apply(blk({"do": "track", "id": "k8", "title": "Unlink", "status": "waiting",
+                   "links": {"sessions": ["%70", "%71"], "tasks": ["t70"], "watches": ["w70"], "prs": ["Org/app#70", "Org/app#71"],
+                             "runs": ["https://github.com/Org/app/actions/runs/700"]}}))
+m.track_on_session({"id": "%70", "from": "busy", "to": "ask"}); ok(K("k8")["status"] == "blocked", "blocked by %70")
+r = m.track_apply(blk({"do": "track", "id": "k8", "unlink": {"sessions": ["%70"], "tasks": ["t70"], "watches": "w70",
+                                                             "prs": ["https://github.com/Org/app/pull/70"], "runs": ["Org/app#700"]}}))
+L = K("k8")["links"]; print("  ", r, L)
+ok(r[0]["op"] == "updated" and set(r[0]["unlinked"]) == {"%70", "t70", "w70", "https://github.com/Org/app/pull/70", "https://github.com/Org/app/actions/runs/700"}, "unlink reports what it removed")
+ok(L["sessions"] == ["%71"] and L["tasks"] == [] and L["watches"] == [] and L["prs"] == ["https://github.com/Org/app/pull/71"] and L["runs"] == [], "links removed, the rest kept (PR by URL or owner/repo#N)")
+ok(K("k8")["status"] == "waiting" and "auto_block" not in K("k8"), "a block set by an unlinked session is lifted")
+ok(K("k8")["note"].startswith("unlinked ") and K("k8")["hist"][-1]["by"] == "copilot", "unlink without a note leaves a history line")
+ok(m.track_on_session({"id": "%70", "from": "busy", "to": "ask"}) == [] and K("k8")["status"] == "waiting", "unlinked session no longer blocks")
+r = m.track_apply(blk({"do": "track", "id": "k8", "unlink": {"sessions": ["%71"]}, "links": {"sessions": ["%72"]}, "note": "handed over"}))
+ok(K("k8")["links"]["sessions"] == ["%72"] and K("k8")["note"] == "handed over", "unlink and links in one update")
+ok(m.track_apply(blk({"do": "track", "id": "k8", "unlink": ["%72"]}))[0]["op"] == "failed", "unlink must be an object")
+ok(m.track_apply(blk({"do": "track", "id": "k99", "unlink": {"sessions": ["%1"]}}))[0]["op"] == "failed", "unlink on an unknown tracker refused")
+ok('"unlink": {"sessions"' in m.COP_SYSTEM and "links add to the existing ones; \"unlink\"" in m.COP_SYSTEM, "unlink documented next to 'links add to the existing ones'")
+ok("never for an archived session" in m.COP_SYSTEM, "archived rule documented")
+
 print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
 raise SystemExit(1 if fails else 0)
 PY
