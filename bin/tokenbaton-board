@@ -74,6 +74,12 @@ FROM_AGENT_RE = re.compile(r"·\s*from the (.+?) agent\b")
 # 2026-12-15, 'AlterLab subscription pricing plan' sat 13 h on it as 'waiting on its own job' (its account at 100%, no
 # account with room), never 'needs you', and its key cards expired. The prompt wins over every screen heuristic.
 TB_PROMPT_RE = re.compile(r"tokenbaton: \[Enter\] continue (\S*) ?on next account, q to quit:(.*)$")
+# no account had room: the window waits and retries by itself (bin/tokenbaton wait_room); still 'needs you'
+TB_WAIT_RE = re.compile(r"tokenbaton: waiting for an account with room for (\S*); next check (\d\d:\d\d) · \[Enter\] check now, "
+                        r"q to quit:(.*)$")
+# archived in baton: parked on no account until unarchived (bin/tokenbaton park); 'your move', never 'needs you'
+TB_PARK_RE = re.compile(r"tokenbaton: archived in baton, so (\S*) stays parked on no account until it is unarchived · "
+                        r"\[Enter\] resume now, q to quit:(.*)$")
 TB_NOROOM_RE = re.compile(r"^tokenbaton: no other logged-in profile with usage below (\d+)%")
 TB_AUTO_RE = re.compile(r"^tokenbaton: account (\d+) is at (.+?); switching \S* automatically")
 TB_SEEN_F = os.path.join(ACC, "tb-prompt-seen.json")   # pane -> [sid, first seen]: 'needs you since' survives restarts
@@ -87,11 +93,19 @@ def tb_prompt(plain):
        are joined. The caller checks that no agent runs in the pane (a transcript can quote this text)."""
     if not plain or "q to quit:" not in plain[-1] and "q to quit:" not in "".join(plain[-2:]):
         return None
-    m = TB_PROMPT_RE.search("".join(plain[-3:]))
-    if not m:
+    j = "".join(plain[-3:])
+    m = TB_PROMPT_RE.search(j)
+    w = None if m else TB_WAIT_RE.search(j)
+    k = None if m or w else TB_PARK_RE.search(j)
+    if k:
+        return {"sid": k.group(1), "typed": k.group(2).strip(), "why": "parked", "acct": "", "at": ""}
+    if not m and not w:
         return None
     start = next((i for i in range(len(plain) - 1, max(-1, len(plain) - 60), -1)
-                  if plain[i].startswith(("tokenbaton: [Enter]", "tokenbaton: [Ent"))), len(plain) - 1)
+                  if plain[i].startswith(("tokenbaton: [Ent", "tokenbaton: waiting for"))), len(plain) - 1)
+    if w:
+        acct = next((a.group(1) for l in plain[max(0, start - 12):start] if (a := TB_AUTO_RE.match(l))), "")
+        return {"sid": w.group(1), "typed": w.group(3).strip(), "why": "waiting", "next": w.group(2), "acct": acct, "at": ""}
     # what happened since Claude's last frame: the lines tokenbaton (and Claude on its way out) printed above the prompt
     k = start
     while k > 0 and start - k < 12 and not plain[k - 1].startswith("claude --resume") and \
@@ -113,6 +127,10 @@ def tb_prompt(plain):
 
 
 def tb_waiting(ppid, depth=3):
+    return bool(tb_wrapper(ppid, depth))
+
+
+def tb_wrapper(ppid, depth=3):
     """is a tokenbaton window (its bash script, not its watcher) still running in this pane? Once it has read its
        answer and ended (q), its prompt line stays on screen with nothing below it when nothing else prints there.
        Reads /proc only, and only for a pane whose last line is that prompt"""
@@ -127,14 +145,14 @@ def tb_waiting(ppid, depth=3):
                 with open(f"/proc/{p}/cmdline", "rb") as f:
                     a = f.read().split(b"\0")
                 if len(a) > 1 and os.path.basename(a[1]) in (b"tokenbaton", b"claude-go") and b"--watch-for" not in a:
-                    return True
+                    return p
                 for t in os.listdir(f"/proc/{p}/task"):
                     with open(f"/proc/{p}/task/{t}/children") as f:
                         nxt += f.read().split()
             except OSError:
                 continue
         todo = nxt
-    return False
+    return ""
 
 
 def tb_since(pid, sid, now=None):
@@ -173,6 +191,8 @@ def tb_save(keep=None):
 
 
 TB_OPTIONS = (("Enter", "continue on the next account with room"), ("q", "quit: leave the window at a shell"))
+TB_PARK_OPTIONS = (("Enter", "resume it now, though it is archived"), ("q", "quit: leave the window at a shell"))
+TB_WAIT_OPTIONS = (("Enter", "check now for an account with room"), ("q", "quit: stop waiting, leave the window at a shell"))
 
 
 def tb_sess(pid, loc, cwd, ppid, plain, tp):
@@ -181,7 +201,13 @@ def tb_sess(pid, loc, cwd, ppid, plain, tp):
     titles = [m.group(1) for l in plain[-60:] if (m := BORDER_TITLE_RE.match(l))]
     sid = tp["sid"]
     ask = f"Continue {sid or 'it'} on the next account with room (Enter), or quit (q)?"
-    if tp["why"] == "limit":
+    if tp["why"] == "parked":
+        q = (f"tokenbaton: archived, so {sid or 'it'} stays parked on no account until you unarchive it. "
+             f"Resume it now (Enter), or quit (q)?")
+    elif tp["why"] == "waiting":
+        q = (f"tokenbaton: no account has room; the window continues {sid or 'it'} by itself on the first account "
+             f"that frees up (next check {tp['next']}). Check now (Enter), or quit (q)?")
+    elif tp["why"] == "limit":
         q = (f"tokenbaton: account {acct} is at {tp['at'] or 'its limit'} and no other account had room. " if acct
              else "tokenbaton: no account had room when Claude Code stopped. ") + ask
     elif tp["why"] == "exit":
@@ -190,9 +216,11 @@ def tb_sess(pid, loc, cwd, ppid, plain, tp):
         q = "tokenbaton: Claude Code ended in this window. " + ask
     body = [l for l in plain if not l.strip() or not CHROME_RE.search(l)][-80:]
     return Sess(id=pid, loc=loc, title=re.sub(r" \(Branch\)$", "", titles[-1]) if titles else cwd,
-                acct=f"account {acct}" if acct else "", state="idle" if tp["why"] == "exit" else "ask", ask_from="",
+                acct=f"account {acct}" if acct else "", state="idle" if tp["why"] in ("exit", "parked") else "ask", ask_from="",
                 since=datetime.fromtimestamp(tb_since(pid, sid)), body=body + ["", q], draft="", suggest="",
-                foot="", bg="", ppid=ppid, tb_prompt={**tp, "question": q})
+                foot="", bg="", ppid=ppid,
+                tb_prompt={**tp, "question": q, "options": TB_WAIT_OPTIONS if tp["why"] == "waiting"
+                           else TB_PARK_OPTIONS if tp["why"] == "parked" else TB_OPTIONS})
 
 
 def prompt_at(plain):

@@ -24,6 +24,10 @@
 set -uo pipefail
 COUNT="${TOKENBATON_PROFILES:-5}"
 SWITCH_AT="${TOKENBATON_SWITCH_AT:-99}"
+MIN_ROOM="${TOKENBATON_MIN_ROOM:-5}"     # a switch target needs usage <= SWITCH_AT - MIN_ROOM
+GOOD_AT="${TOKENBATON_GOOD_AT:-80}"      # below this, an account ranks ahead of those close to a limit
+WAIT_MIN="${TOKENBATON_WAIT_MIN:-120}"   # no account with room: first retry after this many seconds,
+WAIT_MAX="${TOKENBATON_WAIT_MAX:-900}"   # doubling up to this
 POLL=60
 CHECK="${TOKENBATON_CHECK_EVERY:-5}"   # seconds between the watcher's usage checks
 TICK="${TOKENBATON_WATCH_EVERY:-2}"    # seconds between the watcher's reads of its Claude's session record
@@ -202,11 +206,18 @@ usage_v() {
   if [[ -n "$live" && ( -z "$u" || "$live" -gt "$u" ) ]]; then USAGE="$live"; else USAGE="$u"; fi
 }
 
+# Room on profile $1: its usage (the higher of the 5-hour and weekly meters and the endpoint's) at most
+# SWITCH_AT - MIN_ROOM, so a switch never lands on an account that is full, or one point short of it (2026-12-14
+# 19:09: every account sat at 99-100% on one meter, and a window's checks disagreed about one of them). A weekly
+# meter at the cap that hasn't reset yet rules the account out even when the other figures are unknown.
 has_room() {
-  local u
+  local u p5 r5 p7 r7 at now
   (( SWITCH_AT > 0 )) || return 0
+  if read -r p5 r5 p7 r7 at 2>/dev/null < "$ACC/live.$1" && [[ "$p7$r7" =~ ^[0-9]+$ ]]; then
+    now_s; (( r7 > now && p7 >= SWITCH_AT )) && return 1
+  fi
   u="$(usage "$1")"
-  [[ -z "$u" ]] || (( u < SWITCH_AT ))
+  [[ -z "$u" ]] || (( u <= SWITCH_AT - MIN_ROOM ))
 }
 
 # Remove ~/.claude-N.lock if it's over a minute old and no live process is
@@ -314,13 +325,15 @@ urgency() {
 # number. Every window ranks the same way, so windows that switch converge on
 # one account and use accounts up one after another. The accounts are checked
 # in parallel, so a switch waits for one endpoint round trip, not one per account.
+# Accounts with real headroom on both meters (usage below GOOD_AT) come before those close to a limit, so a
+# switch doesn't land on an account with a few percent of its 5-hour window left.
 ranked() {
   local skip="${1:-0}" n
   for (( n = 1; n <= COUNT; n++ )); do
     [[ ",$skip," == *",$n,"* ]] && continue
     ( logged_in "$n" && has_room "$n" || exit 0
-      u="$(usage "$n")"; echo "$(urgency "$n") ${u:-0} $n" ) &
-  done | sort -k1,1nr -k2,2n -k3,3n | awk '{print $3}'
+      u="$(usage "$n")"; echo "$(( ${u:-0} < GOOD_AT )) $(urgency "$n") ${u:-0} $n" ) &
+  done | sort -k1,1nr -k2,2nr -k3,3n -k4,4n | awk '{print $4}'
 }
 
 # The best logged-in profile other than $1 with room (see ranked).
@@ -709,6 +722,79 @@ case " $* " in
     launch "$profile" --session-id "$sid" "$@" ;;
 esac
 
+# Is this window's session archived in baton (its board-web.json, by tmux pane)? An archived session is never
+# resumed by itself: it stays parked, on no account, until the owner unarchives it (owner, 2026-12-15).
+BATON_META="${TOKENBATON_BATON_META:-$ACC/board-web.json}"
+archived() {
+  [[ -n "${TMUX_PANE:-}" && -r "$BATON_META" ]] || return 1
+  python3 -I -c 'import json, sys
+sys.exit(0 if json.load(open(sys.argv[1])).get("panes", {}).get(sys.argv[2], {}).get("archived") else 1)' "$BATON_META" "$TMUX_PANE" 2>/dev/null
+}
+
+# Parked while archived: checks the flag every minute; returns once it is unarchived (or on Enter: the owner resumes
+# it now); q quits. The line it shows is what baton reads as parked.
+park() {
+  local ans rc
+  while archived; do
+    printf '\r\033[K' >&2
+    read -r -t 60 -p "tokenbaton: archived in baton, so ${session:0:8} stays parked on no account until it is unarchived · [Enter] resume now, q to quit: " ans
+    rc=$?
+    if (( rc == 0 )); then
+      [[ "$ans" == q* ]] && return 1
+      FORCED=1; echo >&2; return 0
+    fi
+    (( rc <= 128 )) && return 1
+  done
+  return 0
+}
+FORCED=""
+
+# The soonest 5-hour or weekly reset still to come on any account (epoch seconds; 0 if none known), from the
+# status line's figures: the moment worth checking again. Fork-free.
+next_reset() {
+  local n p5 r5 p7 r7 at now best=0
+  now_s
+  for (( n = 1; n <= COUNT; n++ )); do
+    read -r p5 r5 p7 r7 at 2>/dev/null < "$ACC/live.$n" || continue
+    [[ "$p5$r5$p7$r7" =~ ^[0-9]+$ ]] || continue
+    (( p5 > SWITCH_AT - MIN_ROOM && r5 > now && ( best == 0 || r5 < best ) )) && best=$r5
+    (( p7 > SWITCH_AT - MIN_ROOM && r7 > now && ( best == 0 || r7 < best ) )) && best=$r7
+  done
+  NEXT_RESET=$best
+}
+
+# No account has room: wait for one instead of asking. Checks again after WAIT_MIN seconds, doubling (with a little
+# jitter, so windows don't all check at once) up to WAIT_MAX; 5-hour and weekly resets count as soon as they pass.
+# Enter checks at once, q quits. Every account counts, the one it left included. Leaves the account in $next and the seconds waited in $waited.
+# The line it shows is what baton reads as "waiting for an account" (needs you, with Enter and q).
+wait_room() {
+  local delay="$WAIT_MIN" t0="$SECONDS" at ans rc now d
+  while true; do
+    [[ -n "$FORCED" ]] || park || return 1
+    # the earliest reset is worth a look as soon as it passes, however long the back-off has grown
+    d="$delay"; next_reset; now_s
+    (( NEXT_RESET > 0 && NEXT_RESET + 20 - now < d )) && d=$(( NEXT_RESET + 20 - now ))
+    (( d < 10 )) && d=10
+    printf -v at '%(%H:%M)T' $(( now + d ))
+    printf '\r\033[K' >&2
+    read -r -t "$d" -p "tokenbaton: waiting for an account with room for ${session:0:8}; next check $at · [Enter] check now, q to quit: " ans
+    rc=$?
+    if (( rc == 0 )); then
+      [[ "$ans" == q* ]] && return 1
+    elif (( rc <= 128 )); then
+      return 1                                    # end of input: the window is going away
+    fi
+    # any account now, the one it left too: its reset may be the first to come
+    [[ -z "$FORCED" ]] && archived && continue          # archived meanwhile: park at the top of the loop
+    if next="$(ranked 0 | head -1)" && [[ -n "$next" ]]; then
+      (( rc )) && echo >&2
+      waited=$(( SECONDS - t0 ))
+      return 0
+    fi
+    delay=$(( delay * 2 + RANDOM % 30 )); (( delay > WAIT_MAX )) && delay=$WAIT_MAX
+  done
+}
+
 # The conversation last resumed, for when $TRACK is missing.
 known="${sid:-}"
 while true; do
@@ -726,13 +812,19 @@ while true; do
     read -r -p "tokenbaton: [Enter] continue ${session:0:8} on next account, q to quit: " ans || break
     [[ "$ans" == q* ]] && break
   fi
+  waited=0 FORCED=""
+  # a limit (or baton) moved it: an archived session parks instead, on no account, until it is unarchived
+  if [[ -n "$auto" ]] && archived; then
+    echo "tokenbaton: ${session:0:8} is archived in baton; parked, not resumed" >&2
+    park || break
+  fi
   if ! next="$(next_profile "$profile")"; then
-    echo "tokenbaton: no other logged-in profile with usage below ${SWITCH_AT}%" >&2
-    continue
+    echo "tokenbaton: no other logged-in profile with usage below $(( SWITCH_AT - MIN_ROOM ))%" >&2
+    wait_room || break
   fi
   # every switch is logged, so baton's snapshot can say which conversation moved where and why
-  printf '{"t":%s,"sid":"%s","from":"%s","to":"%s","auto":%s,"was":"%s","window":%s}\n' \
-    "${EPOCHSECONDS:-$(date +%s)}" "$session" "$profile" "$next" "$([[ -n "$auto" ]] && echo true || echo false)" "$was" "$$" >> "$ACC/switches.jsonl" 2>/dev/null
+  printf '{"t":%s,"sid":"%s","from":"%s","to":"%s","auto":%s,"was":"%s","window":%s,"waited":%s}\n' \
+    "${EPOCHSECONDS:-$(date +%s)}" "$session" "$profile" "$next" "$([[ -n "$auto" ]] && echo true || echo false)" "$was" "$$" "$waited" >> "$ACC/switches.jsonl" 2>/dev/null
   profile="$next"
   [[ -n "$session" ]] && known="$session"
   if [[ -n "$session" && "$was" == shell ]]; then

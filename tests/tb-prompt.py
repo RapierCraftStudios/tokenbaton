@@ -8,7 +8,7 @@
    key cards Enter and q are valid, run (q with its Enter, the line cleared first), never run by themselves, and don't
    expire while the prompt is on screen; typed replies are refused; 'needs you since' holds; the check costs nothing.
    python3 tests/tb-prompt.py"""
-import datetime, importlib.machinery, importlib.util, os, sys, tempfile, time
+import datetime, importlib.machinery, importlib.util, json, os, sys, tempfile, time
 
 os.environ["TOKENBATON_HOME"] = tempfile.mkdtemp(prefix="baton-tbprompt-test-")    # never the real state dir
 os.environ.pop("TOKENBATON_BOARD_TEST", None)
@@ -51,6 +51,7 @@ board.hook_states = lambda: dict(HOOKS)
 bw._bg_where = lambda *a, **k: ([], "")
 bw.claude_proc = lambda *a, **k: ("", "")
 bw.kick = lambda *a, **k: None
+bw.sessions_stale = lambda: None
 tbp = open(os.path.join(FIX, "tb-prompt-subagent.ansi")).read()
 frame = tbp.split("\nResume this session with:")[0]            # the same pane before Claude exited
 p148 = open(os.path.join(FIX, "pane148.ansi")).read()
@@ -215,8 +216,57 @@ s = look(lim, "idle")
 moved = []
 bw.limit_move = lambda *a, **k: moved.append(a) or {}
 bw.codex_limit_tick = bw.pi_limit_tick = lambda *a, **k: []
+bw.limit_pick = lambda *a, **k: ""                              # no account has room (never the real accounts)
 bw.limit_tick([s], time.time() + 999)
 check("the limit backstop doesn't act on tokenbaton's prompt", s.state == "ask" and not moved, moved)
+
+# (7b) a window on older code, left on the prompt after its auto-switch found no room: once an account has room,
+# baton presses Enter for it (no human step) and logs the move in switches.jsonl; an archived one stays parked
+bw.limit_log = lambda rec: None
+bw.sessions_stale = lambda: None
+picks = []
+bw.limit_pick = lambda acc, avoid=(), wenv=None: picks.append(acc) or ""
+bw._tb_tried.clear(); bw._tb_last[0] = 0; bw._tb_pick.clear()
+SENT.clear()
+s = look(tbp, "idle")
+r = bw.tb_limit_tick([s], time.time())
+check("no account has room: nothing pressed", not SENT and r and r[0]["why"] == "no account has room", (r, SENT))
+bw.limit_pick = lambda acc, avoid=(), wenv=None: "5"
+bw._tb_tried.clear(); bw._tb_pick.clear()
+r = bw.tb_limit_tick([s], time.time())
+check("an account has room: baton presses Enter for it", flat() == ["C-u", "Enter"] and r[0]["ok"] and r[0]["to"] == "5", (r, SENT))
+sw = [json.loads(l) for l in open(os.path.join(os.environ["TOKENBATON_HOME"], "switches.jsonl"))]
+check("…and logs the switch in switches.jsonl (auto, by baton)", sw and sw[-1]["auto"] and sw[-1]["by"] == "baton"
+      and sw[-1]["to"] == "5" and sw[-1]["from"] == "3" and sw[-1]["sid"] == "5f0c2a7e", sw)
+SENT.clear()
+r = bw.tb_limit_tick([look(tbp, "idle")], time.time() + 5)
+check("…one window at a time, not again at once", not SENT, SENT)
+bw.meta_update("%1", archived=True)
+bw._tb_tried.clear(); bw._tb_last[0] = 0
+SENT.clear()
+r = bw.tb_limit_tick([look(tbp, "idle")], time.time() + 999)
+check("an archived window on the prompt stays parked: nothing pressed", not SENT and not r, (r, SENT))
+bw.meta_update("%1", archived=False)
+for why_txt in (ended, ex):
+    bw._tb_tried.clear(); bw._tb_last[0] = 0
+    SENT.clear()
+    bw.tb_limit_tick([look(why_txt, "idle")], time.time() + 1999)
+    check("a window whose Claude was closed or ended (not a limit): left alone", not SENT, SENT)
+
+# (7c) the window's own waiting line (new windows: no account has room, it retries by itself) and its parked line
+wait = tbp.rsplit("\n", 2)[0] + "\ntokenbaton: waiting for an account with room for 5f0c2a7e; next check 13:30 · [Enter] check now, q to quit: "
+s = look(wait, "idle")
+check("waiting for room: needs you, with Enter (check now) and q", s.state == "ask" and s.tb_prompt["why"] == "waiting"
+      and [k for k, _ in bw.options(s)] == ["Enter", "q"] and "13:30" in bw.dec_question_text(s), (s.state, getattr(s, "tb_prompt", None)))
+check("…not 'waiting on its own job'", not s.job, s.job)
+SENT.clear()
+bw._tb_tried.clear(); bw._tb_last[0] = 0
+bw.tb_limit_tick([s], time.time() + 2999)
+check("…baton doesn't press anything: the window retries by itself", not SENT, SENT)
+park = tbp.rsplit("\n", 2)[0] + ("\ntokenbaton: archived in baton, so 5f0c2a7e stays parked on no account until it is unarchived "
+                                   "· [Enter] resume now, q to quit: ")
+s = look(park, "idle")
+check("parked (archived): your move, not needs you", s.state == "idle" and s.tb_prompt["why"] == "parked" and not s.job, (s.state, getattr(s, "tb_prompt", None)))
 
 # (8) cost: the check is a substring test on the last lines for every other pane
 for name, text in (("no prompt", p148), ("prompt", tbp)):

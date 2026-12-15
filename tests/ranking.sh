@@ -71,5 +71,17 @@ env -u CLAUDE_CONFIG_DIR HOME="$T/home" TOKENBATON_HOME="$T/acc" TOKENBATON_PROF
 check "an explicit account number still wins" '[[ $OUT == 1 ]]'
 rm -rf "$T"
 
+# headroom (owner 2026-12-15): a target needs room on both meters; real headroom ranks first; a weekly cap rules out
+setup
+acct 1 96 10 $(( 20 * 3600 )); acct 2 10 60 $(( 150 * 3600 ))
+P=2 pick; check "an account one point short of full is no target (5h at 96%: under the switch margin)" '[[ $OUT == 2 ]]'
+acct 1 85 10 $(( 20 * 3600 )); acct 2 10 30 $(( 150 * 3600 ))
+P=2 pick; check "real headroom on both meters ranks before weekly urgency (5h 85% vs 30%)" '[[ $OUT == 2 ]]'
+acct 1 0 100 $(( 3 * 3600 )); rm -f "$T/acc/used.1"; acct 2 98 10 $(( 150 * 3600 ))
+P=2 pick; check "a weekly cap not reset yet rules an account out even with no endpoint figure; nothing left" '[[ -z $(echo "$OUT" | grep -x "[0-9]") ]]'
+echo "0 $(( now - 60 )) 100 $(( now - 30 )) $(( now - 3600 ))" > "$T/acc/live.1"; echo "100 $(( now - 3600 ))" > "$T/acc/used.1"
+P=2 pick; check "once its weekly window has reset, the account counts again" '[[ $OUT == 1 ]]'
+rm -rf "$T"
+
 echo "$pass passed, $fail failed"
 (( fail == 0 ))

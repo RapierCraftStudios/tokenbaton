@@ -729,7 +729,7 @@ def panes_info():
 def options(s):
     """numbered choices of a permission prompt, question or menu on screen"""
     if getattr(s, "tb_prompt", None):
-        return [tuple(o) for o in board.TB_OPTIONS]      # tokenbaton's own prompt ('your move' too, when closed by /exit)
+        return [tuple(o) for o in s.tb_prompt.get("options", board.TB_OPTIONS)]      # tokenbaton's own prompt ('your move' too, when closed by /exit)
     if s.state != "ask":
         return []
     if getattr(s, "harness", "claude") != "claude":
@@ -7740,12 +7740,15 @@ def limit_wrapper(cpid):
     return "", ""
 
 
-def limit_pick(acc, avoid=()):
-    """the account with the most room (tokenbaton --pick, the windows' own ranking), never one in avoid; '' if none"""
+def limit_pick(acc, avoid=(), wenv=None):
+    """the account with the most room (tokenbaton --pick, the windows' own ranking), never one in avoid; '' if none.
+       wenv: the window's environment, whose profile settings (HOME, TOKENBATON_PROFILES, ...) the ranking uses"""
     cmd = [TOKENBATON, "--pick"] + (["--not", ",".join(sorted(avoid))] if avoid else [])
+    keep = {k: v for k, v in (wenv or {}).items()
+            if k == "HOME" or k.startswith("TOKENBATON_") and k not in ("TOKENBATON_BOARD_TEST",)}
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=90,
-                             env={**os.environ, "TOKENBATON_HOME": acc}).stdout.split()
+                             env={**os.environ, **keep, "TOKENBATON_HOME": acc}).stdout.split()
     except (OSError, subprocess.SubprocessError):
         return ""
     n = out[-1] if out else ""
@@ -7887,6 +7890,7 @@ def limit_tick(ss=None, now=None):
         if pid not in stuck:
             _limit_seen.pop(pid, None)
             _limit_tried.pop(pid, None)
+    out_tb = tb_limit_tick(ss, now)                # windows on older code, left on tokenbaton's prompt after a limit
     cx = codex_limit_tick(ss, now)                 # Codex sessions: their own signal (the rollout) and their own move
     cx += pi_limit_tick(ss, now)                   # pi sessions: baton's extension saw the provider's limit
     by_id = {x.id: x for x in ss}
@@ -7898,7 +7902,7 @@ def limit_tick(ss=None, now=None):
             limit_notice(cx_stuck)
         elif not _cx_seen and not _pi_seen:
             _limit_notice.clear()                  # the episode is over: a later one gets its own notice
-        return cx
+        return cx + out_tb
     limited = set()                                # accounts a session is stopped on right now: never a target
     for s, _ in stuck.values():
         a = (re.findall(r"\d+", getattr(s, "acct", "") or "") or [""])[0]
@@ -7917,7 +7921,66 @@ def limit_tick(ss=None, now=None):
             print("limit:", pid, e, file=sys.stderr, flush=True)
     if any(r.get("why") == "no account has room" for r in out) or cx_stuck:
         limit_notice({**stuck, **cx_stuck})
-    return out + cx
+    return out + cx + out_tb
+
+
+# ── windows started on older code, stopped on tokenbaton's "[Enter] continue … on next account" prompt after their
+# auto-switch found no account with room. New windows wait for room by themselves (bin/tokenbaton wait_room); these
+# run the script they started with and ask forever (2026-12-14 19:09 → 12-15: 'AlterLab subscription pricing plan',
+# 15 h). Once an account has room (tokenbaton --pick, the windows' own ranking, with its margin), baton presses Enter
+# for them, one window at a time, and logs the move in switches.jsonl like the windows do. Only that case: a window
+# whose owner closed Claude (/exit) or whose Claude ended some other way is left to them.
+TB_LIMIT_GAP_S = float(os.environ.get("TOKENBATON_TB_LIMIT_GAP_S") or 20)      # between two presses, any windows
+TB_LIMIT_RETRY_S = float(os.environ.get("TOKENBATON_TB_LIMIT_RETRY_S") or 300)  # a window still there: tried again
+_tb_tried, _tb_last, _tb_pick = {}, [0.0], {}
+
+
+def tb_limit_tick(ss, now=None):
+    now = now or time.time()
+    out = []
+    for s in ss:
+        tp = getattr(s, "tb_prompt", None)
+        if not tp or tp.get("why") != "limit" or tp.get("typed"):
+            continue
+        if now - _tb_last[0] < TB_LIMIT_GAP_S or now - _tb_tried.get(s.id, 0) < TB_LIMIT_RETRY_S:
+            continue
+        if TEST_MODE and s.id not in test_own():
+            continue
+        if meta_load()["panes"].get(s.id, {}).get("archived"):
+            continue                               # archived: parked until the owner unarchives it, on no account
+        _tb_tried[s.id] = now
+        w = board.tb_wrapper(getattr(s, "ppid", "") or "")
+        wenv = _proc_env(w) if w else {}
+        acc = wenv.get("TOKENBATON_HOME") or ACC
+        frm = (re.findall(r"\d+", getattr(s, "acct", "") or "") or [""])[0]
+        c = _tb_pick.get(acc)                     # one look at the accounts a minute, however many windows wait
+        to = c[1] if c and now - c[0] < 60 else limit_pick(acc, wenv=wenv)
+        _tb_pick[acc] = (now, to) if not c or now - c[0] >= 60 else c
+        rec = {"t": round(now), "pane": s.id, "name": _limit_name(s), "sid": tp.get("sid", ""), "from": frm, "kind": "prompt"}
+        if not to:
+            out.append({**rec, "ok": False, "why": "no account has room", "quiet": True})
+            continue
+        s2 = find(s.id)                            # look again right before the key: still on that prompt?
+        if not s2 or (getattr(s2, "tb_prompt", None) or {}).get("why") != "limit" or s2.tb_prompt.get("typed"):
+            out.append({**rec, "ok": False, "why": "no longer on the prompt", "quiet": True})
+            continue
+        tb_press(s2, "Enter")
+        _tb_last[0] = now
+        _tb_pick.pop(acc, None)                    # that account's figures change once it resumes there
+        with dec_as("auto", "limit"):
+            dec_key_sent(s.id, "Enter")
+        rec.update(ok=True, to=to, how="pressed Enter on the window's prompt: it resumes on the account with room")
+        limit_log(rec)
+        try:
+            with open(os.path.join(acc, "switches.jsonl"), "a") as f:
+                f.write(json.dumps({"t": round(now), "sid": tp.get("sid", ""), "from": frm, "to": to, "auto": True,
+                                    "was": "prompt", "window": int(w) if w else None, "by": "baton", "pane": s.id}) + "\n")
+        except OSError as e:
+            print("limit: switches.jsonl:", e, file=sys.stderr, flush=True)
+        kick(s.id)
+        sessions_stale()
+        out.append(rec)
+    return out
 
 
 # ── Codex on a usage limit (harness step 5). Codex ends the turn with "You've hit your usage limit ..." in its rollout
@@ -15646,7 +15709,7 @@ def main():
         threading.Thread(target=monitor_loop, daemon=True).start()
     if not TEST_MODE:
         threading.Thread(target=login_loop, name="logins", daemon=True).start()  # logins ending or ended
-    if not TEST_MODE and os.environ.get("TOKENBATON_LIMIT_MOVE", "1") != "0":
+    if (not TEST_MODE or os.environ.get("TOKENBATON_TEST_LIMIT") == "1") and os.environ.get("TOKENBATON_LIMIT_MOVE", "1") != "0":
         threading.Thread(target=limit_loop, name="limit", daemon=True).start()   # sessions stopped on a usage limit
     threading.Thread(target=up_clean, daemon=True).start()
     if AUTOLABEL:
