@@ -83,5 +83,30 @@ echo "0 $(( now - 60 )) 100 $(( now - 30 )) $(( now - 3600 ))" > "$T/acc/live.1"
 P=2 pick; check "once its weekly window has reset, the account counts again" '[[ $OUT == 1 ]]'
 rm -rf "$T"
 
+# used.N's mtime is its figure's age (ForgeDock's pool router reads it so): a failed fetch keeps the old mtime and
+# records its back-off in used.N.retry, so an old figure never looks freshly fetched (2026-12-15: during the usage
+# endpoint's 429s a stale figure stayed "fresh" to the router for hours).
+setup
+acct 1 10 20 $(( 100 * 3600 )) 40; acct 2 10 30 $(( 100 * 3600 ))
+echo "40 $(( now - 120 ))" > "$T/acc/used.1"; touch -d "@$(( now - 120 ))" "$T/acc/used.1"
+P=2 pick   # no access token: the fetch fails without the network
+OUT="$(stat -c %Y "$T/acc/used.1") $(cat "$T/acc/used.1.retry" 2>/dev/null)"
+check "a failed fetch keeps used.N's figure and mtime and sets used.N.retry ahead" \
+  '[[ $OUT == "$(( now - 120 )) "* ]] && (( ${OUT#* } >= now + 290 )) && [[ $(cat "$T/acc/used.1") == "40 $(( now - 120 ))" ]]'
+m1="$(stat -c %Y "$T/acc/used.1")"; P=2 pick
+check "while the back-off runs, no new fetch touches used.N" '[[ $(stat -c %Y "$T/acc/used.1") == "$m1" ]]'
+
+# --pick --json (ForgeDock's pool router): the account and its usage, or the next reset when none has room
+OUT="$(env -u CLAUDE_CONFIG_DIR HOME="$T/home" TOKENBATON_HOME="$T/acc" TOKENBATON_PROFILES=2 "$T/bin/tokenbaton" --pick --json 2>&1)"
+check "--pick --json gives the account and its usage" '[[ $OUT == "{\"account\":1,\"usage\":40}" ]]'
+rm -f "$T/acc/used.1.retry"
+acct 1 99 20 $(( 100 * 3600 )); acct 2 10 100 $(( 7 * 3600 ))
+OUT="$(env -u CLAUDE_CONFIG_DIR HOME="$T/home" TOKENBATON_HOME="$T/acc" TOKENBATON_PROFILES=2 "$T/bin/tokenbaton" --pick --json 2>&1; echo "rc=$?")"; OUT="${OUT//$'\n'/ }"
+check "--pick --json with no room: account null, the soonest reset (account 1's 5-hour window), exit 1" \
+  '[[ $OUT == "{\"account\":null,\"next_reset\":$(( now + 3600 ))} rc=1" ]]'
+OUT="$(env -u CLAUDE_CONFIG_DIR HOME="$T/home" TOKENBATON_HOME="$T/acc" TOKENBATON_PROFILES=2 "$T/bin/tokenbaton" --pick --json --not 1 2>&1)"
+check "--pick --json --not" '[[ $OUT == "{\"account\":null,"* ]]'
+rm -rf "$T"
+
 echo "$pass passed, $fail failed"
 (( fail == 0 ))

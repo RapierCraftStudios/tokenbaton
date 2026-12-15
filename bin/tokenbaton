@@ -10,6 +10,7 @@
 # Set TOKENBATON_SWITCH_AT=0 to turn this off. Manual switch: /exit, Enter.
 #   tokenbaton [N] [claude args...]   (N = starting profile; default: last used)
 #   tokenbaton --pick                  print the account with the most room right now
+#   tokenbaton --pick --json           the same as JSON, or the next reset when none has room (exit 1)
 #   tokenbaton --pick --harness codex|pi   the same among that harness's accounts (bin/tokenbaton-agent)
 #   tokenbaton codex[:N] [--model M] [--resume ID] [prompt]   Codex instead of Claude Code (bin/tokenbaton-agent)
 #   tokenbaton pi[:N][:provider] [--model M] [--resume ID] [prompt]   pi, with baton's extension (bin/tokenbaton-agent)
@@ -125,9 +126,15 @@ mtime_of() {
   fi
 }
 HAVE_STAT=""
+# used.N is fresh when fetched in the last POLL seconds, or while a failed fetch's back-off runs: used.N.retry
+# holds the time to fetch again. used.N's mtime stays the time its figure was fetched (ForgeDock's pool router
+# reads it as the figure's age), so a run of failures never makes an old figure look new.
 cache_fresh() {
+  local now due
+  now_s
+  read -r due 2>/dev/null < "$1.retry" && [[ "$due" =~ ^[0-9]+$ ]] && (( due > now )) && return 0
   if [[ -n "$HAVE_STAT" ]]; then
-    local now; now_s; mtime_of "$1"; [[ -n "$MT" ]] && (( MT > now - POLL ))
+    mtime_of "$1"; [[ -n "$MT" ]] && (( MT > now - POLL ))
   else
     [[ -n "$(find "$1" -maxdepth 0 -newermt "-$POLL seconds" 2>/dev/null)" ]]
   fi
@@ -154,15 +161,18 @@ try:
     pct = [(d.get(k) or {}).get("utilization") or 0 for k in ("five_hour", "seven_day")]
     pct += [r.get("percent") or 0 for r in d.get("limits") or []
             if r.get("is_active") or not ((r.get("scope") or {}).get("model"))]
-    line, due = "%d %d\n" % (max(pct), now), now
+    line = "%d %d\n" % (max(pct), now)
 except Exception:
-    try: line = open(cache).read()
-    except OSError: line = ""
-    due = now + backoff - poll
+    # Keep the last figure and its age; only the next fetch waits for the back-off.
+    tmp = "%s.retry.%d.tmp" % (cache, os.getpid())
+    with open(tmp, "w") as f: f.write("%d\n" % (now + backoff))
+    os.replace(tmp, cache + ".retry")
+    sys.exit(0)
 tmp = "%s.%d.tmp" % (cache, os.getpid())
 with open(tmp, "w") as f: f.write(line)
-os.utime(tmp, (due, due))
 os.replace(tmp, cache)
+try: os.unlink(cache + ".retry")
+except OSError: pass
 PY
     rmdir "$lock" 2>/dev/null
   fi
@@ -218,6 +228,20 @@ has_room() {
   fi
   u="$(usage "$1")"
   [[ -z "$u" ]] || (( u <= SWITCH_AT - MIN_ROOM ))
+}
+
+# The soonest 5-hour or weekly reset still to come on any account (epoch seconds; 0 if none known), from the
+# status line's figures: the moment worth checking again. Fork-free.
+next_reset() {
+  local n p5 r5 p7 r7 at now best=0
+  now_s
+  for (( n = 1; n <= COUNT; n++ )); do
+    read -r p5 r5 p7 r7 at 2>/dev/null < "$ACC/live.$n" || continue
+    [[ "$p5$r5$p7$r7" =~ ^[0-9]+$ ]] || continue
+    (( p5 > SWITCH_AT - MIN_ROOM && r5 > now && ( best == 0 || r5 < best ) )) && best=$r5
+    (( p7 > SWITCH_AT - MIN_ROOM && r7 > now && ( best == 0 || r7 < best ) )) && best=$r7
+  done
+  NEXT_RESET=$best
 }
 
 # Remove ~/.claude-N.lock if it's over a minute old and no live process is
@@ -697,8 +721,17 @@ if [[ "${1:-}" == "--pick" && "${2:-}" == --harness ]]; then
   exec "$(dirname "$(readlink -f "$0")")/tokenbaton-agent" pick "${@:2}"
 fi
 if [[ "${1:-}" == "--pick" ]]; then
+  json=""; [[ "${2:-}" == --json ]] && { json=1; shift; }
   skip=0; [[ "${2:-}" == --not && "${3:-}" =~ ^[0-9,]+$ ]] && skip="$3"
   best="$(ranked "$skip" | head -1)"
+  if [[ -n "$json" ]]; then
+    # --pick --json: the same choice for programs (ForgeDock's pool router): {"account":N,"usage":U} or, when no
+    # account has room, {"account":null,"next_reset":EPOCH_S} (0: no reset known) and exit 1.
+    if [[ -n "$best" ]]; then
+      usage_v "$best"; echo "{\"account\":$best,\"usage\":${USAGE:-null}}"; exit 0
+    fi
+    next_reset; echo "{\"account\":null,\"next_reset\":$NEXT_RESET}"; exit 1
+  fi
   [[ -n "$best" ]] || { echo "tokenbaton: no logged-in account has room" >&2; exit 1; }
   echo "$best"
   exit 0
@@ -752,19 +785,6 @@ park() {
 }
 FORCED=""
 
-# The soonest 5-hour or weekly reset still to come on any account (epoch seconds; 0 if none known), from the
-# status line's figures: the moment worth checking again. Fork-free.
-next_reset() {
-  local n p5 r5 p7 r7 at now best=0
-  now_s
-  for (( n = 1; n <= COUNT; n++ )); do
-    read -r p5 r5 p7 r7 at 2>/dev/null < "$ACC/live.$n" || continue
-    [[ "$p5$r5$p7$r7" =~ ^[0-9]+$ ]] || continue
-    (( p5 > SWITCH_AT - MIN_ROOM && r5 > now && ( best == 0 || r5 < best ) )) && best=$r5
-    (( p7 > SWITCH_AT - MIN_ROOM && r7 > now && ( best == 0 || r7 < best ) )) && best=$r7
-  done
-  NEXT_RESET=$best
-}
 
 # No account has room: wait for one instead of asking. Checks again after WAIT_MIN seconds, doubling (with a little
 # jitter, so windows don't all check at once) up to WAIT_MAX; 5-hour and weekly resets count as soon as they pass.
