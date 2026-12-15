@@ -1818,12 +1818,12 @@ function copToggle(on = !COP.open) {
 }
 async function copLoad() {
   COP.items = []; COP.loading = true; const k0 = COP.cur;
-  try { const h = (await api("/api/copilot/history" + copQ())).items; if (COP.cur !== k0) return;   // switched meanwhile: that load wins
-    COP.items = h.map(it => ({k: it.k, t: it.t, id: it.id, lines: it.k === "wake" ? wakeLines(it.t) : undefined, acts: [], activity: it.activity, at: it.at, corr: it.corr}));
-    COP.items.forEach((it, i) => { if (it.k === "ai" && COP.items[i + 1]?.corr) it.corrected = true; }); } catch (e) {}
+  try { const h = await api("/api/copilot/history" + copQ()); if (COP.cur !== k0) return;   // switched meanwhile: that load wins
+    COP.items = h.items.map(it => ({k: it.k, t: it.t, id: it.id, lines: it.k === "wake" ? wakeLines(it.t) : undefined, acts: [], activity: it.activity, at: it.at, corr: it.corr}));
+    COP.items.forEach((it, i) => { if (it.k === "ai" && COP.items[i + 1]?.corr) it.corrected = true; }); var run = h.run; } catch (e) {}
   copQsLoad();
   await Promise.all([copAutoSync(true, true), aaLoad()]);
-  COP.loading = false; copDraw(); copLiveSync();
+  COP.loading = false; if (COP.cur === k0) copJoin(run); copDraw(); copLiveSync();
   if (COP.cur) migLoad();
 }
 // ── automatic mode: wake turns arrive from the server; their cards keep their automatic state ──
@@ -1852,9 +1852,20 @@ function copLiveSync() {                 // listen while the panel is open; a dr
   if (LIVE.es && (!want || LIVE.cop !== COP.cur)) { LIVE.es.close(); LIVE.es = null; }
   if (!want || LIVE.es) return;
   LIVE.cop = COP.cur;                    // one stream: the copilot on show (a switch reconnects)
-  const es = LIVE.es = new EventSource("/api/copilot/live" + copQ());
-  es.onmessage = m => { let ev; try { ev = JSON.parse(m.data); } catch (e) { return; } copWakeEvent(ev); };
+  const es = LIVE.es = new EventSource("/api/copilot/live" + copQ()); LIVE.last = Date.now();
+  es.onmessage = m => { LIVE.last = Date.now(); let ev; try { ev = JSON.parse(m.data); } catch (e) { return; } copWakeEvent(ev); };
+  es.addEventListener("ping", () => { LIVE.last = Date.now(); });
+  es.onopen = () => { LIVE.last = Date.now(); if (LIVE.opened) copAutoSync(true); LIVE.opened = true; };   // back after a drop: what ended meanwhile
 }
+// a phone page that slept: its stream may be closed for good (the browser gave up) or dead without knowing it. When the
+// page is back in view (or online again), a stream that is closed or has heard nothing for 20 s (the server pings every
+// 15 s) is opened again; a wake turn under way is sent whole again from its start, one that ended comes from the feed
+function copLiveWake(e) {
+  if (document.hidden || !LIVE.es) return;
+  if (LIVE.es.readyState === 2 || Date.now() - (LIVE.last || 0) > (e ? 20000 : 40000)) { LIVE.es.close(); LIVE.es = null; LIVE.opened = false; copLiveSync(); copAutoSync(true); }
+}
+document.addEventListener("visibilitychange", copLiveWake); addEventListener("online", copLiveWake);
+setInterval(copLiveWake, 10000);          // in view too: a stream that died without a word (two missed pings) is replaced
 function copWakeEvent(ev) {
   if (!COP.items) return;
   if (ev.t === "start") {
@@ -3592,7 +3603,10 @@ function copFlush() {                     // the turn ended: send what queued up
 }
 function copSteer() {                     // stop now, restart with the original message plus the correction
   if (!COP.busy || !COP.queue.length || !COP.ctrl) return;
-  COP.steer = COP.queue.splice(0); copQueueDraw(); COP.ctrl.abort();
+  COP.steer = COP.queue.splice(0); copQueueDraw();
+  const run = COP.runA?.run;               // the turn runs on the server, not on this request: end it there
+  if (run) fetch("/api/copilot/stop", {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({run, ...(COP.cur ? {cop: COP.cur} : {})})}).catch(() => {});
+  COP.ctrl.abort();
 }
 async function copSend(msg, opt = {}) {
   msg = msg.trim(); if (!msg) return;
@@ -3602,35 +3616,110 @@ async function copSend(msg, opt = {}) {
   const images = (ATTS.copilot || []).filter(c => c.kind === "image" && c.path).map(c => c.path); attClear("copilot");
   const f = W().slots?.[W().focus], focus = f && !isPt(f.cur || f.pin) ? (f.cur || f.pin || "") : "";
   const tiles = (W().slots || []).map(sl => sl.cur || sl.pin).filter(id => id && !isPt(id));
-  COP.items.push({k: "you", t: opt.shown || msg, corr: !!opt.corr}); const a = {k: "ai", t: "", acts: [], status: "thinking…", at: Date.now() / 1000, live: true}; COP.items.push(a);
+  const run = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);   // the turn's id: a lost stream catches up by it
+  COP.items.push({k: "you", t: opt.shown || msg, corr: !!opt.corr}); const a = {k: "ai", t: "", acts: [], status: "thinking…", at: Date.now() / 1000, live: true, run, n: 0, msg}; COP.items.push(a);
   COP.stick = true; copAppend(2);
+  const body = JSON.stringify({msg, run, focus, tiles, images, ...(COP.cur ? {cop: COP.cur} : {}),
+    tabs: ws.tabs.map(t => ({name: t.name, kind: t.kind, rule: t.rule || "", on: t.id === curTab().id, ids: tabIds(t).filter(id => !isPt(id)), panels: ptOf(t), art: !!t.art}))});
+  await copFollow(a, sig => fetch("/api/copilot", {method: "POST", signal: sig, headers: {"Content-Type": "application/json", "X-Board": "1"}, body}));
+}
+// the events of one turn into its reply item (the page's own turn: POST /api/copilot, or its catch-up: GET /api/copilot/run)
+function copTurnEvent(a, ev) {
+  if (ev.n) a.n = Math.max(a.n || 0, ev.n);
+  if (ev.t === "run") { a.got = true; return; }
+  if (ev.t === "end") { a.ended = true; return; }
+  if (ev.t === "error" && ev.stopped) return;           // stopped to steer: the page says so itself
+  copEvent(a, ev);
+  if (ev.t === "sketch") { (a.sk = a.sk || []).push(ev); skArrived(ev); }
+  if (ev.t === "done" && ev.copnotes?.length) { toast(ev.copnotes.join(" · ")); poll(); }
+  if (ev.t === "done") { a.live = false; a.doneAt = Date.now(); a.acts = ev.actions || []; a.mem = ev.memory || []; a.trk = ev.trackers || []; a.ret = ev.retired || []; if (a.trk.length || a.ret.length) poll(); a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
+  else if (ev.t === "aa") { const c = (a.acts || [])[ev.i]; if (c) aaSet(c, ev.aa); }
+}
+// read one NDJSON response into the reply. A stream that goes quiet (a phone that slept: the socket is dead but never
+// says so) is given up after 25 s without a byte (the server writes a keep-alive every 15 s), or at once when the page
+// comes back into view with nothing heard for a few seconds; the caller then catches up from the last event it had
+async function copRead(r, a, att) {
+  const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "", last = Date.now();
+  const dog = setInterval(() => { if (Date.now() - last > 25000) att.abort(); }, 2000);
+  const wake = () => { if (!document.hidden && Date.now() - last > 3000) att.abort(); };
+  document.addEventListener("visibilitychange", wake); addEventListener("online", wake);
   try {
-    const r = await fetch("/api/copilot", {method: "POST", signal: COP.ctrl.signal, headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({msg, focus, tiles, images, ...(COP.cur ? {cop: COP.cur} : {}),
-      tabs: ws.tabs.map(t => ({name: t.name, kind: t.kind, rule: t.rule || "", on: t.id === curTab().id, ids: tabIds(t).filter(id => !isPt(id)), panels: ptOf(t), art: !!t.art}))})});
-    if (!r.ok) { let j = {}; try { j = await r.json(); } catch (e) {} throw new Error(j.error || "HTTP " + r.status); }
-    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
     for (;;) {
       const {value, done} = await rd.read(); if (done) break;
+      last = Date.now();
       buf += dec.decode(value, {stream: true}); let nl;
       while ((nl = buf.indexOf("\n")) >= 0) {
         const ln = buf.slice(0, nl); buf = buf.slice(nl + 1); if (!ln.trim()) continue;
-        const ev = JSON.parse(ln);
-        copEvent(a, ev);
-        if (ev.t === "sketch") { (a.sk = a.sk || []).push(ev); skArrived(ev); }
-        if (ev.t === "done" && ev.copnotes?.length) { toast(ev.copnotes.join(" · ")); poll(); }
-        if (ev.t === "done") { a.live = false; a.doneAt = Date.now(); a.acts = ev.actions || []; a.mem = ev.memory || []; a.trk = ev.trackers || []; a.ret = ev.retired || []; if (a.trk.length || a.ret.length) poll(); a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
-        else if (ev.t === "aa") { const c = (a.acts || [])[ev.i]; if (c) aaSet(c, ev.aa); }
+        let ev; try { ev = JSON.parse(ln); } catch (e) { continue; }
+        copTurnEvent(a, ev);
       }
       if (a.live) copLive(a); else copDraw(true);
     }
-  } catch (e) { if (e.name === "AbortError") { a.err = "stopped to steer"; a.corrected = true; } else a.err = e.message; a.status = ""; }
-  a.live = false; COP.busy = false; COP.ctrl = null; copDraw(true); copQueueDraw(); if (a.acts.some(c => c.do === "ask")) copQsLoad();
+  } finally { clearInterval(dog); document.removeEventListener("visibilitychange", wake); removeEventListener("online", wake); }
+}
+// in view and online (a hidden phone page waits here: its requests would only fail); true if it had to wait
+function copUntilBack(sig) {
+  if (!document.hidden && navigator.onLine !== false) return Promise.resolve(false);
+  return new Promise(res => {
+    const go = () => { if (sig.aborted || (!document.hidden && navigator.onLine !== false)) { done(); res(true); } };
+    const done = () => { document.removeEventListener("visibilitychange", go); removeEventListener("online", go); sig.removeEventListener("abort", go); };
+    document.addEventListener("visibilitychange", go); addEventListener("online", go); sig.addEventListener("abort", go);
+  });
+}
+const copNap = (ms, sig) => new Promise(res => { const t = setTimeout(res, ms); const go = () => { clearTimeout(t); res(); };
+  sig.addEventListener("abort", go, {once: true}); document.addEventListener("visibilitychange", go, {once: true}); addEventListener("online", go, {once: true}); });
+// follow a turn to its end: the first request (start), then, whenever the stream is lost (screen locked, app switched,
+// network changed), catch up from the last event seen. The turn runs on the server either way: it is never sent twice,
+// and the browser's own error text is never shown
+async function copFollow(a, start) {
+  COP.runA = a; const sig = COP.ctrl.signal;
+  let wait = 400, since = 0, gone = false, steered = false;
+  for (;;) {
+    const att = new AbortController(), stop = () => att.abort(); sig.addEventListener("abort", stop);
+    try {
+      const r = start ? await start(att.signal) : await fetch(`/api/copilot/run?run=${encodeURIComponent(a.run)}&after=${a.n || 0}`, {signal: att.signal, headers: {"X-Board": "1"}});
+      if (start && !r.ok) { let j = {}; try { j = await r.json(); } catch (e) {} a.err = j.error || `baton answered ${r.status}`; break; }
+      start = null;
+      if (r.status === 404) { gone = true; break; }        // baton restarted (or the message never got there)
+      if (!r.ok) throw new Error("retry");
+      a.got = true; await copRead(r, a, att);
+      if (a.ended) break;
+    } catch (e) { start = null; }                         // lost: a network error, a stalled stream, or a steer
+    finally { sig.removeEventListener("abort", stop); }
+    if (sig.aborted) { steered = true; break; }
+    if (a.ended) break;
+    a.status = "connection lost · catching up…"; copLive(a);
+    if (await copUntilBack(sig)) { since = 0; wait = 400; }
+    if (sig.aborted) { steered = true; break; }
+    since ||= Date.now();
+    if (Date.now() - since > 180000) { a.err = "can't reach baton: the reply will show once it's back"; a.lost = true; break; }
+    await copNap(wait, sig); wait = Math.min(wait * 2, 8000);
+  }
+  if (steered) { a.err = "stopped to steer"; a.corrected = true; }
+  else if (gone && !a.got) { a.err = "not sent: the connection dropped before baton got it"; const ta = $("#copin"); if (ta && !ta.value.trim() && a.msg) { ta.value = a.msg; copGrow(ta); } }
+  a.status = ""; a.live = false; COP.busy = false; COP.ctrl = null; COP.runA = null; copDraw(true); copQueueDraw(); if (a.acts.some(c => c.do === "ask")) copQsLoad();
   bcPost({t: "cop"});                      // the other baton windows on this device catch up
+  if ((gone && a.got) || a.lost) { copReloadWhenBack(); return; }   // the turn's events are gone: the conversation as baton has it
   if (COP.steer) {                         // restart: the original message plus the correction
     const q = COP.steer; COP.steer = null;
     setTimeout(() => copSend(COP.orig + "\n\nCORRECTION (I stopped your previous answer to add this; it wins where it conflicts):\n" +
       q.map(x => "- " + (x.tag ? `[${x.tag}] ` : "") + x.text).join("\n"), {corr: true, shown: "⤷ steer: " + copQueueText(q), orig: COP.orig}), 300);
   } else copFlush();
+}
+function copReloadWhenBack() {
+  const go = () => { if (document.hidden || navigator.onLine === false) return; document.removeEventListener("visibilitychange", go); removeEventListener("online", go); if (!COP.busy) copLoad(); };
+  document.addEventListener("visibilitychange", go); addEventListener("online", go); setTimeout(go, 1500);
+}
+// a page that loads (or reloads) while the owner's turn runs on the server joins it: the reply streams in as if sent here
+function copJoin(run) {
+  if (COP.busy || !run?.id) return;
+  const key = s => String(s || "").slice(0, 200).trim();
+  let i = COP.items.length - 1; while (i >= 0 && COP.items[i].k !== "you") i--;
+  if (i >= 0 && key(COP.items[i].t) === key(run.msg)) COP.items.splice(i);   // the transcript has its start already
+  COP.items.push({k: "you", t: run.msg});
+  const a = {k: "ai", t: "", acts: [], status: "thinking…", at: Date.now() / 1000, live: true, run: run.id, n: 0, got: true}; COP.items.push(a);
+  COP.busy = true; COP.ctrl = new AbortController(); COP.orig = run.msg; COP.stick = true;
+  copFollow(a, null);
 }
 // approve all: every card shows approved at once (straight into the DOM, in the click), then one request carries the
 // session cards to the server, which runs them in parallel (one worker per session, a session's cards in order) and
@@ -4766,13 +4855,18 @@ document.addEventListener("mousemove", e => {
 }, {passive: true});
 
 // ── data ──
+// a GET gives up after 25 s: one stuck on a dead socket (a phone that changed network) would hold one of the browser's
+// six connections to baton until TCP gives up, minutes later, and enough of them stall every request, the copilot's too
 async function api(path, body) {
-  const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"},
-    body: JSON.stringify(body)} : {cache: "no-store"});
-  if (r.status === 403 && !body) { location.reload(); throw new Error("locked"); }
-  let j = {}; try { j = await r.json(); } catch (e) {}
-  if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
-  return j;
+  const ac = body ? null : new AbortController(), to = ac && setTimeout(() => ac.abort(), 25000);
+  try {
+    const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"},
+      body: JSON.stringify(body)} : {cache: "no-store", signal: ac.signal});
+    if (r.status === 403 && !body) { location.reload(); throw new Error("locked"); }
+    let j = {}; try { j = await r.json(); } catch (e) {}
+    if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
+    return j;
+  } finally { if (to) clearTimeout(to); }
 }
 let pendingNew = [];          // sessions you just started (a new card, the New dialog, a goal spawn): placed once they show up
 // ── self-update: a new baton on the server shows a closable popup; Reload picks it up ──
@@ -4788,7 +4882,7 @@ function offerUpdate() {
   };
   document.body.appendChild(d);
 }
-document.addEventListener("visibilitychange", () => { if (document.hidden && updLater) { saveWs(); $$(".panel").forEach(saveDraft); location.reload(); } });
+document.addEventListener("visibilitychange", () => { if (document.hidden && updLater && !COP.busy) { saveWs(); $$(".panel").forEach(saveDraft); location.reload(); } });
 // one poll at a time: a slow answer never stacks up more requests behind it. A poll asked for while one is out
 // (after an action) runs once it is back; the routine 2.5 s tick just skips. One that takes over 20 s is dropped and
 // the last good data stays on screen. The server answers from a shared snapshot with an ETag (unchanged: a 304, which

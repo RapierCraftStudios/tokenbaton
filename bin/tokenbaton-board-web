@@ -7162,6 +7162,95 @@ def live_since(seen, key=""):
     return evs[i:], _live["seq"]
 
 
+# a turn the owner sent runs on a thread of its own, not on the page's request: a phone that locks, switches apps or
+# changes network drops the request, never the turn. Its events are kept (numbered) while it runs and for a while after,
+# so the page catches up from the last one it saw (GET /api/copilot/run) instead of losing the reply, and a POST that is
+# sent again with the same run id joins the turn instead of starting it twice. POST /api/copilot/stop ends it (steer).
+COP_RUN_KEEP = 900            # seconds a finished turn's events stay for a page to catch up
+_cop_runs = {}                # run id -> {"id", "key", "msg", "events", "done", "t", "stop", "proc"}
+_cop_run_cv = threading.Condition()
+
+
+class TurnStopped(Exception):
+    pass
+
+
+def cop_run_new(rid, key, msg):
+    with _cop_run_cv:
+        now = time.time()
+        for k in [k for k, r in _cop_runs.items() if r["done"] and now - r["done"] > COP_RUN_KEEP]:
+            del _cop_runs[k]
+        r = _cop_runs[rid] = {"id": rid, "key": key, "msg": msg[:2000], "events": [], "done": 0, "t": now,
+                              "stop": False, "proc": None}
+        return r
+
+
+def cop_run_get(rid):
+    with _cop_run_cv:
+        return _cop_runs.get(rid)
+
+
+def cop_run_active(key):
+    """the owner's turn running on this copilot now (for a page that loads mid-turn), or None"""
+    with _cop_run_cv:
+        return next((r for r in _cop_runs.values() if r["key"] == key and not r["done"]), None)
+
+
+def cop_run_emit(r, o):
+    with _cop_run_cv:
+        if r["stop"] and o.get("t") not in ("error", "end"):
+            raise TurnStopped()
+        r["events"].append(dict(o, n=len(r["events"]) + 1))
+        if o.get("t") == "end":
+            r["done"] = time.time()
+        _cop_run_cv.notify_all()
+
+
+def cop_run_stop(rid):
+    with _cop_run_cv:
+        r = _cop_runs.get(rid)
+        if not r or r["done"]:
+            return False
+        r["stop"] = True
+        p = r["proc"]
+    if p is not None:
+        try:
+            p.kill()
+        except OSError:
+            pass
+    return True
+
+
+def cop_run_proc(p):
+    """cop_turn's claude process, so a stop can end it at once; raises if the turn was stopped meanwhile"""
+    r = getattr(_cop_tls, "run", None)
+    if r is None:
+        return
+    with _cop_run_cv:
+        r["proc"] = p
+        stopped = r["stop"]
+    if stopped:
+        if p is not None:
+            p.kill()
+        raise TurnStopped()
+
+
+def cop_run_stream(r, after, write):
+    """write the run's events after number `after`, as they come, until its end (or the page goes away: write raises)"""
+    seen = after
+    while True:
+        with _cop_run_cv:
+            _cop_run_cv.wait_for(lambda: len(r["events"]) > seen or r["done"], timeout=15)
+            new, done = r["events"][seen:], r["done"]
+        if new:
+            seen = new[-1]["n"]
+            write(b"".join((json.dumps(e, ensure_ascii=False) + "\n").encode() for e in new))
+        elif not done:
+            write(b"\n")                      # a keep-alive: proxies and phones drop a silent connection
+        if done and seen >= len(r["events"]):
+            return
+
+
 # ── what the copilot did: built by baton from what it actually sent and ran, never from the copilot's own text ──
 COP_ACT_F = os.path.join(COP_DIR, "activity.jsonl")
 SECTION_RE = re.compile(r"^(BATON SNAPSHOT|OPEN TASKS|SESSIONS|TABS|FOCUSED SESSION|COPILOT MEMORY|PROJECT MEMORY|STANDING APPROVALS|"
@@ -8436,6 +8525,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         killer.daemon = True
         killer.start()
         try:
+            cop_run_proc(p)                      # a stop (steer) kills this process at once
             cop_answers_mark(answers)            # the copilot has them now (a stopped answer keeps them too)
             answers = ()
             cs = cop_read_stream(p, prompt, sid, sk_emit, imgs, rec["tools"])
@@ -8450,6 +8540,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
             errf.seek(0)
             stderr = errf.read(4000)
             errf.close()
+        cop_run_proc(None)                       # stopped while claude ran: no retry, no fresh conversation
         if p.returncode and not cs.lines and _cop_partial["ok"] and re.search(r"partial|unknown option", stderr, re.I):
             _cop_partial["ok"] = False             # this CLI can't stream: answer whole, as before streaming
             print("copilot: streaming off for this run:", stderr.strip()[:200], file=sys.stderr, flush=True)
@@ -14453,12 +14544,19 @@ class H(BaseHTTPRequestHandler):
             if ck and not pcop_get(ck):
                 return self.json({"error": "no such project copilot"}, 404)
             return self.copilot_live(pcop_get(ck)["key"] if ck else "")
+        if u.path == "/api/copilot/run":
+            try:
+                after = int((q.get("after") or ["0"])[0])
+            except ValueError:
+                after = 0
+            return self.copilot_run(re.sub(r"[^\w-]", "", (q.get("run") or [""])[0])[:40], after)
         if u.path == "/api/copilot/history":
             ck = (q.get("cop") or [""])[0]
             if ck and not pcop_get(ck):
                 return self.json({"error": "no such project copilot"}, 404)
             with cop_in(pcop_get(ck)):
-                return self.json({"items": cop_history()})
+                ar = cop_run_active(cop_key())       # a turn running now: the page joins it (GET /api/copilot/run)
+                return self.json({"items": cop_history(), **({"run": {"id": ar["id"], "msg": ar["msg"]}} if ar else {})})
         if u.path == "/api/copilots":
             ck = (q.get("cop") or [""])[0]
             e = pcop_get(ck)
@@ -14545,34 +14643,71 @@ class H(BaseHTTPRequestHandler):
         msg = str(req.get("msg", "")).strip()
         if not msg:
             return self.json({"error": "empty message"}, 400)
-        lk = cop_lock()                               # this copilot's own turn lock (a project copilot's, or main's)
-        if not lk.acquire(timeout=120):        # an automatic update may be finishing: wait for it, don't refuse
-            return self.json({"error": "the copilot is still answering"}, 409)
+        rid = re.sub(r"[^\w-]", "", str(req.get("run") or ""))[:40] or uuid.uuid4().hex[:16]
+        with _cop_run_cv:                      # a POST sent again (the first one's answer was lost) joins that turn
+            r = _cop_runs.get(rid)
+            fresh = r is None
+            if fresh:
+                r = cop_run_new(rid, cop_key(), msg)    # known at once: the page can catch up even before it starts
+        if fresh:
+            ctx, lk = cop_ctx(), cop_lock()    # this copilot's own turn lock (a project copilot's, or main's)
+
+            def run():
+                _cop_tls.ctx = ctx
+                emit = lambda o: cop_run_emit(r, o)
+                if not lk.acquire(timeout=120):    # an automatic update may be finishing: wait for it, don't refuse
+                    cop_run_emit(r, {"t": "error", "text": "the copilot is still answering"})
+                    cop_run_emit(r, {"t": "end"})
+                    return
+                _cop_tls.run = r
+                try:
+                    if r["stop"]:
+                        raise TurnStopped()
+                    tabs = req.get("tabs") if isinstance(req.get("tabs"), list) else None
+                    cop_turn(msg, str(req.get("focus", "")), [str(x) for x in req.get("tiles", [])][:12], emit, tabs,
+                             images=[str(x) for x in req.get("images", []) if isinstance(x, str)][:8], since=auto_since())
+                except TurnStopped:
+                    emit({"t": "error", "text": "stopped", "stopped": True})
+                except ValueError as e:
+                    emit({"t": "error", "text": str(e)})
+                except Exception as e:         # never leave the page waiting on an answer that won't come
+                    print("copilot:", repr(e), file=sys.stderr, flush=True)
+                    emit({"t": "error", "text": f"copilot failed: {type(e).__name__}: {str(e)[:200]}"})
+                finally:
+                    _cop_tls.run = None
+                    try:
+                        cop_run_emit(r, {"t": "end"})
+                    finally:
+                        lk.release()
+                        _auto_kick.set()           # a 'needs you' that waited on this turn gets its own wake now
+            threading.Thread(target=run, name="copilot-turn", daemon=True).start()
         self.close_connection = True
         try:
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
+            self.wfile.write((json.dumps({"t": "run", "run": rid, "n": 0}) + "\n").encode()); self.wfile.flush()
+            cop_run_stream(r, 0, lambda b: (self.wfile.write(b), self.wfile.flush()))
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass                                 # the page went away: the turn goes on, the page catches up later
 
-            def emit(o):
-                self.wfile.write((json.dumps(o) + "\n").encode()); self.wfile.flush()
-            try:
-                tabs = req.get("tabs") if isinstance(req.get("tabs"), list) else None
-                cop_turn(msg, str(req.get("focus", "")), [str(x) for x in req.get("tiles", [])][:12], emit, tabs,
-                         images=[str(x) for x in req.get("images", []) if isinstance(x, str)][:8], since=auto_since())
-            except ValueError as e:
-                emit({"t": "error", "text": str(e)})
-            except (BrokenPipeError, ConnectionResetError):
-                raise
-            except Exception as e:                 # never leave the page waiting on an answer that won't come
-                print("copilot:", repr(e), file=sys.stderr, flush=True)
-                emit({"t": "error", "text": f"copilot failed: {type(e).__name__}: {str(e)[:200]}"})
-        except (BrokenPipeError, ConnectionResetError):
+    def copilot_run(self, rid, after):
+        """GET /api/copilot/run?run=ID&after=N: the rest of a turn the page lost the stream of (NDJSON, as POST /api/copilot)"""
+        r = cop_run_get(rid)
+        if r is None:
+            return self.json({"error": "gone"}, 404)
+        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            cop_run_stream(r, max(0, after), lambda b: (self.wfile.write(b), self.wfile.flush()))
+        except (BrokenPipeError, ConnectionResetError, OSError):
             pass
-        finally:
-            lk.release()
-            _auto_kick.set()                         # a 'needs you' that waited on this turn gets its own wake now
 
     def copilot_live(self, key=""):
         """server-sent events: the wake turn being written, as it is written. A page that joins mid-turn gets the turn
@@ -14593,7 +14728,7 @@ class H(BaseHTTPRequestHandler):
                 with _live_cv:
                     _live_cv.wait_for(lambda: _live["seq"] != seen, timeout=15)
                     new, seen = live_since(seen, key)
-                self.wfile.write(b"".join(b"data: " + json.dumps(e, ensure_ascii=False).encode() + b"\n\n" for e in new) if new else b": ping\n\n")
+                self.wfile.write(b"".join(b"data: " + json.dumps(e, ensure_ascii=False).encode() + b"\n\n" for e in new) if new else b"event: ping\ndata: {}\n\n")
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
@@ -14880,7 +15015,7 @@ class H(BaseHTTPRequestHandler):
             batch_run(cards, emit)
             self.close_connection = True
             return
-        if TEST_MODE and path not in ("/api/copilot", "/api/copilot/reset", "/api/ws", "/api/copilot/log", "/api/copilot/memory",
+        if TEST_MODE and path not in ("/api/copilot", "/api/copilot/stop", "/api/copilot/reset", "/api/ws", "/api/copilot/log", "/api/copilot/memory",
                                       "/api/copilot/memory/delete", "/api/copilot/tasks/dismiss", "/api/new", "/api/fit",
                                       "/api/copilot/tasks/read", "/api/copilot/auto/settings", "/api/copilot/auto/undo",
                                       "/api/copilot/auto/inject", "/api/goal/approve", "/api/goal/act", "/api/goal/ctl",
@@ -14892,6 +15027,8 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"error": "test instance: only sessions this test created"}, 403)
         if path == "/api/copilot":
             return self.copilot(req)
+        if path == "/api/copilot/stop":                 # steer: end the running turn now
+            return self.json({"ok": cop_run_stop(re.sub(r"[^\w-]", "", str(req.get("run") or ""))[:40])})
         try:
             if path == "/api/copilot/reset":
                 cop_state({}); cop_log(ev="reset")
