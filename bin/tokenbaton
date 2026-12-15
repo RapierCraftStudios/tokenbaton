@@ -724,9 +724,12 @@ esac
 
 # Is this window's session archived in baton (its board-web.json, by tmux pane)? An archived session is never
 # resumed by itself: it stays parked, on no account, until the owner unarchives it (owner, 2026-12-15).
+# Pane ids are per tmux server, so the flags count only for a window in baton's tmux server (its default socket, or
+# TOKENBATON_BATON_TMUX): a pane %0 in another server is not baton's %0.
 BATON_META="${TOKENBATON_BATON_META:-$ACC/board-web.json}"
+BATON_TMUX="${TOKENBATON_BATON_TMUX:-${TMUX_TMPDIR:-/tmp}/tmux-$UID/default}"
 archived() {
-  [[ -n "${TMUX_PANE:-}" && -r "$BATON_META" ]] || return 1
+  [[ -n "${TMUX_PANE:-}" && "${TMUX%%,*}" == "$BATON_TMUX" && -r "$BATON_META" ]] || return 1
   python3 -I -c 'import json, sys
 sys.exit(0 if json.load(open(sys.argv[1])).get("panes", {}).get(sys.argv[2], {}).get("archived") else 1)' "$BATON_META" "$TMUX_PANE" 2>/dev/null
 }

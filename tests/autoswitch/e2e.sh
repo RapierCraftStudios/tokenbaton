@@ -62,7 +62,7 @@ ln -s "$H/panes" "$R/acc/panes"
 P=()
 for d in new new old old; do
   p="$(tmux -L "$S" new-window -d -P -F '#{pane_id}' -t test -e "HOME=$R/home" -e "TOKENBATON_HOME=$H" \
-        "TOKENBATON_HOME=$R/acc TOKENBATON_BATON_META=$H/board-web.json TOKENBATON_START=last TOKENBATON_PROFILES=2 \
+        "TOKENBATON_HOME=$R/acc TOKENBATON_BATON_META=$H/board-web.json TOKENBATON_BATON_TMUX=\${TMUX%%,*} TOKENBATON_START=last TOKENBATON_PROFILES=2 \
          TOKENBATON_WAIT_MIN=120 TOKENBATON_WAIT_MAX=240 $R/$d/tokenbaton 1; sleep 600")"
   P+=("$p")
 done
@@ -135,6 +135,7 @@ ok 'cap $B | grep -q "stays parked" && cap $D | grep -q "q to quit: *$"' "…sti
 api /api/archive "{\"id\": \"$B\", \"on\": false}" > /dev/null
 ok 'waitfor "[[ \$(launched $B) == 2 ]]" 360' "B unarchived: it resumes by itself"
 ok '[[ "$(launched "$D")" == 1 ]]' "D, still archived, still parked"
+
 
 echo; [[ $fails -eq 0 ]] && echo "autoswitch e2e: all passed" || echo "autoswitch e2e: $fails failed"
 exit $((fails > 0))
