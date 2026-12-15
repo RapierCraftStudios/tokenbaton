@@ -22,9 +22,12 @@ try {
   await ev(`copOpenProject(${JSON.stringify(rule)}, "Workspace test"); 1`);
   assert.ok(await until("COP.cur && !COP.loading && draftFor().version != null"));
   assert.equal(await ev('$("#copin").value'), "");
+  const project = await ev("COP.cur");
   await edit("Project draft");
+  assert.equal(await ev("COP.cur"), project);
   await browser.goto();
   await ready();
+  assert.equal(await ev("COP.cur"), project);
   assert.equal(await ev('$("#copin").value'), "Project draft");
   await ev('copSwitch(""); 1');
   await ready();
@@ -60,4 +63,5 @@ try {
   await ev('$("#copcarry").click(); $("#ov [data-carry]").click(); 1');
   assert.ok(await until('COP.cur && $("#copin").value.startsWith("Project draft") && $("#copin").value.includes("Continue from Main") && !COP.busy'));
   console.log("PASS handoff appends to a draft and waits for review");
+  await ev('api("/api/copilot/project", {op:"close", key:COP.cur})');
 } finally { browser.close(); }

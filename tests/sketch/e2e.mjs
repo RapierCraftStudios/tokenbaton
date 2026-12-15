@@ -63,6 +63,7 @@ const STREAM = `(() => {
       c.enqueue(L({t: "sketch", id: "concepts", v: 2, title: "Ad concepts A, B, C"})); window.__sketchAt = Date.now(); await w(12000);
       c.enqueue(L({t: "delta", text: "\\n\\nPick one in q1."}));
       c.enqueue(L({t: "done", actions: [{do: "ask", q: "q1", title: "Which ad concept?", options: ["A", "B", "C"], descs: ["Two visitors: lowest render risk", "Weight: most striking, 2-3 GPU-days", "Agent's eyes: explains the why best"], rec: 0, sketch: "concepts"}], memory: [], text: ""}));
+      c.enqueue(L({t: "end"}));
       window.__streamDone = true; c.close(); } }), {status: 200, headers: {"Content-Type": "application/x-ndjson"}}));
   };
   window.poll = () => {};

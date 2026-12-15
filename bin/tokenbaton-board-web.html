@@ -3049,7 +3049,17 @@ function copSwSheet() {
 function copSwDraw() {
   const el = $("#copsw"); if (!el) return;
   const cs = D.copilots || [];
-  if (COP.cur && D.copilots && !copOf(COP.cur)) { copSwitch(""); return; }     // closed elsewhere: back to Main
+  if (COP.cur && D.copilots && !copOf(COP.cur) && !CSW.checking) {
+    // The first snapshot after opening a project can predate the open request.
+    // Confirm a remote close before changing the active composer to Main.
+    const key = COP.cur;
+    CSW.checking = true;
+    api("/api/copilots").then(j => {
+      if (key !== COP.cur || copOf(key)) return;
+      D.copilots = j.copilots;
+      if (copOf(key)) copSwDraw(); else copSwitch("");
+    }).catch(() => {}).finally(() => { CSW.checking = false; });
+  }
   if (COP.open && COP.items && !COP.loading) { const l = copLast(COP.cur); if (l > (CSW.seen[COP.cur || "main"] || 0)) { CSW.seen[COP.cur || "main"] = l; localStorage.setItem("baton.copseen", JSON.stringify(CSW.seen)); } }
   const chip = (k, name, title) => { const n = copNeeds(k), un = copUnread(k);
     return `<button class="csw" role="tab" data-csw="${esc(k)}" aria-selected="${k === COP.cur}" title="${esc(title)}${n ? ` · ${n} waiting on you` : ""}${un ? " · new since you looked" : ""}">${un ? `<span class="cswu" aria-label="unread"></span>` : ""}<span>${esc(name)}</span>${n ? `<span class="cswn">${n}</span>` : ""}</button>`; };

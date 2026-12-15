@@ -2,7 +2,7 @@
 // The instance runs with TOKENBATON_COP_FAKE=tests/stream/fake-claude.py (a scripted, slowly streamed answer with
 // one tool call and one card) and is seeded by tests/stream/seed (prints the stand-in session's pane id).
 //   BATON_TEST_TOKEN=<token> CHROME=... node tests/stream/e2e.mjs http://100.105.62.23:<port> <pane id> [shots dir]
-// At 1440 px and at 360 px, for a turn you send and for an automatic (wake) turn: the text grows while it streams,
+// At 1440, 390 and 360 px, for a turn you send and for an automatic (wake) turn: the text grows while it streams,
 // with a blinking cursor; the card's fence shows only "preparing card…" and the card appears once the reply is
 // parsed; the tool call is one muted line; scrolling up stops the auto-scroll, scrolling back to the end resumes it.
 import {spawn} from "node:child_process";
@@ -36,7 +36,7 @@ const SAMPLE = pick => `(() => {
   const txt = [...node.querySelectorAll(".ctext")].map(e => e.textContent).join("\\n");
   const log = document.querySelector("#coplog");
   return {t: Date.now(), live: !!it.live, len: txt.replace(/preparing card…/g, "").trim().length, txt,
-    cursor: !!node.querySelector(".ccur"), prep: !!node.querySelector(".cprep"), cards: node.querySelectorAll(".card").length,
+    cursor: !!node.querySelector(".ccur"), prep: !!node.querySelector(".cprep"), cards: node.querySelectorAll(".clab[data-lab]").length,
     tool: [...node.querySelectorAll(".ctool")].map(e => e.textContent).join("|"), raw: /baton-action|"do"\\s*:/.test(node.textContent),
     top: log.scrollTop, gap: log.scrollHeight - log.scrollTop - log.clientHeight};
 })()`;
@@ -89,7 +89,7 @@ try {
   ws.addEventListener("message", m => { const j = JSON.parse(m.data); if (j.id && pend[j.id]) { (j.error ? pend[j.id].rej(new Error(j.error.message)) : pend[j.id].res(j.result)); delete pend[j.id]; } });
   await cdp("Page.enable"); await cdp("Runtime.enable");
   await cdp("Emulation.setEmulatedMedia", {features: [{name: "prefers-color-scheme", value: "dark"}]});
-  for (const [w, h, mobile, tag] of [[1440, 900, false, "desktop"], [360, 780, true, "360px"]]) {
+  for (const [w, h, mobile, tag] of [[1440, 900, false, "desktop"], [390, 844, true, "390px"], [360, 780, true, "360px"]]) {
     await size(w, h, mobile);
     await cdp("Page.navigate", {url: base + "/" + (token ? "?t=" + token : "")});
     await until(`typeof D === "object" && typeof COP === "object"`, 20000);

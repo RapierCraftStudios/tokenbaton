@@ -9,7 +9,9 @@ pane, sock = os.environ["TMUX_PANE"].lstrip("%"), os.environ["TMUX"].split(",")[
 f = f"{home}/panes/{pane}"
 open(f + ".tmp", "w").write(f"idle {int(time.time())} {sid} {sock}\n")
 os.replace(f + ".tmp", f)
-sys.stdout.write("● Ready for the next step.\n\n❯ "); sys.stdout.flush()
+# The scanner distinguishes the input box from a highlighted option by its rule.
+prompt = "─" * 32 + "\n❯ "
+sys.stdout.write("● Ready for the next step.\n\n" + prompt); sys.stdout.flush()
 for line in sys.stdin:                                 # cooked mode: C-u/BSpace from baton's clear_input edit the line
     line = line.rstrip("\n")
     if line.strip():
@@ -17,4 +19,4 @@ for line in sys.stdin:                                 # cooked mode: C-u/BSpace
             o.write((f"{time.time() * 1000:.0f}\t" if os.environ.get("FAKE_TS") else "") + line + "\n")
     if line.strip() in ("/exit", "/quit"):           # as Claude does: /exit ends the session (baton's exit card waits for it)
         sys.exit(0)
-    sys.stdout.write("❯ "); sys.stdout.flush()
+    sys.stdout.write(prompt); sys.stdout.flush()
