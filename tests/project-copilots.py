@@ -135,9 +135,50 @@ check("its own session: allowed", not acts[0].get("invalid"), acts[0].get("inval
 check("another folder's session: refused", inv[1], acts[1].get("invalid"))
 check("a new session outside its folder: refused", inv[2])
 check("a new session inside its folder: allowed", not acts[3].get("invalid"), acts[3].get("invalid"))
-check("tab cards: refused", inv[4])
+check("tab cards: a manual tab refused", inv[4])
 check("a session another project copilot owns: refused", inv[5])
 check("every card is tagged with its project", all(c.get("pcop") == A["key"] and c.get("proj") == A["rule"] for c in acts))
+# its own project tab (exactly its folder): show, create-if-missing, open into it; everything else refused
+T = lambda **k: bw.cop_card({"do": "tab", **k}, live)
+tabs = {"show": T(op="show", kind="project", rule="~/Projects/Acme"),
+        "show-slash": T(op="show", kind="project", rule=f"{PROJ}/Acme/"),
+        "create": T(op="create", name="Acme", kind="project", rule="~/Projects/Acme"),
+        "other": T(op="show", kind="project", rule="~/Projects/Other"),
+        "other-create": T(op="create", name="O", kind="project", rule="~/Projects/Other"),
+        "sub": T(op="show", kind="project", rule="~/Projects/Acme/web"),
+        "group": T(op="show", kind="group", rule="Acme"),
+        "byname": T(op="show", tab="Acme"),
+        "close": T(op="close", tab="Acme"),
+        "rename": T(op="rename", tab="Acme", name="X"),
+        "move": T(op="move", id="%1", tab="Acme"),
+        "remove": T(op="remove", id="%1", tab="Acme"),
+        "layout": bw.cop_card({"do": "layout", "op": "retile"}, live),
+        "open-own": bw.cop_card({"do": "open", "id": "%1", "tab": "Whatever"}, live),
+        "open-other": bw.cop_card({"do": "open", "id": "%4", "tab": "Acme"}, live),
+        "open-web": bw.cop_card({"do": "open", "kind": "web", "target": "https://example.com/x", "tab": "Other"}, live),
+        "open-web-here": bw.cop_card({"do": "open", "kind": "web", "target": "https://example.com/x"}, live)}
+with bw.cop_in(A):
+    bw.pcop_scope(list(tabs.values()))
+ok = lambda k: not tabs[k].get("invalid")
+for k in ("show", "show-slash", "create"):
+    check(f"own project tab, {k}: allowed as one show (switch, created if missing)", ok(k) and tabs[k]["op"] == "show"
+          and tabs[k]["kind"] == "project" and tabs[k]["rule"] == "~/Projects/Acme" and not tabs[k]["tab"], tabs[k])
+check("create keeps its name for the tab it makes", tabs["create"]["name"] == "Acme")
+for k in ("other", "other-create", "sub", "group", "byname", "close", "rename", "move", "remove", "layout", "open-other"):
+    check(f"tab/layout card {k}: refused", "outside this project copilot" in str(tabs[k].get("invalid")), tabs[k])
+check("another project's tab: the refusal names its own", "yours is ~/Projects/Acme" in tabs["other"]["invalid"], tabs["other"]["invalid"])
+check("open its own session with a tab: into its own project tab", ok("open-own") and tabs["open-own"]["ptab"] == "~/Projects/Acme", tabs["open-own"])
+check("open a panel tile naming another tab: forced into its own project tab", ok("open-web") and tabs["open-web"]["ptab"] == "~/Projects/Acme")
+check("open a panel tile with no tab: the tab on screen, as before", ok("open-web-here") and "ptab" not in tabs["open-web-here"])
+# the main copilot: tab powers unchanged (and show works for it too)
+mt = [T(op="close", tab="Old"), T(op="rename", tab="A", name="B"), T(op="create", name="O", kind="project", rule="~/Projects/Other"),
+      T(op="show", tab="Infra"), T(op="show", kind="project", rule="~/Projects/Other"), T(op="show"),
+      bw.cop_card({"do": "open", "kind": "web", "target": "https://example.com/x", "tab": "Reports"}, live)]
+bw.pcop_scope(mt)
+check("main copilot: close/rename/create/show of any tab stay allowed", all(not c.get("invalid") for c in mt[:5]), [c.get("invalid") for c in mt])
+check("main copilot: create stays create", mt[2]["op"] == "create")
+check("show with neither a tab nor a rule: invalid", "show needs" in str(mt[5].get("invalid")))
+check("main copilot: an open card's tab is its own choice", mt[6]["tab"] == "Reports" and "ptab" not in mt[6])
 main_acts = [bw.cop_card({"do": "send", "to": "%4", "text": "go"}, live)]
 bw.pcop_scope(main_acts)
 check("the main copilot's cards are untouched", "pcop" not in main_acts[0] and not main_acts[0].get("invalid"))
@@ -180,6 +221,20 @@ check("cards the rules don't cover wait in the owner's tray, tagged with the pro
 check("the standing-approved card isn't in the tray", not any("status?" in str(it.get("card", {}).get("text")) for it in mine))
 asks = [it for it in dec["items"] if it["kind"] == "session"]
 check("a project session's own prompt is tagged with its project in the tray", any(it.get("pcop") == S["key"] for it in asks), asks)
+# its own-tab card goes the same way: through the main copilot's rules to the tray, tagged; a page runs it
+FAKE["acts"] = [{"do": "tab", "op": "show", "kind": "project", "rule": "~/Projects/Acme", "why": "bring up the tab"},
+                {"do": "tab", "op": "close", "tab": "Acme", "why": "tidy"}]
+with bw.cop_in(A):
+    bw._auto_wake([{"t": NOW + 1, "kind": "move", "id": "%1", "cop": A["key"], "said": "done", "skey": None}])
+w = bw.auto_feed()["wakes"][-1]
+check("own-tab card from a wake: valid, routed by the approval rules (asks here)", not w["actions"][0].get("invalid")
+      and w["actions"][0].get("auto") == "needs you" and w["actions"][0].get("pcop") == A["key"], w["actions"][0])
+check("close card from a wake: refused, never reaches the tray", "outside this project copilot" in str(w["actions"][1].get("invalid")))
+dec = bw._decisions_build(sess(), time.time() + 2)
+check("own-tab card waits in the tray tagged with the project",
+      any(it.get("card", {}).get("do") == "tab" and it.get("pcop") == A["key"] for it in dec["items"]),
+      [(it.get("what"), it.get("pcop")) for it in dec["items"]])
+check("the refused close card isn't in the tray", not any(it.get("card", {}).get("op") == "close" for it in dec["items"]))
 # the hard rules, for every route the main copilot could approve by (classifier, learned class)
 k = bw.cop_card({"do": "key", "to": "%3", "key": "1", "why": "yes"}, {s.id: s for s in sess()})
 with bw.cop_in(S):

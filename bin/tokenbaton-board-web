@@ -4068,7 +4068,7 @@ def pcop_owner(pid, ctx, info=None):
     return bool(e) and e["key"] == ctx["key"]
 
 
-PCOP_NEVER = {"tab": "tabs are the main copilot's", "layout": "the layout is the main copilot's",
+PCOP_NEVER = {"layout": "the layout is the main copilot's",
               "goal": "goals are the main copilot's", "spawn": "goals are the main copilot's",
               "spawn_many": "goals are the main copilot's", "goal_done": "goals are the main copilot's",
               "retry": "goal tasks are the main copilot's", "reassign": "goal tasks are the main copilot's"}
@@ -4089,19 +4089,40 @@ def pcop_scope(acts, ctx=None, info=None):
         why = ""
         if do in PCOP_NEVER:
             why = PCOP_NEVER[do] + " (message the main copilot)"
+        elif do == "tab":
+            why = pcop_tab(c, ctx)
         elif do == "new":
             if not pcop_in_rule(c.get("dir") or "", ctx["rule"]):
                 why = f"a new session must start in {ctx['rule']}"
-        elif do in ("ask", "watch", "unwatch") or (do == "open" and c.get("kind") in ("web", "sketch")):
+        elif do in ("ask", "watch", "unwatch") or (do == "open" and c.get("kind") in ("web", "sketch", "gh")):
             pass
         else:
             pid = str(c.get("to") or c.get("id") or "")
             if pid and not pcop_owner(pid, ctx, info):
                 cwd = pcop_tilde(info.get(pid, {}).get("cwd", "")) or "an unknown folder"
                 why = f"{pid} is not in {ctx['rule']} (it is in {cwd})"
+        if not why and do == "open" and c.get("tab"):
+            c["ptab"] = ctx["rule"]                # "tab" names no tab of its choosing: always its own project tab
         if why:
             c["invalid"] = "outside this project copilot: " + why
     return acts
+
+
+def pcop_tab(c, ctx):
+    """a project copilot's tab card: only 'show' (or 'create') of the project tab whose rule is exactly its own folder,
+    made into one 'show' (switch to it, creating it if missing). Returns why it is refused ('' when allowed)."""
+    op, own = c.get("op"), ctx["rule"]
+    if op not in ("show", "create"):
+        return f"{op or 'that'} is the main copilot's; your one tab card is show for your own project tab ({own})"
+    rule = pcop_tilde(c.get("rule")) if c.get("rule") else ""
+    if (c.get("kind") or "project") != "project" or (op == "create" and not c.get("rule")):
+        return f"only your own project tab (kind project, rule {own})"
+    if rule and rule != own:
+        return f"{c.get('rule')} is not your project's tab (yours is {own})"
+    if not rule and c.get("tab"):
+        return f"name your project tab by its folder (kind project, rule {own}), not by a tab name"
+    c.update(op="show", kind="project", rule=own, tab="", ids=[], id="", name=c.get("name") or ctx["name"])
+    return ""
 
 
 def pcop_tag_q():
@@ -4188,8 +4209,16 @@ opened you so that this project's status, wake events and decisions stop landing
 above holds, with these differences:
 - Your snapshot, OPEN TASKS, ACTIVE TRACKERS, ACTIVE WATCHES, TABS and PROJECT MEMORY show only this project's
   sessions. Wake events for them come to you, not to the main copilot.
-- You act only on this project's sessions: a card for any other session, a new session outside {rule}, and tab,
-  layout and goal cards are refused by baton. Anything outside the project is the main copilot's: message it.
+- You act only on this project's sessions: a card for any other session, a new session outside {rule}, layout
+  and goal cards, and every tab card but one are refused by baton. Anything outside the project is the main
+  copilot's: message it.
+- The one tab card you have: bring up this project's own tab (the project tab whose rule is {rule}); it is created
+  if missing, and the view moves there:
+```baton-action
+{{"do": "tab", "op": "show", "kind": "project", "rule": "{rule}", "name": "{name}", "why": "..."}}
+```
+  Add "tab": "{name}" to an "open" card (one of your sessions, or a web/sketch/gh panel tile) to open it in that
+  tab. Other projects' tabs, manual and group tabs, rename, close, move and remove are the main copilot's.
 - Your cards don't go straight to the owner: the main copilot's approval rules route them (standing and learned
   approvals run by themselves; the rest waits in the owner's Decisions tray tagged {name}). Merges to main,
   deploys, releases, production, deletion, secrets and permission prompts always reach the owner.
@@ -4366,6 +4395,8 @@ happens. Allowed actions, exactly these:
        Project/group tabs fill themselves, so nothing is removed from them by hand)
      {"do": "tab", "op": "rename", "tab": "Tab 2", "name": "Infra"}
      {"do": "tab", "op": "close", "tab": "Old"}   (closing a tab never stops sessions)
+     {"do": "tab", "op": "show", "tab": "Infra"} or {"do": "tab", "op": "show", "kind": "project", "rule": "~/Projects/MyApp"}
+       (switch the view to it; a project/group tab named by its rule is created if missing)
      A session you start ("new", a goal spawn) goes only to the project/group tabs whose rule takes it, and the view
      moves there; with none, to a normal manual tab, never to an artifact tab.
    "layout": {"do": "layout", "op": "equalize" | "retile"} for the tiles of the current tab.
@@ -5601,8 +5632,10 @@ def cop_card(a, live):
         card.update(op=op, name=str(a.get("name", ""))[:40], tab=str(a.get("tab", ""))[:40], kind=a.get("kind", "manual"),
                     rule=str(a.get("rule", ""))[:200], ids=[i for i in map(str, a.get("ids") or []) if i in live][:12],
                     id=str(a.get("id", "")))
-        if op not in ("create", "move", "remove", "rename", "close"):
+        if op not in ("create", "show", "move", "remove", "rename", "close"):
             card["invalid"] = "unknown tab op"
+        elif op == "show" and not card["tab"] and not (card["kind"] in ("group", "project") and card["rule"]):
+            card["invalid"] = "show needs the tab, or a project/group kind and its rule"
         elif op == "create" and card["kind"] not in ("group", "project", "manual"):
             card["invalid"] = "unknown tab kind"
         elif op == "create" and card["kind"] != "manual" and not card["rule"]:
@@ -5675,6 +5708,8 @@ def cop_card(a, live):
             card["invalid"] = "empty prompt"
     elif do == "label":
         card.update(label=str(a.get("label", ""))[:48], group=str(a.get("group", ""))[:24])
+    elif do == "open" and a.get("tab"):
+        card["tab"] = _sk_text(a.get("tab"), 40)
     elif do == "exit" and s:
         why = exit_block(tgt, s)
         if why:

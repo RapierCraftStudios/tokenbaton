@@ -21,6 +21,60 @@ async function turn(cards, text = "do it") {
   await ev(`copSend(${Q(`${text} [sflow:${b64(cards)}]`)}), 1`);
   return until(`COP.items.length >= ${n0 + 2} && !COP.busy`, 30000, 100);
 }
+// its own project tab (owner 2026-12-15): show creates it when missing and moves the view there; a second show only
+// switches; its own session opens into it; another project's tab, close and rename are refused by baton
+async function ownTab(pre) {
+  const norm = r => `String(${r} || "").replace(/\\/+$/, "")`;
+  const projTabs = () => ev(`ws.tabs.filter(t => t.kind === "project" && ${norm("t.rule")} === ${Q(RULE)}).map(t => t.id)`);
+  await ev(`(() => { for (const t of ws.tabs.filter(t => t.kind === "project" && ${norm("t.rule")} === ${Q(RULE)})) closeTab(t.id); if (!ws.tabs.length) addTab({name: "Main"}); })(), 1`);
+  if (await ev(`COP.cur`) !== KEY) { await ev(`copSwitch(${Q(KEY)}), 1`); await until(`COP.cur === ${Q(KEY)} && !COP.loading`, 10000); }
+  check(pre + "the Proj copilot is on show", await ev(`COP.cur`) === KEY);
+  const start = await ev(`ws.tab`);
+  check(pre + "no Proj tab before", (await projTabs()).length === 0);
+  check(pre + "a project turn with tab cards", await turn([
+    {do: "tab", op: "show", kind: "project", rule: RULE, name: "Proj", why: "bring up Proj"},
+    {do: "tab", op: "show", kind: "project", rule: RULE.replace(/\/Proj$/, "/other"), why: "other project"},
+    {do: "tab", op: "close", tab: "Main", why: "close"},
+    {do: "tab", op: "rename", tab: "Main", name: "Mine", why: "rename"},
+    {do: "open", id: P1, tab: "Proj", why: "show lanes"}], "bring up the Proj tab"));
+  const mi = await ev(`COP.items.length - 1`), acts = await ev(`COP.items[${mi}].acts.map(c => ({op: c.op, inv: c.invalid || "", ptab: c.ptab || ""}))`);
+  check(pre + "show of its own tab: a valid card", !acts[0].inv && acts[0].op === "show", acts[0]);
+  check(pre + "another project's tab, close, rename: refused", [1, 2, 3].every(i => /outside this project copilot/.test(acts[i].inv)), acts);
+  check(pre + "open its own session with a tab: into its project tab", !acts[4].inv && acts[4].ptab === RULE, acts[4]);
+  check(pre + "refused cards offer no Approve", await ev(`[1, 2, 3].every(c => !document.querySelector('[data-cx="ok"][data-m="${mi}"][data-c="' + c + '"]'))`));
+  // approve as the owner would: the chat card's Approve on a desktop; on a phone the chat shows label rows and the card
+  // is approved in the Decisions sheet (the tray's approve path)
+  const PH = pre.startsWith("phone");
+  const approve = async (m, c) => {
+    if (!PH) return tap(`[data-cx="ok"][data-m="${m}"][data-c="${c}"]`);
+    const cid = await ev(`COP.items[${m}].acts[${c}].cid`);
+    const id = await until(`(D.decisions?.items || []).find(x => x.kind === "approval" && x.card?.cid === ${Q(cid)})?.id || ""`, 15000);
+    if (!id) return false;
+    await ev(`decSheet(true), 1`);
+    const sel = `#decsheet .deci[data-id="${id}"] [data-dec="approve"]`;
+    if (!await until(`!!document.querySelector(${Q(sel)})`, 8000)) return false;
+    await sleep(300); await shot(pre.replace(/\W+/g, "") + "-owntab-tray-" + c);
+    const r = await tap(sel); await sleep(300); await ev(`decSheet(false), 1`); return r;
+  };
+  if (!PH) check(pre + "the show card reads as bringing up the project tab", await until(`/bring up the project tab/.test(document.querySelector('[data-cx="ok"][data-m="${mi}"][data-c="0"]')?.closest(".card")?.textContent || "")`, 5000));
+  else check(pre + "the tray holds the show card tagged Proj, not the refused ones", await until(`(I => I.some(x => x.card?.do === "tab" && x.card?.op === "show" && x.card?.rule === ${Q(RULE)} && x.pcop === ${Q(KEY)})
+    && !I.some(x => x.card?.do === "tab" && (x.card?.op !== "show" || x.card?.rule !== ${Q(RULE)})))(D.decisions?.items || [])`, 15000));
+  await shot(pre.replace(/\W+/g, "") + "-owntab-card");
+  check(pre + "approve: tapped", await approve(mi, 0));
+  check(pre + "approve: the Proj tab is created and on screen", await until(`(t => !!t && ws.tab === t.id)(ws.tabs.find(t => t.kind === "project" && ${norm("t.rule")} === ${Q(RULE)}))`, 8000));
+  check(pre + "... and the card says so", await until(`/tab created/.test(COP.items[${mi}].acts[0].done || "")`, 5000), await ev(`COP.items[${mi}].acts[0]`));
+  const pid = (await projTabs())[0];
+  await ev(`switchTab(${Q(start)}), 1`);
+  check(pre + "approve the open card: its session, in the Proj tab", await approve(mi, 4)
+    && await until(`ws.tab === ${Q(pid)} && /in tab/.test(COP.items[${mi}].acts[4].done || "")`, 8000), await ev(`COP.items[${mi}].acts[4]`));
+  check(pre + "still exactly one Proj tab", (await projTabs()).length === 1);
+  await ev(`switchTab(${Q(start)}), 1`);
+  check(pre + "a second show only switches", await turn([{do: "tab", op: "show", kind: "project", rule: RULE, why: "again"}], "the Proj tab again")
+    && await approve(mi + 2, 0)
+    && await until(`ws.tab === ${Q(pid)} && /switched to tab/.test(COP.items[${mi + 2}].acts[0].done || "")`, 8000)
+    && (await projTabs()).length === 1, await ev(`COP.items[COP.items.length - 1].acts`));
+  await shot(pre.replace(/\W+/g, "") + "-owntab-done");
+}
 async function desktop() {
   const pre = "desktop: ";
   await B.goto();
@@ -82,6 +136,7 @@ async function desktop() {
   check(pre + "a wake while Proj is on screen streams into Proj's chat", await until(`COP.items.some(it => it.k === "wake" && (it.lines || []).some(l => l.includes(${Q(P1)})))`, 30000, 300));
   check(pre + "... and main's history never gets it", !(await api("/api/copilot/history")).items.some(it => it.k === "wake"));
   await shot("desktop-project");
+  await ownTab(pre);
   check(pre + "no page errors", (await ev(`window.__errs`)).length === 0, await ev(`window.__errs`));
 }
 async function phone() {
@@ -103,6 +158,8 @@ async function phone() {
   await tap("#copttl"); await until(`!!document.querySelector(".copswm")`, 5000);
   await tap(`.copswm [data-csw="${KEY}"]`);
   check(pre + "pick Proj: back to the project copilot", await until(`COP.cur === ${Q(KEY)} && !COP.loading`, 10000));
+  await ownTab(pre);
+  await ev(`copToggle(true), 1`);
   check(pre + "a phone turn", await turn([{do: "send", to: P1, text: "e2e proj ph", why: "phone"}]));
   check(pre + "the tray sheet shows it tagged Proj", await until(`(D.decisions?.items || []).some(x => x.card?.text === "e2e proj ph" && x.pcop === ${Q(KEY)})`, 15000)
     && (await ev(`decSheet(true), 1`), await until(`[...document.querySelectorAll("#decsheet .deci")].some(e => /e2e proj ph/.test(e.textContent) && e.querySelector(".decproj")?.textContent === "Proj")`, 8000)));

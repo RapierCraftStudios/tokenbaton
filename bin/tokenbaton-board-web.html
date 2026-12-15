@@ -1796,6 +1796,8 @@ function tabCardText(c) {
     return `new tab <b>${esc(c.name || c.rule)}</b> · ${c.kind === "manual" ? "fixed set" : "fills itself from " + esc(c.kind) + " " + esc(c.rule)}`
       + `<div class="small">${ids.length} session${ids.length === 1 ? "" : "s"} now${ids.length ? ": " + ids.slice(0, 12).map(id => esc(nm(byId(id) || {loc: id}))).join(", ") : ""}${ids.length > 12 ? " (first 12 shown as tiles)" : ""}</div>`;
   }
+  if (c.op === "show") { const have = c.rule ? ws.tabs.some(t => t.kind === c.kind && String(t.rule || "").replace(/\/+$/, "") === String(c.rule).replace(/\/+$/, "")) : true;
+    return c.rule ? `bring up the ${esc(c.kind)} tab for <b>${esc(c.rule)}</b>${have ? "" : " (created: it isn't open yet)"}` : `switch to tab <b>${esc(c.tab)}</b>`; }
   if (c.op === "move") return `move <b>${esc(nm(byId(c.id) || {loc: c.id}))}</b> into tab <b>${esc(c.tab)}</b>`;
   if (c.op === "remove") return `take <b>${esc(nm(byId(c.id) || {loc: c.id}))}</b> out of tab <b>${esc(c.tab)}</b> (it keeps running)`;
   if (c.op === "rename") return `rename tab <b>${esc(c.tab)}</b> to <b>${esc(c.name)}</b>`;
@@ -3828,17 +3830,23 @@ async function copApprove(mi, ci, btn, pick) {
     else if (c.do === "exit") { const j = await api("/api/exit", Object.assign({id: c.to}, K)); c.done = (j.done || "sent /exit") + dupNote(j); }
     else if (c.do === "open" && c.kind) {
       if (ws.mode !== "term") setMode("term");
-      const r = c.kind === "gh" ? ghOpen(c.target, c.sel || 0, {tab: c.tab || "", title: c.title}) : ptOpen(c.kind, c.target, {tab: c.tab || "", init: {title: c.title, src: c.src}}); if (!r) throw new Error("couldn't open it: that tab is full");
+      const pt = c.ptab ? ruleTab("project", c.ptab, c.tab).t : null, tab = pt ? "" : c.tab || "";      // a project copilot: its own project tab only
+      const r = c.kind === "gh" ? ghOpen(c.target, c.sel || 0, {tab, tabObj: pt, title: c.title}) : ptOpen(c.kind, c.target, {tab, tabObj: pt, init: {title: c.title, src: c.src}}); if (!r) throw new Error("couldn't open it: that tab is full");
       if (r.tab !== curTab()) switchTab(r.tab.id); else render();
-      c.done = "opened" + (c.tab ? " in tab " + r.tab.name : "");
+      c.done = "opened" + (c.tab || pt ? " in tab " + r.tab.name : "");
     }
+    else if (c.do === "open" && c.ptab) { const {t} = ruleTab("project", c.ptab, c.tab); if (ws.mode !== "term") setMode("term"); switchTab(t.id); place(c.to); c.done = "opened in tab " + t.name; }
     else if (c.do === "open") { place(c.to); c.done = "opened"; }
     else if (c.do === "label") { await api("/api/meta", Object.assign({id: c.to}, c.label ? {label: c.label} : {}, c.group ? {group: c.group} : {})); c.done = "updated"; }
     else if (c.do === "key") { const j = await api("/api/key", Object.assign({id: c.to, key: c.key}, K)); c.done = (j.done || "pressed " + c.key) + dupNote(j); }
     else if (c.do === "layout") { if (ws.mode !== "term") setMode("term"); c.op === "equalize" ? equalize() : retile(); c.done = "done"; }
     else if (c.do === "tab") {
       const cur = ws.tab;
-      if (c.op === "create") {
+      if (c.op === "show") {
+        const r = c.rule ? ruleTab(c.kind, c.rule, c.name) : {t: tabByName(c.tab)}; if (!r.t) throw new Error("no tab called " + c.tab);
+        if (ws.mode !== "term") setMode("term");
+        switchTab(r.t.id); c.done = (r.made ? "tab created: " : "switched to tab ") + r.t.name;
+      } else if (c.op === "create") {
         if (c.kind !== "manual" && ws.tabs.some(t => t.kind === c.kind && t.rule === c.rule)) throw new Error("that tab already exists");
         const t = {name: c.name || c.rule.split("/").pop() || "Tab", kind: c.kind};
         if (c.kind === "manual") t.slots = c.ids.map(id => ({pin: id, cur: id})); else t.rule = c.rule;
@@ -3855,7 +3863,7 @@ async function copApprove(mi, ci, btn, pick) {
         else if (c.op === "rename") { t.name = c.name || t.name; saveWs(); renderTabs(); c.done = "renamed"; }
         else if (c.op === "close") { if (ws.tabs.length < 2) throw new Error("can't close the last tab"); closeTab(t.id); c.done = "closed"; }
       }
-      if (c.op !== "create" && ws.tabs.some(t => t.id === cur)) switchTab(cur);
+      if (c.op !== "create" && c.op !== "show" && ws.tabs.some(t => t.id === cur)) switchTab(cur);
     }
     if (moved && c.done) c.done += moved;
     copLogCard("approve", c);
@@ -5154,6 +5162,13 @@ function addTab(t) {
   const id = "t" + Date.now().toString(36);
   ws.tabs.push(Object.assign({id, kind: "manual", layout: "auto", slots: [], focus: 0, max: null, cols: {}}, t, {id}));
   ws.tab = id; saveWs(); if (ws.mode !== "term") ws.mode = "term"; render(true); return id;
+}
+// the project or group tab whose rule is exactly this one ({t, made}); made (and the view moved there) when missing
+function ruleTab(kind, rule, name) {
+  const norm = r => String(r || "").replace(/\/+$/, ""), t = ws.tabs.find(t => t.kind === kind && norm(t.rule) === norm(rule));
+  if (t) return {t, made: false};
+  const id = addTab({name: name || norm(rule).split("/").pop() || "Tab", kind, rule: norm(rule)});
+  return {t: ws.tabs.find(t => t.id === id), made: true};
 }
 function closeTab(id) {
   if (ws.tabs.length < 2) return;
