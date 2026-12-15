@@ -39,6 +39,16 @@ sys.stdin.read()
 sid = args[args.index("--resume") + 1] if "--resume" in args else args[args.index("--session-id") + 1]
 open({CALLS!r}, "a").write(json.dumps({{"acct": acct, "resume": "--resume" in args, "sid": sid}}) + "\\n")
 if acct in os.environ.get("LIMITED", "").split(","):
+    kind = os.environ.get("KIND", "")
+    if kind:                     # the shape Claude Code 2026-12-15 printed: exit 0, the refusal as an assistant message
+        msg = {{"5h": "You've hit your 5-hour limit \\u00b7 resets 3:40pm (Asia/Kolkata)",
+               "odd": "Out of credit for now"}}[kind]
+        print(json.dumps({{"type": "assistant", "session_id": sid, "error": "rate_limit",
+                          "message": {{"model": "<synthetic>", "content": [{{"type": "text", "text": msg}}]}}}}))
+        print(json.dumps({{"type": "result", "subtype": "success", "is_error": True, "session_id": sid,
+                          "api_error_status": 429, "api_error_type": "rate_limit_error",
+                          "api_error": "usage_limit_reached", "result": msg}}))
+        sys.exit(0)
     print(json.dumps({{"type": "result", "is_error": True, "session_id": sid,
                       "result": "You've hit your weekly limit \\u00b7 resets Dec 15, 8:30pm (Asia/Kolkata)"}}))
     sys.exit(1)
@@ -109,6 +119,21 @@ os.environ.update(LIMITED="", PICK="5")
 bw.cop_state({"acct": "3", "sid": "22222222-2222-2222-2222-222222222222"})
 err = turn()
 check("a healthy account is not switched", {x["acct"] for x in calls()} == {"3"}, calls())
+
+# 6. live 2026-12-15: "You've hit your 5-hour limit", exit 0 (the old pattern knew only weekly/session/opus/usage)
+SID = "33333333-3333-3333-3333-333333333333"
+for kind, what in (("5h", "a 5-hour limit"), ("odd", "a limit worded some new way (api_error usage_limit_reached)")):
+    bw.cop_state({"acct": "3", "sid": SID, "since": 1})
+    os.environ.update(LIMITED="3", PICK="1", KIND=kind)
+    err = turn()
+    c = calls()
+    check(f"{what}: moves to the picked account", err == "" and [x["acct"] for x in c] == ["3", "1"], (err, c))
+    check(f"{what}: the same conversation resumes there", c[-1:] and c[-1]["resume"] and c[-1]["sid"] == SID, c)
+    check(f"{what}: conversation id and new account kept",
+          bw.cop_state().get("sid") == SID and bw.cop_state().get("acct") == "1", bw.cop_state())
+os.environ.pop("KIND", None)
+check("pattern: 5-hour wording", bool(bw.COP_LIMIT_RE.search("You've hit your 5-hour limit · resets 3:40pm")))
+check("pattern: Opus wording", bool(bw.COP_LIMIT_RE.search("You've hit your Opus limit · resets Dec 16")))
 
 print(f"\n{nchecks - fails}/{nchecks} passed")
 sys.exit(1 if fails else 0)

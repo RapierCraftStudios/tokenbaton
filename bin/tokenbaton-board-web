@@ -7174,7 +7174,7 @@ class CopStream:
     stream and the answer came whole, today's behaviour)."""
 
     def __init__(self, sid="", tools=None):
-        self.text, self.sid, self.err = "", sid, ""
+        self.text, self.sid, self.err, self.limited = "", sid, "", False
         self.tools = tools if tools is not None else []
         self.partial, self.lines, self.block = False, 0, ""
         self._pending, self._msg_text, self._scan = {}, "", 0
@@ -7243,6 +7243,8 @@ class CopStream:
         elif typ == "result":
             if d.get("is_error"):
                 self.err = str(d.get("result") or d.get("subtype"))
+                # the account is out (5-hour, weekly, model): said by the CLI itself, whatever the wording of result
+                self.limited = d.get("api_error") == "usage_limit_reached"
             elif not self.text and d.get("result"):
                 out += self._add(str(d["result"]))
         return out
@@ -8688,7 +8690,11 @@ def cop_prompt(msg, focus, tiles, tabs, standing="", since="", seen=None, typed=
     return snap + "\n\n" + "\n\n".join(extra) + "\n\n---\nUSER: " + msg, pm_folders, nxt
 
 
-COP_LIMIT_RE = re.compile(r"hit your (?:weekly |session |opus |usage )?limit|usage limit|weekly limit|limit reached|rate_limit", re.I)
+# "You've hit your 5-hour limit · resets …", "… weekly limit", "… Opus limit": any words before "limit", as LIMIT_HIT_RE.
+# Live 2026-12-15: the old list (weekly|session|opus|usage) missed "5-hour", so the copilot stayed on a spent account and
+# the failure fell into the fresh-conversation retry, which dropped its conversation id. The CLI's own result fields
+# (api_error usage_limit_reached) are checked too: CopStream.limited.
+COP_LIMIT_RE = re.compile(r"hit your [\w -]{0,24}?limit|usage limit|weekly limit|limit reached|rate_limit", re.I)
 
 
 def cop_pick():
@@ -8774,7 +8780,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
             _cop_partial["ok"] = False             # this CLI can't stream: answer whole, as before streaming
             print("copilot: streaming off for this run:", stderr.strip()[:200], file=sys.stderr, flush=True)
             continue
-        if (err or (p.returncode and not text)) and not COP_FAKE and COP_LIMIT_RE.search(err or stderr):
+        if (err or (p.returncode and not text)) and not COP_FAKE and (cs.limited or COP_LIMIT_RE.search(err or stderr)):
             switched.add(str(acct))                # this account is out (5-hour or weekly): the turn moves to the best other one
             nxt = cop_pick()
             if nxt.isdigit() and nxt not in switched:
