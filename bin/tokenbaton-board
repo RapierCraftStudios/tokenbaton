@@ -195,6 +195,83 @@ TB_PARK_OPTIONS = (("Enter", "resume it now, though it is archived"), ("q", "qui
 TB_WAIT_OPTIONS = (("Enter", "check now for an account with room"), ("q", "quit: stop waiting, leave the window at a shell"))
 
 
+# Claude Code (2.1.339+) refuses to continue a conversation another account started: "This session belongs to another
+# account / Started as … / Logged in as … / ❯ Exit Claude Code / Change login / Copy to … and continue / enter to
+# confirm · esc to exit". Its options carry no numbers, so it was no selection prompt to baton and the pane read as
+# idle: %38 sat on it from 2026-12-14 10:18 to 12-15, a tokenbaton window from 12-06 (before claim_session, 12-08) whose
+# old wrapper had resumed account 1's conversation on account 4. 'needs you'; the one key offered is Esc (exit Claude
+# Code): tokenbaton then continues the conversation on an account with room and claims it there. Never automatic.
+OWNER_RE = re.compile(r"This session belongs to another account")
+OWNER_FOOT_RE = re.compile(r"esc to exit|enter to confirm", re.I)
+OWNER_SEL_RE = re.compile(r"^\s*❯\s*(?:Exit Claude Code|Change login|Copy to .+ and continue)\s*$")
+OWNER_OPTIONS = (("Esc", "exit Claude Code; tokenbaton then continues it on an account with room, claimed for it"),)
+
+
+def owner_dialog(plain):
+    """Claude Code's 'This session belongs to another account' dialog at the bottom of the screen:
+       {"started", "logged"} (as Claude shows them; "" when missing), or None"""
+    tail = plain[-14:]
+    if "another account" not in "\n".join(tail):        # the cheap test every idle Claude pane pays
+        return None
+    at = max((i for i, l in enumerate(tail) if OWNER_RE.search(l)), default=None)
+    # its footer, or (a short pane cuts it off) its highlighted option below the title
+    if at is None or not (any(OWNER_FOOT_RE.search(l) for l in tail[-3:]) or any(OWNER_SEL_RE.match(l) for l in tail[at:])):
+        return None
+    txt = "\n".join(tail)
+    g = lambda k: (m.group(1).strip() if (m := re.search(k + r"\s+(.+)", txt)) else "")
+    return {"started": g("Started as"), "logged": g("Logged in as")}
+
+
+def claude_run(ppid, depth=4):
+    """(conversation id the pane's claude was started with via --resume / -r, its profile number from
+       CLAUDE_CONFIG_DIR=~/.claude-N); "" for either it can't tell"""
+    p = harness.find_proc(ppid, depth, only="claude")[1]
+    sid = n = ""
+    try:
+        with open(f"/proc/{p}/cmdline", "rb") as f:
+            a = [x.decode(errors="replace") for x in f.read().split(b"\0")]
+        with open(f"/proc/{p}/environ", "rb") as f:
+            env = [x.decode(errors="replace") for x in f.read().split(b"\0")]
+    except (OSError, TypeError):
+        return "", ""
+    for i, x in enumerate(a):
+        if x in ("--resume", "-r") and i + 1 < len(a) and re.fullmatch(r"[0-9a-f-]{8,}", a[i + 1]):
+            sid = a[i + 1]
+        elif x.startswith("--resume="):
+            sid = x.split("=", 1)[1]
+    for e in env:
+        if m := re.fullmatch(r"CLAUDE_CONFIG_DIR=.*/\.claude-(\d+)/?", e):
+            n = m.group(1)
+    return sid, n
+
+
+def owner_sess(pid, loc, title, acct, ppid, plain, od):
+    sid, n = claude_run(ppid)
+    n = n or (re.findall(r"\d+", acct) or [""])[0]
+    acct = f"account {n}" if n else acct
+    here = od["logged"] + (f" (account {n})" if n else "") if od["logged"] else (f"account {n}" if n else "this account")
+    q = (f"Claude Code stopped on 'This session belongs to another account': {sid[:8] or 'the conversation'} was started "
+         f"as {od['started'] or 'another account'}, and this window is logged in as {here}. Esc exits Claude Code; "
+         f"tokenbaton then continues it on an account with room and claims it for that account. Exit Claude Code (Esc)?")
+    body = [l for l in plain if not l.strip() or not CHROME_RE.search(l)][-80:]
+    tp = {"why": "owner", "sid": sid, "typed": "", "acct": n, "at": "", "question": q, "options": OWNER_OPTIONS}
+    return Sess(id=pid, loc=loc, title=title, acct=acct, state="ask", ask_from="",
+                since=datetime.fromtimestamp(tb_since(pid, sid or "owner")), body=body + ["", q], draft="", suggest="",
+                foot="", bg="", ppid=ppid, tb_prompt=tp)
+
+
+def tb_old(wpid):
+    """does this tokenbaton window run a script from before claim_session (2026-12-08)? Its Enter would resume the
+       conversation on another account without claiming it, and Claude Code stops on 'This session belongs to another
+       account'. A running bash keeps its script open on fd 255, so this reads the code the window really runs.
+       False when unreadable"""
+    try:
+        with open(f"/proc/{wpid}/fd/255", "rb") as f:
+            return b"claim_session" not in f.read()
+    except OSError:
+        return False
+
+
 def tb_sess(pid, loc, cwd, ppid, plain, tp):
     """the Sess for a pane on tokenbaton's prompt: 'needs you', unless its owner closed Claude on purpose (/exit)"""
     acct = tp["acct"] or next((m.group(1) for l in reversed(plain[-40:]) if (m := re.search(r"account (\d+) ·", l))), "")
@@ -807,6 +884,10 @@ def scan(only=None):
         acct = (re.search(r"account \d+", foot) or [""])[0]
         titles = [m.group(1) for l in plain[-40:] if (m := BORDER_TITLE_RE.match(l))]
         title = re.sub(r" \(Branch\)$", "", titles[-1]) if titles else cwd
+        if (od := owner_dialog(plain)) and runs_claude(ppid):
+            tb.add(pid)
+            out.append(owner_sess(pid, loc, title, acct, ppid, plain, od))
+            continue
         pr = prompt_at(plain)
         if hook and hook[0] == "busy" and not busy:
             hook = calm_hook(pid, hook, plain)

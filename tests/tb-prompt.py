@@ -48,6 +48,9 @@ board.agent_of = lambda ppid: (None, None)
 WRAP = {"on": True}
 board.tb_waiting = lambda ppid: WRAP["on"]                    # the tokenbaton window's script still runs
 board.hook_states = lambda: dict(HOOKS)
+OLDW = {"w": "", "old": False}
+board.tb_wrapper = lambda ppid, depth=3: OLDW["w"]            # the window's tokenbaton process (stand-in)
+board.tb_old = lambda w: OLDW["old"]                          # does it run tokenbaton from before claim_session?
 bw._bg_where = lambda *a, **k: ([], "")
 bw.claude_proc = lambda *a, **k: ("", "")
 bw.kick = lambda *a, **k: None
@@ -268,6 +271,100 @@ park = tbp.rsplit("\n", 2)[0] + ("\ntokenbaton: archived in baton, so 5f0c2a7e s
 s = look(park, "idle")
 check("parked (archived): your move, not needs you", s.state == "idle" and s.tb_prompt["why"] == "parked" and not s.job, (s.state, getattr(s, "tb_prompt", None)))
 
+# (9) Claude Code's 'This session belongs to another account' (live 2026-12-15: %38 sat on it a day as idle; its window
+# ran tokenbaton from 12-06, before claim_session, whose old wrapper resumed account 1's conversation on account 4)
+SID = "7d3e9a10-55c2-4f0e-9b1a-0c4d2e6f8a13"
+board.claude_run = lambda ppid, depth=4: (SID, "4")
+fl = frame.split("\n")
+box = max(i for i, l in enumerate(fl) if board.unlink([l])[0].startswith("❯"))
+DIALOG = ["▔" * 60, "  This session belongs to another account", "", "  Started as    another account",
+          "  Logged in as  user-b@example.com (Example)", "", "  ❯ Exit Claude Code", "    Change login",
+          "    Copy to user-b@example.com (Example) and continue", "", "  enter to confirm · esc to exit"]
+owner = "\n".join(fl[:box - 1] + DIALOG)
+CLAUDE["on"] = True
+for hook in (None, "idle", "busy"):
+    s = look(owner, hook)
+    check(f"the 'belongs to another account' dialog is 'needs you' (hook {hook})", s.state == "ask" and s.tb_prompt["why"] == "owner"
+          and not s.job, (s.state, getattr(s, "tb_prompt", None), s.job))
+check("…its one option is Esc (exit Claude Code), never 'Copy to … and continue'", [k for k, _ in bw.options(s)] == ["Esc"], bw.options(s))
+check("…on the account Claude runs on, with what happened", s.acct == "account 4" and "logged in as user-b@example.com (Example) (account 4)"
+      in s.tb_prompt["question"] and s.tb_prompt["question"].endswith("Exit Claude Code (Esc)?")
+      and bw.dec_question_text(s).startswith("Claude Code stopped on 'This session belongs to another account'"), (s.acct, s.tb_prompt["question"]))
+short = "\n".join(fl[:box - 1] + DIALOG[:7])               # a short pane cuts its footer off
+s = look(short, "idle")
+check("…a short pane without its footer: still the dialog", s.state == "ask" and s.tb_prompt["why"] == "owner", (s.state, getattr(s, "tb_prompt", None)))
+quoted = "\n".join(fl[:box - 1] + ["  The window said: This session belongs to another account"] + fl[box - 1:])
+s = look(quoted, "idle")
+check("…the words quoted in a transcript, the input box below: not the dialog", not getattr(s, "tb_prompt", None), getattr(s, "tb_prompt", None))
+s = look(owner, "idle")
+live = {"%1": s}
+check("key card Esc on it is valid", not bw.cop_card({"do": "key", "to": "%1", "key": "Esc"}, live).get("invalid"))
+for k in ("Enter", "q", "1", "Down"):
+    check(f"key card {k} on it is refused", bool(bw.cop_card({"do": "key", "to": "%1", "key": k}, live).get("invalid")))
+check("…never automatic (auto mode, learned approvals)", (bw.aa_hard({"do": "key", "to": "%1", "key": "Esc"}, s) or ("",))[0] == "account switch")
+bw.find = lambda pid: look(owner, "idle") if pid == "%1" else None
+SENT.clear()
+r = bw.batch_card({"do": "key", "to": "%1", "key": "Esc"})
+check("an approved Esc card presses Escape only", flat() == ["Escape"] and "Esc" in r["done"], (r, SENT))
+SENT.clear()
+try:
+    bw.type_text(look(owner, "idle"), "continue please", enter=True); r = "typed"
+except ValueError as e:
+    r = str(e)
+check("…a typed reply is refused, nothing typed", "belongs to another account" in r and not SENT, (r, SENT))
+bw._tb_tried.clear(); bw._tb_last[0] = 0; SENT.clear()
+bw.tb_limit_tick([look(owner, "idle")], time.time() + 3999)
+check("…baton's limit tick leaves it alone", not SENT, SENT)
+CLAUDE["on"] = False
+
+# (10) Enter on a window that runs tokenbaton from before claim_session: its Enter would resume the conversation on
+# another account unclaimed (that is how %38 and %42 got there). baton quits it (q) and resumes the conversation with
+# the current tokenbaton in the pane's shell, which claims it for the account with room.
+FULL = "5f0c2a7e-91d4-4b6a-8e3f-2c7d1a9b4e60"
+open(os.path.join(os.environ["TOKENBATON_HOME"], "go.777.session"), "w").write(FULL + "\n")
+ALIVE = {"on": True}
+bw._proc_args = lambda pid: ["bash", "/home/u/.local/bin/claude-go", ""] if str(pid) == "777" else []
+bw._proc_ppid = lambda pid: "1000" if str(pid) == "777" else ""
+bw._proc_comm = lambda pid: "bash" if str(pid) == "1000" else ""
+bw._proc_alive = lambda pid: ALIVE["on"]
+bw._proc_env = lambda pid: {}
+bw.TB_RELAUNCH_WAIT_S = 3
+board_tmux = board.tmux
+board.tmux = lambda *a: "bash" if a[0] == "display" else board_tmux(*a)
+OLDW.update(w="777", old=True)
+bw.find = lambda pid: look(tbp, "idle") if pid == "%1" else None
+SENT.clear()
+r = bw.batch_card({"do": "key", "to": "%1", "key": "Enter"})
+check("Enter on a pre-12-08 window: quits it (q), no Enter on the old prompt", flat() == ["C-u", "q", "Enter"] and "claims it" in r["done"], (r, SENT))
+time.sleep(0.6)
+check("…nothing typed while the old wrapper still runs", flat() == ["C-u", "q", "Enter"], SENT)
+ALIVE["on"] = False
+time.sleep(0.6)
+typed = [a for a in SENT if "-l" in a]
+check("…once its shell is back: the same command with --resume <full id>, then Enter",
+      typed and typed[0][typed[0].index("-l") + 1] == f"/home/u/.local/bin/claude-go --resume {FULL}" and flat()[-1] == "Enter", SENT)
+ALIVE["on"] = True
+bw._proc_ppid = lambda pid: "1"                               # started by something other than the pane's shell
+SENT.clear()
+try:
+    bw.batch_card({"do": "key", "to": "%1", "key": "Enter"}); r = "ran"
+except ValueError as e:
+    r = str(e)
+check("…not from the pane's shell: refused with what to type, nothing pressed", f"claude-go --resume {FULL}" in r and not SENT, (r, SENT))
+bw._proc_ppid = lambda pid: "1000" if str(pid) == "777" else ""
+bw.limit_pick = lambda acc, avoid=(), wenv=None: "5"
+bw._tb_tried.clear(); bw._tb_last[0] = 0; bw._tb_pick.clear(); SENT.clear()
+r = bw.tb_limit_tick([look(tbp, "idle")], time.time() + 4999)
+sw = [json.loads(l) for l in open(os.path.join(os.environ["TOKENBATON_HOME"], "switches.jsonl"))]
+check("…baton's limit tick relaunches it the same way and logs it (relaunched)", flat()[:3] == ["C-u", "q", "Enter"] and r and r[0]["ok"]
+      and sw[-1].get("relaunched") and sw[-1]["by"] == "baton", (r, SENT, sw[-1]))
+OLDW.update(old=False)
+SENT.clear()
+bw.batch_card({"do": "key", "to": "%1", "key": "Enter"})
+check("a window on current tokenbaton: Enter is pressed as before", flat() == ["C-u", "Enter"], SENT)
+OLDW.update(w="")
+board.tmux = board_tmux
+
 # (8) cost: the check is a substring test on the last lines for every other pane
 for name, text in (("no prompt", p148), ("prompt", tbp)):
     SCREENS.clear(); HOOKS.clear(); SCREENS["%1"] = text; HOOKS["%1"] = ("idle", datetime.datetime.now())
@@ -284,6 +381,14 @@ for name, text in (("no prompt", p148), ("prompt", tbp)):
             best[k] = min(best.get(k, 1e9), (time.perf_counter() - t) / n * 1e6)
     print(f"     {name}: gate {best['gate']:.2f} µs, tb_prompt {best['tb_prompt']:.1f} µs of a {best['scan']:.0f} µs scan per pane")
     check(f"the gate ({name}) is under 1% of a pane's scan", best["gate"] < 0.01 * best["scan"], best)
+
+scr = [l.rstrip() for l in board.unlink(p148.split("\n"))]
+t = time.perf_counter()
+for _ in range(2000):
+    board.owner_dialog(scr)
+od_us = (time.perf_counter() - t) / 2000 * 1e6
+print(f"     'belongs to another account' check on a pane without it: {od_us:.2f} µs")
+check("that check is under 1% of a pane's scan", od_us < 0.01 * best["scan"], (od_us, best["scan"]))
 
 print("all ok" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

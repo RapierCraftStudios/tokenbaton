@@ -48,17 +48,81 @@ KEYS_OK = {"Escape", "Enter", "Up", "Down", "Left", "Right", "Tab", "BTab",
            "1", "2", "3", "4", "5", "6", "7", "8", "9"}
 OPT_RE = re.compile(r"^\s*(?:❯\s*)?(\d)\.\s+(.+?)\s*$")
 TB_KEYS = {"Enter": ["Enter"], "q": ["q", "Enter"]}      # tokenbaton's prompt reads a line: q needs its Enter
+OWNER_KEYS = {"Esc": ["Escape"]}                           # Claude Code's 'belongs to another account': exit it
+
+
+def tb_keys(s):
+    """the keys a tokenbaton-handled screen takes: its account-switch prompt (Enter, q) or Claude Code's 'This session
+       belongs to another account' (Esc)"""
+    return OWNER_KEYS if (getattr(s, "tb_prompt", None) or {}).get("why") == "owner" else TB_KEYS
 
 
 def tb_press(s, k):
     """a key for tokenbaton's '[Enter] continue on next account, q to quit' prompt: Enter or q, nothing else (it reads
        a whole line, and any other answer, Escape included, would continue it). What is typed on the line is cleared
-       first. Returns what was pressed"""
-    if k not in TB_KEYS:
-        raise ValueError("that is tokenbaton's account-switch prompt: Enter continues it on the next account, q quits")
+       first. On Claude Code's 'belongs to another account' screen: Esc only (exit Claude Code; never 'Copy to … and
+       continue', which keeps it on the account it was moved to). Enter on a window that runs tokenbaton from before
+       claim_session relaunches it with the current one instead (tb_relaunch). Returns what was done"""
+    keys = tb_keys(s)
+    if k not in keys:
+        raise ValueError("Claude Code is on 'This session belongs to another account': Esc exits it, and tokenbaton then "
+                         "continues the conversation on an account with room" if keys is OWNER_KEYS else
+                         "that is tokenbaton's account-switch prompt: Enter continues it on the next account, q quits")
+    if keys is OWNER_KEYS:
+        board.tmux("send-keys", "-t", s.id, "Escape")
+        board.tb_forget(s.id)
+        return "pressed Esc (exit Claude Code; tokenbaton's prompt comes next: Enter continues it on an account with room)"
+    if k == "Enter" and (w := board.tb_wrapper(getattr(s, "ppid", "") or "")) and board.tb_old(w):
+        return tb_relaunch(s, w)
     board.tmux("send-keys", "-t", s.id, "C-u", ";", *sum((["send-keys", "-t", s.id, x, ";"] for x in TB_KEYS[k]), [])[:-1])
     board.tb_forget(s.id)                 # if it comes back (no account had room), that is a new prompt
     return "pressed " + k + (" (continue on the next account)" if k == "Enter" else " (quit)")
+
+
+SHELLS = {"bash", "zsh", "fish", "sh", "dash"}
+TB_RELAUNCH_WAIT_S = float(os.environ.get("TOKENBATON_TB_RELAUNCH_WAIT_S") or 15)
+
+
+def tb_relaunch(s, w):
+    """Enter for a window whose tokenbaton predates claim_session (2026-12-08): its Enter would resume the conversation
+       on another account unclaimed, and Claude Code stops on 'This session belongs to another account' (%42 on 12-11,
+       %38 on 12-14). Quit that wrapper (q) and, once the pane's own shell is back, run the same command with
+       --resume <id>: the current tokenbaton picks the account with room and claims the conversation for it. Only when
+       the wrapper was started from the pane's shell; otherwise refused with what to type. Returns what was done"""
+    argv = _proc_args(w)
+    cmd = argv[1] if len(argv) > 1 else ""
+    tp = getattr(s, "tb_prompt", None) or {}
+    acc = _proc_env(w).get("TOKENBATON_HOME") or ACC
+    try:
+        sid = open(os.path.join(acc, f"go.{w}.session")).read().strip()
+    except OSError:
+        sid = ""
+    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f-]{27}", sid) or (tp.get("sid") and not sid.startswith(tp["sid"])):
+        sid = ""
+    sh, ppid = _proc_ppid(w), str(getattr(s, "ppid", "") or "")
+    comm = _proc_comm(sh)
+    name = os.path.basename(cmd) or "claude-go"
+    if not sid or sh != ppid or comm not in SHELLS:
+        raise ValueError(f"this window runs tokenbaton from before 2026-12-08, which would resume it on another account "
+                         f"without claiming it (Claude Code then stops on 'This session belongs to another account'). "
+                         f"Quit it (q) and run {name} --resume {sid or tp.get('sid') or '<id>'} in its shell")
+    board.tmux("send-keys", "-t", s.id, "C-u", ";", "send-keys", "-t", s.id, "q", ";", "send-keys", "-t", s.id, "Enter")
+    board.tb_forget(s.id)
+    line = f"{shlex.quote(cmd)} --resume {sid}"
+
+    def go():
+        t0 = time.time()
+        while time.time() - t0 < TB_RELAUNCH_WAIT_S:
+            time.sleep(0.25)
+            if not _proc_alive(w) and board.tmux("display", "-p", "-t", s.id, "#{pane_current_command}").strip() == comm:
+                board.tmux("send-keys", "-t", s.id, "-l", line, ";", "send-keys", "-t", s.id, "Enter")
+                print(f"tb: {s.id} relaunched with the current tokenbaton: {line}", file=sys.stderr, flush=True)
+                kick(s.id)
+                return
+        print(f"tb: {s.id}: its old tokenbaton did not end within {TB_RELAUNCH_WAIT_S:g}s; {line} not typed", file=sys.stderr, flush=True)
+    threading.Thread(target=go, daemon=True, name="tb-relaunch").start()
+    return (f"quit its tokenbaton from before 2026-12-08 and resumed {sid[:8]} with the current one ({name}), which "
+            f"claims it for the account with room")
 
 
 def token():
@@ -3145,6 +3209,9 @@ def type_text(s, text, enter):
     """replace whatever is in the session's input box with text; Enter to send it"""
     hn = getattr(s, "harness", "claude")
     codex = hn in ("codex", "pi")          # answered by option number, a pause before Enter (pi: the same, see below)
+    if (getattr(s, "tb_prompt", None) or {}).get("why") == "owner":
+        raise ValueError("Claude Code is on 'This session belongs to another account': nothing typed reaches the "
+                         "conversation. Esc exits it, and tokenbaton then continues it on an account with room")
     if getattr(s, "tb_prompt", None):    # Claude is gone; the wrapper reads a line, and any text there continues it
         k = None if not enter else "q" if text.strip().lower() in ("q", "quit") else "Enter" if not text.strip() else None
         if not k:
@@ -5732,8 +5799,10 @@ def cop_card(a, live):
     elif do == "key":
         card["key"] = str(a.get("key", ""))
         if s and getattr(s, "tb_prompt", None):
-            if card["key"] not in TB_KEYS:
-                card["invalid"] = "tokenbaton's account-switch prompt takes Enter (continue on the next account) or q (quit)"
+            if card["key"] not in tb_keys(s):
+                card["invalid"] = ("Claude Code's 'belongs to another account' screen takes Esc (exit Claude Code)"
+                                   if tb_keys(s) is OWNER_KEYS else
+                                   "tokenbaton's account-switch prompt takes Enter (continue on the next account) or q (quit)")
         elif card["key"] not in COP_KEYS:
             card["invalid"] = "key not allowed"
         elif s and s.state != "ask":
@@ -7714,6 +7783,24 @@ def _proc_env(pid):
         return {}
 
 
+def _proc_args(pid):
+    try:
+        return [x.decode(errors="replace") for x in open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")]
+    except (OSError, TypeError):
+        return []
+
+
+def _proc_comm(pid):
+    try:
+        return open(f"/proc/{pid}/comm").read().strip()
+    except (OSError, TypeError):
+        return ""
+
+
+def _proc_alive(pid):
+    return os.path.exists(f"/proc/{pid}")
+
+
 def _proc_ppid(pid):
     try:
         return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1]
@@ -8006,17 +8093,23 @@ def tb_limit_tick(ss, now=None):
         if not s2 or (getattr(s2, "tb_prompt", None) or {}).get("why") != "limit" or s2.tb_prompt.get("typed"):
             out.append({**rec, "ok": False, "why": "no longer on the prompt", "quiet": True})
             continue
-        tb_press(s2, "Enter")
+        try:
+            how = tb_press(s2, "Enter")             # a window on tokenbaton from before 12-08: relaunched instead
+        except ValueError as e:
+            out.append({**rec, "ok": False, "why": str(e)})
+            continue
         _tb_last[0] = now
         _tb_pick.pop(acc, None)                    # that account's figures change once it resumes there
         with dec_as("auto", "limit"):
             dec_key_sent(s.id, "Enter")
-        rec.update(ok=True, to=to, how="pressed Enter on the window's prompt: it resumes on the account with room")
+        rel = how.startswith("quit its tokenbaton")
+        rec.update(ok=True, to=to, how=how if rel else "pressed Enter on the window's prompt: it resumes on the account with room")
         limit_log(rec)
         try:
             with open(os.path.join(acc, "switches.jsonl"), "a") as f:
                 f.write(json.dumps({"t": round(now), "sid": tp.get("sid", ""), "from": frm, "to": to, "auto": True,
-                                    "was": "prompt", "window": int(w) if w else None, "by": "baton", "pane": s.id}) + "\n")
+                                    "was": "prompt", "window": int(w) if w else None, "by": "baton", "pane": s.id,
+                                    **({"relaunched": True} if rel else {})}) + "\n")
         except OSError as e:
             print("limit: switches.jsonl:", e, file=sys.stderr, flush=True)
         kick(s.id)
