@@ -212,7 +212,7 @@ open({out!r}, "a").write(json.dumps({{"argv": sys.argv[1:], "home": h, "rules": 
     a = rec.get("argv", [])
     check("tokenbaton codex runs Codex on the best account", rec.get("acct") == "codex:1", (r.stderr, rec.get("acct")))
     check("…in bypass mode: no approvals, no sandbox (owner 2026-12-15)",
-          a[:2] == ["--no-alt-screen", "--dangerously-bypass-approvals-and-sandbox"] and "-a" not in a and "-s" not in a, a)
+          a[:3] == ["--no-alt-screen", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"] and "-a" not in a and "-s" not in a, a)
     check("…the model and the prompt", a[-3:] == ["-m", "gpt-6.1-sol", "fix it"], a)
     check("…and no baton command rules (with approvals off a rule that asks would refuse)", rec.get("rules") is False)
     check("the run home links the account's login (never a copy)", rec.get("auth") is True)

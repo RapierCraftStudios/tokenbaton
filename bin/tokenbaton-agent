@@ -211,7 +211,10 @@ def cmd_login(args):
 # through codex_argv. Every session runs in a run home of its own ($TOKENBATON_HOME/codex-run/<pid>): symlinks to its
 # account's home (sessions, config, databases, login, your own rules), so your own Codex windows keep your config.
 # ASK and DEPLOY below are pi's ask list (pi still asks before risky commands).
-CODEX_FLAGS = ["--no-alt-screen", "--dangerously-bypass-approvals-and-sandbox"]
+# --no-daemon: Codex 0.177 keeps a background app-server under $CODEX_HOME/app-server-daemon. In a run home that entry is
+# a symlink, which Codex refuses ("socket directory path exists and is not a directory": no baton Codex started, seen
+# live 2026-12-15), and one started in a run home would outlive the session. Each session runs its own in-process.
+CODEX_FLAGS = ["--no-alt-screen", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"]
 ASK = [(["git", "push"], "pushes to a remote"),
        (["gh", "pr", "merge"], "merges a pull request"),
        (["gh", "release"], "a GitHub release command"),

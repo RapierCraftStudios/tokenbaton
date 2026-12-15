@@ -66,6 +66,8 @@ for kw in ({}, {"model": "gpt-6.1-sol"}, {"prompt": "fix it"}, {"resume": SID}, 
     a = ag.codex_argv(**kw, d=APP)
     check(f"codex_argv({kw}) is bypass mode", bypass(a[1:]), a)
 check("…resume stays a subcommand first", ag.codex_argv(resume=SID)[1:3] == ["resume", SID])
+check("…without Codex's shared background server (a run home's daemon entry is a symlink Codex refuses)",
+      all("--no-daemon" in ag.codex_argv(**kw) for kw in ({}, {"resume": SID})))
 
 # ── every way baton or a person starts Codex ──
 cases = [
