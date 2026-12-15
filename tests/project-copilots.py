@@ -147,7 +147,15 @@ tabs = {"show": T(op="show", kind="project", rule="~/Projects/Acme"),
         "other-create": T(op="create", name="O", kind="project", rule="~/Projects/Other"),
         "sub": T(op="show", kind="project", rule="~/Projects/Acme/web"),
         "group": T(op="show", kind="group", rule="Acme"),
-        "byname": T(op="show", tab="Acme"),
+        "byname": T(op="show", tab="Other"),
+        "byname-own": T(op="show", tab="Acme"),
+        "byname-own-lc": T(op="show", tab="acme"),
+        "switch-own": T(op="switch", tab="Acme"),
+        "switch-own-rule": T(op="switch", kind="project", rule="~/Projects/Acme"),
+        "switch-other": T(op="switch", tab="tokenbaton"),
+        "switch-main": T(op="switch", tab="Main"),
+        "group-byname-own": T(op="show", kind="group", tab="Acme"),
+        "create-byname-own": T(op="create", name="Acme", kind="manual"),
         "close": T(op="close", tab="Acme"),
         "rename": T(op="rename", tab="Acme", name="X"),
         "move": T(op="move", id="%1", tab="Acme"),
@@ -160,25 +168,31 @@ tabs = {"show": T(op="show", kind="project", rule="~/Projects/Acme"),
 with bw.cop_in(A):
     bw.pcop_scope(list(tabs.values()))
 ok = lambda k: not tabs[k].get("invalid")
-for k in ("show", "show-slash", "create"):
+for k in ("show", "show-slash", "create", "byname-own", "byname-own-lc", "switch-own", "switch-own-rule"):
     check(f"own project tab, {k}: allowed as one show (switch, created if missing)", ok(k) and tabs[k]["op"] == "show"
           and tabs[k]["kind"] == "project" and tabs[k]["rule"] == "~/Projects/Acme" and not tabs[k]["tab"], tabs[k])
 check("create keeps its name for the tab it makes", tabs["create"]["name"] == "Acme")
-for k in ("other", "other-create", "sub", "group", "byname", "close", "rename", "move", "remove", "layout", "open-other"):
+check("by its own name: the name kept for the tab it makes", tabs["byname-own"]["name"] == "Acme")
+check("create of a manual tab named like its project: refused", "outside this project copilot" in str(tabs["create-byname-own"].get("invalid")), tabs["create-byname-own"])
+check("switch to another tab: the card says why", "you can switch only to your own project's tab (Acme, ~/Projects/Acme), not tokenbaton" in tabs["switch-other"]["invalid"], tabs["switch-other"]["invalid"])
+check("a refusal gives the exact form", '"op": "switch", "kind": "project", "rule": "~/Projects/Acme"' in tabs["byname"]["invalid"], tabs["byname"]["invalid"])
+for k in ("other", "other-create", "sub", "group", "byname", "group-byname-own", "switch-other", "switch-main", "close", "rename", "move", "remove", "layout", "open-other"):
     check(f"tab/layout card {k}: refused", "outside this project copilot" in str(tabs[k].get("invalid")), tabs[k])
-check("another project's tab: the refusal names its own", "yours is ~/Projects/Acme" in tabs["other"]["invalid"], tabs["other"]["invalid"])
+check("another project's tab: the refusal names its own", "yours: {" in tabs["other"]["invalid"] and '"rule": "~/Projects/Acme"' in tabs["other"]["invalid"], tabs["other"]["invalid"])
 check("open its own session with a tab: into its own project tab", ok("open-own") and tabs["open-own"]["ptab"] == "~/Projects/Acme", tabs["open-own"])
 check("open a panel tile naming another tab: forced into its own project tab", ok("open-web") and tabs["open-web"]["ptab"] == "~/Projects/Acme")
 check("open a panel tile with no tab: the tab on screen, as before", ok("open-web-here") and "ptab" not in tabs["open-web-here"])
 # the main copilot: tab powers unchanged (and show works for it too)
 mt = [T(op="close", tab="Old"), T(op="rename", tab="A", name="B"), T(op="create", name="O", kind="project", rule="~/Projects/Other"),
       T(op="show", tab="Infra"), T(op="show", kind="project", rule="~/Projects/Other"), T(op="show"),
+      T(op="switch", tab="tokenbaton"), T(op="switch", tab="Main"), T(op="switch", kind="group", rule="Infra"),
       bw.cop_card({"do": "open", "kind": "web", "target": "https://example.com/x", "tab": "Reports"}, live)]
 bw.pcop_scope(mt)
 check("main copilot: close/rename/create/show of any tab stay allowed", all(not c.get("invalid") for c in mt[:5]), [c.get("invalid") for c in mt])
 check("main copilot: create stays create", mt[2]["op"] == "create")
+check("main copilot: switch to any tab, by name or rule (one show op)", all(not c.get("invalid") and c["op"] == "show" for c in mt[6:9]), mt[6:9])
 check("show with neither a tab nor a rule: invalid", "show needs" in str(mt[5].get("invalid")))
-check("main copilot: an open card's tab is its own choice", mt[6]["tab"] == "Reports" and "ptab" not in mt[6])
+check("main copilot: an open card's tab is its own choice", mt[9]["tab"] == "Reports" and "ptab" not in mt[9])
 main_acts = [bw.cop_card({"do": "send", "to": "%4", "text": "go"}, live)]
 bw.pcop_scope(main_acts)
 check("the main copilot's cards are untouched", "pcop" not in main_acts[0] and not main_acts[0].get("invalid"))

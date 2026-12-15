@@ -37,7 +37,7 @@ async function ownTab(pre) {
     {do: "tab", op: "close", tab: "Main", why: "close"},
     {do: "tab", op: "rename", tab: "Main", name: "Mine", why: "rename"},
     {do: "open", id: P1, tab: "Proj", why: "show lanes"}], "bring up the Proj tab"));
-  const mi = await ev(`COP.items.length - 1`), acts = await ev(`COP.items[${mi}].acts.map(c => ({op: c.op, inv: c.invalid || "", ptab: c.ptab || ""}))`);
+  const mi = await ev(`COP.items.findLastIndex(it => (it.acts || []).length)`), acts = await ev(`COP.items[${mi}].acts.map(c => ({op: c.op, inv: c.invalid || "", ptab: c.ptab || ""}))`);
   check(pre + "show of its own tab: a valid card", !acts[0].inv && acts[0].op === "show", acts[0]);
   check(pre + "another project's tab, close, rename: refused", [1, 2, 3].every(i => /outside this project copilot/.test(acts[i].inv)), acts);
   check(pre + "open its own session with a tab: into its project tab", !acts[4].inv && acts[4].ptab === RULE, acts[4]);
@@ -46,6 +46,9 @@ async function ownTab(pre) {
   // is approved in the Decisions sheet (the tray's approve path)
   const PH = pre.startsWith("phone");
   const approve = async (m, c) => {
+    // auto mode may approve it by itself (the classifier learns from the approvals before it): then it runs on its own
+    if (await until(`(c => c.aauto === "queued" || c.auto === "queued" || c.auto === "page" || !!c.done)(COP.items[${m}].acts[${c}]) || !!document.querySelector('[data-cx="ok"][data-m="${m}"][data-c="${c}"]') || (D.decisions?.items || []).some(x => x.card?.cid === COP.items[${m}].acts[${c}].cid)`, 15000)
+        && await ev(`(c => c.aauto === "queued" || c.auto === "queued" || c.auto === "page" || !!c.done)(COP.items[${m}].acts[${c}])`)) return true;
     if (!PH) return tap(`[data-cx="ok"][data-m="${m}"][data-c="${c}"]`);
     const cid = await ev(`COP.items[${m}].acts[${c}].cid`);
     const id = await until(`(D.decisions?.items || []).find(x => x.kind === "approval" && x.card?.cid === ${Q(cid)})?.id || ""`, 15000);
@@ -69,11 +72,23 @@ async function ownTab(pre) {
     && await until(`ws.tab === ${Q(pid)} && /in tab/.test(COP.items[${mi}].acts[4].done || "")`, 8000), await ev(`COP.items[${mi}].acts[4]`));
   check(pre + "still exactly one Proj tab", (await projTabs()).length === 1);
   await ev(`switchTab(${Q(start)}), 1`);
-  check(pre + "a second show only switches", await turn([{do: "tab", op: "show", kind: "project", rule: RULE, why: "again"}], "the Proj tab again")
-    && await approve(mi + 2, 0)
+  let m3 = -1;
+  check(pre + "a second show (by its own tab name, as the live ForgeDock copilot wrote it) only switches", await turn([{do: "tab", op: "switch", tab: "Proj", why: "again"}], "the Proj tab again")
+    && (m3 = await ev(`COP.items.findLastIndex(it => (it.acts || []).length)`)) > mi && await approve(m3, 0)
     && await until(`ws.tab === ${Q(pid)} && /switched to tab/.test(COP.items[${mi + 2}].acts[0].done || "")`, 8000)
-    && (await projTabs()).length === 1, await ev(`COP.items[COP.items.length - 1].acts`));
+    && (await projTabs()).length === 1, await ev(`COP.items[COP.items.findLastIndex(it => (it.acts || []).length)].acts`));
   await shot(pre.replace(/\W+/g, "") + "-owntab-done");
+  // the main copilot switches the owner's view to any tab by name; the project copilot can't
+  const startName = await ev(`ws.tabs.find(t => t.id === ${Q(start)}).name`);
+  check(pre + "the project copilot's switch to another tab: refused with the reason on the card", await turn([{do: "tab", op: "switch", tab: startName, why: "x"}], "switch to " + startName)
+    && /you can switch only to your own project's tab/.test(await ev(`COP.items[COP.items.findLastIndex(it => (it.acts || []).length)].acts[0].invalid || ""`)), await ev(`COP.items[COP.items.findLastIndex(it => (it.acts || []).length)].acts[0]`));
+  await ev(`copSwitch(""), 1`); await until(`COP.cur === "" && !COP.loading`, 10000);
+  check(pre + "on Proj's tab before the main copilot's switch", await ev(`ws.tab`) === pid);
+  const m2 = await turn([{do: "tab", op: "switch", tab: startName, why: "back"}], "switch to " + startName) && await ev(`COP.items.findLastIndex(it => (it.acts || []).length)`);
+  check(pre + "main copilot: switch to " + startName + " is a valid card", m2 && !(await ev(`COP.items[${m2}].acts[0].invalid || ""`)));
+  check(pre + "main copilot: approve, and the view is on " + startName, m2 && await approve(m2, 0)
+    && await until(`ws.tab === ${Q(start)} && /switched to tab/.test(COP.items[${m2}].acts[0].done || "")`, 25000), await ev(`[ws.tab, COP.items[COP.items.findLastIndex(it => (it.acts || []).length)].acts[0]]`));
+  await ev(`copSwitch(${Q(KEY)}), 1`); await until(`COP.cur === ${Q(KEY)} && !COP.loading`, 10000);
 }
 async function desktop() {
   const pre = "desktop: ";

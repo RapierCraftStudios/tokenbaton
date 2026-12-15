@@ -1797,7 +1797,7 @@ function tabCardText(c) {
       + `<div class="small">${ids.length} session${ids.length === 1 ? "" : "s"} now${ids.length ? ": " + ids.slice(0, 12).map(id => esc(nm(byId(id) || {loc: id}))).join(", ") : ""}${ids.length > 12 ? " (first 12 shown as tiles)" : ""}</div>`;
   }
   if (c.op === "show") { const have = c.rule ? ws.tabs.some(t => t.kind === c.kind && String(t.rule || "").replace(/\/+$/, "") === String(c.rule).replace(/\/+$/, "")) : true;
-    return c.rule ? `bring up the ${esc(c.kind)} tab for <b>${esc(c.rule)}</b>${have ? "" : " (created: it isn't open yet)"}` : `switch to tab <b>${esc(c.tab)}</b>`; }
+    return c.rule ? `bring up the ${esc(c.kind)} tab for <b>${esc(c.rule)}</b>${have ? "" : " (created: it isn't open yet)"}` : `switch the view to tab <b>${esc(c.tab)}</b>`; }
   if (c.op === "move") return `move <b>${esc(nm(byId(c.id) || {loc: c.id}))}</b> into tab <b>${esc(c.tab)}</b>`;
   if (c.op === "remove") return `take <b>${esc(nm(byId(c.id) || {loc: c.id}))}</b> out of tab <b>${esc(c.tab)}</b> (it keeps running)`;
   if (c.op === "rename") return `rename tab <b>${esc(c.tab)}</b> to <b>${esc(c.name)}</b>`;

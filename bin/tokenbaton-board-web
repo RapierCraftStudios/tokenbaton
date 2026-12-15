@@ -4113,14 +4113,20 @@ def pcop_tab(c, ctx):
     made into one 'show' (switch to it, creating it if missing). Returns why it is refused ('' when allowed)."""
     op, own = c.get("op"), ctx["rule"]
     if op not in ("show", "create"):
-        return f"{op or 'that'} is the main copilot's; your one tab card is show for your own project tab ({own})"
+        return f"{op or 'that'} is the main copilot's; your one tab card is switch to your own project tab ({own})"
+    form = f'{{"do": "tab", "op": "switch", "kind": "project", "rule": "{own}"}}'
     rule = pcop_tilde(c.get("rule")) if c.get("rule") else ""
-    if (c.get("kind") or "project") != "project" or (op == "create" and not c.get("rule")):
-        return f"only your own project tab (kind project, rule {own})"
-    if rule and rule != own:
-        return f"{c.get('rule')} is not your project's tab (yours is {own})"
-    if not rule and c.get("tab"):
-        return f"name your project tab by its folder (kind project, rule {own}), not by a tab name"
+    if not rule:                                   # named by its tab name: only its own name or its folder's
+        if op == "create" or c.get("kind") not in ("", "project"):
+            return f"only your own project tab: {form}"
+        names = {ctx["name"].lower(), os.path.basename(pcop_full(own)).lower()}
+        if str(c.get("tab") or c.get("name") or "").strip().lower() not in names:
+            return f"you can switch only to your own project's tab ({ctx['name']}, {own}), not {c.get('tab') or c.get('name') or 'that tab'}: {form}"
+        c["name"] = c.get("name") or c.get("tab")
+    elif c.get("kind") != "project":
+        return f"only your own project tab: {form}"
+    elif rule != own:
+        return f"you can switch only to your own project's tab: {c.get('rule')} is not yours (yours: {form})"
     c.update(op="show", kind="project", rule=own, tab="", ids=[], id="", name=c.get("name") or ctx["name"])
     return ""
 
@@ -4212,11 +4218,12 @@ above holds, with these differences:
 - You act only on this project's sessions: a card for any other session, a new session outside {rule}, layout
   and goal cards, and every tab card but one are refused by baton. Anything outside the project is the main
   copilot's: message it.
-- The one tab card you have: bring up this project's own tab (the project tab whose rule is {rule}); it is created
-  if missing, and the view moves there:
+- The one tab card you have: switch the owner's view to this project's own tab (the project tab whose rule is
+  {rule}, or by its name "{name}"); it is created if missing ("show" is the same op):
 ```baton-action
-{{"do": "tab", "op": "show", "kind": "project", "rule": "{rule}", "name": "{name}", "why": "..."}}
+{{"do": "tab", "op": "switch", "kind": "project", "rule": "{rule}", "name": "{name}", "why": "..."}}
 ```
+  A switch to any other tab is refused.
   Add "tab": "{name}" to an "open" card (one of your sessions, or a web/sketch/gh panel tile) to open it in that
   tab. Other projects' tabs, manual and group tabs, rename, close, move and remove are the main copilot's.
 - Your cards don't go straight to the owner: the main copilot's approval rules route them (standing and learned
@@ -4395,8 +4402,8 @@ happens. Allowed actions, exactly these:
        Project/group tabs fill themselves, so nothing is removed from them by hand)
      {"do": "tab", "op": "rename", "tab": "Tab 2", "name": "Infra"}
      {"do": "tab", "op": "close", "tab": "Old"}   (closing a tab never stops sessions)
-     {"do": "tab", "op": "show", "tab": "Infra"} or {"do": "tab", "op": "show", "kind": "project", "rule": "~/Projects/MyApp"}
-       (switch the view to it; a project/group tab named by its rule is created if missing)
+     {"do": "tab", "op": "switch", "tab": "Infra"}   (brings that tab on screen in the owner's view; "show" is the same op)
+     {"do": "tab", "op": "switch", "kind": "project", "rule": "~/Projects/MyApp"}   (the tab with that rule, created if missing)
      A session you start ("new", a goal spawn) goes only to the project/group tabs whose rule takes it, and the view
      moves there; with none, to a normal manual tab, never to an artifact tab.
    "layout": {"do": "layout", "op": "equalize" | "retile"} for the tiles of the current tab.
@@ -5628,8 +5635,8 @@ def cop_card(a, live):
             card["invalid"] = "unknown layout op"
         return card
     if do == "tab":
-        op = a.get("op")
-        card.update(op=op, name=str(a.get("name", ""))[:40], tab=str(a.get("tab", ""))[:40], kind=a.get("kind", "manual"),
+        op = "show" if a.get("op") == "switch" else a.get("op")      # "switch" is another name for "show"
+        card.update(op=op, name=str(a.get("name", ""))[:40], tab=str(a.get("tab", ""))[:40], kind=a.get("kind", "" if op == "show" else "manual"),
                     rule=str(a.get("rule", ""))[:200], ids=[i for i in map(str, a.get("ids") or []) if i in live][:12],
                     id=str(a.get("id", "")))
         if op not in ("create", "show", "move", "remove", "rename", "close"):
