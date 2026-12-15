@@ -4954,6 +4954,29 @@ def cop_search(q):
     return "\n".join(hits[-30:]) or "no matches"
 
 
+_draft_lock = threading.Lock()
+
+
+def cop_draft(update=None):
+    """One revisioned composer per existing copilot. A stale write returns the other device's draft."""
+    with _draft_lock:
+        path = os.path.join(cop_dir(), "draft.json")
+        try:
+            with open(path) as f:
+                draft = json.load(f)
+        except FileNotFoundError:
+            draft = {"version": 0, "text": ""}
+        if update is None:
+            return draft
+        if update.get("version") != draft["version"]:
+            return {**draft, "conflict": True}
+        draft = {"version": draft["version"] + 1, "text": str(update["text"])}
+        with open(path + ".tmp", "w") as f:
+            json.dump(draft, f)
+        os.replace(path + ".tmp", path)
+        return draft
+
+
 def cop_state(new=None):
     sf = os.path.join(cop_dir(), "state.json")
     if new is not None:
@@ -14803,11 +14826,14 @@ class H(BaseHTTPRequestHandler):
             except ValueError:
                 after = 0
             return self.copilot_run(re.sub(r"[^\w-]", "", (q.get("run") or [""])[0])[:40], after)
-        if u.path == "/api/copilot/history":
+        if u.path in ("/api/copilot/history", "/api/copilot/draft"):
             ck = (q.get("cop") or [""])[0]
-            if ck and not pcop_get(ck):
+            ctx = pcop_get(ck)
+            if ck and not ctx:
                 return self.json({"error": "no such project copilot"}, 404)
-            with cop_in(pcop_get(ck)):
+            with cop_in(ctx):
+                if u.path == "/api/copilot/draft":
+                    return self.json(cop_draft())
                 ar = cop_run_active(cop_key())       # a turn running now: the page joins it (GET /api/copilot/run)
                 return self.json({"items": cop_history(), **({"run": {"id": ar["id"], "msg": ar["msg"]}} if ar else {})})
         if u.path == "/api/copilots":
@@ -15222,9 +15248,13 @@ class H(BaseHTTPRequestHandler):
         _cop_tls.ctx = None                  # which copilot this request is for: "cop" in a copilot call's body
         ck = str(req.get("cop") or "") if path.startswith("/api/copilot") else ""
         if ck:
-            if not pcop_get(ck):
-                return self.json({"error": "no such project copilot (closed?)"}, 404)
             _cop_tls.ctx = pcop_get(ck)
+            if not _cop_tls.ctx:
+                return self.json({"error": "no such project copilot (closed?)"}, 404)
+        if path == "/api/copilot/draft":
+            if not isinstance(req.get("text"), str):
+                return self.json({"error": "missing draft text"}, 400)
+            return self.json(cop_draft(req))
         if path == "/api/copilot/project":
             try:
                 op = str(req.get("op") or "")

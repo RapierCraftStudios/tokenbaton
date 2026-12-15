@@ -99,7 +99,13 @@ check("click + approve-all + tray + learned approval + countdown, at once: 1 ses
 # (4) send / key / exit cards through the single endpoints' runner
 sent = []
 bw.find = lambda pid: bw.board.Sess(id=pid, state="ask", since=None, body=[], draft="", suggest="")
-bw.type_soon = lambda pid, text, enter, done=None, s=None: sent.append((pid, text, enter))
+def fake_type(pid, text, enter, done=None, s=None):
+    sent.append((pid, text, enter))
+    if done:
+        done(None)  # type_wait waits for the submission acknowledgement
+
+
+bw.type_soon = fake_type
 bw.cop_task_add = bw.auto_touch = bw.auto_grant = bw.beh_log = bw.touch_note = bw.kick = lambda *a, **k: None
 keys = []
 bw.board.tmux = lambda *a: keys.append(a) if a and a[0] == "send-keys" else ""

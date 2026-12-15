@@ -116,22 +116,22 @@ check("cop_read_stream emits each event as its line arrives", [e["text"] for e i
 
 # 6. the live feed for wake turns: replay for late joiners, only newer events for listeners, nothing outside a turn
 bw.live_emit({"t": "delta", "text": "stray"})
-check("events outside a turn are dropped", bw._live["events"] == [] and bw._live["seq"] == 0)
+check("events outside a turn are dropped", bw.live_of("")["events"] == [] and bw.live_of("")["seq"] == 0)
 bw.live_emit({"t": "start", "turn": 7, "wake": 7, "lines": ["- x"]})
 bw.live_emit({"t": "delta", "text": "Hel"})
 with bw._live_cv:
-    seen = bw._live["seq"]
+    seen = bw.live_of("")["seq"]
 bw.live_emit({"t": "delta", "text": "lo"})
 bw.live_emit({"t": "end"})
 with bw._live_cv:
     new, seq = bw.live_since(seen)
 check("a listener gets only what's newer", [e.get("text", e["t"]) for e in new] == ["lo", "end"], new)
 check("every event carries its turn", all(e["turn"] == 7 for e in new))
-check("after 'end' the turn is over (late joiners get no backlog)", bw._live["turn"] is None)
+check("after 'end' the turn is over (late joiners get no backlog)", bw.live_of("")["turn"] is None)
 bw.live_emit({"t": "start", "turn": 8})
 with bw._live_cv:
     new, _ = bw.live_since(seq)
-check("a new turn starts a fresh backlog", [e["t"] for e in bw._live["events"]] == ["start"] and [e["t"] for e in new] == ["start"])
+check("a new turn starts a fresh backlog", [e["t"] for e in bw.live_of("")["events"]] == ["start"] and [e["t"] for e in new] == ["start"])
 
 
 # 7. a whole turn through cop_turn with the stand-in CLI: streamed, cards only from the final parse; and a CLI that
