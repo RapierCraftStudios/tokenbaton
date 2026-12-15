@@ -47,6 +47,18 @@ HOME = os.path.expanduser("~")
 KEYS_OK = {"Escape", "Enter", "Up", "Down", "Left", "Right", "Tab", "BTab",
            "1", "2", "3", "4", "5", "6", "7", "8", "9"}
 OPT_RE = re.compile(r"^\s*(?:❯\s*)?(\d)\.\s+(.+?)\s*$")
+TB_KEYS = {"Enter": ["Enter"], "q": ["q", "Enter"]}      # tokenbaton's prompt reads a line: q needs its Enter
+
+
+def tb_press(s, k):
+    """a key for tokenbaton's '[Enter] continue on next account, q to quit' prompt: Enter or q, nothing else (it reads
+       a whole line, and any other answer, Escape included, would continue it). What is typed on the line is cleared
+       first. Returns what was pressed"""
+    if k not in TB_KEYS:
+        raise ValueError("that is tokenbaton's account-switch prompt: Enter continues it on the next account, q quits")
+    board.tmux("send-keys", "-t", s.id, "C-u", ";", *sum((["send-keys", "-t", s.id, x, ";"] for x in TB_KEYS[k]), [])[:-1])
+    board.tb_forget(s.id)                 # if it comes back (no account had room), that is a new prompt
+    return "pressed " + k + (" (continue on the next account)" if k == "Enter" else " (quit)")
 
 
 def token():
@@ -668,8 +680,8 @@ def _with_job(s_, now=None):
     """'job' when a finished turn only waits on its own background work; an idle session whose job died or went
        silent keeps 'idle' (your move) with s_.stuck saying why"""
     s_.job, s_.stuck = "", ""
-    if s_.state != "idle" or getattr(s_, "harness", "claude") != "claude":
-        return s_
+    if s_.state != "idle" or getattr(s_, "harness", "claude") != "claude" or getattr(s_, "tb_prompt", None):
+        return s_                 # tokenbaton's own prompt: Claude is gone, whatever its last frame says ran under it
     try:
         s_.job, s_.stuck = bg_state(s_, now)
     except Exception as e:    # never let a transcript read break the scan
@@ -716,6 +728,8 @@ def panes_info():
 
 def options(s):
     """numbered choices of a permission prompt, question or menu on screen"""
+    if getattr(s, "tb_prompt", None):
+        return [tuple(o) for o in board.TB_OPTIONS]      # tokenbaton's own prompt ('your move' too, when closed by /exit)
     if s.state != "ask":
         return []
     if getattr(s, "harness", "claude") != "claude":
@@ -741,7 +755,8 @@ def ser(s, info, meta):
         "auto": e.get("auto", False), "labeling": s.id in _labeling,
         "fullscreen": i.get("alt", False), "restart": RESTARTS.get(s.id, ""), "archived": bool(e.get("archived")),
         "queue": _queue_now.get(s.id, (0, 0))[0], "hung": hung_info(s.id) if s.state == "busy" else None,
-        "job": getattr(s, "job", ""), "stuck": getattr(s, "stuck", ""), "unarchive_req": e.get("unarchive_req") if e.get("archived") else None,
+        "job": getattr(s, "job", ""), "stuck": getattr(s, "stuck", ""),
+        **({"tbprompt": s.tb_prompt["question"], "tbwhy": s.tb_prompt["why"]} if getattr(s, "tb_prompt", None) else {}), "unarchive_req": e.get("unarchive_req") if e.get("archived") else None,
         **({"harness": s.harness, "model": getattr(s, "model", "")} if getattr(s, "harness", "claude") != "claude" else {}),
     }
 
@@ -3130,6 +3145,12 @@ def type_text(s, text, enter):
     """replace whatever is in the session's input box with text; Enter to send it"""
     hn = getattr(s, "harness", "claude")
     codex = hn in ("codex", "pi")          # answered by option number, a pause before Enter (pi: the same, see below)
+    if getattr(s, "tb_prompt", None):    # Claude is gone; the wrapper reads a line, and any text there continues it
+        k = None if not enter else "q" if text.strip().lower() in ("q", "quit") else "Enter" if not text.strip() else None
+        if not k:
+            raise ValueError("Claude Code isn't running there: tokenbaton's prompt waits for Enter (continue on the "
+                             "next account) or q (quit); a reply would be taken as Enter")
+        tb_press(s, k); kick(s.id); return
     if s.state == "ask":               # a question on screen: a reply goes to it as before; no drafting into it
         if not enter:
             raise ValueError("that session is showing a prompt; answer it first")
@@ -3347,6 +3368,11 @@ def batch_card(c, seen=None):
         return {"done": done, "s": s, "after": after}
     if do == "key":
         k = str(c.get("key", ""))
+        if getattr(s, "tb_prompt", None):
+            done = tb_press(s, k)
+            dec_key_sent(s.id, k)
+            kick(s.id)
+            return {"done": done}
         if k not in KEYS_OK:
             raise ValueError("key not allowed")
         if s.state != "ask":
@@ -3539,9 +3565,19 @@ def card_act(path, pid, s, req):
         return "typed into its input box, not sent"
     auto_touch(pid)
     k = str(req.get("key", ""))
-    if k not in KEYS_OK:
+    if getattr(s, "tb_prompt", None):
+        s = find(pid) or s                         # look now: the prompt must still be on screen for this key
+    tb = getattr(s, "tb_prompt", None)
+    if not tb and k not in KEYS_OK:
         raise ValueError("key not allowed")
     touch_note(pid, [{"key": k}])
+    if tb:
+        done = tb_press(s, k)
+        beh_log(ev="key", to=s.id, group=_group(s.id), key=k)
+        with dec_as(*(dec_who() if getattr(_dec_tls, "by", None) else ("owner", "card" if req.get("cid") else "owner click"))):
+            dec_key_sent(s.id, k)
+        kick(s.id)
+        return done
     board.tmux("send-keys", "-t", s.id, k)
     if s.state == "ask":
         beh_log(ev="key", to=s.id, group=_group(s.id), key=k)
@@ -4317,7 +4353,9 @@ happens. Allowed actions, exactly these:
      "BATON: ARTIFACT: <url-or-path> | <title> | tab: <name>"; baton opens those by itself (recent ones are listed under TABS).
    "label": rename or regroup ("id", "label", "group").
    "key": answer an on-screen prompt in a "needs you" session ("to", "key": "1".."9", "Enter" or "Escape");
-   always say in "why" exactly what that option does.
+   always say in "why" exactly what that option does. tokenbaton's own prompt (Claude Code has exited in that window;
+   its line says "TOKENBATON PROMPT") takes only "Enter" (continue that conversation on the next account with room)
+   or "q" (quit: the window drops to a shell); it never runs by itself.
    "tab": organise the terminal tabs (the TABS section of the snapshot shows them). Fields:
      {"do": "tab", "op": "create", "name": "MyApp", "kind": "project", "rule": "~/Projects/MyApp"}
        kind "project" (rule = a folder; every session in it or below, or in its worktree folder <folder>-wt/, joins, now and later),
@@ -4712,6 +4750,8 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
         if d.get("unarchive_req"):
             sl.append(f"    ASKS TO BE UNARCHIVED ({A(d['unarchive_req'].get('t'))} ago): {d['unarchive_req'].get('reason', '')[:200]}"
                       " (propose an unarchive card if it should come back; the user decides)")
+        if d.get("tbprompt"):
+            sl.append(f"    TOKENBATON PROMPT (Claude Code is not running; key Enter or q): {d['tbprompt'][:200]}")
         if d.get("job"):
             sl.append(f"    waiting on its own job, not on the user: {d['job'][:160]}")
         if d.get("stuck"):
@@ -5643,11 +5683,16 @@ def cop_card(a, live):
         card["key"] = str(a.get("key", ""))
         if s and s.state != "ask":
             card["invalid"] = "that session isn't asking anything"
+        elif s and getattr(s, "tb_prompt", None):
+            card["invalid"] = "tokenbaton's account-switch prompt is the owner's: propose a key card (Enter or q) instead"
     elif do in ("retry", "reassign"):
         card.update(task=str(a.get("task", ""))[:12], text=str(a.get("text", ""))[:3000])
     elif do == "key":
         card["key"] = str(a.get("key", ""))
-        if card["key"] not in COP_KEYS:
+        if s and getattr(s, "tb_prompt", None):
+            if card["key"] not in TB_KEYS:
+                card["invalid"] = "tokenbaton's account-switch prompt takes Enter (continue on the next account) or q (quit)"
+        elif card["key"] not in COP_KEYS:
             card["invalid"] = "key not allowed"
         elif s and s.state != "ask":
             card["invalid"] = "that session isn't waiting on a prompt"
@@ -6113,6 +6158,8 @@ def dec_cid(t, c):
 
 def dec_question_text(s):
     """the question a session's prompt asks: the last line before its numbered options"""
+    if getattr(s, "tb_prompt", None):
+        return s.tb_prompt["question"][:200]
     body = [l.strip() for l in s.body[-20:]]
     first = next((i for i, l in enumerate(body) if OPT_RE.match(l)), len(body))
     for l in reversed(body[:first]):
@@ -7741,8 +7788,9 @@ def limit_tick(ss=None, now=None):
     ss = sessions_last() if ss is None else ss
     stuck = {}
     for s in ss:
-        if getattr(s, "harness", "claude") != "claude":
-            continue                               # Claude Code's limit dialog and its resume (other harnesses: harness_limits)
+        if getattr(s, "harness", "claude") != "claude" or getattr(s, "tb_prompt", None):
+            continue                               # Claude Code's limit dialog and its resume (other harnesses: harness_limits;
+                                                   # Claude already gone, its last frame on screen: tokenbaton's prompt, yours)
         lp = limit_prompt(list(getattr(s, "body", []) or []) + (getattr(s, "foot", "") or "").split("\n"))
         if lp:
             stuck[s.id] = (s, lp)
@@ -9327,6 +9375,8 @@ def aa_run_card(c):
         type_text(s, str(c.get("text", "")).strip("\n"), enter=False)
         return "typed into its input box, not sent"
     if do == "key":
+        if getattr(s, "tb_prompt", None):
+            raise ValueError("tokenbaton's account-switch prompt is always yours: it never runs by itself")
         if str(c.get("key")) not in COP_KEYS or s.state != "ask":
             raise ValueError("it isn't waiting on that prompt any more")
         board.tmux("send-keys", "-t", s.id, str(c["key"]))
@@ -9975,6 +10025,8 @@ def aa_hard(c, s=None, meta=None, pid=""):
         if m:
             return cat, f"mentions “{m.group(0)}”"
     meta = meta or {}
+    if do in ("key", "answer") and s and getattr(s, "tb_prompt", None):
+        return "account switch", "tokenbaton's '[Enter] continue on next account' prompt is always yours"
     if do in ("key", "answer"):
         body = "\n".join((s.body if s else [])[-25:])
         if not s or AA_PERM_RE.search(body):
@@ -13343,6 +13395,8 @@ def goal_block(c, st, manual=False):
         if do == "answer":
             if not s or s.state != "ask":
                 return "that session isn't asking anything"
+            if getattr(s, "tb_prompt", None):
+                return "tokenbaton's account-switch prompt: always yours"
             if PERMISSION_RE.search("\n".join(s.body[-25:])):
                 return "a permission prompt: always yours"
             if str(c.get("key")) not in {"1", "2", "3", "4", "5", "6", "7", "8", "9", "Enter"}:

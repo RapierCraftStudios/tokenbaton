@@ -68,6 +68,133 @@ SEL_Q_RE = re.compile(r"Do you want to|Would you like to|Yes, I trust this folde
 FROM_AGENT_RE = re.compile(r"·\s*from the (.+?) agent\b")
 
 
+# tokenbaton's own prompt (bin/tokenbaton, after Claude Code exits in its window): "tokenbaton: [Enter] continue
+# <sid> on next account, q to quit: ". Nothing runs in the pane but the wrapper's `read`, yet Claude's last frame stays
+# above it, sub-agent rows and "1 shell, 2 monitors" footer included, and that frame used to decide the state: live
+# 2026-12-15, 'AlterLab subscription pricing plan' sat 13 h on it as 'waiting on its own job' (its account at 100%, no
+# account with room), never 'needs you', and its key cards expired. The prompt wins over every screen heuristic.
+TB_PROMPT_RE = re.compile(r"tokenbaton: \[Enter\] continue (\S*) ?on next account, q to quit:(.*)$")
+TB_NOROOM_RE = re.compile(r"^tokenbaton: no other logged-in profile with usage below (\d+)%")
+TB_AUTO_RE = re.compile(r"^tokenbaton: account (\d+) is at (.+?); switching \S* automatically")
+TB_SEEN_F = os.path.join(ACC, "tb-prompt-seen.json")   # pane -> [sid, first seen]: 'needs you since' survives restarts
+_tb_seen = None
+
+
+def tb_prompt(plain):
+    """tokenbaton's '[Enter] continue … q to quit' prompt as the last thing on screen: {"sid", "typed", "why", "acct",
+       "at"} or None. why: "limit" (the window's auto-switch found no account with room), "exit" (Claude was closed
+       with /exit or /quit), "ended" (Claude ended some other way). A narrow pane wraps the line, so the last 3 lines
+       are joined. The caller checks that no agent runs in the pane (a transcript can quote this text)."""
+    if not plain or "q to quit:" not in plain[-1] and "q to quit:" not in "".join(plain[-2:]):
+        return None
+    m = TB_PROMPT_RE.search("".join(plain[-3:]))
+    if not m:
+        return None
+    start = next((i for i in range(len(plain) - 1, max(-1, len(plain) - 60), -1)
+                  if plain[i].startswith(("tokenbaton: [Enter]", "tokenbaton: [Ent"))), len(plain) - 1)
+    # what happened since Claude's last frame: the lines tokenbaton (and Claude on its way out) printed above the prompt
+    k = start
+    while k > 0 and start - k < 12 and not plain[k - 1].startswith("claude --resume") and \
+            not plain[k - 1].lstrip().startswith(("─", "❯", "⏵", "◯", "●")):
+        k -= 1
+    tail = plain[max(0, k - 1):start]
+    why, acct, at = "ended", "", ""
+    for l in tail:
+        if (a := TB_AUTO_RE.match(l)):
+            acct, at = a.group(1), a.group(2)
+        if TB_NOROOM_RE.match(l):
+            why = "limit"
+    if why != "limit":
+        # Claude's last frame: its input box (the last ❯ line at column 0, above any slash menu) held the /exit
+        box = next((l for l in reversed(plain[max(0, k - 80):k]) if l.startswith("❯")), "")
+        if re.match(r"❯\s*/(exit|quit)\b", box):         # Claude puts a no-break space after ❯
+            why = "exit"
+    return {"sid": m.group(1), "typed": m.group(2).strip(), "why": why, "acct": acct, "at": at}
+
+
+def tb_waiting(ppid, depth=3):
+    """is a tokenbaton window (its bash script, not its watcher) still running in this pane? Once it has read its
+       answer and ended (q), its prompt line stays on screen with nothing below it when nothing else prints there.
+       Reads /proc only, and only for a pane whose last line is that prompt"""
+    todo, seen = [str(ppid)], set()
+    for _ in range(depth):
+        nxt = []
+        for p in todo:
+            if p in seen:
+                continue
+            seen.add(p)
+            try:
+                with open(f"/proc/{p}/cmdline", "rb") as f:
+                    a = f.read().split(b"\0")
+                if len(a) > 1 and os.path.basename(a[1]) in (b"tokenbaton", b"claude-go") and b"--watch-for" not in a:
+                    return True
+                for t in os.listdir(f"/proc/{p}/task"):
+                    with open(f"/proc/{p}/task/{t}/children") as f:
+                        nxt += f.read().split()
+            except OSError:
+                continue
+        todo = nxt
+    return False
+
+
+def tb_since(pid, sid, now=None):
+    """when this pane's tokenbaton prompt (for that session) was first seen, kept on disk"""
+    global _tb_seen
+    if _tb_seen is None:
+        try:
+            _tb_seen = {k: tuple(v) for k, v in json.load(open(TB_SEEN_F)).items()}
+        except (OSError, ValueError, TypeError):
+            _tb_seen = {}
+    e = _tb_seen.get(pid)
+    if e and e[0] == sid:
+        return e[1]
+    _tb_seen[pid] = (sid, now or time.time())
+    tb_save()
+    return _tb_seen[pid][1]
+
+
+def tb_forget(pid):
+    """the prompt was answered (a key from baton): if it comes back (no account had room), it is a new prompt"""
+    if _tb_seen and _tb_seen.pop(pid, None):
+        tb_save()
+
+
+def tb_save(keep=None):
+    try:
+        if keep is not None:
+            for k in [k for k in _tb_seen if k not in keep]:
+                _tb_seen.pop(k)
+        tmp = TB_SEEN_F + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(_tb_seen, f)
+        os.replace(tmp, TB_SEEN_F)
+    except (OSError, TypeError):
+        pass
+
+
+TB_OPTIONS = (("Enter", "continue on the next account with room"), ("q", "quit: leave the window at a shell"))
+
+
+def tb_sess(pid, loc, cwd, ppid, plain, tp):
+    """the Sess for a pane on tokenbaton's prompt: 'needs you', unless its owner closed Claude on purpose (/exit)"""
+    acct = tp["acct"] or next((m.group(1) for l in reversed(plain[-40:]) if (m := re.search(r"account (\d+) ·", l))), "")
+    titles = [m.group(1) for l in plain[-60:] if (m := BORDER_TITLE_RE.match(l))]
+    sid = tp["sid"]
+    ask = f"Continue {sid or 'it'} on the next account with room (Enter), or quit (q)?"
+    if tp["why"] == "limit":
+        q = (f"tokenbaton: account {acct} is at {tp['at'] or 'its limit'} and no other account had room. " if acct
+             else "tokenbaton: no account had room when Claude Code stopped. ") + ask
+    elif tp["why"] == "exit":
+        q = f"tokenbaton: Claude Code was closed (/exit). Resume {sid or 'it'} on the next account (Enter), or quit (q)?"
+    else:
+        q = "tokenbaton: Claude Code ended in this window. " + ask
+    body = [l for l in plain if not l.strip() or not CHROME_RE.search(l)][-80:]
+    return Sess(id=pid, loc=loc, title=re.sub(r" \(Branch\)$", "", titles[-1]) if titles else cwd,
+                acct=f"account {acct}" if acct else "", state="idle" if tp["why"] == "exit" else "ask", ask_from="",
+                since=datetime.fromtimestamp(tb_since(pid, sid)), body=body + ["", q], draft="", suggest="",
+                foot="", bg="", ppid=ppid, tb_prompt={**tp, "question": q})
+
+
 def prompt_at(plain):
     """the selection prompt at the bottom of the screen: {"sel", "end", "agent"} (line indexes into plain: the
        highlighted option, the last option; agent: the sub-agent that raised it, or ""), or None"""
@@ -614,7 +741,7 @@ def scan_pi(pid, loc, cwd, ppid, pipid, cap, plain):
 
 def scan(only=None):
     """every session; only: just that pane (one capture instead of one per pane)"""
-    out = []
+    out, tb = [], set()
     hooks = hook_states()
     multi = len(tmux("list-sessions", "-F", "x").split()) > 1
     fmt = "#{pane_id}\t" + ("#{session_name}:" if multi else "") + \
@@ -629,6 +756,14 @@ def scan(only=None):
         while plain and not plain[-1]:
             plain.pop()
         h, hp = agent_of(ppid)
+        if plain and "q to quit:" in plain[-1] or len(plain) > 1 and "q to quit:" in plain[-2] + plain[-1]:
+            tp = tb_prompt(plain)
+            if tp and h is None and not runs_claude(ppid) and tb_waiting(ppid):
+                tb.add(pid)
+                # closed on purpose: listed only where it was before (its hook or Claude's footer), as 'your move'
+                if tp["why"] != "exit" or hooks.get(pid) or UI_RE.search(screen(plain)[3]):
+                    out.append(tb_sess(pid, loc, cwd, ppid, plain, tp))
+                continue
         if h is not None and h.name == "codex":
             out.append(scan_codex(pid, loc, cwd, ppid, hp, cap, plain))
             continue
@@ -691,6 +826,8 @@ def scan(only=None):
             draft = suggest = ""                       # the ❯ line is a highlighted option, not the input box
         out.append(Sess(id=pid, loc=loc, title=title, acct=acct, state=state, ask_from=pr["agent"] if pr else "",
                         since=since, body=body, draft=draft, suggest=suggest, foot=foot, bg=bg, ppid=ppid))
+    if only is None and _tb_seen and set(_tb_seen) - tb:
+        tb_save(keep=tb)                                  # panes off the prompt: their next one is a new one
     rank = {"ask": 0, "idle": 1, "busy": 2}
     out.sort(key=lambda s: (rank[s.state], -(s.since.timestamp() if s.since else 0)))
     return out

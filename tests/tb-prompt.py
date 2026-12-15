@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""tokenbaton's own prompt ('tokenbaton: [Enter] continue <sid> on next account, q to quit: ') wins over every screen
+   heuristic. Live 2026-12-15: 'AlterLab subscription pricing plan' sat 13 h on it as 'waiting on its own job', because
+   Claude's last frame above it (tests/fixtures/panes/tb-prompt-subagent.ansi: a running sub-agent row, '1 shell, 2
+   monitors') still decided the state; it never reached 'needs you', the inbox or the tray, and its key cards expired.
+   Checks: 'needs you' with options Enter / q whatever the hook says; Claude closed with /exit is 'your move' (still with
+   the options); a transcript quoting the line while Claude runs is not the prompt; a narrow pane's wrapped line is;
+   key cards Enter and q are valid, run (q with its Enter, the line cleared first), never run by themselves, and don't
+   expire while the prompt is on screen; typed replies are refused; 'needs you since' holds; the check costs nothing.
+   python3 tests/tb-prompt.py"""
+import datetime, importlib.machinery, importlib.util, os, sys, tempfile, time
+
+os.environ["TOKENBATON_HOME"] = tempfile.mkdtemp(prefix="baton-tbprompt-test-")    # never the real state dir
+os.environ.pop("TOKENBATON_BOARD_TEST", None)
+HERE = os.path.dirname(os.path.realpath(__file__))
+FIX = os.path.join(HERE, "fixtures", "panes")
+L = importlib.machinery.SourceFileLoader("bw", os.path.join(HERE, "..", "bin", "tokenbaton-board-web"))
+bw = importlib.util.module_from_spec(importlib.util.spec_from_loader("bw", L))
+L.exec_module(bw)
+board = bw.board
+fails = 0
+
+
+def check(name, cond, detail=""):
+    global fails
+    print(("ok   " if cond else "FAIL ") + name + (f"  ({detail})" if detail and not cond else ""))
+    fails += not cond
+
+
+SCREENS, HOOKS, SENT, CLAUDE = {}, {}, [], {"on": False}
+
+
+def fake_tmux(*a):
+    if a[0] == "list-sessions":
+        return "x"
+    if a[0] == "list-panes":
+        return "\n".join(f"{p}\t0.{i}\t/home/u/p\t{1000 + i}" for i, p in enumerate(SCREENS))
+    if a[0] == "capture-pane":
+        return SCREENS[a[a.index("-t") + 1]]
+    if a[0] == "send-keys":
+        SENT.append(a)
+    return ""
+
+
+board.tmux = fake_tmux
+board.runs_claude = lambda pid, depth=4: CLAUDE["on"]       # Claude has exited: only the wrapper's read is left
+board.agent_of = lambda ppid: (None, None)
+WRAP = {"on": True}
+board.tb_waiting = lambda ppid: WRAP["on"]                    # the tokenbaton window's script still runs
+board.hook_states = lambda: dict(HOOKS)
+bw._bg_where = lambda *a, **k: ([], "")
+bw.claude_proc = lambda *a, **k: ("", "")
+bw.kick = lambda *a, **k: None
+tbp = open(os.path.join(FIX, "tb-prompt-subagent.ansi")).read()
+frame = tbp.split("\nResume this session with:")[0]            # the same pane before Claude exited
+p148 = open(os.path.join(FIX, "pane148.ansi")).read()
+
+
+def look(text, hook=None, pid="%1"):
+    SCREENS.clear(); HOOKS.clear()
+    SCREENS[pid] = text
+    if hook:
+        HOOKS[pid] = (hook, datetime.datetime.now() - datetime.timedelta(minutes=3))
+    out = board.scan()
+    s = out[0] if out else None
+    if s:
+        bw._with_job(s)
+    return s
+
+
+# (0) the control: Claude's own frame, sub-agents running, is 'waiting on its own job' (as before)
+CLAUDE["on"] = True
+s = look(frame, "idle")
+check("control: Claude's frame with a running sub-agent is 'waiting on its own job'", s.state == "job" and "sub-agent" in s.job, (s.state, s.job))
+CLAUDE["on"] = False
+
+# (1) the reported pane: the prompt under that same frame is 'needs you', whatever the hook says
+for hook in (None, "idle", "busy", "ask"):
+    s = look(tbp, hook)
+    check(f"prompt under a running-sub-agent footer, hook {hook}: needs you", s.state == "ask" and not s.job, (s.state, s.job))
+s = look(tbp, "idle")
+check("…its options are Enter (continue on the next account) and q (quit)", [k for k, _ in bw.options(s)] == ["Enter", "q"], bw.options(s))
+check("…why: no account had room, on account 3", s.tb_prompt["why"] == "limit" and s.acct == "account 3", (s.tb_prompt, s.acct))
+check("…the question says so", "account 3 is at 100% usage" in bw.dec_question_text(s) and bw.dec_question_text(s).endswith("(Enter), or quit (q)?"),
+      bw.dec_question_text(s))
+d = bw.ser(s, {}, {})
+check("…the page gets 'ask', the options and the prompt", d["state"] == "ask" and d["options"] == [("Enter", bw.board.TB_OPTIONS[0][1]),
+      ("q", bw.board.TB_OPTIONS[1][1])] and d["tbwhy"] == "limit" and not d["job"], d)
+check("…no reply box text", s.draft == "" and s.suggest == "", (s.draft, s.suggest))
+t0 = s.since
+time.sleep(0.01)
+check("…'needs you since' holds from the first look", look(tbp, "idle").since == t0)
+board._tb_seen = None                                          # a baton restart
+check("…and survives a restart", look(tbp, "idle").since == t0)
+
+# (2) not the prompt: Claude still running with a transcript that quotes the line; the line somewhere above
+CLAUDE["on"] = True
+s = look(tbp, "idle")
+check("Claude running, the line on its screen: not tokenbaton's prompt", not getattr(s, "tb_prompt", None), getattr(s, "tb_prompt", None))
+CLAUDE["on"] = False
+s = look(tbp + "\n~/p ➜ ls\nREADME.md", None)
+check("the prompt answered long ago, a shell below it: not the prompt", s is None or not getattr(s, "tb_prompt", None))
+
+WRAP["on"] = False
+s = look(tbp.rstrip() + " q", "idle")
+check("the window answered (q) and ended, its line still the last on screen: not the prompt", s is None or not getattr(s, "tb_prompt", None))
+WRAP["on"] = True
+
+# (3) a narrow pane wraps the line
+wrapped = tbp.replace("on next account, q to qu", "on next account, q to qu\n", 1)
+s = look(wrapped, "idle")
+check("wrapped over two lines: still needs you", s.state == "ask" and s.tb_prompt["sid"] == "5f0c2a7e", (s.state, getattr(s, "tb_prompt", None)))
+
+# (4) Claude closed on purpose (/exit): your move, with the same options; ended otherwise: needs you
+ex = frame.split("\n")
+bi = max(i for i, l in enumerate(board.unlink(ex)) if l.startswith("❯"))
+ex[bi] = "❯\xa0/exit"                                          # Claude puts a no-break space after ❯
+ex = "\n".join(ex) + "\nResume this session with:\nclaude --resume 5f0c2a7e-91d4-4b6a-8e3f-2c7d1a9b4e60\n" \
+     "tokenbaton: [Enter] continue 5f0c2a7e on next account, q to quit: "
+s = look(ex, "idle")
+check("closed with /exit: your move, not 'waiting on its own job'", s.state == "idle" and not s.job and s.tb_prompt["why"] == "exit",
+      (s.state, s.job, getattr(s, "tb_prompt", None)))
+check("…its options are still Enter / q", [k for k, _ in bw.options(s)] == ["Enter", "q"])
+ended = tbp.replace("tokenbaton: account 3 is at 100% usage; switching 5f0c2a7e automatically\n", "") \
+           .replace("tokenbaton: no other logged-in profile with usage below 99%\n", "")
+s = look(ended, "busy")
+check("Claude ended some other way: needs you", s.state == "ask" and s.tb_prompt["why"] == "ended", (s.state, s.tb_prompt))
+
+# (5) key cards: Enter and q valid; others refused; answer cards refused; never run by themselves
+s = look(tbp, "idle")
+live = {"%1": s}
+for k in ("Enter", "q"):
+    c = bw.cop_card({"do": "key", "to": "%1", "key": k}, live)
+    check(f"key card {k} on the prompt is valid", not c.get("invalid"), c.get("invalid"))
+for k in ("1", "Escape"):
+    c = bw.cop_card({"do": "key", "to": "%1", "key": k}, live)
+    check(f"key card {k} on the prompt is refused", bool(c.get("invalid")), c)
+c = bw.cop_card({"do": "answer", "goal": "g1", "to": "%1", "key": "Enter"}, live)
+check("a goal's answer card on it is refused", bool(c.get("invalid")), c)
+check("auto mode / learned approvals: always yours", (bw.aa_hard({"do": "key", "to": "%1", "key": "Enter", "why": "continue"}, s) or ("",))[0] == "account switch",
+      bw.aa_hard({"do": "key", "to": "%1", "key": "Enter"}, s))
+bw.find = lambda pid: look(tbp, "idle") if pid == "%1" else None
+SENT.clear()
+try:
+    bw.aa_run_card({"do": "key", "to": "%1", "key": "Enter"})
+    r = "ran"
+except Exception as e:
+    r = str(e)
+check("…an automatic run is refused and presses nothing", "always yours" in r and not SENT, (r, SENT))
+
+
+def flat():
+    out = []
+    for a in SENT:
+        a = list(a)
+        while "send-keys" in a:
+            i = a.index("send-keys")
+            out.append(a[i + 3])
+            a = a[i + 4:]
+    return out
+
+
+SENT.clear()
+r = bw.batch_card({"do": "key", "to": "%1", "key": "q"})
+check("an approved q card: clears the line, presses q and Enter", flat() == ["C-u", "q", "Enter"], (r, SENT))
+SENT.clear()
+r = bw.batch_card({"do": "key", "to": "%1", "key": "Enter"})
+check("an approved Enter card: clears the line, presses Enter", flat() == ["C-u", "Enter"] and "next account" in r["done"], (r, SENT))
+s1 = look(tbp, "idle")
+check("…the prompt back (no account had room) is a new prompt", s1.since != t0, (s1.since, t0))
+SENT.clear()
+try:
+    bw.batch_card({"do": "key", "to": "%1", "key": "Escape"})
+    r = "ran"
+except ValueError as e:
+    r = str(e)
+check("Escape is refused (the line would read as Enter)", "Enter continues" in r and not SENT, (r, SENT))
+SENT.clear()
+for text, want in (("hello, continue please", None), ("/exit", None), ("q", ["C-u", "q", "Enter"])):
+    SENT.clear()
+    try:
+        bw.type_text(look(tbp, "idle"), text, enter=True)
+        r = "typed"
+    except ValueError as e:
+        r = str(e)
+    if want:
+        check(f"a reply {text!r} quits", flat() == want, (r, SENT))
+    else:
+        check(f"a reply {text!r} is refused, nothing typed", "isn't running" in r and not SENT, (r, SENT))
+
+# (6) key cards don't expire while the prompt is on screen (they did: the pane read as 'job', so 'off its prompt')
+S = bw.ds()
+now = time.time()
+s = look(tbp, "idle")
+s.since = datetime.datetime.fromtimestamp(now - 3600)
+bw.dec_panes_gone = lambda pids: set()
+for k in ("Enter", "q"):
+    S.raise_item(f"c:tbkey{k}", "card", session="%1", title=f"press {k}", body={"do": "key", "to": "%1", "key": k, "why": "x"},
+                 t=now - 600)
+bw._decisions_build([s], now + 120)
+for k in ("Enter", "q"):
+    it = S.get(f"c:tbkey{k}")
+    check(f"key card {k}: still pending with the prompt on screen for an hour", it["status"] == "pending", (it["status"], it.get("reason")))
+check("…and the prompt is in the tray as an item", any(x["kind"] == "prompt" and x["session"] == "%1" for x in S.pending(kind="prompt")),
+      S.pending(kind="prompt"))
+s.state = "job"                                                 # the old reading: the cards expired at once
+bw._dec_cache["key"] = None
+bw._decisions_build([s], now + 180)
+check("(the old reading would have expired them)", S.get("c:tbkeyEnter")["status"] == "expired", S.get("c:tbkeyEnter")["status"])
+
+# (7) the usage-limit backstop leaves it alone (Claude is gone; its last frame may still show the limit dialog)
+lim = frame + "\n  You've hit your weekly limit · resets 7pm\n  What do you want to do?\n  1. Stop and wait for limit to reset\n" \
+      + tbp.split(frame, 1)[1]
+s = look(lim, "idle")
+moved = []
+bw.limit_move = lambda *a, **k: moved.append(a) or {}
+bw.codex_limit_tick = bw.pi_limit_tick = lambda *a, **k: []
+bw.limit_tick([s], time.time() + 999)
+check("the limit backstop doesn't act on tokenbaton's prompt", s.state == "ask" and not moved, moved)
+
+# (8) cost: the check is a substring test on the last lines for every other pane
+for name, text in (("no prompt", p148), ("prompt", tbp)):
+    SCREENS.clear(); HOOKS.clear(); SCREENS["%1"] = text; HOOKS["%1"] = ("idle", datetime.datetime.now())
+    scr = [l.rstrip() for l in board.unlink(text.split("\n"))]
+    while scr and not scr[-1]:
+        scr.pop()
+    gate = lambda: scr and "q to quit:" in scr[-1] or len(scr) > 1 and "q to quit:" in scr[-2] + scr[-1]
+    n, best = 200, {}
+    for _ in range(5):
+        for k, f in (("gate", gate), ("tb_prompt", lambda: board.tb_prompt(scr)), ("scan", lambda: board.scan())):
+            t = time.perf_counter()
+            for _ in range(n):
+                f()
+            best[k] = min(best.get(k, 1e9), (time.perf_counter() - t) / n * 1e6)
+    print(f"     {name}: gate {best['gate']:.2f} µs, tb_prompt {best['tb_prompt']:.1f} µs of a {best['scan']:.0f} µs scan per pane")
+    check(f"the gate ({name}) is under 1% of a pane's scan", best["gate"] < 0.01 * best["scan"], best)
+
+print("all ok" if not fails else f"{fails} FAILED")
+sys.exit(1 if fails else 0)
