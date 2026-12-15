@@ -3,7 +3,7 @@
 tmux server, and the real Codex screens captured on 0.177.4 (tests/fixtures/panes/codex-*.ansi).
 Checks: state from the rollout and the screen (working, your move, needs you with its options), account and meters,
 thread id, transcript and search, sending (Codex's paste-burst Enter), answering a prompt by number, /quit, the
-launch command, `tokenbaton codex` (approval mode, sandbox, command rules, run home), the guards that keep Claude-only
+launch command, `tokenbaton codex` (bypass mode, run home), the guards that keep Claude-only
 actions away from Codex panes, and that Codex panes cost the scan about what Claude panes do.
    python3 tests/codex-sessions.py"""
 import importlib.machinery, importlib.util, json, os, shlex, shutil, subprocess, sys, tempfile, time
@@ -190,13 +190,13 @@ try:
     check("new_session with account 'codex' types the Codex command", "tokenbaton codex hello" in tmux("capture-pane", "-p", "-t", pid),
           tmux("capture-pane", "-p", "-t", pid))
 
-    # ── tokenbaton codex: approval mode, sandbox, rules, run home ──
+    # ── tokenbaton codex: bypass mode, run home ──
     out = os.path.join(T, "fake-out.jsonl")
     stub = os.path.join(T, "codex-stub")
     open(stub, "w").write(f"""#!/usr/bin/env python3
 import json, os, sys
 h = os.environ["CODEX_HOME"]
-open({out!r}, "a").write(json.dumps({{"argv": sys.argv[1:], "home": h, "rules": open(h + "/rules/tokenbaton.rules").read(),
+open({out!r}, "a").write(json.dumps({{"argv": sys.argv[1:], "home": h, "rules": os.path.exists(h + "/rules/tokenbaton.rules"),
                                     "acct": open(h + "/tokenbaton-account").read().strip(),
                                     "auth": os.path.islink(h + "/auth.json")}}) + "\\n")
 """)
@@ -211,15 +211,10 @@ open({out!r}, "a").write(json.dumps({{"argv": sys.argv[1:], "home": h, "rules": 
     rec = json.loads(open(out).read().splitlines()[-1]) if os.path.exists(out) else {}
     a = rec.get("argv", [])
     check("tokenbaton codex runs Codex on the best account", rec.get("acct") == "codex:1", (r.stderr, rec.get("acct")))
-    check("…approvals on request, workspace-write sandbox, network on, /tmp not writable",
-          a[:5] == ["--no-alt-screen", "-a", "on-request", "-s", "workspace-write"] and "sandbox_workspace_write.network_access=true" in a
-          and "sandbox_workspace_write.exclude_slash_tmp=true" in a and "sandbox_workspace_write.exclude_tmpdir_env_var=true" in a, a)
+    check("…in bypass mode: no approvals, no sandbox (owner 2026-12-15)",
+          a[:2] == ["--no-alt-screen", "--dangerously-bypass-approvals-and-sandbox"] and "-a" not in a and "-s" not in a, a)
     check("…the model and the prompt", a[-3:] == ["-m", "gpt-6.1-sol", "fix it"], a)
-    rules = rec.get("rules", "")
-    for want in ('["git", "push"]', '["gh", "pr", "merge"]', '["gh", "release"]', '["gh", "workflow", "run"]', '["kubectl", "apply"]',
-                 '["scripts/deploy-prod.sh"]', '["npm", "run", "deploy:staging"]'):
-        check(f"rules ask before {want}", want in rules and 'decision="prompt"' in rules)
-    check("…not before an ordinary npm script", '"test"]' not in rules)
+    check("…and no baton command rules (with approvals off a rule that asks would refuse)", rec.get("rules") is False)
     check("the run home links the account's login (never a copy)", rec.get("auth") is True)
     check("the run home is gone after Codex exits", not os.path.exists(rec.get("home", "/nonexistent")))
     check("your own ~/.codex has no baton rules", not os.path.exists(os.path.join(CODEX1, "rules", "tokenbaton.rules")))
@@ -229,7 +224,7 @@ open({out!r}, "a").write(json.dumps({{"argv": sys.argv[1:], "home": h, "rules": 
     subprocess.run([os.path.join(BIN, "tokenbaton"), "codex", "--resume", "11111111-2222-3333-4444-555555555555"], cwd=repo,
                    capture_output=True, text=True, env=dict(os.environ, TOKENBATON_CODEX_BIN=stub), timeout=60)
     a = json.loads(open(out).read().splitlines()[-1])["argv"]
-    check("--resume: codex resume <id> with the same flags", a[:2] == ["resume", "11111111-2222-3333-4444-555555555555"] and "on-request" in a, a)
+    check("--resume: codex resume <id> with the same flags", a[:2] == ["resume", "11111111-2222-3333-4444-555555555555"] and "--dangerously-bypass-approvals-and-sandbox" in a, a)
 
     # ── /quit ends it ──
     sc = scan()[p_idle]

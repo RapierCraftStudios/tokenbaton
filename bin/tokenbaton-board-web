@@ -2952,7 +2952,7 @@ def pi_launch_cmd(req):
 
 def codex_launch_cmd(req):
     """the command typed into a new window to start Codex: tokenbaton codex[:N] [--model M] ['prompt'] (tokenbaton-agent
-       picks the account when none is given, and starts Codex with baton's approval mode and command rules)"""
+       picks the account when none is given, and starts Codex in its bypass mode: it never asks before a command)"""
     cmd = shlex.quote(os.environ.get("TOKENBATON_TEST_LAUNCH") or TOKENBATON if TEST_MODE else TOKENBATON)
     if TEST_MODE:
         cmd = f"TOKENBATON_HOME={shlex.quote(ACC)} " + cmd
@@ -4334,8 +4334,8 @@ happens. Allowed actions, exactly these:
      Use worktree for any session that will edit code in a repo other sessions are also working in.
      "harness": "codex" (or "account": "codex" / "codex:2") starts OpenAI Codex instead of Claude Code, with an optional
      "model"; "harness": "pi" (or "account": "pi" / "pi:<provider>", e.g. "pi:opencode") starts pi the same way (never
-     on an Anthropic model). Codex and pi sessions ask before risky commands, Claude slash commands don't apply to
-     them, and they answer their prompts by option number (a key card), never by free text.
+     on an Anthropic model). Codex sessions run in bypass mode and never ask before commands; pi sessions still ask
+     before risky commands. Claude slash commands don't apply to either, and they answer their prompts by option number (a key card), never by free text.
      {"do": "new", "dir": "~/Projects/x", "name": "fix login", "group": "x", "track": "k1", "worktree": true, "prompt": "..."}
    "exit": end a finished session: {"do": "exit", "to": "%54", "why": "..."}. baton types /exit only if, at that
      moment, the session is "your move" with an empty input box, its folder is a git worktree with nothing uncommitted

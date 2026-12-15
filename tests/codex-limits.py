@@ -112,7 +112,7 @@ try:
     last = runs()[-1] if runs() else {}
     check("…resuming the same thread with 'continue'", last.get("resumed") and last.get("sid") == sid
           and last.get("argv", [""])[-1] == "continue" and last.get("acct") == "codex:2", last)
-    check("…with baton's approval mode and sandbox again", "on-request" in last.get("argv", []) and "workspace-write" in last.get("argv", []))
+    check("…in bypass mode again", "--dangerously-bypass-approvals-and-sandbox" in last.get("argv", []) and "-a" not in last.get("argv", []))
     check("the resumed turn finishes: the move is checked", wait(lambda: (bw.limit_tick(board.scan(), now=time.time()) or True)
                                                                   and bw.CX_MOVES.get(p, {}).get("state") == "checked", 10), bw.CX_MOVES.get(p))
     log = [json.loads(l) for l in open(bw.LIMIT_LOG_F)]

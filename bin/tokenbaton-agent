@@ -10,8 +10,8 @@ Claude Code keeps bin/tokenbaton and its ~/.claude-N profiles; `tokenbaton` hand
                                            over SSH); everything but its login is shared with ~/.codex
   tokenbaton login pi [N]                  open pi on ~/.pi-N to /login a provider (never an Anthropic one)
   tokenbaton codex[:N] [--model M] [--resume ID] [prompt]
-                                           Codex on that account (default: the best with room), with baton's
-                                           approval mode (on request, workspace sandbox, network on) and rules
+                                           Codex on that account (default: the best with room), in Codex's
+                                           bypass mode (--dangerously-bypass-approvals-and-sandbox: never asks)
 Never prints a token.
 """
 import importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sys, time
@@ -204,16 +204,14 @@ def cmd_login(args):
 
 
 # ── running Codex ───────────────────────────────────────────────────────────────────────────────────────────────────
-# Baton starts Codex with an approval mode that stops for risky actions (owner, 2026-12-14): on-request approvals in a
-# workspace-write sandbox with the network on, /tmp and $TMPDIR not writable (Codex allows both by default: seen live,
-# a touch in /tmp ran unasked), and command rules that ask before pushing, merging, releasing, dispatching workflows
-# and deploying. A write or rm outside the workspace fails in the sandbox and can only run through an approval.
-# Every session runs in a run home of its own ($TOKENBATON_HOME/codex-run/<pid>): symlinks to its account's home
-# (sessions, config, databases, login), plus rules/ with baton's rules, so your own Codex windows keep your config.
-CODEX_FLAGS = ["--no-alt-screen", "-a", "on-request", "-s", "workspace-write",
-               "-c", "sandbox_workspace_write.network_access=true",
-               "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
-               "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true"]
+# Baton starts Codex in its bypass mode (owner, 2026-12-15 11:10 IST; it replaced the 2026-12-14 on-request
+# approvals and workspace-write sandbox): --dangerously-bypass-approvals-and-sandbox, so a Codex session never stops
+# to ask before a command. It writes no command rules either: with approvals off, a rule that asks would refuse the
+# command instead. Every Codex launch (new/spawn/goal cards, the start-session page, limit moves and resumes) goes
+# through codex_argv. Every session runs in a run home of its own ($TOKENBATON_HOME/codex-run/<pid>): symlinks to its
+# account's home (sessions, config, databases, login, your own rules), so your own Codex windows keep your config.
+# ASK and DEPLOY below are pi's ask list (pi still asks before risky commands).
+CODEX_FLAGS = ["--no-alt-screen", "--dangerously-bypass-approvals-and-sandbox"]
 ASK = [(["git", "push"], "pushes to a remote"),
        (["gh", "pr", "merge"], "merges a pull request"),
        (["gh", "release"], "a GitHub release command"),
@@ -261,19 +259,8 @@ def repo_deploys(d):
     return uniq[:400]
 
 
-def rules_text(d):
-    """baton's command rules for a Codex session started in folder d (Codex execpolicy, Starlark prefix_rule)"""
-    def rule(pat, why):
-        return "prefix_rule(pattern=%s, decision=\"prompt\", justification=%s)\n" % (json.dumps(pat), json.dumps("tokenbaton: " + why))
-    out = "# written by tokenbaton for this session: these commands stop for approval\n"
-    out += "".join(rule(p, w) for p, w in ASK)
-    out += "".join(rule(p, "deploys") for p in DEPLOY)
-    out += "".join(rule(p, "this repo's deploy script") for p in repo_deploys(d))
-    return out
-
-
 def run_home(acct, d, base=None):
-    """a run home for one Codex session on this account: the account home's entries as symlinks, its own rules/"""
+    """a run home for one Codex session on this account: the account home's entries as symlinks (rules/ too, entry by entry)"""
     base = base or os.path.join(H.ACC, "codex-run")
     home = os.path.join(base, str(os.getpid()))
     shutil.rmtree(home, ignore_errors=True)
@@ -289,8 +276,6 @@ def run_home(acct, d, base=None):
             os.symlink(os.path.join(src, "rules", e), os.path.join(home, "rules", e))
     except OSError:
         pass
-    with open(os.path.join(home, "rules", "tokenbaton.rules"), "w") as f:
-        f.write(rules_text(d))
     with open(os.path.join(home, "tokenbaton-account"), "w") as f:
         f.write(acct.id + "\n")
     return home
@@ -307,22 +292,11 @@ def fold_back(home, acct):
             os.replace(dst + ".tb.tmp", dst)
 
 
-def add_dirs(d):
-    """writable besides the workspace: the main repo's .git when d is a worktree (commits there need it)"""
-    try:
-        g = subprocess.run(["git", "-C", d, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                           capture_output=True, text=True, timeout=10).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return []
-    top = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10).stdout.strip()
-    return ["--add-dir", g] if g and top and not g.startswith(top + os.sep) else []
-
-
 def codex_argv(model=None, resume=None, prompt=None, d=None):
     argv = [os.environ.get("TOKENBATON_CODEX_BIN") or "codex"]
     if resume:
         argv += ["resume", resume]
-    argv += CODEX_FLAGS + add_dirs(d or os.getcwd())
+    argv += CODEX_FLAGS             # bypass mode: no sandbox, so no --add-dir either
     if model:
         argv += ["-m", model]
     if prompt:
@@ -332,7 +306,7 @@ def codex_argv(model=None, resume=None, prompt=None, d=None):
 
 def cmd_run(args):
     """tokenbaton codex[:N] [--model M] [--resume ID] [prompt...]: Codex in this terminal on that account (or the best
-       one with room), with baton's approval mode and rules"""
+       one with room), in Codex's bypass mode (it never asks before a command)"""
     if not args:
         return 2
     which, rest = args[0], args[1:]
@@ -368,7 +342,7 @@ def cmd_run(args):
         print("tokenbaton: Codex is not installed here (codex not found on PATH)", file=sys.stderr)
         return 127
     home = run_home(acct, d)
-    print(f"tokenbaton: {acct.id} ({acct.who or acct.kind}) · approvals on request · sandbox: this folder, network on",
+    print(f"tokenbaton: {acct.id} ({acct.who or acct.kind}) · bypass mode: no approvals, no sandbox",
           file=sys.stderr)
     env = dict(os.environ, CODEX_HOME=home)
     try:
