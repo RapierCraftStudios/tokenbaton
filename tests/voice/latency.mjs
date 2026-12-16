@@ -1,6 +1,6 @@
 // baton voice, measured: how fast dictation is, engine against engine, on the TEST instance only (never :7461/:7465).
 //   node tests/voice/latency.mjs <test instance> [--engines auto,auto-cpu,tiny] [--runs 3] [--json out.json]
-//        [--legion [--electron 'C:\...\baton.exe']] [--budget-first 300] [--budget-final 400] [--max-wer 0.045]
+//        [--legion [--host main-pc] [--electron 'C:\...\baton.exe']] [--budget-first 300] [--budget-final 400] [--max-wer 0.045]
 // A fresh browser profile whose fake microphone plays bin/voice/clips/jfk.wav (11 s, JFK), driven over DevTools:
 //   default    headless Chromium here, at nice 19 (a functional run; its numbers are this box's, not the owner's)
 //   --legion   the owner's setup: Windows Chrome on Legion (or, with --electron, the desktop app with its own APPDATA),
@@ -31,6 +31,8 @@ const arg = (k, d) => process.argv.includes(k) ? process.argv[process.argv.index
 const engines = arg("--engines", "auto,auto-cpu").split(",");
 const runs = +arg("--runs", "3");
 const LEGION = process.argv.includes("--legion"), electron = arg("--electron", "");
+const WINHOST = arg("--host", "legion");      // with --legion: the Windows PC's ssh host (main-pc: the Main PC, bin/voice/gpu/gpu-host.sh)
+const WINNAME = WINHOST === "legion" ? "Legion" : WINHOST;
 const controls = +arg("--controls", "1");     // how many times the Esc / chip-tap checks run (with --runs 0: only those)
 const B = {first: +arg("--budget-first", "300"), final: +arg("--budget-final", "400"), wer: +arg("--max-wer", "0.045")};
 const token = process.env.BATON_TEST_TOKEN || "";
@@ -46,32 +48,35 @@ const extra = (process.env.CHROME_FLAGS || "").split(" ").filter(Boolean);
 let prof, proc, holder, tunnel, winPid, winTmp;
 // one ssh connection for every call (ControlMaster): Legion's sshd resets new connections when it is busy
 const MUX = ["-o", "ControlMaster=auto", "-o", `ControlPath=${join(process.env.TMPDIR || tmpdir(), "baton-voice-latency-%C")}`, "-o", "ControlPersist=120"];
-const ssh = (cmd, o = {}) => spawnSync("ssh", [...MUX, "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=15", "legion", cmd], {encoding: "utf8", timeout: 60000, ...o});
+// a PowerShell script as one argument that survives whichever shell sshd starts (cmd on Legion, PowerShell on the Main PC)
+const pw = script => `powershell -NoProfile -EncodedCommand ${Buffer.from(script, "utf16le").toString("base64")}`;
+const ssh = (cmd, o = {}) => spawnSync("ssh", [...MUX, "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=15", WINHOST, cmd], {encoding: "utf8", timeout: 60000, ...o});
 if (!LEGION) {
   prof = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "baton-voice-latency-"));
   proc = spawn("nice", ["-n19", chrome, "--headless=new", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${prof}`, `--remote-debugging-port=${port}`,
     `--host-resolver-rules=MAP ${host} 100.105.62.23`, ...fakeMic(wav), ...extra, "about:blank"], {stdio: "ignore"});
 } else {
   // Windows Chrome (or the app) on Legion. It lives as long as the ssh session holding it (Windows ends a session's processes)
-  const winChrome = process.env.WIN_CHROME || "C:\\Users\\ItsMr\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe";
-  winTmp = ssh(`powershell -NoProfile -Command "$env:TEMP"`).stdout.trim() + `\\baton-voice-latency-${Date.now()}`;
+  const winChrome = process.env.WIN_CHROME || (WINHOST === "legion" ? "C:\\Users\\ItsMr\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe"
+    : "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe");     // the Main PC: the machine-wide install
+  winTmp = ssh(pw(`$env:TEMP`)).stdout.trim() + `\\baton-voice-latency-${Date.now()}`;
   const winWav = `${winTmp}\\jfk.wav`;
-  ssh(`powershell -NoProfile -Command "New-Item -ItemType Directory -Force '${winTmp}' | Out-Null"`);
-  const cp = spawnSync("scp", ["-q", ...MUX, "-o", "LogLevel=ERROR", wav, `legion:${winWav.replace(/\\/g, "/")}`], {timeout: 60000});   // (a big stdin to PowerShell stalls)
-  if (cp.status !== 0) { console.error("could not copy the clip to Legion"); process.exit(2); }
+  ssh(pw(`New-Item -ItemType Directory -Force '${winTmp}' | Out-Null`));
+  const cp = spawnSync("scp", ["-q", ...MUX, "-o", "LogLevel=ERROR", wav, `${WINHOST}:${winWav.replace(/\\/g, "/")}`], {timeout: 60000});   // (a big stdin to PowerShell stalls)
+  if (cp.status !== 0) { console.error(`could not copy the clip to ${WINNAME}`); process.exit(2); }
   const flags = [...(electron ? [] : ["--headless=new", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${winTmp}\\profile`]), `--remote-debugging-port=${port}`,
     ...fakeMic(winWav), `--unsafely-treat-insecure-origin-as-secure=${new URL(base).origin}`, ...extra];
   if (electron) {      // the app reads %USERPROFILE%\AppData\Roaming\baton\config.json of the ssh account (not the owner's):
     // pointed at the test instance (the real one is never loaded); refused if that account already has one, removed after
     const conf = JSON.stringify({url: `${base}/${token ? "?t=" + encodeURIComponent(token) : ""}`});
-    const r = ssh(`powershell -NoProfile -Command "$d = Join-Path $env:USERPROFILE 'AppData\\Roaming\\baton'; if (Test-Path $d) { 'EXISTS' } else { New-Item -ItemType Directory -Force $d | Out-Null; Set-Content -Path (Join-Path $d 'config.json') -Value '${conf.replace(/"/g, '\\"')}'; 'OK' }"`);
+    const r = ssh(pw(`$d = Join-Path $env:USERPROFILE 'AppData\\Roaming\\baton'; if (Test-Path $d) { 'EXISTS' } else { New-Item -ItemType Directory -Force $d | Out-Null; Set-Content -Path (Join-Path $d 'config.json') -Value '${conf}'; 'OK' }`));
     if (!/OK/.test(r.stdout)) { console.error("the ssh account already has a baton app profile: not touching it"); process.exit(2); }
   }
   const exe = electron || winChrome;
   const ps = `$p = Start-Process -PassThru -FilePath '${exe}' -ArgumentList ${flags.map(f => `'${f}'`).join(",")}; $p.Id; Wait-Process -Id $p.Id`;
-  holder = spawn("ssh", [...MUX, "-o", "LogLevel=ERROR", "legion", `powershell -NoProfile -Command "${ps.replace(/"/g, '\\"')}"`], {stdio: ["ignore", "pipe", "inherit"]});
+  holder = spawn("ssh", [...MUX, "-o", "LogLevel=ERROR", WINHOST, pw(ps)], {stdio: ["ignore", "pipe", "inherit"]});
   winPid = await new Promise(res => { let b = ""; holder.stdout.on("data", d => { b += d; const m = b.match(/^(\d+)/m); if (m) res(+m[1]); }); setTimeout(() => res(0), 20000); });
-  tunnel = spawn("ssh", [...MUX, "-o", "LogLevel=ERROR", "-N", "-L", `${port}:127.0.0.1:${port}`, "legion"], {stdio: "ignore"});
+  tunnel = spawn("ssh", [...MUX, "-o", "LogLevel=ERROR", "-N", "-L", `${port}:127.0.0.1:${port}`, WINHOST], {stdio: "ignore"});
 }
 // Legion's load while dictating: Windows CPU % and GPU % (a sample every ~1 s, in the background over one ssh). Bounded
 // (40 samples): killing the ssh client does not end the remote loop, and loops left running pile up until sshd refuses
@@ -79,7 +84,7 @@ let loadProc = null, loadBuf = "";
 function loadStart() {
   if (!LEGION) return;
   loadBuf = "";
-  loadProc = spawn("ssh", [...MUX, "-o", "LogLevel=ERROR", "legion", `powershell -NoProfile -Command "for ($i = 0; $i -lt 40; $i++) { $c = (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; $g = (nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits); Write-Output ('L ' + $c + ' ' + $g); Start-Sleep -Milliseconds 700 }"`], {stdio: ["ignore", "pipe", "ignore"]});
+  loadProc = spawn("ssh", [...MUX, "-o", "LogLevel=ERROR", WINHOST, pw(`for ($i = 0; $i -lt 40; $i++) { $c = (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; $g = (nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits); Write-Output ('L ' + $c + ' ' + $g); Start-Sleep -Milliseconds 700 }`)], {stdio: ["ignore", "pipe", "ignore"]});
   loadProc.stdout.on("data", d => loadBuf += d);
 }
 function loadStop() {
@@ -116,7 +121,7 @@ try {
   let list;
   for (let i = 0; i < 240 && !list?.some(t => t.type === "page"); i++) { await sleep(250); list = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json()).catch(() => null); }
   out.browser = await fetch(`http://127.0.0.1:${port}/json/version`).then(r => r.json()).then(v => v.Browser).catch(() => "?");
-  console.log(`browser: ${out.browser}${LEGION ? " on Legion (normal priority)" : " here (nice 19)"}`);
+  console.log(`browser: ${out.browser}${LEGION ? ` on ${WINNAME} (normal priority)` : " here (nice 19)"}`);
   ws = new WebSocket(list.find(t => t.type === "page").webSocketDebuggerUrl);
   await new Promise(r => ws.onopen = r);
   ws.onmessage = m => { const d = JSON.parse(m.data);
@@ -184,7 +189,7 @@ try {
       const p1 = c.partials.find(p => p[1]);                  // the first words: how much audio past the onset they needed
       if (p1 && p1[2] != null) { r.firstAudio = Math.round(p1[2] * 1000 - (c.voice - c.audio0)); r.firstText = p1[1]; r.firstDecode = p1[3]; }
       R.runs.push(r);
-      console.log(`run ${i + 1}: first words ${r.first} ms after speech · lag ${r.lag} ms · ${r.updates} updates · final ${r.final} ms after release (engine ${r.engineMs} ms) · mic open ${r.micOpen} ms · WER ${(r.wer * 100).toFixed(1)}% · engine ${r.src || "?"}${r.firstAudio != null ? ` · first words ${JSON.stringify(r.firstText)} covered ${r.firstAudio} ms of speech (decode ${r.firstDecode} ms)` : ""}${load ? ` · Legion CPU ${load.cpu}% (max ${load.cpuMax}) GPU ${load.gpu}% (max ${load.gpuMax})` : ""}`);
+      console.log(`run ${i + 1}: first words ${r.first} ms after speech · lag ${r.lag} ms · ${r.updates} updates · final ${r.final} ms after release (engine ${r.engineMs} ms) · mic open ${r.micOpen} ms · WER ${(r.wer * 100).toFixed(1)}% · engine ${r.src || "?"}${r.firstAudio != null ? ` · first words ${JSON.stringify(r.firstText)} covered ${r.firstAudio} ms of speech (decode ${r.firstDecode} ms)` : ""}${load ? ` · ${WINNAME} CPU ${load.cpu}% (max ${load.cpuMax}) GPU ${load.gpu}% (max ${load.gpuMax})` : ""}`);
       console.log(`       box mid-clip: ${JSON.stringify(boxMid.slice(0, 70))} · box after: ${JSON.stringify(box.slice(0, 120))}`);
       check(`${engine} run ${i + 1}: final text in the box after what was there`, /^Draft: /.test(box) && /country/i.test(box), box.slice(0, 60));
       check(`${engine} run ${i + 1}: level meter moves`, r.meterMoved);
@@ -196,7 +201,7 @@ try {
     if (/^auto/.test(engine) && runs) {
       check(`${engine}: words show in the box while speaking`, R.runs.every(r => r.liveInBox));
       if (engine === "auto") {                       // the budget: what the owner gets on Legion
-        if (LEGION) check("auto: the GPU speech server is the engine on Legion", R.device === "gpu-local" && R.runs.every(r => r.src === "gpu"), `${R.device} · ${R.runs.map(r => r.src).join(",")}`);
+        if (LEGION) check(`auto: the GPU speech server is the engine on ${WINNAME}`, R.device === "gpu-local" && R.runs.every(r => r.src === "gpu"), `${R.device} · ${R.runs.map(r => r.src).join(",")}`);
         check(`auto: first words within ${B.first} ms of speech (median)`, R.median.first <= B.first, `${R.median.first} ms`);
         check(`auto: final text within ${B.final} ms of release (median)`, R.median.final <= B.final, `${R.median.final} ms`);
         check(`auto: WER ≤ ${(B.wer * 100).toFixed(1)}% on the clip (median)`, R.median.wer <= B.wer, `${(R.median.wer * 100).toFixed(1)}%`);
@@ -246,8 +251,8 @@ try {
     tunnel?.kill();
     if (winPid) ssh(`taskkill /F /T /PID ${winPid}`);
     holder?.kill(); await sleep(1500);
-    if (winTmp) ssh(`powershell -NoProfile -Command "Remove-Item -Recurse -Force '${winTmp}' -ErrorAction SilentlyContinue"`);
-    if (electron) ssh(`powershell -NoProfile -Command "Remove-Item -Recurse -Force (Join-Path $env:USERPROFILE 'AppData\\Roaming\\baton') -ErrorAction SilentlyContinue"`);
+    if (winTmp) ssh(pw(`Remove-Item -Recurse -Force '${winTmp}' -ErrorAction SilentlyContinue`));
+    if (electron) ssh(pw(`Remove-Item -Recurse -Force (Join-Path $env:USERPROFILE 'AppData\\Roaming\\baton') -ErrorAction SilentlyContinue`));
   }
 }
 if (arg("--json")) writeFileSync(arg("--json"), JSON.stringify(out, null, 1));
