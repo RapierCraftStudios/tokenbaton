@@ -280,6 +280,7 @@ colour of its own. The copilot sees the panel tiles and artifact tabs in its sna
 
 Tests: `tests/panels.py` (server side) and `tests/panels/e2e.sh` (its own test instance; the browser runs on Legion);
 GitHub tiles: `tests/ghtiles/unit.sh` and `tests/ghtiles/e2e.sh`, from synthetic replies (`tests/ghtiles/make_fixtures.py`).
+Scrollback across reconnects: `tests/reconnect/unit.sh` (the `have` argument: missing, `undefined`, garbage, valid) and `tests/reconnect/e2e.sh` (a reply cut short, a network drop and a baton restart, desktop and 390 px).
 
 ## Caveats
 

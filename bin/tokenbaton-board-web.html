@@ -6386,9 +6386,11 @@ function measure() {
 const SB = {};                      // id -> {hs, busy}
 async function syncHistory(id, hs) {
   const H = SB[id] ??= {hs: 0, busy: false};
+  if (!Number.isInteger(H.hs)) H.hs = 0;   // never anything but a line count: unknown means fetch it whole
   if (H.busy || H.hs === hs) return; H.busy = true;
   try {
     const j = await api(`/api/scrollback?id=${encodeURIComponent(id)}&have=${H.hs}`);
+    if (!Number.isInteger(j.hs)) throw new Error("no history size");   // a reply cut short (restart, dropped link): try again next update
     const html = j.text ? ansi(j.text, -1, 0) : "";
     $$(`.panel.tile[data-key="${CSS.escape(id)}"]`).forEach(p => {
       const pre = $("pre.sbk", p); if (!pre) return;

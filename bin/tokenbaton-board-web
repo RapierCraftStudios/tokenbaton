@@ -15383,7 +15383,7 @@ class H(BaseHTTPRequestHandler):
             if pid not in panes_info():
                 return self.json({"error": "that session is gone"}, 404)
             # the pane's tmux history above the screen: everything newer than the `have` lines the page holds
-            have = int(q.get("have", ["0"])[0] or 0)
+            have = have_arg(q)                 # missing or not a number: 0, the whole history
             hs = int(board.tmux("display", "-p", "-t", pid, "#{history_size}") or 0)
             if hs < have:                      # history was cleared (/clear, or Claude wiped it): start over
                 have = -1
@@ -16345,6 +16345,13 @@ class _AbortWatch:
 
     def __getattr__(self, k):
         return getattr(self.f, k)
+
+
+def have_arg(q):
+    """/api/scrollback's `have` (lines of history the page holds) from parsed query args. Missing, empty or not a
+    whole number (an old page could send "undefined"): 0, so the page is sent the whole history, never an error."""
+    v = (q.get("have") or [""])[0].strip()
+    return int(v) if re.fullmatch(r"-?\d{1,9}", v) else 0
 
 
 def _perf_req(fn):
