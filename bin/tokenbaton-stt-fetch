@@ -10,7 +10,7 @@ sherpa-onnx streaming runtime), models/<repo>/ (the Hugging Face layout transfor
 for small files); npm and release tarballs against their pinned sha256.
 This is a one-time weights download. Transcription never leaves the device that records.
 """
-import hashlib, io, json, os, re, sys, tarfile, tempfile, urllib.request
+import fcntl, hashlib, io, json, os, re, sys, tarfile, tempfile, urllib.request
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 CONF = json.load(open(os.path.join(HERE, "voice", "models.json")))
@@ -100,6 +100,10 @@ def main():
     check = "--check" in a
     only = set(a[a.index("--only") + 1].split(",")) if "--only" in a else None
     bad = 0
+    if not check:                    # one fetch at a time (baton starts one at boot; a manual run waits for it, then skips what it got)
+        os.makedirs(OUT, exist_ok=True)
+        lock = open(os.path.join(OUT, ".fetch.lock"), "w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
     vdir = os.path.join(OUT, "vendor")
     for name, v in CONF["vendor"].items():
         targets = {dst: os.path.join(vdir, dst) for dst in v["files"].values()}

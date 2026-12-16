@@ -1,6 +1,7 @@
 // baton voice end-to-end, against the TEST instance only (tokenbaton-board-test start --https). Never :7461.
 //   node tests/voice/e2e.mjs https://<machine>.ts.net:7464 [--bench fast,fast-en | --bench live] [--bench-only]
 //   (--bench live: the live engines only, streamed in real time: the GPU server when this machine has one, and in-browser)
+//   BATON_VOICE_GPU=0: force the in-browser live model (no GPU speech server), as on every device but Legion
 // A fresh headless Chromium profile whose fake microphone plays bin/voice/clips/jfk.wav, driven over the DevTools protocol.
 import {spawn} from "node:child_process";
 import {mkdtempSync, rmSync} from "node:fs";
@@ -73,7 +74,9 @@ try {
   await go(`${base}/`);
   check("secure context + isolated", await ev("isSecureContext && crossOriginIsolated"));
   // the default model loads by itself when the page opens, shows its progress, and is cached for the next time
-  await ev(`localStorage.setItem("baton.voice", JSON.stringify({enabled: true, model: "auto", language: "en", target: "session"})); true`);
+  // BATON_VOICE_GPU=0: never the GPU speech server (Legion), only the in-browser model every other device falls back to
+  const noGpu = process.env.BATON_VOICE_GPU === "0";
+  await ev(`localStorage.setItem("baton.voice", JSON.stringify({enabled: true, model: "auto", language: "en", target: "session"${noGpu ? ", localGpu: false" : ""}})); true`);
   for (const pass of ["first", "cached"]) {
     const t0 = Date.now();
     await go(`${base}/`);
@@ -85,6 +88,7 @@ try {
     results[pass] = {...st, wallMs: Date.now() - t0};
     console.log(`model load (${pass}): ${st.key} on ${st.device} · worker ${st.ms} ms · page open → ready ${Date.now() - t0} ms${st.err ? " · ERROR " + st.err : ""}`);
     check(`default model loads in the background (${pass})`, st.ready && st.key === "live-en", st.err || st.key);
+    if (noGpu) check(`in-browser engine, not the GPU server (${pass})`, st.device === "wasm-stream", `${st.device} · ${st.engine}`);
     if (pass === "first") check("its progress shows next to the mic", sawPill);
     check(`no progress pill once ready (${pass})`, !(await ev("!!document.getElementById('vmodelpill')")));
   }

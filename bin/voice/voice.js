@@ -61,7 +61,10 @@ function W(kind = "whisper") {
     if (m.t === "ready") { ready[m.key] = m; delete loadErr[m.key]; drawerUpdate(); pill(); if (rec) { strip(); armGuard(rec); } }
     if (m.t === "error" && !m.id && m.key) {      // the model didn't load (download, WebGPU, memory): never silently
       loadErr[m.key] = m.msg; drawerUpdate(); pill(); console.warn(`voice: ${m.key} didn't load: ${m.msg}`);
-      H.toast(`Voice: the speech model (${m.key}) didn't load: ${m.msg}`, true);
+      missingNote(m.key).then(note => {                // baton itself lacks the files: say which, not a raw importScripts/404 error
+        if (note) { loadErr[m.key] = note; drawerUpdate(); pill(); }
+        H.toast(note ? `Voice: the speech model (${m.key}) can't load yet: ${note}` : `Voice: the speech model (${m.key}) didn't load: ${m.msg}`, true);
+      });
       if (rec && rec.key === m.key) { const r = rec; cancel(); if (r.partial) editor(r, r.partial, "The speech model stopped loading"); }
       return;
     }
@@ -69,6 +72,21 @@ function W(kind = "whisper") {
   };
   worker.onerror = e => { console.warn(`voice: ${kind} worker error: ${e.message} (${e.filename}:${e.lineno})`); H.toast("Voice: speech engine failed to start (" + (e.message || "error") + ")", true); delete workers[kind]; if (rec) cancel(); };
   return worker;
+}
+// the voice files model `key` needs (models.json) that baton hasn't got yet: "" when none are missing (or baton can't say)
+const needs = (key, p) => isLive(key) ? p.startsWith(`/stt/stream/${key}/`) || /^\/stt\/vendor\/sherpa-/.test(p)
+  : !p.startsWith("/stt/stream/") && !/^\/stt\/vendor\/sherpa-/.test(p);
+export async function missingNote(key, retry = false) {
+  try {
+    const r = await (await fetch("/voice/missing" + (retry ? "?retry=1" : ""), {cache: "no-store"})).json();
+    const miss = (r.paths || []).filter(p => !key || needs(key, p))       // the runtime first: it is what fails first
+      .sort((a, b) => b.startsWith("/stt/vendor/") - a.startsWith("/stt/vendor/")).map(p => p.split("/").pop());
+    const n = miss.length;
+    if (!n) return "";
+    const names = miss.slice(0, 3).join(", ") + (n > 3 ? ` and ${n - 3} more` : "");
+    return `baton is missing ${names} on its machine` + (r.fetching ? "; it is downloading them now. Retry in a minute."
+      : r.error ? ` (${r.error}). Retry fetches them again.` : ". Retry fetches them.");
+  } catch (e) { return ""; }
 }
 const ask = m => new Promise(r => { const id = ++req; waiters[id] = r; W().postMessage({...m, req: id}); });
 // live (streaming) for English, the default; Whisper for other languages or when picked in the Voice drawer
@@ -99,7 +117,7 @@ function pill(err) {
   if (!S.enabled || blocker() || (!fail && (!k || ready[k]))) { b?.remove(); return; }
   if (!b) {
     b = el("button", "vmodelpill", ""); b.id = "vmodelpill";
-    b.onclick = () => { if (b.classList.contains("err")) warmUp(); else openDrawer(); };
+    b.onclick = () => { if (b.classList.contains("err")) missingNote(curKey, true).finally(warmUp); else openDrawer(); };
     const mic = $("#micbtn"); mic ? mic.after(b) : document.body.appendChild(b);
   }
   b.classList.toggle("err", !!fail);
@@ -559,7 +577,7 @@ async function drawerDraw() {
   $("#vwarm").onchange = e => { set("keepWarm", e.target.checked); if (!e.target.checked) closeMic(true); };
   $("#vvocab").onchange = e => set("vocab", e.target.value.split("\n").map(s => s.trim()).filter(Boolean));
   $("#vrep").onchange = e => set("replace", e.target.value.split("\n").map(l => l.split("=>").map(s => s.trim())).filter(p => p.length === 2 && p[0]));
-  $("#vdl").onclick = () => { warmUp(); drawerUpdate(); };
+  $("#vdl").onclick = () => { missingNote("", true).finally(warmUp); drawerUpdate(); };
   $("#vdel").onclick = async () => {
     await caches.delete("transformers-cache"); await caches.delete("baton-stt-live"); ready = {}; for (const k in progress) delete progress[k];
     for (const k in workers) { workers[k].terminate(); delete workers[k]; } H.toast("Downloaded models deleted from this device"); drawerDraw();

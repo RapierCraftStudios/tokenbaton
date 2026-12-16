@@ -14906,6 +14906,8 @@ class H(BaseHTTPRequestHandler):
             pv = (q.get("pv") or [""])[0]
             return self.static(os.path.join(HERE, "tokenbaton-board-web.html"), "text/html; charset=utf-8", extra=ISOLATED,
                                cache="private, max-age=86400, immutable" if pv and pv == ui_version() else "no-cache")
+        if u.path == "/voice/missing":                     # voice files not fetched yet (?retry=1: fetch them now)
+            return self.json(voice_status(retry=(q.get("retry") or [""])[0] == "1"))
         if u.path.startswith("/voice/") or u.path.startswith("/stt/"):
             return self.voice_file(u.path)
         if u.path.startswith("/sketch/"):
@@ -15885,6 +15887,49 @@ def voice_files():
     return m
 
 
+def voice_missing():
+    """served paths models.json lists (runtime and models under STT_DIR) whose file isn't on disk: existence only, so it
+    is cheap enough for every start and every page that asks (tokenbaton-stt-fetch checks contents when it fetches)"""
+    return sorted(p for p, f in voice_files().items() if p.startswith("/stt/") and not os.path.isfile(f))
+
+
+_stt_fetch = {"proc": None, "at": 0.0, "err": ""}
+_stt_fetch_lock = threading.Lock()
+
+
+def stt_fetch_kick(force=False):
+    """fetch what voice_missing() finds with tokenbaton-stt-fetch, in its own niced process, never blocking a request.
+    One at a time; again at most every 10 minutes unless forced (the page's Retry). BATON_STT_AUTOFETCH=0 turns it off."""
+    if os.environ.get("BATON_STT_AUTOFETCH", "1") == "0":
+        return False
+    with _stt_fetch_lock:
+        p = _stt_fetch["proc"]
+        if p and p.poll() is None:
+            return True
+        if p:
+            _stt_fetch["err"] = "" if p.returncode == 0 else f"the download stopped (exit {p.returncode}): see {STT_DIR}/fetch.log"
+            _stt_fetch["proc"] = None
+        if not voice_missing() or (not force and time.time() - _stt_fetch["at"] < 600):
+            return False
+        os.makedirs(STT_DIR, exist_ok=True)
+        log = open(os.path.join(STT_DIR, "fetch.log"), "ab")
+        _stt_fetch["at"] = time.time()
+        _stt_fetch["proc"] = subprocess.Popen(["nice", "-n19", "ionice", "-c3", os.path.join(HERE, "tokenbaton-stt-fetch")],
+                                              stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                              env={**os.environ, "BATON_STT_DIR": STT_DIR}, start_new_session=True)
+        log.close()
+        print(f"voice: {len(voice_missing())} speech file(s) missing, fetching them in the background (log {STT_DIR}/fetch.log)", flush=True)
+        return True
+
+
+def voice_status(retry=False):
+    """/voice/missing: which voice files baton doesn't have yet, and whether it is fetching them"""
+    fetching = stt_fetch_kick(force=retry) if voice_missing() else False
+    miss = voice_missing()
+    return {"missing": [p.rsplit("/", 1)[-1] for p in miss], "paths": miss, "fetching": fetching and bool(miss),
+            "error": _stt_fetch["err"]}
+
+
 def https_url():
     return f"https://{sorted(FRONT_HOSTS)[0]}/" if FRONT_HOSTS else os.environ.get("TOKENBATON_BOARD_HTTPS_URL", "")
 
@@ -16165,6 +16210,7 @@ def main():
     threading.Thread(target=work_cached, daemon=True).start()     # warm the Work view so its first open is instant
     threading.Thread(target=lambda: static_variants(os.path.join(HERE, "tokenbaton-board-web.html")), daemon=True).start()   # the page, compressed before anyone asks
     threading.Thread(target=usage_loop, daemon=True).start()     # token use and spend, scanned in its own niced process
+    threading.Thread(target=stt_fetch_kick, name="stt-fetch", daemon=True).start()   # voice files models.json lists but this box lacks
     if "--https-front" in args:
         front, public = int(args[args.index("--https-front") + 1]), int(args[args.index("--https-port") + 1])
         if front == port or public in (port, 7461):
