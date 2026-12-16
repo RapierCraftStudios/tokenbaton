@@ -1,0 +1,13 @@
+ pi v1.9.2
+ escape to interrupt · ctrl+c to clear · ctrl+d to exit · / for commands · ! for bash
+
+❯ why does the upload test fail on CI only?
+ Skills: none
+
+
+ ⠹ Working (esc to interrupt)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ 
+────────────────────────────────────────────────────────────────────────────────────────────────────
+/home/u/proj
+$0.012 (sub) 1.2%/272k (auto)                                                 (openai-codex) gpt-6-luna • medium

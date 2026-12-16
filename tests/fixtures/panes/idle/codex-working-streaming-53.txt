@@ -1,0 +1,12 @@
+› Should the plan cards animate on hover?
+
+
+• I'll give the Recommended ribbon a soft pulse that
+  travels through the dots while the lettering stays
+  still
+
+─────────────────────────────────────────────────────
+› Ask Codex to do anything
+─────────────────────────────────────────────────────
+  GPT-6.3-Astra high · ~/proj · Fix the upload test
+  ← for agents · esc to interrupt           ⚠ 1 · f2

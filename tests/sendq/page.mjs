@@ -4,12 +4,15 @@
 // held: on a desktop and at 390 px, a voice send (batonVoiceHost.send, what a dictation does) and a reply-box send to the
 //   session on its prompt each show QUEUED on its tile at once; ✕ takes one back into the reply box; a reload keeps them.
 // after (the prompt answered, the session working): the tile has nothing held, and a voice send goes straight in.
+//   node tests/sendq/page.mjs <url> <codex pane id> cxhold|cxnow|cxgone <text>
+// cxhold: a voice send to a working Codex shows QUEUED, 'sends when its turn ends', and a Send now; cxgone: it leaves the
+// tile once delivered; cxnow: Send now types it at once and the tile lets it go.
 import {spawn} from "node:child_process";
 import {existsSync, mkdtempSync, readdirSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 
-const base = process.argv[2], pane = process.argv[3], phase = process.argv[4];
+const base = process.argv[2], pane = process.argv[3], phase = process.argv[4], arg = process.argv[5] || "";
 if (!base || /:(7461|7465|7471)\b/.test(base) || !/^%\d+$/.test(pane || "")) { console.error("give a test instance's address and pane id, never the real baton"); process.exit(2); }
 const BUDGET = +(process.env.SENDQ_BUDGET_MS || 600);     // click to QUEUED on the tile, over the tailnet
 const pw = `${process.env.HOME}/.cache/ms-playwright`;
@@ -100,6 +103,32 @@ try {
       await until(`${HELD()}.length >= ${kept.length}`, 8000).catch(() => {});
       check(`@${w}: a reload keeps them all on the tile, in order`, JSON.stringify(await ev(HELD())) === JSON.stringify(kept), await ev(HELD()));
     }
+  } else if (phase === "cxhold") {
+    await open(1500);
+    await until(`byId(${ID})?.state === "busy"`, 10000).catch(() => {});
+    check("the Codex session reads as working", await ev(`byId(${ID})?.state === "busy"`), await ev(`byId(${ID})?.state`));
+    await show("tile");
+    const v = await voice(arg);
+    check(`a voice send to a working Codex shows QUEUED at once (${Math.round(v)} ms)`, v >= 0 && v <= BUDGET, v);
+    await until(`[...${HOST}.querySelectorAll(":scope > .sq .sqw")].some(x => /its turn ends/.test(x.textContent))`, 4000).catch(() => {});
+    const row = await ev(`(() => { const i = [...${HOST}.querySelectorAll(":scope > .sq .sqi")].find(x => x.querySelector(".sqt").textContent === ${JSON.stringify(arg)});
+      const n = i?.querySelector("[data-sqn]"), r = n?.getBoundingClientRect(); return i && {why: i.querySelector(".sqw")?.textContent || "", now: !!n, h: r?.height || 0, x: !!i.querySelector("[data-sqx]")}; })()`);
+    check("…it says it sends when its turn ends", /its turn ends/.test(row?.why || ""), row);
+    check("…with Send now and ✕ on it, big enough to tap", row?.now && row?.x && row.h >= 24, row);
+    if (process.env.SHOT) { const s = await cdp("Page.captureScreenshot", {format: "png"}); console.log(`SHOTB64:codex-held:${s.data}`); }
+  } else if (phase === "cxgone") {
+    await open(1500); await show("tile");
+    await until(`!${HELD()}.includes(${JSON.stringify(arg)})`, 8000).catch(() => {});
+    check(`delivered: '${arg}' is no longer held on the tile`, !(await ev(HELD())).includes(arg), await ev(HELD()));
+  } else if (phase === "cxnow") {
+    await open(1500); await show("tile");
+    await until(`${HELD()}.includes(${JSON.stringify(arg)})`, 8000).catch(() => {});
+    const t0 = Date.now();
+    await ev(`[...${HOST}.querySelectorAll(":scope > .sq .sqi")].find(x => x.querySelector(".sqt").textContent === ${JSON.stringify(arg)}).querySelector("[data-sqn]").click(); true`);
+    await until(`/Sent to|Not sent/.test(${TOAST})`, 8000).catch(() => {});
+    check(`Send now: sent (${Date.now() - t0} ms)`, /Sent to/.test(await ev(TOAST)), await ev(TOAST));
+    await until(`!${HELD()}.includes(${JSON.stringify(arg)})`, 4000).catch(() => {});
+    check("…and the tile lets it go", !(await ev(HELD())).includes(arg), await ev(HELD()));
   } else {
     await open(390); await show("mob");
     await until(`byId(${ID})?.state === "busy" && !(byId(${ID}).sendq || []).length`, 15000).catch(() => {});

@@ -3,8 +3,9 @@
 # baton-test-sendq). A stand-in Claude (tests/sendq/fake-claude.py) shows a permission prompt; the page sends to it by
 # voice (batonVoiceHost.send, what a dictation does) and from its reply box, on a desktop and at 390 px: each shows as
 # QUEUED on the tile at once, ✕ takes one back, a reload keeps them. Then the prompt is answered: every held send is
-# delivered exactly once, in order, the cancelled one never, and no key ever reached the prompt. Last, a voice send to a
-# working session goes straight in. The browser (tests/sendq/page.mjs) runs on Legion (legion-run, nice 19 there);
+# delivered exactly once, in order, the cancelled one never, and no key ever reached the prompt. Then a voice send to a
+# working session goes straight in. Last, a stand-in Codex: held while its turn runs (QUEUED, 'sends when its turn ends',
+# Send now), delivered within about 1 s of its end, held across its pane's process being replaced, and Send now. The browser (tests/sendq/page.mjs) runs on Legion (legion-run, nice 19 there);
 # LOCAL=1 runs it here at nice 19. SHOT=<dir> keeps its screenshots there.   tests/sendq/page.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -63,5 +64,53 @@ ok "no key reached the prompt" "! grep -q PROMPTKEY '$OUT'"
 [[ $fails == 0 ]] || { echo "   delivered:"; sed 's/^/     /' "$OUT"; }
 page after | sed 's/^/   /'; [[ ${PIPESTATUS[0]} == 0 ]] || fails=$((fails+1))
 ok "a voice send to a working session went straight in, once" "[[ \$(grep -c '^SUBMIT voice while working @390\$' '$OUT') == 1 ]]"
+
+# a stand-in Codex (tests/codex/fake-codex.py): held while its turn runs, delivered when it ends; held across its pane's
+# process being replaced (a new pid); Send now
+CX="$O/cx.ctl" CXO="$O/cx.out" CXH="$O/codex" SID=01a279f2-f976-7d60-a2b9-3fe8352c5cd5
+mkdir -p "$CXH/sessions"; : > "$CX"
+CXENV="env CODEX_HOME=$CXH FAKE_CTL=$CX FAKE_SUBMITS=$CXO FAKE_SID=$SID"
+CPANE="$(tmux -L "$S" new-window -d -P -F '#{pane_id}' -t test -c "$PWD" "$CXENV python3 $PWD/tests/codex/fake-codex.py")"
+python3 - "$H/test-own-panes.json" "$CPANE" <<'PY'
+import json, sys
+f, pane = sys.argv[1:]
+try: own = set(json.load(open(f)))
+except (OSError, ValueError): own = set()
+json.dump(sorted(own | {pane}), open(f, "w"))
+PY
+cstate() { PANE="$CPANE" state; }
+cpage() {
+  if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env SHOT="${SHOT:-}" node tests/sendq/page.mjs "$URL" "$CPANE" "$1" "$2"
+  else timeout 300 legion-run env SHOT="${SHOT:-}" nice -n19 node tests/sendq/page.mjs "$URL" "$CPANE" "$1" "$2"; fi
+}
+submitted() { grep -qxF "SUBMIT $1" "$CXO" 2>/dev/null; }
+for i in $(seq 1 40); do [[ "$(cstate)" == idle* ]] && break; sleep 0.5; done
+echo "   codex $CPANE"
+echo "work Investigating where the upload section belongs and whether it should move into quickstart, at length, past the pane's width" >> "$CX"
+echo "spam 400" >> "$CX"
+for i in $(seq 1 40); do [[ "$(cstate)" == busy* ]] && break; sleep 0.5; done
+cpage cxhold "codex: held @1500" | grep -v '^SHOTB64:' | sed 's/^/   /'; [[ ${PIPESTATUS[0]} == 0 ]] || fails=$((fails+1))
+sleep 1.5
+ok "nothing typed into the running Codex turn" "! grep -q 'KEY_WHILE_WORKING\\|SUBMIT' '$CXO' 2>/dev/null"
+echo done >> "$CX"; t0=$(date +%s%N)
+for i in $(seq 1 50); do submitted "codex: held @1500" && break; sleep 0.1; done
+ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+ok "its turn ends: delivered, within about 1 s ($ms ms)" "submitted 'codex: held @1500' && (( ms < 1500 ))"
+cpage cxgone "codex: held @1500" | sed 's/^/   /'; [[ ${PIPESTATUS[0]} == 0 ]] || fails=$((fails+1))
+for i in $(seq 1 20); do [[ "$(cstate)" == idle* ]] && break; sleep 0.5; done
+echo "work Running the upload tests" >> "$CX"
+for i in $(seq 1 40); do [[ "$(cstate)" == busy* ]] && break; sleep 0.5; done
+cpage cxhold "codex: across a new pid" | grep -v '^SHOTB64:' | sed 's/^/   /'; [[ ${PIPESTATUS[0]} == 0 ]] || fails=$((fails+1))
+OLDPID="$(tmux -L "$S" display -p -t "$CPANE" '#{pane_pid}')"
+tmux -L "$S" respawn-pane -k -t "$CPANE" "$CXENV python3 $PWD/tests/codex/fake-codex.py resume $SID"
+for i in $(seq 1 80); do submitted "codex: across a new pid" && break; sleep 0.1; done
+ok "the pane's process replaced (pid $OLDPID -> $(tmux -L "$S" display -p -t "$CPANE" '#{pane_pid}')): delivered to the Codex there" "submitted 'codex: across a new pid'"
+ok "…never to the ended log" "! grep -q 'across a new pid' '$H/baton-sendq.json.ended.jsonl' 2>/dev/null"
+for i in $(seq 1 20); do [[ "$(cstate)" == idle* ]] && break; sleep 0.5; done
+echo "work Refactoring the upload module" >> "$CX"
+for i in $(seq 1 40); do [[ "$(cstate)" == busy* ]] && break; sleep 0.5; done
+cpage cxhold "codex: send now" | grep -v '^SHOTB64:' | sed 's/^/   /'; [[ ${PIPESTATUS[0]} == 0 ]] || fails=$((fails+1))
+cpage cxnow "codex: send now" | sed 's/^/   /'; [[ ${PIPESTATUS[0]} == 0 ]] || fails=$((fails+1))
+ok "Send now typed it at once, once" "[[ \$(grep -cxF 'SUBMIT codex: send now' '$CXO') == 1 ]]"
 echo; [[ $fails == 0 ]] && echo "sendq page: all passed" || echo "sendq page: FAILED ($fails)"
 exit $((fails > 0))

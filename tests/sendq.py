@@ -4,6 +4,9 @@ send to a working session said 'busy' and was dropped). A stand-in Claude (tests
 tmux server: working (typed now: Claude Code queues it), a permission prompt on screen (held, no key reaches the
 prompt, delivered once it's answered, in order, exactly once), text already in its box (held, never overwritten or
 mixed, delivered once the box is empty), held sends kept on disk across a restart, and ✕ (cancel) taking one back.
+Then a stand-in Codex (tests/codex/fake-codex.py): held while it works, delivered within 1 s of its turn's end, never
+mid-turn; Codex dying mid-turn and started again in its pane, and the pane's process replaced (a new pid): delivered to
+the session there; Send now.
    python3 tests/sendq.py"""
 import importlib.machinery, importlib.util, json, os, subprocess, sys, tempfile, time, types
 
@@ -137,13 +140,99 @@ try:
     ctl("ask"); state_is(p, "ask")
     bw.page_send(p, bw.find(p), "eighth, the session ends")
     r9 = bw.page_send(p, bw.find(p), "ninth, the session ends")
-    bw.sendq_all()[p][0]["ppid"] = "1"                     # as if tmux gave this pane id to another session
+    bw.sendq_all()[p][0]["ppid"] = "1"                     # as if tmux, started again, gave this pane id to another one
+    real_started = bw._tmux_started; bw._tmux_started = lambda: time.time()
     bw.sendq_kick(p)
     check("a held send for a session that ended leaves the queue", until(lambda: not held(p)), held(p))
     ended = [json.loads(l)["text"] for l in open(bw.SENDQ_F + ".ended.jsonl")] if os.path.exists(bw.SENDQ_F + ".ended.jsonl") else []
     check("…kept in the ended log, text and all, in order", ended == ["eighth, the session ends", "ninth, the session ends"], ended)
     ctl("idle"); time.sleep(1.5)
     check("…and never typed", not [l for l in log() if "session ends" in l], log())
+    bw._tmux_started = real_started
+
+    # 8) Codex (live 2026-12-16: a held send waited while Codex sat idle, then went in mid-turn). A stand-in Codex
+    # (tests/codex/fake-codex.py): its status line is the model's own header, cut by the pane's width so that no timer
+    # shows, and its turn writes more tool output than the last 256 kB of its rollout hold
+    CX, SUB, CXH = os.path.join(T, "cx.ctl"), os.path.join(T, "cx.out"), os.path.join(T, "codex")
+    os.makedirs(os.path.join(CXH, "sessions")); open(CX, "w").close()
+    cxsub = lambda: open(SUB).read().splitlines() if os.path.exists(SUB) else []
+    cx = lambda *c: open(CX, "a").write("".join(x + "\n" for x in c))
+    SID = "01a279f2-f976-7d60-a2b9-3fe8352c5cd5"
+    fake = f"python3 {HERE}/codex/fake-codex.py"
+    env = f"env CODEX_HOME={CXH} FAKE_CTL={CX} FAKE_SUBMITS={SUB} FAKE_SID={SID}"
+    # the shell stays; Codex runs in it, and runs again (resumed) when it ends: a restart in the same pane
+    c = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "t:",
+             f"sh -c '{env} {fake}; {env} {fake} resume {SID}; sleep 3600'").strip()
+    check("the stand-in reads as an idle Codex", until(lambda: (bw.find(c) or types.SimpleNamespace(harness="", state="")).harness == "codex"
+                                                        and bw.find(c).state == "idle", 10))
+    LONG = "Investigating where the upload section belongs and whether it should move into quickstart " * 2
+    cx("work " + LONG, "spam 400")
+    check("Codex working (its header cut, no timer on screen; 400 kB of output since its turn began)", state_is(c, "busy"))
+    r = bw.page_send(c, bw.find(c), "codex: one, while it works")
+    check("a send to a working Codex is held", "queued" in r and r["queued"]["why"] == "it is working", r)
+    time.sleep(2)
+    check("…nothing is typed into its running turn", not [l for l in cxsub() if l.startswith(("KEY_", "SUBMIT"))], cxsub())
+    cx("spam 300"); time.sleep(1.5)
+    check("…still nothing as the turn writes on", not [l for l in cxsub() if l.startswith(("KEY_", "SUBMIT"))], cxsub())
+    t0 = time.time(); cx("done")
+    check("its turn ends: delivered", until(lambda: "SUBMIT codex: one, while it works" in cxsub(), 5), cxsub())
+    took = time.time() - t0
+    check(f"…within 1 s of the turn's end ({took:.2f} s)", took < 1.0, took)
+    check("…exactly once, never mid-turn", cxsub().count("SUBMIT codex: one, while it works") == 1
+          and not [l for l in cxsub() if l.startswith("KEY_")], cxsub())
+    until(lambda: bw.find(c).state == "idle", 5)
+
+    # Codex dies mid-turn and is started again in its pane (resumed): the rollout's last turn never ended
+    cx("work Running the upload tests")
+    state_is(c, "busy")
+    r = bw.page_send(c, bw.find(c), "codex: two, across a restart")
+    check("held while it works", "queued" in r, r)
+    old_cpid = bw.find(c).cpid
+    time.sleep(1); cx("die")
+    check("Codex started again in the same pane, the send delivered to it",
+          until(lambda: "SUBMIT codex: two, across a restart" in cxsub(), 8), (cxsub(), bw.sendq_of(c)))
+    check("…by the new Codex (not the one that died)", bw.find(c).cpid != old_cpid)
+    until(lambda: bw.find(c).state == "idle", 5)
+
+    # a new process in the pane (tmux respawn: the pane's pid changes); the same tmux server, so the same pane
+    cx("work Checking the build")
+    state_is(c, "busy")
+    r = bw.page_send(c, bw.find(c), "codex: three, after a respawn")
+    old_ppid = r["queued"]["ppid"]
+    time.sleep(0.5)
+    tmux("respawn-pane", "-k", "-t", c, f"{env} {fake} resume {SID}")
+    check("the pane's process changed", until(lambda: (bw.find(c) or types.SimpleNamespace(ppid=old_ppid)).ppid != old_ppid, 8))
+    check("…the held send goes to the session started again there, not to the ended log",
+          until(lambda: "SUBMIT codex: three, after a respawn" in cxsub(), 8), (cxsub(), bw.sendq_of(c)))
+    check("…once", cxsub().count("SUBMIT codex: three, after a respawn") == 1, cxsub())
+    ended = [json.loads(l)["text"] for l in open(bw.SENDQ_F + ".ended.jsonl")] if os.path.exists(bw.SENDQ_F + ".ended.jsonl") else []
+    check("…and it never went to the ended log", "codex: three, after a respawn" not in ended, ended)
+
+    # 9) one that can't go says why on the page, with Send now; Send now types it at once
+    until(lambda: bw.find(c).state == "idle", 5)
+    cx("work Long refactor of the upload module")
+    state_is(c, "busy")
+    r = bw.page_send(c, bw.find(c), "codex: four, sent now")
+    q = r["queued"]["q"]
+    check("the page gets each held send's reason", [x["why"] for x in bw.sendq_of(c)] == ["it is working"], bw.sendq_of(c))
+    t0 = time.time(); done = bw.sendq_now(c, q)
+    check("Send now types it at once, though Codex works (Codex takes it mid-turn)", done == "sent"
+          and "SUBMIT codex: four, sent now" in cxsub() and not bw.sendq_of(c), (done, cxsub()[-3:], bw.sendq_of(c)))
+    check(f"…in time ({time.time() - t0:.2f} s < 3)", time.time() - t0 < 3)
+    check("…a second Send now of the same: nothing (already sent)", bw.sendq_now(c, q) == "")
+    cx("done"); until(lambda: bw.find(c).state == "idle", 5)
+    tmux("send-keys", "-t", c, "-l", "my own words")
+    until(lambda: bw.send_look(c)[0] == "my own words", 3)
+    r = bw.page_send(c, bw.find(c), "codex: five, behind a draft")
+    try:
+        bw.sendq_now(c, r["queued"]["q"]); refused = ""
+    except ValueError as e:
+        refused = str(e)
+    check("Send now never overwrites text in its box: refused, saying why", "other text" in refused, refused)
+    check("…the send stays held, the draft as it was", [x["text"] for x in bw.sendq_of(c)] == ["codex: five, behind a draft"]
+          and bw.send_look(c)[0] == "my own words", (bw.sendq_of(c), bw.send_look(c)))
+    bw.sendq_cancel(c, r["queued"]["q"])
+    tmux("kill-pane", "-t", c)
 finally:
     tmux("kill-server"); __import__("shutil").rmtree(T, ignore_errors=True)
 print("FAILED: %d" % fails if fails else "all ok")

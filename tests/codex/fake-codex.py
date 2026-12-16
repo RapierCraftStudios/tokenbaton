@@ -8,7 +8,11 @@ Enter after a pause submits: task_started, then task_complete with a reply 1 s l
 A control file ($FAKE_CTL, optional) takes lines: 'busy', 'idle', 'limits P5 P7', 'limit-hit', and 'limit-error' (a turn
 that ends the way the real Codex ended one on a usage limit: task_complete with "You've hit your usage limit ...").
 Arguments as Codex takes them: `resume <id> [prompt]` reopens that thread's rollout; a prompt is submitted at once.
-FAKE_RESUME_FAIL=<file>: while the file exists, a resumed thread's turns end in an error (a login that can't use it)."""
+FAKE_RESUME_FAIL=<file>: while the file exists, a resumed thread's turns end in an error (a login that can't use it).
+For tests/sendq.py: 'work <header>' starts a turn that runs until 'done', its status line the model's own header the way
+Codex draws it ('◦ <header> (1m 02s • esc to interrupt)', cut to the pane's width); 'spam <kB>' writes that much tool
+output to the rollout; 'die' exits at once, mid-turn (no turn end written). $FAKE_SUBMITS gets 'SUBMIT <text>' per
+submit and 'KEY_WHILE_WORKING' for any key typed while a 'work' turn runs."""
 import glob, json, os, select, sys, termios, time, tty, uuid
 
 open("/proc/self/comm", "w").write("codex")
@@ -40,7 +44,8 @@ with open(os.path.join(os.environ.get("FAKE_OUT", "/dev/null")), "a") as f:
 
 
 def ev(typ, payload):
-    roll.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "type": typ,
+    t = time.time()                        # milliseconds, as Codex writes them
+    roll.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%03dZ" % (t % 1 * 1000), "type": typ,
                            "payload": payload}) + "\n")
 
 
@@ -48,6 +53,13 @@ if not old:
     ev("session_meta", {"id": sid, "cwd": os.getcwd(), "originator": "codex-tui"})
     ev("response_item", {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>x</environment_context>"}]})
 lines, box, state, prompt, last_key = [], "", "idle", os.environ.get("FAKE_SCREEN", ""), 0.0
+header, subs = "", os.environ.get("FAKE_SUBMITS")
+
+
+def note(w):
+    if subs:
+        with open(subs, "a") as f:
+            f.write(w + "\n")
 turn = 0
 
 
@@ -72,7 +84,10 @@ def draw():
         out += ["  Folder access\r\n", "  Trust this folder? Codex can read, edit, and run files here.\r\n", "\r\n",
                 "› 1. Trust and continue\r\n", "  2. Back to Agent Command Center\r\n", "\r\n", "  enter continue · esc back · ^c quit"]
     else:
-        if state == "busy":
+        cols = os.get_terminal_size(1).columns if os.isatty(1) else 100
+        if state == "work":
+            out.append(("◦ " + header + " (1m 02s • esc to interrupt)")[:cols - 1] + "…\r\n")
+        elif state == "busy":
             out.append("• Working (3s • esc to interrupt)\r\n")
         out.append("\r\n" + "─" * 100 + "\r\n")
         out.append("\x1b[1m›\x1b[0m " + (box.replace("\n", "\r\n  ") if box else "\x1b[2mAsk Codex to do anything\x1b[0m") + "\r\n")
@@ -87,6 +102,7 @@ def submit(text):
     global state, turn, box
     turn += 1
     lines.append("› " + text.replace("\n", " "))
+    note("SUBMIT " + text)
     ev("event_msg", {"type": "task_started", "turn_id": f"t{turn}"})
     ev("response_item", {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]})
     state, box = "busy", ""
@@ -112,7 +128,19 @@ try:
                     w = cmd.split()
                     if not w:
                         continue
-                    if w[0] == "busy":
+                    if w[0] == "work":
+                        turn += 1; ev("event_msg", {"type": "task_started", "turn_id": f"t{turn}"})
+                        state, header = "work", " ".join(w[1:]) or "Working"
+                    elif w[0] == "done":
+                        ev("event_msg", {"type": "task_complete", "turn_id": f"t{turn}", "last_agent_message": "ok"})
+                        lines.append(f"• Reply {turn}: done."); lines.append(f"  Worked for 1m 2s • {time.strftime('%-I:%M %p')}")
+                        state = "idle"
+                    elif w[0] == "spam":
+                        for _ in range(int(w[1])):
+                            ev("response_item", {"type": "function_call_output", "call_id": f"c{turn}", "output": "x" * 1000})
+                    elif w[0] == "die":
+                        sys.exit(0)
+                    elif w[0] == "busy":
                         turn += 1; ev("event_msg", {"type": "task_started", "turn_id": f"t{turn}"})
                     elif w[0] == "idle":
                         ev("event_msg", {"type": "task_complete", "turn_id": f"t{turn}", "last_agent_message": "ok"})
@@ -151,6 +179,8 @@ try:
         if not r:
             continue
         data = os.read(fd, 4096).decode("utf-8", "replace")
+        if state == "work":                            # a held send must never type into a turn that runs
+            note("KEY_WHILE_WORKING " + repr(data))
         for ch in data:
             if prompt:
                 if ch in "12":

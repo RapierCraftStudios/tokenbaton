@@ -1,0 +1,16 @@
+• Ran cd /home/u/proj/web
+  │ npm test -- upload
+  └ 42 passing
+
+• Running ssh -o BatchMode=yes build-host
+  │ 'make test' <<'EOF2'
+  │ … +24 lines
+
+• Waiting for background terminal (2m 32s • esc to i…
+  └ ssh -o BatchMode=yes build-host…
+
+─────────────────────────────────────────────────────
+› Ask Codex to do anything
+─────────────────────────────────────────────────────
+  GPT-6.3-Astra high · ~/proj · Fix the upload test
+  ← for agents              ⚠ 1 warning · f2 to view

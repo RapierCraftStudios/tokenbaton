@@ -480,7 +480,34 @@ def calm_hook(pid, hook, plain):
 CX_RULE_RE = re.compile(r"^─{20,}$")
 CX_OPT_RE = re.compile(r"^\s*(?:›\s*)?(\d{1,2})\.\s+(.+?)(?:\s+\(([^()]{1,6})\))?\s*$")
 CX_PROMPT_FOOT_RE = re.compile(r"Press enter to confirm|enter to confirm|enter continue|esc to cancel|esc back", re.I)
-CX_WORKING_RE = re.compile(r"^•\s+(Working|Thinking|Running|Exploring|Searching|Editing|Waiting)\b.*(esc to interrupt|\(\d+[ms]\b)")
+# Codex's status line while a turn runs: '• <header> (<elapsed> • esc to interrupt)'. The header is whatever the model's
+# reasoning is titled ('• Investigating the batch section (1m 02s • esc to interrupt)'), or Working, Compacting context,
+# Waiting for background terminal; its bullet blinks (• / ◦); a narrow pane cuts it ('(2m 32s • esc to i…'). Live
+# 2026-12-16: a fixed verb list missed it, and a held send went into a Codex mid-turn
+CX_WORKING_RE = re.compile(r"^[•◦]\s+\S.*?(\((?=\d)(?:\d+h ?)?(?:\d+m ?)?(?:\d+s)?\s*(•|…|$)|\besc to i)")
+# Codex's own queue of what was typed mid-turn, drawn between the status line and the box: only there while it works
+CX_PENDING_RE = re.compile(r"^\s*(•\s+)?Messages to be submitted (after next tool call|at end of turn)|^\s*Queued follow-up inputs")
+CX_FOOT_BUSY_RE = re.compile(r"\besc to (interrupt|i…|in…|int…)|\besc to …")
+CX_TURN_EDGE_RE = re.compile(r"^\s*(>_ OpenAI Codex|› \S|Worked for |■ |─ Worked for)")
+CX_WORK_LOOK = 14                          # lines above the box that the status line and Codex's own queue can take
+
+
+def codex_working(plain, box_top=None, box_bot=None):
+    """the status line of a Codex turn, if one is on screen above its box ('' when none): the screen's own word. While
+    Codex streams a reply it draws no status line, only 'esc to interrupt' in its footer (seen live 2026-12-16, where
+    '? for shortcuts' is when it waits): that counts too"""
+    if box_bot is not None and any(CX_FOOT_BUSY_RE.search(l) for l in plain[box_bot + 1:box_bot + 4]):
+        return "• Working (esc to interrupt)"
+    top = len(plain) if box_top is None else box_top
+    above = []
+    for l in reversed(plain[max(0, top - CX_WORK_LOOK):top]):
+        if CX_TURN_EDGE_RE.match(l):          # what's above it is an earlier turn (or another Codex, in scrollback)
+            break
+        above.insert(0, l.strip())
+    hit = next((l for l in reversed(above) if CX_WORKING_RE.match(l)), "")
+    if not hit and any(CX_PENDING_RE.match(l) for l in above):
+        hit = "• Working (Codex holds typed messages for the end of a step)"
+    return hit
 CX_DONE_RE = re.compile(r"Worked for .*?•\s+(\d{1,2}:\d{2} [AP]M)")
 CX_PLACEHOLDER = ("Ask Codex to do anything", "Implement {feature}", "Find and fix a bug", "Improve documentation")
 _cx_procs = {}                            # codex pid -> {"path": rollout, "t": when looked, "home": CODEX_HOME}
@@ -544,9 +571,82 @@ def _iso(ts):
         return 0.0
 
 
+def proc_started(pid):
+    """when a process started, epoch seconds to 10 ms (0 when it can't be read): from its age in clock ticks since boot
+    and the uptime now (/proc/stat's btime is whole seconds, too coarse to order a turn's start and a restart)"""
+    try:
+        f = open(f"/proc/{pid}/stat").read()
+        up = float(open("/proc/uptime").read().split()[0])
+        return time.time() - (up - int(f[f.rindex(")") + 2:].split()[19]) / os.sysconf("SC_CLK_TCK"))
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
+CX_TAIL_B = 262144                         # what a first look reads off the end of a rollout
+CX_TURN_SCAN_B = 64 << 20                  # how far back a first look goes for the last turn's start or end
+_CX_TURN = (b'"task_started"', b'"task_complete"', b'"turn_aborted"')
+
+
+def _cx_line(info, line):
+    """fold one rollout line into info (what codex_tail returns)"""
+    if '"task_' not in line and '"turn_aborted"' not in line and '"rate_limits"' not in line and '"model"' not in line:
+        return
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return
+    p = d.get("payload") or {}
+    if not isinstance(p, dict):
+        return
+    t = p.get("type")
+    if t == "task_started":            # a new turn: whatever stopped the last one is over
+        info.update(state="busy", at=_iso(d.get("timestamp")), limit_hit="")
+    elif t in ("task_complete", "turn_aborted"):
+        info.update(state="idle", at=_iso(d.get("timestamp")))
+        # Codex ends a turn on a usage limit with task_complete carrying the error (seen in a real rollout:
+        # "You've hit your usage limit. ... or try again at <when>"); rate_limit_reached_type stayed null there
+        err = p.get("error") if isinstance(p.get("error"), dict) else {}
+        if "usage limit" in str(err.get("message") or "").lower():
+            info["limit_hit"] = str(err["message"])[:240]
+        if t == "task_complete":           # how the last turn ended: cleanly, or with an error (a move's resume check)
+            if err:
+                info.update(err=str(err.get("message") or "error")[:240], err_at=_iso(d.get("timestamp")))
+            else:
+                info.update(err="", ok_at=_iso(d.get("timestamp")))
+    elif t == "token_count" and p.get("rate_limits"):
+        rl = p["rate_limits"]
+        info.update(rl=rl, rl_at=_iso(d.get("timestamp")))
+        if rl.get("rate_limit_reached_type"):
+            info["limit_hit"] = str(rl["rate_limit_reached_type"])
+    if d.get("type") == "turn_context" and p.get("model"):
+        info["model"] = p["model"]
+
+
+def _cx_last_turn(f, end):
+    """the last line before byte end with a turn's start or end in it, read backwards in 1 MB steps (b'' : none)"""
+    pos, carry = end, b""
+    while pos > 0 and end - pos < CX_TURN_SCAN_B:
+        n = min(1 << 20, pos)
+        pos -= n
+        f.seek(pos)
+        buf = f.read(n) + carry
+        lines = buf.split(b"\n")
+        carry = lines[0] if pos > 0 else b""
+        for ln in reversed(lines[1:] if pos > 0 else lines):
+            if any(k in ln for k in _CX_TURN):
+                try:
+                    if (json.loads(ln).get("payload") or {}).get("type") in ("task_started", "task_complete", "turn_aborted"):
+                        return ln
+                except (ValueError, AttributeError):
+                    pass
+    return b""
+
+
 def codex_tail(path):
     """what the end of a rollout says: {"sid", "state" (busy|idle|None), "at" (epoch of that event), "rl" (the last
-       rate_limits), "rl_at", "model", "limit_hit"}. Re-read only when the file changed; reads its last 256 kB"""
+       rate_limits), "rl_at", "model", "limit_hit"}. Read on: only the bytes added since the last look. A turn's start can
+       be far back (a long turn writes megabytes of tool output: live 2026-12-16, 256 kB was 3 minutes of one turn, and
+       a turn read as over while it ran), so a first look goes back until it finds the last turn's start or end"""
     try:
         st = os.stat(path)
     except (OSError, TypeError):
@@ -555,48 +655,28 @@ def codex_tail(path):
     if c and c[0] == st.st_size and c[1] == st.st_mtime:
         return c[2]
     m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", path)
-    info = {"sid": m.group(1) if m else "", "state": None, "at": 0.0, "rl": None, "rl_at": 0.0, "model": "", "limit_hit": "",
-            "err": "", "err_at": 0.0, "ok_at": 0.0}
     try:
         with open(path, "rb") as f:
-            f.seek(max(0, st.st_size - 262144))
-            raw = f.read().decode("utf-8", "replace").split("\n")
+            if c and c[3] <= st.st_size and st.st_size - c[3] <= CX_TURN_SCAN_B:
+                info, start = dict(c[2]), c[3]          # read on from the last whole line seen
+            else:
+                info = {"sid": m.group(1) if m else "", "state": None, "at": 0.0, "rl": None, "rl_at": 0.0, "model": "",
+                        "limit_hit": "", "err": "", "err_at": 0.0, "ok_at": 0.0}
+                start = max(0, st.st_size - CX_TAIL_B)
+                f.seek(start)
+                if start:                                # a part line: from the next whole one
+                    start += len(f.readline())
+                turn = _cx_last_turn(f, start)
+                if turn:
+                    _cx_line(info, turn.decode("utf-8", "replace"))
+            f.seek(start)
+            raw = f.read(st.st_size - start)
     except OSError:
-        return info
-    import json as _json
-    for line in raw[1:] if st.st_size > 262144 else raw:
-        if '"task_' not in line and '"turn_aborted"' not in line and '"rate_limits"' not in line and '"model"' not in line:
-            continue
-        try:
-            d = _json.loads(line)
-        except ValueError:
-            continue
-        p = d.get("payload") or {}
-        if not isinstance(p, dict):
-            continue
-        t = p.get("type")
-        if t == "task_started":            # a new turn: whatever stopped the last one is over
-            info.update(state="busy", at=_iso(d.get("timestamp")), limit_hit="")
-        elif t in ("task_complete", "turn_aborted"):
-            info.update(state="idle", at=_iso(d.get("timestamp")))
-            # Codex ends a turn on a usage limit with task_complete carrying the error (seen in a real rollout:
-            # "You've hit your usage limit. ... or try again at <when>"); rate_limit_reached_type stayed null there
-            err = p.get("error") if isinstance(p.get("error"), dict) else {}
-            if "usage limit" in str(err.get("message") or "").lower():
-                info["limit_hit"] = str(err["message"])[:240]
-            if t == "task_complete":           # how the last turn ended: cleanly, or with an error (a move's resume check)
-                if err:
-                    info.update(err=str(err.get("message") or "error")[:240], err_at=_iso(d.get("timestamp")))
-                else:
-                    info.update(err="", ok_at=_iso(d.get("timestamp")))
-        elif t == "token_count" and p.get("rate_limits"):
-            rl = p["rate_limits"]
-            info.update(rl=rl, rl_at=_iso(d.get("timestamp")))
-            if rl.get("rate_limit_reached_type"):
-                info["limit_hit"] = str(rl["rate_limit_reached_type"])
-        if d.get("type") == "turn_context" and p.get("model"):
-            info["model"] = p["model"]
-    _cx_tail[path] = (st.st_size, st.st_mtime, info)
+        return c[2] if c else {}
+    cut = raw.rfind(b"\n") + 1                     # a line Codex is still writing waits for the next look
+    for line in raw[:cut].decode("utf-8", "replace").split("\n"):
+        _cx_line(info, line)
+    _cx_tail[path] = (st.st_size, st.st_mtime, info, start + cut)
     if len(_cx_tail) > 300:
         _cx_tail.clear()
     return info
@@ -680,15 +760,17 @@ def scan_codex(pid, loc, cwd, ppid, cpid, cap, plain):
     status = next((l.strip() for l in foot_lines if " · " in l and not l.strip().startswith("←")), "")
     model = (status.split(" · ")[0] if status else "") or tail.get("model", "")
     title = status.split(" · ")[-1].strip() if status.count(" · ") >= 2 else cwd
-    above = plain[max(0, (box[0] if box else len(plain)) - 8):(box[0] if box else len(plain))]
-    act = next((l.strip() for l in reversed(above) if CX_WORKING_RE.match(l.strip())), "")
+    act = codex_working(plain, box[0] if box else len(plain), box[1] if box else None)
     state, since = "idle", None
     if pr:
         state = "ask"
         since = datetime.fromtimestamp(_asked.setdefault(pid, now))
     else:
         _asked.pop(pid, None)
-        if tail.get("state") == "busy" or act:
+        # the rollout's last turn started before this codex did: a Codex that ended mid-turn and was started again
+        # (resume) never wrote that turn's end. Live 2026-12-16: a held send waited behind such a turn forever
+        stale = tail.get("state") == "busy" and tail.get("at") and tail["at"] < proc_started(cpid) - 0.05
+        if (tail.get("state") == "busy" and not stale) or act:
             state = "busy"
         if tail.get("at"):
             since = datetime.fromtimestamp(tail["at"])
@@ -730,6 +812,20 @@ PI_FOOT_RE = re.compile(r"↑↓\s*navigate.*enter\s+select")
 PI_RULE_RE = re.compile(r"^─{20,}$")
 PI_MODEL_RE = re.compile(r"\((?P<p>[\w.-]+)\)\s+(?P<m>[\w.:/-]+)(?:\s+•\s+\w+)?\s*$|\bai\s+(?P<p2>[\w.-]+)/(?P<m2>\S.*?)\s*─*╮\s*$")
 PI_BUSY_S = 8
+# pi's working line (pi-tui's Loader): a braille spinner frame and its message ('⠋ Working... (esc to interrupt)',
+# 'Auto-compacting...'), just above its box or set into the box's top border. Idle, pi draws two blank lines there
+PI_SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+PI_WORKING_RE = re.compile(r"^[─╭\s]*[" + PI_SPIN + r"]\s+\S")
+
+
+def pi_working(plain, box=None):
+    """the line pi draws while it works, if it is on screen at its box ('' when none)"""
+    n = len(plain)
+    top = box[0] if box else n
+    for l in plain[max(0, top - 4):min(n, top + 1)]:
+        if PI_WORKING_RE.match(l.strip(" ")):
+            return l.strip(" ─╭")
+    return ""
 
 
 def pi_state(pipid):
@@ -824,8 +920,8 @@ def scan_pi(pid, loc, cwd, ppid, pipid, cap, plain):
         if st:
             state = st.get("state") if st.get("state") in ("busy", "idle") else "idle"
             since = datetime.fromtimestamp(st["since"]) if st.get("since") else None
-        else:
-            state = "busy" if pi_session_busy(cwd, now) else "idle"
+        else:                              # no extension: its working line, else how recently its session file changed
+            state = "busy" if pi_working(plain, box) or (not box and pi_session_busy(cwd, now)) else "idle"
             since = None
     end = pr["start"] if pr else (box[0] if box else len(plain))
     body = [l for l in plain[:end]]

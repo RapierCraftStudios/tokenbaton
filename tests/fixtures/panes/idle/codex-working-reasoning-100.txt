@@ -1,0 +1,12 @@
+› Why does the upload test fail on CI only?
+
+• Explored
+  └ Read upload.test.ts
+
+• Investigating the CI-only upload failure (45s • esc to interrupt) · 1 background terminal running · /ps to view
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6.3-Astra high · /home/u/proj · Fix the upload test
+  ← for agents · ? for shortcuts                                              ⚠ 1 warning · f2 to view
