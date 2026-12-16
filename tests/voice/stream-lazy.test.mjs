@@ -7,11 +7,12 @@ const src = readFileSync(new URL("../../bin/voice/stream-worker.js", import.meta
 let ok = true; const check = (n, c, i = "") => { if (!c) ok = false; console.log(`${c ? "PASS" : "FAIL"}  ${n}${i ? "  · " + i : ""}`); };
 const tick = () => new Promise(r => setTimeout(r, 5));
 
-function make(serverUp) {
+function make(serverUp, first = "ready") {
   const sub = [], out = [], sockets = [];
   class FakeWorker { constructor() { this.onmessage = null; } postMessage(m) { sub.push(m); } }
   class FakeWS {
-    constructor() { this.sent = []; sockets.push(this); setTimeout(() => serverUp ? this.onmessage?.({data: JSON.stringify({t: "ready", model: "m", device: "cuda"})}) : this.onerror?.(), 1); }
+    constructor() { this.sent = []; sockets.push(this); setTimeout(() => serverUp ? this.onmessage?.({data: JSON.stringify({t: first, model: "m", device: "cuda"})}) : this.onerror?.(), 1); }
+    say(m) { this.onmessage?.({data: JSON.stringify(m)}); }
     send(x) { this.sent.push(x); } close() { this.onclose?.(); }
   }
   const ctx = {Worker: FakeWorker, WebSocket: FakeWS, postMessage: m => out.push(m), performance, setTimeout, clearTimeout, console: {warn() {}}, Int16Array, Float32Array, Promise, JSON, Date};
@@ -43,5 +44,16 @@ function make(serverUp) {
   const w = make(true);
   w.send({t: "load", key: "live-en", gpu: false}); await tick();
   check("GPU off: the in-browser model loads", w.sub.some(m => m.t === "load"));
+}
+{ // a server loading its model on demand: the GPU engine all the same, no fallback, the page told it is loading
+  const w = make(true, "loading");
+  w.send({t: "load", key: "live-en", gpu: true}); await tick(); await tick();
+  check("loading: the page hears 'loading', not ready", w.out.some(m => m.t === "gpuload" && m.on) && !w.out.some(m => m.t === "ready"));
+  w.send({t: "start", id: 3, key: "live-en", gpu: true}); w.send({t: "audio", id: 3, pcm: new Float32Array(320)}); w.send({t: "end", id: 3});
+  check("loading: the clip goes to the server, the in-browser model stays out", w.sub.length === 0 && w.sockets[0].sent.length >= 2, JSON.stringify(w.sub.map(m => m.t)));
+  w.sockets[0].say({t: "ready", model: "m", device: "cuda"});
+  check("loaded: ready on the GPU, loading cleared", w.out.some(m => m.t === "gpuload" && !m.on) && w.out.some(m => m.t === "ready" && m.device === "gpu-local"));
+  w.sockets[0].say({t: "final", text: "hi", ms: 5});
+  check("loaded: the clip's final comes from the server", w.out.some(m => m.t === "final" && m.src === "gpu" && m.text === "hi"));
 }
 console.log(ok ? "ALL PASS" : "SOME FAILED"); process.exit(ok ? 0 : 1);

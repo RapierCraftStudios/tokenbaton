@@ -38,7 +38,7 @@ function S() {
 
 // ── the local GPU server: one socket, opened when the page loads voice and kept; tried again at most every 20 s ──
 const GPU_URL = "ws://127.0.0.1:7471";
-let gpu = null, gpuTry = 0, gpuWait = null;   // gpu: {ws, info} while connected and ready
+let gpu = null, gpuTry = 0, gpuWait = null;   // gpu: {ws, info, loading} while connected (loading: the server is loading its model)
 let useGpu = true;                             // the Voice drawer can turn it off
 function gpuConnect() {
   if (!useGpu) { if (gpu) { const w = gpu.ws; gpu = null; try { w.close(); } catch (e) {} announce(); } return null; }
@@ -51,10 +51,13 @@ function gpuConnect() {
     try { ws = new WebSocket(GPU_URL); } catch (e) { return fin(false); }
     ws.binaryType = "arraybuffer";
     ws.onerror = () => fin(false);
-    ws.onclose = () => { fin(false); if (gpu && gpu.ws === ws) { gpu = null; if (clip?.gpu) gpuDrop(clip, "closed"); else wasmLoad(); announce(); } };
+    ws.onclose = () => { fin(false); if (gpu && gpu.ws === ws) { if (gpu.loading) postMessage({t: "gpuload", key, on: false}); gpu = null; if (clip?.gpu) gpuDrop(clip, "closed"); else wasmLoad(); announce(); } };
     ws.onmessage = ({data}) => {
       let m; try { m = JSON.parse(data); } catch (e) { return; }
-      if (m.t === "ready") { gpu = {ws, info: m}; fin(true); announce(); return; }
+      // a server that loads its model on demand (the Main PC: dropped after 10 min idle) says "loading" first: it is the
+      // engine all the same (clips wait for it there), so no in-browser fallback; the page shows "loading voice model…"
+      if (m.t === "loading") { gpu = {ws, info: m, loading: true}; fin(true); postMessage({t: "gpuload", key, on: true}); return; }
+      if (m.t === "ready") { const was = gpu?.loading; gpu = {ws, info: m}; fin(true); if (was) postMessage({t: "gpuload", key, on: false}); announce(); return; }
       const c = clip;
       if (!c || c.gpu !== ws) return;
       if (m.t === "partial") { c.gtext = m.text || ""; post(c, c.gtext, m.ms, m.at); }
@@ -65,8 +68,9 @@ function gpuConnect() {
 }
 // what the page is told: which engine is live now (device "gpu-local" or "wasm-stream")
 function announce() {
-  if (!gpu && !ready) return;
-  postMessage({t: "ready", key, device: gpu ? "gpu-local" : "wasm-stream", engine: gpu ? `${gpu.info.model} (${gpu.info.device}, local server)` : "kroko (wasm)",
+  const g = gpu && !gpu.loading ? gpu : null;
+  if (!g && !ready) return;
+  postMessage({t: "ready", key, device: g ? "gpu-local" : "wasm-stream", engine: g ? `${g.info.model} (${g.info.device}, local server)` : "kroko (wasm)",
                ms: Math.round(performance.now() - t0), threads: 1});
 }
 // the in-browser model, for when there is no server: loaded in the background, so the next clip doesn't wait for it
@@ -123,7 +127,8 @@ function end(c) {
   c.ended = true;
   if (!c.gpu) { S().postMessage({t: "end", id: c.id}); return; }
   try { c.gpu.send(JSON.stringify({t: "end"})); } catch (e) { return gpuDrop(c, e.message); }
-  c.guard = setTimeout(() => gpuDrop(c, "no final in 3 s"), 3000);
+  const wait = gpu?.loading ? 120000 : 3000;              // a server still loading its model owes the whole clip: give it time
+  c.guard = setTimeout(() => gpuDrop(c, `no final in ${wait / 1000} s`), wait);
 }
 function cancel(c) {
   if (c.gpu) try { c.gpu.send(JSON.stringify({t: "cancel"})); } catch (e) {}

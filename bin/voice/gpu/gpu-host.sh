@@ -13,6 +13,9 @@
 # Measured 2026-12-16 on the Main PC (RTX 4070 Ti; headless Chrome there, tests/voice/latency.mjs --legion --host main-pc, median
 # of 3): first words 1402 -> 328 ms after speech starts, final 104 -> 54 ms after release, WER 4.5% -> 0% (in-browser -> this
 # server); decode 15-25 ms; 3.3 GB of GPU memory, no CPU while idle.
+# On demand (owner 2026-12-16): the model is dropped after $BATON_STT_IDLE s (default 600) with no audio, freeing its GPU
+# memory, and loaded again by the next connection or clip (the page shows "loading voice model…" and the clip waits for it,
+# no in-browser fallback). Legion (legion.sh, baton-stt.service) keeps it loaded.
 # Host: $BATON_STT_HOST (default main-pc, the owner's Main PC = mrdubey-1). The Main PC takes only this server (owner
 # 2026-12-16: the one exception to "no work on mrdubey", see ~/Projects/CLAUDE.md): never lanes, builds or batch jobs.
 set -euo pipefail
@@ -20,6 +23,7 @@ HOST="${BATON_STT_HOST:-main-pc}"
 HERE="$(dirname "$(readlink -f "$0")")"
 SSHO=(-o LogLevel=ERROR -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
 MODEL="${BATON_STT_MODEL:-nemo-parakeet-tdt-0.6b-v2}"
+IDLE="${BATON_STT_IDLE:-600}"                   # seconds without audio before the model is dropped (0: keep it loaded)
 # the baton origins (live 7461/7465, test instances 7462-7469): as in baton-stt.service
 ORIGINS="${BATON_STT_ORIGINS:-http://100.105.62.23:746[1-9],https://archlinux.tail4dc289.ts.net:746[1-9]}"
 
@@ -72,9 +76,12 @@ EOF
 @"
 @echo off
 call "\$d\env.cmd"
-"\$d\.venv\Scripts\python.exe" "\$d\stt-ws.py" --port 7471 --model $MODEL > "\$d\server.log" 2>&1
+"\$d\.venv\Scripts\python.exe" "\$d\stt-ws.py" --port 7471 --model $MODEL --idle-unload $IDLE > "\$d\server.log" 2>&1
 "@ | Set-Content -Encoding ASCII "\$d\run.cmd"
 Stop-ScheduledTask -TaskName baton-stt -ErrorAction SilentlyContinue
+# (stopping the task ends its cmd.exe, not the server under it: that one is ended here, else it keeps the port)
+Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { \$_.CommandLine -match 'baton-stt.+stt-ws\.py' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }
+Start-Sleep 1
 Unregister-ScheduledTask -TaskName baton-stt -Confirm:\$false -ErrorAction SilentlyContinue
 \$a = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c \`"\$d\run.cmd\`"" -WorkingDirectory \$d
 \$t = New-ScheduledTaskTrigger -AtStartup

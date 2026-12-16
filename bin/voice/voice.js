@@ -56,6 +56,7 @@ function W(kind = "whisper") {
     if (m.req && waiters[m.req]) { waiters[m.req](m); delete waiters[m.req]; return; }
     if (m.t === "progress") { progress[m.key] = progress[m.key] || {}; progress[m.key][m.file] = [m.loaded, m.total]; sizeMb[m.key] = m.mb; drawerUpdate(); pill(); if (rec && rec.key === m.key) strip(); }
     if (m.t === "warn") { console.warn("voice: " + m.msg); return; }
+    if (m.t === "gpuload") { gpuLoading = !!m.on; pill(); if (rec) strip(); return; }
     if (m.t === "phase") { (window.batonVoicePhases ??= []).push([m.key, m.phase, m.ms]); return; }
     if (m.t === "fallback") { console.warn(`voice: ${m.key} can't run on the GPU here (${m.msg}); using ${m.to}`); for (const k in progress[m.key] || {}) delete progress[m.key][k]; }    // the CPU build: counts again from 0
     if (m.t === "ready") { ready[m.key] = m; delete loadErr[m.key]; drawerUpdate(); pill(); if (rec) { strip(); armGuard(rec); } }
@@ -107,6 +108,7 @@ function loadPct(key) {
 }
 // "voice model 37%" next to the mic from the moment the page opens until the model is ready; Retry if it failed
 let curKey = "";
+let gpuLoading = false;                          // the GPU speech server is loading its model (on demand, after it idled)
 function warmUp() {
   modelKey().then(k => { curKey = k; delete loadErr[k]; WK(k).postMessage({t: "load", key: k, gpu: S.localGpu}); pill(); })
     .catch(e => { curKey = ""; pill(String(e.message || e)); });
@@ -114,7 +116,7 @@ function warmUp() {
 function pill(err) {
   let b = $("#vmodelpill");
   const k = curKey, fail = err || (k && loadErr[k]);
-  if (!S.enabled || blocker() || (!fail && (!k || ready[k]))) { b?.remove(); return; }
+  if (!S.enabled || blocker() || (!fail && !gpuLoading && (!k || ready[k]))) { b?.remove(); return; }
   if (!b) {
     b = el("button", "vmodelpill", ""); b.id = "vmodelpill";
     b.onclick = () => { if (b.classList.contains("err")) missingNote(curKey, true).finally(warmUp); else openDrawer(); };
@@ -122,7 +124,8 @@ function pill(err) {
   }
   b.classList.toggle("err", !!fail);
   b.title = fail ? `The speech model didn't load: ${fail}. Click to try again.` : `Downloading the speech model (${k}) to this device, once`;
-  b.textContent = fail ? "voice model failed · Retry" : `voice model ${loadPct(k) ?? 0}%`;
+  if (gpuLoading && !fail) b.title = "The GPU speech server is loading its model (it drops it after 10 min unused); dictation waits for it";
+  b.textContent = fail ? "voice model failed · Retry" : gpuLoading ? "loading voice model…" : `voice model ${loadPct(k) ?? 0}%`;
 }
 
 // ── one clip: target locked at press, mic → worklet → worker → partials → final ──
@@ -401,7 +404,7 @@ function ui() {
 }
 // what the clip is doing, in a few words, for the strip and the badge: [text, busy (spinner)]
 function phase() {
-  const pct = loadPct(rec.key), model = pct === null ? "" : `loading model ${pct}%`;
+  const pct = loadPct(rec.key), model = gpuLoading ? "loading voice model…" : pct === null ? "" : `loading model ${pct}%`;
   if (rec.state === "starting") return [model || "starting the mic…", true];
   if (rec.state === "finishing") return [model ? `transcribing… (${model})` : "transcribing…", true];
   return [model ? `listening · ${model}` : "listening", false];
