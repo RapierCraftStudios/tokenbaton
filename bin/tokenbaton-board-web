@@ -3973,6 +3973,11 @@ def card_claimed(cid):
     return e["res"] if e is not None and e["st"] == "done" else None
 
 
+# an ask's option cards left unrun because the owner answered in their own words: superseded, not dismissed (it says
+# nothing about the card itself, so the learner and the pattern counts never see it)
+FREE_TEXT = "free-text answer"
+
+
 def cop_log_card(ev, c, wake=None, i=None, turns=None, task=True):
     """the owner approved or dismissed a card: the log (with the edit against what was proposed), its wake card's
     state, the plan grant, and the copilot task a send or new session became"""
@@ -3986,10 +3991,14 @@ def cop_log_card(ev, c, wake=None, i=None, turns=None, task=True):
                 str(orig.get(f, "")).splitlines(), str(c.get(f, "")).splitlines(), lineterm="", n=0))[:1500]}
     if c.get("aauto") in ("running", "ran"):      # run by auto mode, not by the owner's hand
         extra = {"auto": True, "aa": True}
+    if ev == "supersede":                          # an ask's option card the owner's own-words answer replaced
+        extra = {"reason": FREE_TEXT}
     cop_log(ev=ev, card=c, **extra)
     try:                                           # the store: a dismissal, or a card the page ran itself
         cid = card_cid(c, wake, i) or str(c.get("item") or "")
-        if cid and ev == "dismiss":
+        if cid and ev == "supersede":
+            dec_note(cid, "superseded", by="owner", how="answer", reason=FREE_TEXT)
+        elif cid and ev == "dismiss":
             dec_note(cid, "dismissed", by="owner", how="tray" if c.get("tray") else "dismiss")
         elif cid and ev == "approve" and (ds().get(cid) or {}).get("status") == "pending":
             with dec_as("auto" if extra.get("aa") else "owner", "auto-approve" if extra.get("aa") else "approve"):
@@ -3997,7 +4006,7 @@ def cop_log_card(ev, c, wake=None, i=None, turns=None, task=True):
     except Exception as ex:
         print("decisions:", ex, file=sys.stderr, flush=True)
     if isinstance(wake, int) and isinstance(i, int):
-        auto_mark(wake, i, "dismiss" if ev == "dismiss" else c.get("done") or "approved")
+        auto_mark(wake, i, "dismiss" if ev in ("dismiss", "supersede") else c.get("done") or "approved")
     if ev == "approve" and c.get("do") in ("send", "draft") and send_kind(c.get("text", "")) != "status question" \
             and not extra.get("aa"):
         auto_grant(str(c.get("to", "")))
@@ -5901,11 +5910,15 @@ def cop_patterns(days=30):
         ev = d.get("ev")
         if ev == "turn":
             for a in d.get("actions") or []:
-                turns.append((d["t"], a))
+                if not a.get("q") and a.get("do") != "ask":     # asks and their option cards: the answer decides them
+                    turns.append((d["t"], a))
         elif ev in ("approve", "dismiss") and isinstance(d.get("card"), dict) and (d.get("auto") or d.get("auto_undo")):
             seen.add((d["card"].get("do"), d["card"].get("to") or d["card"].get("id"), d["card"].get("why", "")))
         elif ev in ("approve", "dismiss") and isinstance(d.get("card"), dict):
             c = d["card"]
+            if c.get("q") or "pick" in d:                 # an ask's option cards: picked or not, the answer decides
+                seen.add((c.get("do"), c.get("to") or c.get("id"), c.get("why", "")))
+                continue
             k = (card_key(c), _group(c.get("to") or c.get("id") or ""))
             st = stats.setdefault(k, {"proposed": 0, "as-is": 0, "edited": 0, "dismissed": 0, "ignored": 0})
             if ev == "dismiss":
@@ -6262,7 +6275,8 @@ def cop_question_answer(qid, text, server=False, pick=""):
     the record is closed in the same locked step that checks it is open. A repeat gets {"already": the first answer,
     "prev": what its cards did} and runs nothing. server: the page has no cards for it (shown from the record, e.g.
     after a reload), so the record's cards for pick run here, once; the other options' cards are logged dismissed
-    (pick "": an answer in the owner's own words runs none). Returns {"ran": [{do, to, done|error}]} or {}."""
+    (pick "": an answer in the owner's own words runs none, and its cards are superseded: "free-text answer").
+    Returns {"ran": [{do, to, done|error}]} or {}."""
     res, take = {}, []
 
     def m(qs):
@@ -6299,14 +6313,23 @@ def cop_question_answer(qid, text, server=False, pick=""):
                 b = c["body"]
                 if b.get("q") == qid and b.get("for") not in res["picked"] and c["raised_at"] >= res["t"] - 5:
                     dec_note(c["id"], "dismissed", by="owner", how="answer", reason=f"you picked {pick}")
+        else:                                          # own words: every option card is superseded by the answer
+            for c in ds().pending(kind="card"):
+                if c["body"].get("q") == qid and c["raised_at"] >= res["t"] - 5:
+                    dec_note(c["id"], "superseded", by="owner", how="answer", reason=FREE_TEXT)
     if not server:
         return {}
     out = []
     for c in take:
         if c["ran"] == "dropped":
-            cop_log(ev="dismiss", card={k: v for k, v in c.items() if k != "ran"}, pick=pick or "(own words)")
+            if not pick:                               # own words: superseded by the answer, not the owner's no
+                cop_log(ev="supersede", card={k: v for k, v in c.items() if k != "ran"}, pick="(own words)", reason=FREE_TEXT)
+                if card_cid(c):
+                    dec_note(card_cid(c), "superseded", by="owner", how="answer", reason=FREE_TEXT)
+                continue
+            cop_log(ev="dismiss", card={k: v for k, v in c.items() if k != "ran"}, pick=pick)
             if card_cid(c):
-                dec_note(card_cid(c), "dismissed", by="owner", how="answer", reason=f"you answered {pick or 'in your own words'}")
+                dec_note(card_cid(c), "dismissed", by="owner", how="answer", reason=f"you answered {pick}")
             continue
         c.pop("ran")
         try:
@@ -10707,11 +10730,14 @@ def aa_history(days=60):
         ev = d.get("ev")
         if ev == "turn":
             for a in d.get("actions") or []:
-                turns[_card_id(a)] = (d["t"], a)
+                if not a.get("q") and a.get("do") != "ask":     # an ask and its option cards are never a card's answer
+                    turns[_card_id(a)] = (d["t"], a)
         elif ev in ("approve", "dismiss") and isinstance(d.get("card"), dict):
             seen.add(_card_id(d["card"]))
             if d.get("auto") or d.get("auto_undo") or d.get("aa"):
                 continue                                     # baton's own runs are not the owner's answers
+            if d["card"].get("q") or "pick" in d:
+                continue                                     # an ask's option cards follow the answer, not the card
             ans.append((d["t"], d["card"], "dismissed" if ev == "dismiss" else "edited" if d.get("edited") else "as-is"))
     for k, (t, a) in turns.items():
         if k not in seen and now - t > 3600 and not a.get("invalid"):

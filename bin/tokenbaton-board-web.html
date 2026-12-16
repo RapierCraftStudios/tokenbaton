@@ -978,6 +978,10 @@ svg.bars{height:auto}
 .decol{display:grid;gap:3px}.decb{display:grid;gap:1px;text-align:left;width:100%;padding:5px 8px;border-radius:6px;border:1px solid var(--line2);background:var(--panel2);color:var(--body);font:inherit;font-size:12px;cursor:pointer}
 .decb:hover{background:var(--hover);border-color:var(--focus)}.decb:focus-visible,.decbox .btn:focus-visible,.decbox .lnk:focus-visible{outline:2px solid var(--hl);outline-offset:1px}.decb.rec{border-color:var(--busy)}
 .decb .dbl{display:flex;gap:6px;align-items:baseline;font-weight:600}.decb .dbd{font-size:11px;color:var(--dim)}.decrb{font-size:9.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ink);background:var(--busy);border-radius:3px;padding:0 4px}
+/* an own-words answer waiting on one tap: Run the option it names / just send the words / edit */
+.aqc{border:1px solid var(--line2);border-radius:8px;padding:6px 8px;background:var(--panel2);display:flex;flex-direction:column;gap:4px;min-width:0}
+.aqcx{font-size:12px;color:var(--text2);overflow-wrap:anywhere;max-height:6.5em;overflow:auto}.aqcv{font-size:10px;color:var(--dim);border:1px solid var(--line2);border-radius:4px;padding:0 4px;white-space:nowrap}
+.aqcq{font-size:12.5px;color:var(--text)}.aqca{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.aqca .btn{min-height:32px}
 .dect{display:flex;gap:6px;align-items:flex-end}.dect textarea{flex:1;min-width:0;resize:none;font:inherit;font-size:12px;padding:4px 6px;border-radius:6px;border:1px solid var(--line2);background:var(--field);color:var(--body)}
 .deca{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.deca .lnk{color:var(--dim);font-size:11px;text-decoration:underline;background:none;border:0;cursor:pointer;padding:0}.deca .sp{flex:1}
 .decupd,.decedit{color:var(--text2);text-decoration:underline dotted;cursor:help}.deci.retired{border-left-color:var(--faint);opacity:.6}.deci.retired .dectt,.deci.retired .decw{text-decoration:line-through}.decret{color:var(--dim);font-size:11.5px}.decdiff{color:var(--text2)}
@@ -1775,7 +1779,7 @@ const ktok = n => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
 function actLine(it) {
   const a = it.activity, outs = (a.cards || []).map((c, i) => {   // live cards know their fate on this page
     const lc = (it.acts || [])[i];
-    if (lc) return lc.dismissed ? "dismissed" : lc.auto === "queued" ? "waiting (auto)" : lc.auto === "approved" ? "auto-run" : lc.done ? "approved" : (a.outcomes || [])[i] || "open";
+    if (lc) return lc.dismissed ? (lc.superseded ? "superseded" : "dismissed") : lc.auto === "queued" ? "waiting (auto)" : lc.auto === "approved" ? "auto-run" : lc.done ? "approved" : (a.outcomes || [])[i] || "open";
     return (a.outcomes || [])[i] || "open";
   });
   const cnt = {}; outs.forEach(o => cnt[o] = (cnt[o] || 0) + 1);
@@ -2939,6 +2943,83 @@ function aiBody(it, mi, live) {
   const txt = dsPre(copText(it.t).trim(), it, mi);
   return `<div class="ctext">${dsPost(md(txt), it) || (it.status ? "" : "…")}</div>${skChips(it)}`;     // asks: a label each (labsHTML); their options are in the tray
 }
+// ── own-words answers: an ask answered in the free-text box (often dictated) may plainly mean one of its options.
+// askMatch is cheap and local (the option's words, its description, yes/no/go intent; no model call): a clear match asks
+// 'Run "<option>"?' in place, one tap, and never runs an option's cards without that tap (they may merge or release). A
+// dictated answer with no clear match shows its text with Send / Edit first, so stray dictation is never an answer ──
+const AM_STOP = new Set(("a an the and or but so to of for in at by with from into onto it its it's this that these those is are was were be " +
+  "been being am i i'm we we're you your they them he she me us my our can could would should will shall may might must do does did done " +
+  "just like um uh uhm er erm ah hmm mm right well probably maybe perhaps think guess actually really also then there here what which " +
+  "when where who how as if let's lets gonna wanna kind sort thing stuff one bit please thanks thank").split(" "));
+const AM_WEAK = new Set("now today asap first all go".split(" "));      // in a label they say little on their own
+const AM_YES = new Set("yes yeah yea yep yup ya sure ok okay okey fine go lgtm approve approved agreed agree absolutely definitely sounds good".split(" "));
+const AM_NO = new Set("no nope nah not don't dont never cancel stop skip hold".split(" "));
+const AM_NEG = new Set("no not don't dont never without nope cannot can't cant won't wont shouldn't shouldnt".split(" "));
+const AM_OPP = {on: "off", off: "on", now: "later", later: "now", yes: "no", no: "yes", enable: "disable", disable: "enable", with: "without", without: "with", keep: "drop", drop: "keep"};
+function amToks(s) { return String(s || "").toLowerCase().replace(/[’‘]/g, "'").split(/[^a-z0-9']+/).map(w => w.replace(/^'+|'+$/g, "")).filter(Boolean); }
+function amStem(w) { w = w.replace(/'s$/, ""); return w.length > 4 ? w.replace(/(ing|ed|es|s)$/, "") : w; }
+function amHas(stems, st) { return stems.some(x => x === st || (st.length >= 5 && x.length >= 5 && (x.startsWith(st) || st.startsWith(x)))); }
+// {oi, score, words} when the text clearly means one option, else null. rec: the recommended option's index or -1
+function askMatch(text, opts, descs, rec) {
+  const raw = String(text || "").trim(); opts = opts || []; descs = descs || [];
+  if (!raw || opts.length < 1 || /\?\s*$/.test(raw)) return null;            // a question back is not an answer
+  const T = amToks(raw); if (!T.length || T.length > 150) return null;
+  const S = T.map(amStem), head = T.slice(0, 8), lo = raw.toLowerCase();
+  // the first word of intent wins: "yes, and don't ask again" is a yes; "don't"/"not" are a no only up front
+  const yi = head.findIndex(w => AM_YES.has(w)), ni = head.findIndex((w, i) => AM_NO.has(w) && (i < 2 || !AM_NEG.has(w)));
+  const yes = (yi >= 0 && (ni < 0 || yi < ni)) || (ni < 0 && /\b(do it|go ahead|go for it|sounds good|let's do|ship it)\b/.test(lo));
+  const no = ni >= 0 && (yi < 0 || ni < yi) && !/\bno problem\b/.test(lo);
+  const extra = T.filter(w => !AM_STOP.has(w) && !AM_YES.has(w) && !AM_NO.has(w)).length;    // words beyond yes/no
+  const negAt = i => T.slice(Math.max(0, i - 3), i).some(w => AM_NEG.has(w));
+  const scores = opts.map((o, oi) => {
+    const L = amToks(o), words = [];
+    let tot = 0, got = 0, content = 0;
+    const pure = L.length > 0 && L.every(w => AM_YES.has(w) || AM_NO.has(w) || AM_STOP.has(w));   // "Yes", "No", "OK"
+    if (pure) { const y = L.some(w => AM_YES.has(w)), hit = y ? yes : no;          // a bare "yes" says more than a yes in a long answer
+      return {oi, score: hit ? (extra > 3 ? 0.7 : 1) : 0, words: [], content: hit ? 1 : 0}; }
+    for (const [j, w] of L.entries()) {
+      if (AM_STOP.has(w)) continue;
+      const lneg = L.slice(Math.max(0, j - 3), j).some(x => AM_NEG.has(x));            // "don't ask again" in the label too
+      const st = amStem(w), wt = AM_WEAK.has(w) || AM_YES.has(w) ? 0.3 : /^\d+$/.test(w) ? 0.5 : 1; tot += wt;   // "#12": rarely said aloud
+      const i = S.findIndex(x => x === st || amHas([x], st));
+      if (i >= 0) { if (!AM_NEG.has(w) && negAt(i) !== lneg) got -= wt; else { got += wt; words.push(T[i]); if (wt === 1) content++; } }
+      else if (AM_OPP[w] && T.includes(AM_OPP[w])) got -= wt / 2;                           // "subs on" vs "subs off"
+      else if (AM_YES.has(w) && yes) got += wt;
+    }
+    let score = tot ? Math.max(0, got) / tot : 0;
+    const D = amToks(descs[oi]).filter(w => !AM_STOP.has(w) && w.length > 2).map(amStem);
+    if (D.length) score += 0.15 * D.filter(d => S.includes(d)).length / D.length;          // its description, lightly
+    if (oi === rec && yes) score += 0.15;                                           // "yeah …" leans to the recommendation
+    return {oi, score: Math.min(1.2, score), words, content};
+  }).sort((a, b) => b.score - a.score);
+  const [b1, b2] = scores;
+  if (!b1 || b1.score < 0.6 || !b1.content || (b2 && b1.score - b2.score < 0.25)) return null;
+  return {oi: b1.oi, score: +b1.score.toFixed(2), words: b1.words};
+}
+// a box was filled by voice: baton's own dictation (a plain input event, no inputType), the OS's ("insertFromDictation"),
+// or a phone keyboard's speech button (several words land in one insert). Typing and pasting are not
+function amVoiceInput(e) {
+  if (typeof InputEvent === "undefined" || !(e instanceof InputEvent)) return true;
+  if (e.inputType === "insertFromDictation") return true;
+  return /^insert(Text|CompositionText|ReplacementText)$/.test(e.inputType || "") && String(e.data || "").trim().split(/\s+/).length >= 3;
+}
+const AQC = {};     // an answer waiting on its one tap, by box: "d:<tray item id>" or "q:<qid>@<t>" → {text, oi, voice, opt}
+function aqcNeed(k, text, opts, descs, rec, voice) {     // true: the box shows a confirm instead of sending now
+  const m = askMatch(text, opts, descs, rec);
+  if (!m && !voice) return false;
+  AQC[k] = {text, oi: m ? m.oi : -1, voice: !!voice, opt: m ? opts[m.oi] : "", words: m ? m.words : []};
+  return true;
+}
+function aqcHTML(k, tray) {
+  const C = AQC[k]; if (!C) return "";
+  const B = (w, cls, label, title) => `<button class="${cls}" ${tray ? `data-dec="aqc" ` : ""}data-aqc="${w}" title="${esc(title)}">${label}</button>`;
+  return `<div class="aqc" data-aqk="${esc(k)}" role="group" aria-label="Confirm your answer">
+    <div class="aqcx">“${esc(C.text.length > 240 ? C.text.slice(0, 239) + "…" : C.text)}”${C.voice ? ` <span class="aqcv">dictated</span>` : ""}</div>
+    <div class="aqcq">${C.oi >= 0 ? `Run “<b>${esc(C.opt)}</b>”?` : "Send this as your answer?"}</div>
+    <div class="aqca">${C.oi >= 0 ? B("run", "btn pri", "Run", `Pick “${C.opt}”: its cards run, with your words passed on`) + B("text", "btn", "Just send my text", "Send your words only: no option's cards run")
+      : B("text", "btn pri", "Send", "Send your words as the answer")}${B("edit", "lnk", "Edit", "Back to the box to change it")}</div></div>`;
+}
+// ── end own-words answers ──
 function askRec(q) {                     // which option is recommended: the server says (q.rec); older items: match the label
   if (Number.isInteger(q.rec)) return q.rec;
   const r = String(q.recommend || "").trim().toLowerCase(); let best = -1, n = 0;
@@ -2980,7 +3061,7 @@ function askHTML(q, mi, ci, it) {
       return `<div class="dqow"><button class="dqb ${oi === rec ? "rec" : ""}" data-qo="${oi}"><span class="dqbl">${esc(o)}${oi === rec ? `<span class="dqrb">Recommended</span>` : ""}</span>${descs[oi] ? `<span class="dqbd">${esc(named(descs[oi]))}</span>` : ""}${sd ? `<span class="dqbn">runs: ${sd}</span>` : ""}</button>
         ${mine.length ? `<details class="dqpv" ${COP.pv.has(q.q + ":" + oi) ? "open" : ""}><summary data-pv="${esc(q.q + ":" + oi)}">what it sends</summary>${mine.map(x => cardHTML(x.c, mi, x.i, true)).join("")}</details>` : ""}</div>`; }).join("")}</div>
     ${rec < 0 && q.recommend ? `<div class="dqr">Recommended: ${esc(named(q.recommend))}</div>` : ""}
-    <div class="dqt"><textarea rows="1" placeholder="Something else? Answer in your own words…" data-qtxt>${esc(COP.qtxt[q.q] || "")}</textarea><button class="btn" data-qsend>Send</button></div>
+    ${AQC["q:" + q.q + "@" + (q.t ?? "")] ? aqcHTML("q:" + q.q + "@" + (q.t ?? "")) : `<div class="dqt"><textarea rows="1" placeholder="Something else? Answer in your own words…" data-qtxt>${esc(COP.qtxt[q.q] || "")}</textarea><button class="btn" data-qsend>Send</button></div>`}
     <div class="dqf"><button class="lnk" data-qdis title="Drop this question">Dismiss question</button></div>
     ${loose.map(x => cardHTML(x.c, mi, x.i, true)).join("")}</div>`;
 }
@@ -2996,6 +3077,7 @@ function askStHTML(S) {
 // any redraw or server reply
 function askLockNow(box, o, S) {
   box.classList.add("locked"); box.querySelectorAll("button[data-qo],[data-qsend],[data-qdis],textarea").forEach(b => { b.disabled = true; });
+  box.querySelector(".aqc")?.remove();
   if (o) o.classList.add("sel");
   box.insertAdjacentHTML("beforeend", askStHTML(S));
 }
@@ -3023,14 +3105,17 @@ async function copAnswer(S) {       // one answer per question, once: the server
   S.st = "done"; S.res = res.join(", ") || (bad.length ? "✕ " + bad.join("; ") : "");
   if (S.q) {                                            // a reply's ask: answered, the other options' cards dropped
     S.q.answered = text;
-    for (const [i, c] of COP.items[S.mi].acts.entries()) if (!(cards || []).some(x => x.ci === i) && c.q === qid && c.do !== "ask" && !c.done && !c.dismissed && !c.busy) { c.dismissed = true; copLogCard("dismiss", c); }
+    // own words: the cards are superseded by the answer (not your no to them; the learner never counts it)
+    for (const [i, c] of COP.items[S.mi].acts.entries()) if (!(cards || []).some(x => x.ci === i) && c.q === qid && c.do !== "ask" && !c.done && !c.dismissed && !c.busy) {
+      c.dismissed = true; if (opt === undefined) { c.superseded = "free-text answer"; copLogCard("supersede", c); } else copLogCard("dismiss", c); }
   }
   redraw();
   const note = opt === undefined ? " (my own words, not one of the options: none of the option cards ran, nothing was sent to the session)"
     : bad.length ? ` (${ran ? `${ran} of its cards ran; ` : ""}${bad.length > 1 ? bad.length + " cards" : "its card"} didn't: ${bad.join("; ")}${ran ? "" : "; nothing was sent"})`
     : ran ? ` (I approved ${ran > 1 ? "its " + ran + " cards" : "the card for it"})`
     : j.norec ? " (baton has no record of this question's cards: nothing was sent)" : " (no card was tied to this option: nothing was sent)";
-  const msg = `ANSWER [${qid}] ${title}: ${text}${note}`;
+  const said = S.said && S.said !== text ? ` — in my words: “${String(S.said).replace(/\s+/g, " ").slice(0, 600)}”` : "";
+  const msg = `ANSWER [${qid}] ${title}: ${text}${note}${said}`;
   const qc = copOfQ(qid);
   if (qc !== COP.cur) return copSendTo(qc, msg);        // another copilot's question (answered from the tray): to it
   if (COP.busy) copQueue(msg, "answer " + qid); else copSend(msg);
@@ -3192,7 +3277,7 @@ async function copQsLoad(quiet) {       // quiet (the poll): redraw only when th
     ch = qs.map(q => q.id).join() !== COP.qs.map(q => q.id).join(); COP.qs = qs; COP.qclosed = j.closed || []; COP.qsT = t; } catch (e) {}
   if (!quiet || ch) { copQsDraw(); copDraw(); }
 }
-COP.qsT = 0; COP.qtxt = {}; COP.pv = new Set(); COP.qst = {}; COP.qclosed = [];   // qst: answers given from this page ("id@t"); qclosed: closed questions   // pv: option previews the user opened (kept across redraws)               // what the user typed into a question's reply box survives redraws
+COP.qsT = 0; COP.qtxt = {}; COP.qtxtv = {}; COP.pv = new Set(); COP.qst = {}; COP.qclosed = [];   // qst: answers given from this page ("id@t"); qclosed: closed questions   // pv: option previews the user opened (kept across redraws)               // what the user typed into a question's reply box survives redraws
 function copQsDraw() {                    // open questions not shown in a reply on this page (after a reload, older turns)
   const el = $("#copqs"); if (!el) return decDraw(); foldSoon();
   const inline = new Set(COP.items?.flatMap(it => (it.acts || []).filter(c => c.do === "ask").map(c => c.q)) || []);
@@ -3212,21 +3297,36 @@ function copQClick(e) {
   if (!q) return false;
   const S0 = askState(q);
   if (e.target.closest("[data-qretry]")) { if (S0?.st === "error") { S0.st = "sending"; S0.tries++; copDraw(); copQsDraw(); copAnswer(S0); } return true; }
+  const ak = "q:" + qid + "@" + (q.t ?? ""), ab = e.target.closest("[data-aqc]");
   // one answer per question: once picked (sending, done or failed) every further click, tap or key is ignored silently
   if (e.target.closest("[data-qo],[data-qsend],[data-qdis]") && (q.answered || q.qdismissed || S0 || box.classList.contains("locked"))) return true;
-  const start = (pick, oi, o) => {
+  const start = (pick, oi, o, said) => {
     const it = mi >= 0 ? COP.items[mi] : null;
     const cards = !it ? null : oi < 0 ? [] : it.acts.flatMap((c, i) => c.q === qid && c.do !== "ask" && c.for === pick && !c.done && !c.dismissed && !c.invalid ? [{mi, ci: i}] : []);
-    const S = {qid, title: q.title, pick, oi, cards, st: "sending", tries: 1, t0: Date.now(), mi, q: it ? q : null, rec};
+    const S = {qid, title: q.title, pick, oi, cards, st: "sending", tries: 1, t0: Date.now(), mi, q: it ? q : null, rec, said};
     if (it) q.qst = S; else COP.qst[qid + "@" + q.t] = S;
     askLockNow(box, o, S);                                // within the frame of the click
     requestAnimationFrame(() => setTimeout(() => { COP.v++; decDraw(); copAnswer(S); }));   // the network starts after the feedback is painted; the queue drops it then
   };
   const o = e.target.closest("[data-qo]");
   if (o) { start(q.options[+o.dataset.qo], +o.dataset.qo, o); return true; }
+  if (ab) {                                              // the one tap on an own-words answer: run the option, send the words, or edit
+    const C = AQC[ak]; if (!C) return true; delete AQC[ak];
+    if (ab.dataset.aqc === "edit") { COP.qtxt[qid] = C.text; COP.qtxtv[qid] = C.voice; const g = box.querySelector(".aqc");
+      if (g) g.outerHTML = `<div class="dqt"><textarea rows="1" placeholder="Something else? Answer in your own words…" data-qtxt>${esc(C.text)}</textarea><button class="btn" data-qsend>Send</button></div>`;
+      box.querySelector("[data-qtxt]")?.focus(); return true; }
+    if (ab.dataset.aqc === "run" && C.oi >= 0) start(q.options[C.oi], C.oi, box.querySelector(`[data-qo="${C.oi}"]`), C.text); else start(C.text, -1, null);
+    return true;
+  }
   if (e.target.closest("[data-qsend]")) {
     const t = box.querySelector("[data-qtxt]").value.trim(); if (!t) return true;
-    delete COP.qtxt[qid]; start(t, -1, null); return true;
+    const src = rec || q, voice = COP.qtxtv[qid];
+    delete COP.qtxt[qid]; delete COP.qtxtv[qid];
+    if (aqcNeed(ak, t, q.options, q.descs || src.descs, askRec(src), voice)) {      // in place, in the click's frame
+      const row = box.querySelector(".dqt"); if (row) row.outerHTML = aqcHTML(ak);
+      box.querySelector('.aqc .btn.pri')?.focus({preventScroll: true}); return true;
+    }
+    start(t, -1, null); return true;
   }
   const done = how => { if (mi >= 0) { q.qdismissed = true; for (const c of COP.items[mi].acts) if (c.q === qid && c.do !== "ask" && !c.done && !c.dismissed && !c.busy) { c.dismissed = true; copLogCard("dismiss", c); } } copDraw(); copQsDraw(); };
   if (e.target.closest("[data-qdis]")) {
@@ -3249,7 +3349,7 @@ const newHx = c => { const h = c.harness && c.harness !== "claude" ? ((D.harness
   return h ? "<b>" + esc(h) + "</b>" + (c.account ? " on " + esc(c.account) : "") + (c.model ? " · model " + esc(c.model) : "") : c.account ? "Claude Code on account " + esc(c.account) : ""; };
 function cardFold(c, mi, ci, s) {         // a spent card as one line (done, auto-run, dismissed, couldn't run, undone)
   const who = c.do === "new" ? c.dir : c.do === "tab" || c.do === "layout" || c.do === "watch" ? "" : s ? nm(s) : c.goal && !c.to ? goalName(c.goal) : c.to || "";
-  const st = c.invalid ? "couldn't run: " + c.invalid : c.auto === "undone" ? "undone" : c.dismissed ? "dismissed" : (c.done || "done") + (c.auto === "done" || c.aauto === "ran" ? " · automatically" : "");
+  const st = c.invalid ? "couldn't run: " + c.invalid : c.auto === "undone" ? "undone" : c.dismissed ? (c.superseded ? "superseded (" + c.superseded + ")" : "dismissed") : (c.done || "done") + (c.auto === "done" || c.aauto === "ran" ? " · automatically" : "");
   return `<div class="card spent fold${c.invalid ? " bad" : ""} k-${c.do}" data-card="${mi}:${ci}" data-fold="${mi}:${ci}" title="Show the card">${c.invalid || c.dismissed || c.auto === "undone" ? CI.x : CI.check}<span class="cfl"><b>${DO_LABEL[c.do] || c.do}</b>${who ? ` · ${esc(who)}` : ""} · ${esc(named(st))}</span></div>`;
 }
 function cardHTML(c, mi, ci, opt) {      // opt: a question's option card: no buttons of its own, it runs with the pick
@@ -3478,11 +3578,11 @@ function labInfo(c, mi, it, S) {  // {head, st, cls, due}: cls open (waits on yo
   const head = (LAB_VERB[c.do] || c.do) + (c.do === "key" ? " " + c.key : "") + (t ? " → " + named(t) : "");
   if (c.invalid) return {head, st: "couldn't run", more: "couldn't run: " + named(c.invalid), cls: "done bad"};
   const sx = c.item && typeof DS !== "undefined" ? (DS.want.add(c.item), DS.refs.get(c.item)) : null;   // the decision store's word on this version
-  if (sx?.status === "superseded") return {head, st: "replaced by " + sx.replaced_by, more: named(sx.line), cls: "done"};
+  if (sx?.status === "superseded") return {head, st: sx.replaced_by ? "replaced by " + sx.replaced_by : "superseded", more: named(sx.line), cls: "done"};
   if (sx?.status === "retracted") return {head, st: "retracted", more: named(sx.line), cls: "done"};
   if (sx?.status === "expired" && !c.done) return {head, st: "expired", more: named(sx.line), cls: "done"};
   if (c.auto === "undone") return {head, st: "undone", cls: "done"};
-  if (c.dismissed) return {head, st: "dismissed", cls: "done"};
+  if (c.dismissed) return {head, st: c.superseded ? "superseded" : "dismissed", more: c.superseded || undefined, cls: "done"};
   if (c.done) { const run = /…$/.test(c.done) || c.done === "approved · queued";
     const st = run ? c.done.replace(" · queued", "") : LAB_DONE[c.do] || String(c.done).split(" (")[0];
     return {head, st, more: run || st === c.done ? "" : named(c.done), cls: run ? "busy" : "done"}; }
@@ -3938,7 +4038,7 @@ async function copApprove(mi, ci, btn, pick) {
 // proposals nobody approved, sessions asking), rendered from D alone: no fetch to open it. One render function feeds
 // every place it shows: the copilot panel's top section (#copdec), panel tiles of kind "decisions", and the phone sheet
 // (#decsheet). A click hides the item in the same frame (DEC.gone) and the server confirms on the next poll ──
-const DEC = {gone: new Map(), ung: new Set(), x: new Set(), txt: {}, edit: new Set(), ed: {}, v: 0, later: false, open: LS("baton.decopen", true), sheet: false, hold: new Map(), last: null};
+const DEC = {gone: new Map(), ung: new Set(), x: new Set(), txt: {}, txtv: {}, edit: new Set(), ed: {}, v: 0, later: false, open: LS("baton.decopen", true), sheet: false, hold: new Map(), last: null};
 const decD = () => D.decisions || {items: [], later: [], n: 0};
 // the server's items (minus those handled on this page, and the server's copy of a card about to run by itself) and this
 // page's own (decLocal: a chat card or question the server doesn't hold yet, or a card in its undo window)
@@ -4015,7 +4115,7 @@ function decItemHTML(x, snoozed) {
     body += (x.context ? `<div class="decc" title="${esc(named(x.context))}">${esc(named(x.context))}</div>` : "")
       + `<div class="decol">${(x.options || []).map((o, i) => `<button class="decb${i === rec ? " rec" : ""}" data-dec="answer" data-o="${i}" title="${i === rec ? "Recommended: " : ""}${esc(o)}"><span class="dbl">${esc(o)}${i === rec ? `<span class="decrb">Recommended</span>` : ""}</span>${descs[i] ? `<span class="dbd">${esc(named(descs[i]))}</span>` : ""}</button>`).join("")}</div>`
       + (rec < 0 && x.recommend ? `<div class="decc">Recommended: ${esc(named(x.recommend))}</div>` : "")
-      + `<div class="dect"><textarea rows="1" data-dec-txt placeholder="Something else? Answer in your own words…" title="Enter sends · Shift+Enter new line">${esc(DEC.txt[x.id] || "")}</textarea><button class="btn" data-dec="send" title="Send this answer instead of an option">Send</button></div>`;
+      + (AQC["d:" + x.id] ? aqcHTML("d:" + x.id, true) : `<div class="dect"><textarea rows="1" data-dec-txt placeholder="Something else? Answer in your own words…" title="Enter sends · Shift+Enter new line">${esc(DEC.txt[x.id] || "")}</textarea><button class="btn" data-dec="send" title="Send this answer instead of an option">Send</button></div>`);
     main = x.sketch ? `<button class="btn" data-dec="sketch" title="Open the sketch for this decision">${CI.pen}sketch</button>` : "";
   } else if (z === "approval") {
     const c = x.card || {}, tx = c.do === "send" || c.do === "draft" ? c.text : c.do === "new" ? c.prompt : "";
@@ -4149,7 +4249,7 @@ async function decApprove(x) {
   if (syn && COP.items.at(-1) === syn) { COP.items.pop(); copDraw(); }
   DEC.v++; decDraw();
 }
-async function decAnswer(x, oi, text) {        // a question, exactly as the chat's "Pending questions" block answers a record-only one
+async function decAnswer(x, oi, text, said) {        // a question, exactly as the chat's "Pending questions" block answers a record-only one
   decGone(x.id); decDraw();
   await decReady();
   const pick = oi >= 0 ? x.options[oi] : text;
@@ -4161,13 +4261,13 @@ async function decAnswer(x, oi, text) {        // a question, exactly as the cha
     if (ci < 0) continue;
     if (!A.some(c => c.q === x.q && c.do !== "ask")) break;            // no option cards here: the server runs its record's
     const q = A[ci], cards = oi < 0 ? [] : A.flatMap((c, i) => c.q === x.q && c.do !== "ask" && c.for === pick && !c.done && !c.dismissed && !c.invalid ? [{mi, ci: i}] : []);
-    const S = q.qst = {qid: x.q, title: x.title, pick, oi, cards, st: "sending", tries: 1, t0: Date.now(), mi, q, rec: null};
+    const S = q.qst = {qid: x.q, title: x.title, pick, oi, cards, st: "sending", tries: 1, t0: Date.now(), mi, q, rec: null, said};
     COP.v++; decDraw(); await copAnswer(S);
     if (S.st === "error") { delete q.qst; decFail(x, S.err || "didn't go through"); }
     setTimeout(poll, 300); return;
   }
   const rec = COP.qs.find(q => q.id === x.q) || {id: x.q, t: x.t, title: x.title, context: x.context, recommend: x.recommend, rec: x.rec, options: x.options, descs: x.descs, to: x.to, sketch: x.sketch};
-  const S = {qid: x.q, title: x.title, pick, oi, cards: null, st: "sending", tries: 1, t0: Date.now(), mi: -1, q: null, rec};
+  const S = {qid: x.q, title: x.title, pick, oi, cards: null, st: "sending", tries: 1, t0: Date.now(), mi: -1, q: null, rec, said};
   COP.qst[rec.id + "@" + rec.t] = S; copQsDraw();
   await copAnswer(S);
   if (S.st === "error") { delete COP.qst[rec.id + "@" + rec.t]; decFail(x, S.err || "didn't go through"); copQsDraw(); }
@@ -4247,7 +4347,7 @@ document.addEventListener("click", e => {
   // the same item within 500 ms is ignored, so a double tap never answers or approves twice. An item that answers leaves
   // the queue and the next one slides under the pointer: the rest of that double or triple click (a pointer click with
   // detail > 1, or one within 24 px of the last action's spot) must not act on the newcomer. Any other card goes through.
-  const ACT = act === "approve" || act === "answer" || act === "send" || act === "key" || act === "dismiss";
+  const ACT = act === "approve" || act === "answer" || act === "send" || act === "key" || act === "dismiss" || (act === "aqc" && b.dataset.aqc !== "edit");   // Run / Send right under a double-tapped Send: held
   if (ACT && decHeld(x.id, e)) return;
   if (act === "edit") { DEC.edit.add(x.id); DEC.v++; decDraw(); const f = $(`.deci[data-id="${CSS.escape(x.id)}"] [data-dec-ed]`, b.closest(".decbox,.decsheet")); f?.focus(); return; }
   if (act === "cancel") { DEC.edit.delete(x.id); delete DEC.ed[x.id]; DEC.v++; return decDraw(); }
@@ -4263,14 +4363,22 @@ document.addEventListener("click", e => {
       setTimeout(() => { if (!DEC.gone.has(x.id)) decAnswer(x, option, ""); }, 0);
     } else decAnswer(x, option, "");
   }
-  else if (act === "send") { const t = $("[data-dec-txt]", row).value.trim(); if (!t) return; delete DEC.txt[x.id]; decAnswer(x, -1, t); }
+  else if (act === "send") { const t = $("[data-dec-txt]", row).value.trim(); if (!t) return; const voice = DEC.txtv[x.id]; delete DEC.txt[x.id]; delete DEC.txtv[x.id];
+    if (aqcNeed("d:" + x.id, t, x.options, x.descs, askRec(x), voice)) {              // in place, in the tap's frame
+      const r = row.querySelector(".dect"); if (r) r.outerHTML = aqcHTML("d:" + x.id, true);
+      DEC.v++; row.querySelector(".aqc .btn.pri")?.focus({preventScroll: true}); return; }
+    decAnswer(x, -1, t); }
+  else if (act === "aqc") { const k = "d:" + x.id, C = AQC[k]; if (!C) return; delete AQC[k];
+    if (b.dataset.aqc === "edit") { DEC.txt[x.id] = C.text; if (C.voice) DEC.txtv[x.id] = true; DEC.v++; decDraw(); $(`.deci[data-id="${CSS.escape(x.id)}"] [data-dec-txt]`, b.closest(".decbox,.decsheet") || document)?.focus(); return; }
+    if (b.dataset.aqc === "run" && C.oi >= 0) decAnswer(x, C.oi, "", C.text); else decAnswer(x, -1, C.text); }
   else if (act === "key") decKey(x, b.dataset.k);
   else if (act === "dismiss") decOp(x, "dismiss");
   else if (act === "retract") decOp(x, "retract");
   else if (act === "snooze") decOp(x, "snooze", b.dataset.until);
   else if (act === "unsnooze") decOp(x, "unsnooze");
 });
-document.addEventListener("input", e => { const t = e.target.closest?.("[data-dec-txt]"); if (t) DEC.txt[t.closest(".deci").dataset.id] = t.value;
+document.addEventListener("input", e => { const t = e.target.closest?.("[data-dec-txt]"); if (t) { const id = t.closest(".deci").dataset.id; DEC.txt[id] = t.value;
+    if (!t.value.trim()) delete DEC.txtv[id]; else if (amVoiceInput(e)) DEC.txtv[id] = true; }
   const u = e.target.closest?.("[data-dec-ed]"); if (u) (DEC.ed[u.closest(".deci").dataset.id] ||= {})[u.dataset.decEd] = u.value; });   // an edit in progress survives redraws
 document.addEventListener("keydown", e => {
   const t = e.target.closest?.("[data-dec-txt],[data-dec-ed]");
@@ -4736,7 +4844,8 @@ function copInit() {
       if (CT_OPEN.has(id)) CT_OPEN.delete(id); else { CT_OPEN.add(id); if (t?.state === "answered") ctRead([id]); }   // opening it is reading it
       copTasks(); }
   });
-  document.addEventListener("input", e => { const t = e.target.closest?.("[data-qtxt]"); if (t) COP.qtxt[t.closest(".dq").dataset.qid] = t.value; });
+  document.addEventListener("input", e => { const t = e.target.closest?.("[data-qtxt]"); if (!t) return; const id = t.closest(".dq").dataset.qid; COP.qtxt[id] = t.value;
+    if (!t.value.trim()) delete COP.qtxtv[id]; else if (amVoiceInput(e)) COP.qtxtv[id] = true; });
   const copLogClick = e => {
     const lb = e.target.closest("[data-lab]"); if (lb) { labGo(lb.dataset.lab); return; }
     const dc = e.target.closest("[data-dref]"); if (dc) { dsGo(dc.dataset.dref); return; }

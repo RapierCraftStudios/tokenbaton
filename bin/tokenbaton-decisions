@@ -11,6 +11,7 @@ Items (kind):
 
 Lifecycle (status):
   pending → approved | answered | auto          a decision was taken (by whom, when, how)
+          (an ask's option card the owner's own-words answer left unrun is superseded, reason "free-text answer")
           → dismissed | expired | superseded | retracted | resolved     closed with no run
   approved | answered | auto → executed | failed
   failed → approved | auto | executed          (a failed run gives the card back for another try)
@@ -350,6 +351,8 @@ class Store:
         st = it["status"]
         if st in NO_RUN:
             by = {"owner": "you", "copilot": "the copilot"}.get(it["decided_by"], it["decided_by"])
+            if st == "superseded" and not it["replaced_by"] and it["reason"]:
+                return f"it was superseded ({it['reason']})"
             return NO_RUN[st].format(replaced_by=it["replaced_by"] or "a newer version",
                                      by_reason=(f" by {by}" if by else "") + (f": {it['reason']}" if it["reason"] else ""),
                                      reason_s=f" ({it['reason']})" if it["reason"] else "", how=it["how"] or "elsewhere")
@@ -392,8 +395,9 @@ def status_line(it, now_t=None):
     if st == PENDING:
         return "pending" + (f" (replaces {it['replaces']})" if it.get("replaces") else "")
     dec, by, at = it.get("decision") or "", who(it.get("decided_by")), hm(it.get("decided_at"))
-    if st == "superseded":
-        return f"superseded {at} by {it['replaced_by']}"
+    if st == "superseded":                        # by a newer version, or (no replacement) by the owner's own-words answer
+        return f"superseded {at} by {it['replaced_by']}" if it.get("replaced_by") else \
+            f"superseded {at}" + (f" ({it['reason']})" if it.get("reason") else "")
     if st == "retracted":
         return f"retracted {at} by {by}" + (f": {it['reason']}" if it.get("reason") else "")
     if st in ("dismissed", "expired"):
