@@ -33,6 +33,12 @@ check("pending send: 'send → lanes · waiting'", T(L(card())) === "send → la
 check("pending is the open class", L(card()).cls === "open");
 check("exit sent: 'exit → header · exit sent', muted", (x => T(x) === "exit → header · exit sent" && x.cls === "done")(L(card({do: "exit", to: "%2", done: "sent /exit"}))), T(L(card({do: "exit", to: "%2", done: "sent /exit"}))));
 check("done: the title carries the server's whole result", /title="start → x · started in worktree fix \(fix\) · on tracker k1"/.test(M.labHTML(card({do: "new", to: "", name: "x", done: "started in worktree fix (fix) · on tracker k1"}), 0, 0, fresh, [])));
+const blkS = [{kind: "approval", id: "c:9", card: {do: "exit", to: "%2"}, blocked: "not a git checkout: use archive instead"}];
+check("exit blocked (the server's tray says so): 'exit → header · blocked', muted, waits on nobody", (x => T(x) === "exit → header · blocked" && x.cls === "done bad" && x.more === "blocked: not a git checkout: use archive instead")(L(card({do: "exit", to: "%2", text: undefined}), fresh, blkS)), L(card({do: "exit", to: "%2", text: undefined}), fresh, blkS));
+check("exit blocked when proposed, before the tray holds it: blocked from the card", T(L(card({do: "exit", to: "%2", text: undefined, blocked: "untracked files"}), fresh, null)) === "exit → header · blocked");
+check("exit the tray holds unblocked (cleaned up since): waiting again", T(L(card({do: "exit", to: "%2", text: undefined, blocked: "untracked files"}), fresh, [{kind: "approval", id: "c:9", card: {do: "exit", to: "%2"}}])) === "exit → header · waiting");
+check("a blocked exit card is no local tray item waiting on you", (x => x.length === 1 && x[0].blocked === "untracked files" && !x[0].batch)((env.COP.items = [{k: "ai", doneAt: now - 1000, acts: [card({do: "exit", to: "%2", text: undefined, blocked: "untracked files"})]}], M.decLocal([]))), M.decLocal([]));
+env.COP.items = [];
 check("couldn't run: the title says why", /title="exit → header · couldn&#39;t run: can&#39;t end it now|title="exit → header · couldn't run: can't end it now/.test(M.labHTML(card({do: "exit", to: "%2", invalid: "can't end it now: untracked files"}), 0, 0, fresh, [])), M.labHTML(card({do: "exit", to: "%2", invalid: "can't end it now: untracked files"}), 0, 0, fresh, []));
 check("send done: 'sent', the server's long text cut at its note", T(L(card({done: "sent (it had changed: was idle, now busy)"}))) === "send → lanes · sent");
 check("approved, in flight: 'sending…' is busy", (x => x.st === "sending…" && x.cls === "busy")(L(card({done: "sending…"}))));

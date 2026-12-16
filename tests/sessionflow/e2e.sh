@@ -160,12 +160,12 @@ waitfor '[[ "$(sess "$P3" state)" == busy ]]' 40
 ok '[[ "$(sess "$P3" state)" == busy ]]' "P3 shows as busy"
 refuse "$P3" "busy session" "it is working"
 RN="$(api /api/new "$(newreq "$F/plain" "plain one" "" false)")"; PN="$(jq -r '.id // empty' <<<"$RN")"; settle "$PN"
-refuse "$PN" "non-git folder" "not a git repository"
+refuse "$PN" "non-git folder" "not a git checkout: use archive instead"
 
 echo "== exit via batch =="
 RXB="$(api /api/copilot/batch "$(jf --arg a "$PB" --arg n "$PN" '{cards:[{do:"exit",i:0,to:$a},{do:"exit",i:1,to:$n}]}')")"; echo "$RXB" | sed 's/^/   /'
 ok '[[ "$(jq -rs "[.[]|select(.i==0)][0].done" <<<"$RXB")" == "sent /exit" ]]' "batch exit on the clean session: sent /exit"
-ok '[[ "$(jq -rs "[.[]|select(.i==1)][0].error" <<<"$RXB")" == "not ending it: "*"not a git repository"* ]]' "batch exit on the non-git session: error line with the reason"
+ok '[[ "$(jq -rs "[.[]|select(.i==1)][0].error" <<<"$RXB")" == "not ending it: not a git checkout: use archive instead" ]]' "batch exit on the non-git session: error line with the reason"
 waitfor '[[ "$(typed "$PB")" == "/exit" ]]' 20
 ok '[[ "$(typed "$PB")" == "/exit" && -z "$(typed "$PN")" ]]' "batch: /exit reached only the clean one"
 

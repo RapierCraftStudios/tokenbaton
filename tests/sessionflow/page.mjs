@@ -72,7 +72,7 @@ try {
   check("new card: tracker line shows the tracker's title", /tracker Login redirect fix/.test(t), t);
   t = await text("exit");
   check("exit card: labelled End session", /End session/i.test(t), t);
-  check("exit card: says when it sends /exit", /sends \/exit once it is idle, its worktree clean and every commit pushed/.test(t), t);
+  check("exit card: says when it sends /exit", /sends \/exit once it is idle, its git checkout clean and every commit pushed/.test(t), t);
   check("exit card: has Approve and Dismiss", await ev(`!!${CARD("exit")}?.querySelector('[data-dec="approve"], [data-cx="ok"]') && !!${CARD("exit")}?.querySelector('[data-dec="dismiss"], [data-cx="dismiss"]')`));
   check("the chat shows labels only: 'start → Fix login · waiting', 'exit → … · waiting'", await ev(`/^start → Fix login · waiting$/.test(${ltitle("new")}) && /^exit → .+ · waiting$/.test(${ltitle("exit")}) && !document.querySelector("#coplog .card, #coplog [data-cx]")`), await ev(`[${ltitle("new")}, ${ltitle("exit")}]`));
   await shot("1-cards-proposed");
@@ -85,7 +85,7 @@ try {
   await click(APPROVE("exit"));
   check("exit card on a dirty session: its label shows the server's reason",
     await until(`/failed: not ending it: untracked files/.test(${ltitle("exit")})`, 15000), await ev(ltitle("exit")));
-  check("exit card: back in the tray with Approve, and not marked done", await until(`!!${APPROVE("exit")} && !/ · (exit sent|sent)/.test(${ltitle("exit")})`, 8000), await text("exit"));
+  check("exit card: back in the tray with the reason and Try again, and not marked done", await until(`!!${APPROVE("exit")} && /not ending it: untracked files/.test(${CARD("exit")}?.innerText || "") && !/ · (exit sent|sent)/.test(${ltitle("exit")})`, 8000), await text("exit"));
   check("nothing was typed into the dirty session", (await ctl("/typed/1")).trim() === "");
   await shot("2-exit-blocked");
   await ctl("/clean/1");
@@ -113,13 +113,38 @@ try {
   check("approve-all: the dirty session was typed nothing", (await ctl("/typed/3")).trim() === "");
   await shot("3-approve-all");
 
-  // round 3: an exit card for a session that can't end when it is proposed
+  // round 3: an exit card for a session that can't end when it is proposed (a lasting reason: untracked files). It is
+  // blocked at once: the reason on the label and in the tray, no Approve, out of every count; checked on desktop and at 390 px
   await ctl("/dirty/4");
+  const n0 = await ev(`decLive().length`);
   check("round 3: the reply with an exit card for a dirty session arrived", await propose([{do: "exit", to: P[3]}], 1));
-  t = await ev(ltitle("exit"));
-  check("blocked at proposal: its label says it couldn't run: can't end it now: untracked files", /couldn't run: .*can't end it now: untracked files/.test(t), t);
-  check("blocked at proposal: nothing to approve in the tray", await ev(`!${CARD("exit")}`));
-  await shot("4-exit-invalid");
+  check("blocked at proposal: its label reads '… · blocked: untracked files'", await until(`/ · blocked: untracked files/.test(${ltitle("exit")})`, 10000), await ev(ltitle("exit")));
+  check("blocked: the tray shows the card with its reason", await until(`/blocked: untracked files/.test(${CARD("exit")}?.innerText || "")`, 15000), await text("exit"));
+  check("blocked: the tray item is the server's (not this page's copy)", await until(`(() => { const m = ${IDX("exit", 0)}; const x = labItem(m[0], m[1]); return !!x && !x.local && x.blocked === "untracked files"; })()`, 15000));
+  check("blocked: no Approve on it, Dismiss still there", await ev(`!${APPROVE("exit")} && !!${CARD("exit")}?.querySelector('[data-dec="dismiss"]')`), await text("exit"));
+  check("blocked: out of the waiting count", await ev(`decLive().length === ${n0} && (document.querySelector("#decbtn .decn")?.textContent || "") === ${JSON.stringify(n0 ? String(n0) : "")}`),
+    await ev(`[decLive().length, document.querySelector("#decbtn .decn")?.textContent]`));
+  check("blocked: approve-all doesn't take it", await ev(`!/Approve all recommended · ${n0 + 1}/.test(document.querySelector('#copdec [data-dec="all"]')?.innerText || "")`));
+  check("blocked: the tray header says none waiting for it", await ev(`!/\\b${n0 + 1} waiting/.test(document.querySelector("#copdec .dech")?.innerText || "")`), await ev(`document.querySelector("#copdec .dech")?.innerText`));
+  const ms = await ev(`(() => { const t0 = performance.now(); DEC.v++; decDraw(); return performance.now() - t0; })()`);
+  check("the tray with the blocked card draws in under 100 ms", ms < 100, ms);
+  check("blocked: nothing was typed into that session", (await ctl("/typed/4")).trim() === "");
+  check("desktop: the blocked card fits its column (no horizontal overflow)", await ev(`(() => { const e = ${CARD("exit")}; return !!e && e.scrollWidth <= e.clientWidth + 1; })()`));
+  await ev(`${CARD("exit")}?.scrollIntoView({block: "center"}), 1`); await sleep(200);
+  await shot("4-exit-blocked-desktop");
+  await cdp("Emulation.setDeviceMetricsOverride", {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
+  await sleep(500);
+  await ev(`decSheet(true), DEC.v++, decDraw(), 1`);
+  const PH = `[...document.querySelectorAll("#decsheetb .deci.blocked")].find(e => /blocked: untracked files/.test(e.innerText))`;
+  check("390 px: the Decisions sheet shows the blocked card with its reason", await until(`!!${PH}`, 8000), await ev(`document.querySelector("#decsheetb")?.innerText?.slice(0, 400)`));
+  check("390 px: no Approve on it", await ev(`!${PH}?.querySelector('[data-dec="approve"]')`));
+  check("390 px: it fits the screen (no horizontal scroll, the card within 390 px)", await ev(`(() => { const e = ${PH}, r = e.getBoundingClientRect(); return document.documentElement.scrollWidth <= 390 && r.right <= 390 && e.scrollWidth <= e.clientWidth + 1; })()`),
+    await ev(`(() => { const e = ${PH}, r = e?.getBoundingClientRect(); return [document.documentElement.scrollWidth, r?.left, r?.right, e?.scrollWidth, e?.clientWidth]; })()`));
+  check("390 px: the sheet's title counts only what waits", await ev(`(document.querySelector("#decsheet .dst")?.textContent || "") === "Decisions · ${n0}"`), await ev(`document.querySelector("#decsheet .dst")?.textContent`));
+  await ev(`${PH}?.scrollIntoView({block: "center"}), 1`); await sleep(200);
+  await shot("5-exit-blocked-390");
+  await ev(`decSheet(false), 1`);
+  check("390 px: the waiting badge over the chat doesn't count it", await ev(`(() => { const b = document.querySelector("#copbar .cwait b"); return ${n0} ? b?.textContent === "${n0}" : !b; })()`), await ev(`document.querySelector("#copbar")?.innerText`));
 } catch (e) { check("page run", false, String(e && e.stack || e)); }
 proc.kill(); try { rmSync(prof, {recursive: true, force: true}); } catch {}
 process.exit(good ? 0 : 1);

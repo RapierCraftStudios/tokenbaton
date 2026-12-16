@@ -3148,17 +3148,17 @@ def start_session(req, cop=None, t0=None):
     return out
 
 
-def exit_block(pid, s=None):
-    """why /exit must not be sent to this session now (empty: it may end): it must be idle with an empty input box,
-    and its folder a git worktree with nothing uncommitted or untracked and every commit of HEAD on a remote"""
-    s = s or find(pid)
-    if not s:
-        return "that session is gone"
-    if s.state != "idle":
-        return {"busy": "it is working", "ask": "it is showing a prompt", "job": "it is waiting on its own job"}.get(s.state, f"it is {s.state}")
-    if (s.draft or "").strip():
-        return "its input box has text"
-    d = panes_info().get(pid, {}).get("cwd", "")
+EXIT_TRANSIENT = {"busy": "it is working", "ask": "it is showing a prompt", "job": "it is waiting on its own job"}
+EXIT_GIT_TTL = 20                     # s a folder's git look stays fresh for cards (a run always looks again)
+EXIT_GIT_TTL_BLOCKED = 8              # a blocked one sooner: a card unblocks soon after the owner commits and pushes
+EXIT_NOT_GIT = "not a git checkout: use archive instead"
+_exit_git, _exit_git_lock, _exit_git_v = {}, threading.Lock(), [0]
+
+
+def exit_git_why(d):
+    """the lasting reason /exit must not end a session in folder d ('' when it may): d must be in a git checkout (a
+    worktree or a main checkout) with nothing uncommitted or untracked, and every commit of HEAD on a remote. Runs git
+    (up to a few seconds): never call it on the request path, use exit_git"""
     if not d:
         return "its folder is unknown"
 
@@ -3166,8 +3166,8 @@ def exit_block(pid, s=None):
         r = subprocess.run(["git", "-C", d, *a], capture_output=True, text=True, timeout=10)
         return r.returncode, r.stdout.strip()
     try:
-        if g("rev-parse", "--show-toplevel")[0]:
-            return "its folder is not a git repository, so its work can't be checked"
+        if not os.path.isdir(d) or g("rev-parse", "--show-toplevel")[0]:
+            return EXIT_NOT_GIT
         out = []
         ch = g("status", "--porcelain")[1].splitlines()
         if any(not l.startswith("??") for l in ch):
@@ -3182,6 +3182,112 @@ def exit_block(pid, s=None):
         return ", ".join(out)
     except (OSError, subprocess.SubprocessError) as ex:
         return f"couldn't check git ({ex})"
+
+
+def _exit_git_set(d, why):
+    with _exit_git_lock:
+        e = _exit_git.setdefault(d, {})
+        changed = e.get("why") != why
+        e.update(t=time.time(), why=why)
+        if changed:
+            _exit_git_v[0] += 1
+    if changed:
+        _dec_cache["key"] = None                # the tray shows the change on its next build
+
+
+def exit_git(d, wait=0.0):
+    """exit_git_why from a cache: the last known answer (None: not known yet). A stale or missing one is looked up
+    again in the background; wait: seconds to wait for that look (0 on the request path)"""
+    if not d:
+        return "its folder is unknown"
+    with _exit_git_lock:
+        e = _exit_git.setdefault(d, {})
+        fresh = "why" in e and time.time() - e["t"] < (EXIT_GIT_TTL_BLOCKED if e["why"] else EXIT_GIT_TTL)
+        ev = e.get("ev")
+        if not fresh and not (ev and not ev.is_set()):
+            ev = e["ev"] = threading.Event()
+
+            def look(d=d, ev=ev):
+                try:
+                    _exit_git_set(d, exit_git_why(d))
+                finally:
+                    ev.set()
+            threading.Thread(target=look, daemon=True, name="exit-git").start()
+    if not fresh and wait and ev:
+        ev.wait(wait)
+    with _exit_git_lock:
+        return _exit_git.get(d, {}).get("why")
+
+
+def exit_transient(pid, s=None):
+    """why /exit can't be sent to this session right now, for a reason that passes by itself ('' when none)"""
+    s = s or find(pid)
+    if not s:
+        return "that session is gone"
+    if s.state != "idle":
+        return EXIT_TRANSIENT.get(s.state, f"it is {s.state}")
+    if (s.draft or "").strip():
+        return "its input box has text"
+    return ""
+
+
+def exit_cwd(pid):
+    return panes_info().get(pid, {}).get("cwd", "")
+
+
+def exit_block(pid, s=None):
+    """why /exit must not be sent to this session now (empty: it may end): it must be idle with an empty input box,
+    and its folder a git checkout (a worktree or a main checkout) with nothing uncommitted or untracked and every
+    commit of HEAD on a remote. Looks at git now (the run path): the cache learns the answer too"""
+    why = exit_transient(pid, s)
+    if why:
+        return why
+    d = exit_cwd(pid)
+    why = exit_git_why(d)
+    if d:
+        _exit_git_set(d, why)
+    return why
+
+
+def exit_blocked(c, cwd=None, wait=0.0):
+    """the lasting reason this exit card can't run ('' when none, or not known yet): from the cache, never git on the
+    caller's thread unless wait is given"""
+    if c.get("do") != "exit":
+        return ""
+    pid = str(c.get("to") or "")
+    if not re.fullmatch(r"%\d+", pid):
+        return ""
+    d = cwd if cwd is not None else exit_cwd(pid)
+    return exit_git(d, wait) or ""
+
+
+_exit_blk = {}                        # tray item id -> (when, reason, copilot, title): blocked exit cards seen
+
+
+def exit_blocked_note(iid, x, why):
+    """a tray exit card is blocked (or blocked for a new reason): noted once, for the copilot's DECISION CHANGES and,
+    in the log, for the learner (a blocked card is nobody's answer: never 'ignored', its dismissal no 'no')"""
+    if _exit_blk.get(iid, (0, None))[1] == why:
+        return
+    _exit_blk[iid] = (time.time(), why, x.get("copilot", ""), x.get("title", ""))
+    b = {k: v for k, v in x["body"].items() if not k.startswith("_")}
+    try:
+        cop_log(ev="blocked", cop=x.get("copilot", ""), item=iid, cid=list(_card_id(b)), reason=why)
+    except OSError as ex:
+        print("exit blocked:", ex, file=sys.stderr, flush=True)
+
+
+EXIT_BLOCKED_HINT = ("it can't run and waits on nobody; don't propose it again until that changes: propose archive "
+                     "instead, or have the session commit and push")
+
+
+def exit_tray_blocked(iid):
+    """the blocked reason of this pending exit card as the tray shows it now ('' when not blocked)"""
+    try:
+        x = next((x for x in decisions_public().get("items", []) if x.get("id") == iid), None)
+    except Exception:
+        x = None
+    return (x or {}).get("blocked", "")
 
 
 def exit_session(pid):
@@ -4753,8 +4859,13 @@ happens. Allowed actions, exactly these:
      before risky commands. Claude slash commands don't apply to either, and they answer their prompts by option number (a key card), never by free text.
      {"do": "new", "dir": "~/Projects/x", "name": "fix login", "group": "x", "track": "k1", "worktree": true, "prompt": "..."}
    "exit": end a finished session: {"do": "exit", "to": "%54", "why": "..."}. baton types /exit only if, at that
-     moment, the session is "your move" with an empty input box, its folder is a git worktree with nothing uncommitted
-     or untracked, and every commit of its HEAD is on a remote; otherwise nothing is sent and the card shows why.
+     moment, the session is "your move" with an empty input box, its folder is a git checkout (a worktree or a main
+     checkout) with nothing uncommitted or untracked, and every commit of its HEAD is on a remote; otherwise nothing is
+     sent. A lasting reason (not a git checkout, uncommitted or untracked files, unpushed commits) blocks the card at
+     once: ACTIONS and DECISION CHANGES show "BLOCKED: <reason>", it waits on nobody, and proposing it again does
+     nothing. For a folder that isn't a git checkout (e.g. ~/Projects) propose archive instead; for uncommitted or
+     unpushed work, have the session commit and push first, or propose archive. A session that is working or has text
+     in its box only waits: approving it later sends /exit once it may.
      Propose it when a session's work is done and pushed (instead of asking the user to close it by hand).
    "open": open that session as a tile ("id"). Or open a panel tile (shown as a tile beside the terminals):
      {"do": "open", "kind": "sketch", "target": "<sketch id>"}    one of your sketches
@@ -5869,6 +5980,10 @@ def cop_actions_section():
             tk = tasks.get((tgt, str(a.get("text") or a.get("prompt") or "")[:200])) if rec["status"] == "executed" else None
             if tk:
                 status += f" · task {tk['id']} {tk['state']}"
+            if rec["status"] == "pending" and not ask and (b := exit_tray_blocked(rec["id"])):
+                status += f" · BLOCKED: {b} ({EXIT_BLOCKED_HINT})"
+        elif a.get("invalid"):                          # never reached the owner's tray: nothing waits on them
+            status = f"couldn't run: {a['invalid']} (never in the owner's Decisions tray)"
         elif cid in outcome:
             ev, d = outcome[cid]
             if ev == "dismiss":
@@ -6126,9 +6241,14 @@ def cop_card(a, live):
     elif do == "open" and a.get("tab"):
         card["tab"] = _sk_text(a.get("tab"), 40)
     elif do == "exit" and s:
-        why = exit_block(tgt, s)
+        # a lasting reason (not a git checkout, uncommitted or untracked files, unpushed commits) blocks it at once: it
+        # shows why, waits on nothing and counts nowhere until that changes. One that passes by itself (working, text
+        # in its box) leaves it waiting: approving it then says so, and it can be tried again
+        why = exit_blocked(card, wait=1.5)
         if why:
-            card["invalid"] = "can't end it now: " + why
+            card["blocked"] = why
+        elif tr := exit_transient(tgt, s):
+            card["waits"] = tr
     elif do == "answer":
         card["key"] = str(a.get("key", ""))
         if s and s.state != "ask":
@@ -6899,6 +7019,10 @@ def dec_changes_section(since, cop=""):
             continue
         seen.add(it["id"])
         rows.append(f"- [[{it['id']}]] {it['title'][:90]}: {decstore.status_line(it)}")
+    for iid, (t, why, c_, title) in list(_exit_blk.items()):
+        if c_ == cop and t >= (since or (time.time() - 3600)) and iid not in seen and exit_tray_blocked(iid) == why:
+            seen.add(iid)
+            rows.append(f"- [[{iid}]] {title[:90]}: BLOCKED: {why} ({EXIT_BLOCKED_HINT})")
     if not rows:
         return ""
     return ("DECISION CHANGES since your last turn (live from baton's decision store; this is the current status, "
@@ -7121,6 +7245,7 @@ def _decisions_build(sessions_now, now):
     alive = tuple(sorted(live))
     closed = goals_closed()
     key = (S.seq(), _dec_mt(COP_Q_F), _dec_mt(DEC_F), _dec_mt(AUTO_FEED_F), _dec_mt(PCOP_F), asking, alive, closed,
+           _exit_git_v[0],                            # an exit card's folder turned clean and pushed, or not
            int(now // 60),                            # a minute bucket: snoozes end and cards expire on time
            int(now // 5) if _dec_cache.get("retiring") else 0)     # a struck item leaves a minute after it was struck
     c = _dec_cache
@@ -7138,6 +7263,7 @@ def _decisions_build(sessions_now, now):
     struck = [x for x in S.recent(now - DEC_STRUCK_S) if x["kind"] == "card" and x["status"] in ("superseded", "retracted")
               and now - (x["resolved_at"] or 0) < DEC_STRUCK_S and not x["body"].get("q")]
     pcards = S.pending(kind="card")
+    cwds = panes_info() if any(x["body"].get("do") == "exit" for x in pcards) else {}
     gone = dec_panes_gone({t_ for x in pcards if (t_ := str(x["body"].get("to") or "")).startswith("%")} - set(live))   # tmux's word, not the list's
 
     def off_prompt(pid):                               # on screen, out of its prompt for a while (not a scan's blip)
@@ -7184,6 +7310,14 @@ def _decisions_build(sessions_now, now):
               **({"target": (meta.get(to, {}).get("label") or s.title)[:60]} if s else {})}
         if x["replaces"]:
             it.update(upd=x["raised_at"], diff=x["diff"] or "proposed again", replaces=x["replaces"])
+        if pend and a.get("do") == "exit":            # blocked: shown with its reason, waiting on nobody
+            d_ = cwds.get(to, {}).get("cwd", "")
+            b_ = exit_git(d_) if d_ else None        # the cache only: a stale look is refreshed in the background
+            b_ = a.get("blocked", "") if b_ is None else b_
+            card.pop("blocked", None)
+            if b_:
+                it["blocked"] = card["blocked"] = b_
+                exit_blocked_note(iid, x, b_)
         if not pend:                                   # struck through: replaced or retracted, it can't be approved
             why = f"replaced by {x['replaced_by']}" if x["status"] == "superseded" else \
                 ("retracted by you" + (f": {x['reason']}" if x["reason"] else "")) if x["decided_by"] == "owner" else (x["reason"] or "retracted")
@@ -7240,7 +7374,7 @@ def _decisions_build(sessions_now, now):
             later.append({**it, "until": u})
         else:
             vis.append(it)
-    val = {"items": vis, "later": later, "n": len([x for x in vis if not x.get("retired")])}
+    val = {"items": vis, "later": later, "n": len([x for x in vis if not x.get("retired") and not x.get("blocked")])}
     c.update(key=(S.seq(),) + key[1:], val=val, st={}, vids={x["id"]: x["id"] for x in items},
              retiring=any(x.get("retired") for x in vis + later))
     return val
@@ -9807,6 +9941,7 @@ def auto_stale_cards(feed=None, now=None, st=None, oldest=False):
             continue
         for c in w.get("actions", []):
             if c.get("auto") == "needs you" and not c.get("done") and not c.get("dismissed") \
+                    and not c.get("invalid") and not c.get("blocked") \
                     and (not re.fullmatch(r"%\d+", str(c.get("to", ""))) or c["to"] in live):
                 n += 1
                 t0 = min(t0 or w["t"], w["t"])
@@ -10360,6 +10495,9 @@ def _auto_wake(evs):
         if c.get("do") == "ask" or c.get("q"):
             c.update(auto="needs you", why_not="part of a question for you")
             continue
+        if c.get("blocked") or c.get("invalid"):     # waits on nothing: shown with its reason, counted nowhere
+            c.update(auto="needs you", why_not=("blocked: " + c["blocked"]) if c.get("blocked") else c["invalid"])
+            continue
         if goal_tag(c) and (c.get("do") in GOAL_ACTS or c.get("do") in ("send", "archive", "label")):
             why = goal_block(c, st)
             if not why:
@@ -10732,15 +10870,19 @@ def aa_history(days=60):
             for a in d.get("actions") or []:
                 if not a.get("q") and a.get("do") != "ask":     # an ask and its option cards are never a card's answer
                     turns[_card_id(a)] = (d["t"], a)
+        elif ev == "blocked" and isinstance(d.get("cid"), list):
+            seen.add(tuple(d["cid"]))                        # a blocked exit card waited on nobody: never 'ignored'
         elif ev in ("approve", "dismiss") and isinstance(d.get("card"), dict):
             seen.add(_card_id(d["card"]))
             if d.get("auto") or d.get("auto_undo") or d.get("aa"):
                 continue                                     # baton's own runs are not the owner's answers
+            if d["card"].get("blocked"):
+                continue                                     # dropping a card that couldn't run is no 'no' to its type
             if d["card"].get("q") or "pick" in d:
                 continue                                     # an ask's option cards follow the answer, not the card
             ans.append((d["t"], d["card"], "dismissed" if ev == "dismiss" else "edited" if d.get("edited") else "as-is"))
     for k, (t, a) in turns.items():
-        if k not in seen and now - t > 3600 and not a.get("invalid"):
+        if k not in seen and now - t > 3600 and not a.get("invalid") and not a.get("blocked"):
             ans.append((t, a, "ignored"))
     return sorted(ans, key=lambda x: x[0])
 
@@ -11067,7 +11209,7 @@ def learn_outcome(d):
         return learn_class(c, d.get("grp")), "undone"
     if ev not in ("approve", "dismiss") or d.get("auto") or d.get("auto_undo") or d.get("aa") or "pick" in d:
         return None                                    # baton's own runs, undos (counted from the audit log), picks
-    if c.get("q") or c.get("do") == "ask":
+    if c.get("q") or c.get("do") == "ask" or c.get("blocked"):    # a blocked exit card: dropping it is no 'no'
         return None
     return learn_class(c, d.get("grp")), ("dismissed" if ev == "dismiss" else "edited" if d.get("edited") else "as-is")
 
@@ -11328,6 +11470,8 @@ def learn_sweep(now=None):
             hold("this tick's run limit"); continue
         if it.get("edited"):
             hold("edited by the owner"); continue
+        if it.get("blocked"):
+            hold("blocked: " + it["blocked"]); continue
         if now - it.get("turn", 0) < learn_wait() * 1.5:   # a page may be counting it down (its claim lands just after)
             hold(f"a page's window ({int(learn_wait() * 1.5 - (now - it.get('turn', 0)))} s left)"); continue
         cid = _card_id(c)

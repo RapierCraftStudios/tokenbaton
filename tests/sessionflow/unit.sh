@@ -59,12 +59,13 @@ ok(it[1]["group"] == "g" and "worktree" not in it[1] and "track" not in it[1], "
 def fake(state="idle", draft=""):
     return types.SimpleNamespace(id="%9", state=state, draft=draft, since=None, title="x", label="x")
 live = {"%9": fake()}
-m.exit_block = lambda pid, s=None: "uncommitted changes, 2 unpushed commits"
+m.exit_git = lambda d, wait=0.0: "uncommitted changes, 2 unpushed commits"
+m.panes_info = lambda: {"%9": {"cwd": "/x"}}
 c = m.cop_card({"do": "exit", "to": "%9", "why": "done"}, live)
-ok(c and c["do"] == "exit" and c.get("invalid") == "can't end it now: uncommitted changes, 2 unpushed commits", "exit card on a dirty session: invalid with the reasons (" + str(c.get("invalid")) + ")")
-m.exit_block = lambda pid, s=None: ""
+ok(c and c["do"] == "exit" and c.get("blocked") == "uncommitted changes, 2 unpushed commits" and "invalid" not in c, "exit card on a dirty session: blocked with the reasons (" + str(c.get("blocked")) + ")")
+m.exit_git = lambda d, wait=0.0: ""
 c = m.cop_card({"do": "exit", "to": "%9", "why": "done"}, live)
-ok(c and "invalid" not in c and c["to"] == "%9", "exit card on a clean idle session: no invalid")
+ok(c and "invalid" not in c and "blocked" not in c and c["to"] == "%9", "exit card on a clean idle session: neither blocked nor invalid")
 c = m.cop_card({"do": "exit", "to": "%404"}, live)
 ok(c is not None and c["to"] == "%404", "exit card for an unknown session still a card (no crash)")
 
@@ -88,7 +89,7 @@ m.panes_info = lambda: {}
 ok(m.exit_block("%9", S()) == "its folder is unknown", "exit_block: unknown folder")
 with tempfile.TemporaryDirectory(dir=os.path.expanduser("~/.cache") if os.path.isdir(os.path.expanduser("~/.cache")) else None) as d:
     m.panes_info = lambda: {"%9": {"cwd": d}}
-    ok("not a git repository" in m.exit_block("%9", S()), "exit_block: plain folder is not a git repo")
+    ok(m.exit_block("%9", S()) == "not a git checkout: use archive instead", "exit_block: plain folder is not a git checkout (use archive)")
     g = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d, *a], check=True, capture_output=True)
     g("init", "-q", "-b", "main"); open(d + "/f", "w").write("x"); g("add", "-A"); g("commit", "-qm", "c")
     ok(m.exit_block("%9", S()) == "1 unpushed commit", "exit_block: commit with no remote -> '1 unpushed commit' (" + m.exit_block("%9", S()) + ")")
