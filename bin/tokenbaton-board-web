@@ -818,7 +818,7 @@ def ser(s, info, meta):
         "label": e.get("label", ""), "group": e.get("group", ""), "tags": e.get("tags", []),
         "auto": e.get("auto", False), "labeling": s.id in _labeling,
         "fullscreen": i.get("alt", False), "restart": RESTARTS.get(s.id, ""), "archived": bool(e.get("archived")),
-        "queue": _queue_now.get(s.id, (0, 0))[0], "hung": hung_info(s.id) if s.state == "busy" else None,
+        "queue": _queue_now.get(s.id, (0, 0))[0], "sendq": sendq_of(s.id), "hung": hung_info(s.id) if s.state == "busy" else None,
         "job": getattr(s, "job", ""), "stuck": getattr(s, "stuck", ""),
         **({"tbprompt": s.tb_prompt["question"], "tbwhy": s.tb_prompt["why"]} if getattr(s, "tb_prompt", None) else {}), "unarchive_req": e.get("unarchive_req") if e.get("archived") else None,
         **({"harness": s.harness, "model": getattr(s, "model", "")} if getattr(s, "harness", "claude") != "claude" else {}),
@@ -3205,8 +3205,11 @@ def clear_input(pid, draft=""):
     time.sleep(0.12)
 
 
-def type_text(s, text, enter):
-    """replace whatever is in the session's input box with text; Enter to send it"""
+def type_text(s, text, enter, hold=False):
+    """replace whatever is in the session's input box with text; Enter to send it. hold: a page send (typed or
+    dictated) that must not go in now if the session can't take it (send_hold): raises SendHold instead"""
+    if hold and (why := send_hold(s)):
+        raise SendHold(why)
     hn = getattr(s, "harness", "claude")
     codex = hn in ("codex", "pi")          # answered by option number, a pause before Enter (pi: the same, see below)
     if (getattr(s, "tb_prompt", None) or {}).get("why") == "owner":
@@ -3344,27 +3347,30 @@ def send_confirmed(pid, was_busy, wait=None, ends=False):
 _type_q, _type_lock = {}, threading.Lock()
 
 
-def type_soon(pid, text, enter, done=None, s=None):
-    """queue typing for a pane (one thread per pane, in order); done(error or "") is called once it is typed.
+def type_soon(pid, text, enter, done=None, s=None, hold=False):
+    """queue typing for a pane (one thread per pane, in order); done(error or "") is called once it is typed (the
+    SendHold itself when hold and the session can't take it now).
     s: the session as the caller just saw it, used instead of a fresh look when nothing was queued before it"""
     with _type_lock:
         q = _type_q.get(pid)
         if q is None:
             q = _type_q[pid] = []
             threading.Thread(target=_type_run, args=(pid,), daemon=True).start()
-        q.append((text, enter, done, s if not q else None))
+        q.append((text, enter, done, s if not q else None, hold))
 
 
 SEND_WAIT_S = float(os.environ.get("TOKENBATON_SEND_WAIT_S") or 60)
 
 
-def type_wait(pid, text, enter, s=None):
+def type_wait(pid, text, enter, s=None, hold=False):
     """type_soon, then wait until it is typed (and, with Enter, confirmed submitted); raises what went wrong. A card
     says 'sent' only after this: 'sent' used to mean only 'queued', and an Enter lost on the way still said 'sent'"""
     ev, res = threading.Event(), []
-    type_soon(pid, text, enter, done=lambda err: (res.append(err), ev.set()), s=s)
+    type_soon(pid, text, enter, done=lambda err: (res.append(err), ev.set()), s=s, **({"hold": True} if hold else {}))
     if not ev.wait(SEND_WAIT_S):
         return "queued behind earlier typing; not confirmed yet"
+    if res and isinstance(res[0], SendHold):
+        raise res[0]
     if res and res[0]:
         raise ValueError(res[0])
     return "sent" if enter else "typed into its input box, not sent"
@@ -3377,21 +3383,219 @@ def _type_run(pid):
             if not q:
                 del _type_q[pid]
                 return
-            text, enter, done, seen = q.pop(0)
+            text, enter, done, seen, hold = q.pop(0)
         err = ""
         try:
             s = seen or find(pid)           # as it is now: an earlier send in this queue may have changed it
             if s:
-                type_text(s, text, enter)
+                type_text(s, text, enter, **({"hold": True} if hold else {}))
             else:
                 err = "that session is gone"
                 print(f"type: {pid} is gone, dropped {text[:60]!r}", flush=True)
+        except SendHold as e:               # not typed: the caller holds it (no keys went to the pane)
+            err = e
         except Exception as e:              # noqa: BLE001  a typing failure must not kill the queue
             err = str(e)[:200]
             print(f"type: {pid}: {e}", flush=True)
         sessions_stale()
         if done:
             done(err)
+
+
+# ── held sends: a send from the page (its reply box, or dictated) to a session that can't take it now is never
+# refused. A Claude session that is working takes it at once (Claude Code queues it and injects it mid-turn). It is
+# held, in order, while a prompt or a menu is on screen (typing there would answer it), while the input box holds
+# other text (never overwritten or mixed), while Claude Code isn't running there, and while a Codex or pi session is
+# working; a thread per session delivers it the moment it can take it. Kept on disk: a reload or a restart loses none.
+SENDQ_F = os.path.join(ACC, "baton-sendq.json")
+SENDQ_POLL_S = float(os.environ.get("TOKENBATON_SENDQ_POLL_S") or 0.5)
+_sendq_lock = threading.RLock()
+_sendq = None                 # {pid: [{"q", "text", "t", "why"}]}
+_sendq_run = set()            # panes with a delivery thread
+
+
+class SendHold(ValueError):
+    """why a held send waits; raised by type_text(hold=True) before any key reaches the pane"""
+
+
+def send_hold(s):
+    """why a page send must not be typed into this session now ('' : type it now). Looks at its pane now: the box
+    must be on screen and empty. Claude's own dim suggestion counts as empty"""
+    if (getattr(s, "tb_prompt", None)):
+        return "Claude Code isn't running there"
+    if s.state == "ask":
+        return "it is showing a prompt"
+    if getattr(s, "harness", "claude") in ("codex", "pi") and s.state == "busy":
+        return "it is working"
+    try:
+        text, _busy = send_look(s.id)
+    except Exception:                  # noqa: BLE001  a pane we can't read: don't type into it
+        return "its screen can't be read"
+    if text is None:
+        return "a prompt or menu is on screen"
+    if text:
+        return "its input box has text"
+    return ""
+
+
+def sendq_all():
+    global _sendq
+    with _sendq_lock:
+        if _sendq is None:
+            try:
+                d = json.load(open(SENDQ_F))
+            except (OSError, ValueError):
+                d = {}
+            _sendq = {k: v for k, v in d.items() if isinstance(v, list) and v} if isinstance(d, dict) else {}
+        return _sendq
+
+
+def _sendq_save():
+    tmp = SENDQ_F + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(_sendq, f, ensure_ascii=False)
+    os.replace(tmp, SENDQ_F)
+
+
+def sendq_of(pid):
+    """this session's held sends, oldest first (for the page)"""
+    with _sendq_lock:
+        return [{k: x.get(k, "") for k in ("q", "text", "t", "why")} for x in sendq_all().get(pid, [])]
+
+
+def sendq_add(pid, text, why, s=None):
+    with _sendq_lock:
+        it = {"q": secrets.token_hex(6), "text": text, "t": time.time(), "why": str(why),
+              "ppid": str(getattr(s, "ppid", "") or "")}     # the pane's process: a pane id tmux reuses later is not it
+        sendq_all().setdefault(pid, []).append(it)
+        _sendq_save()
+    sendq_kick(pid)
+    sessions_stale()
+    return it
+
+
+def sendq_cancel(pid, q):
+    """drop one held send; returns its text ('' : it was already delivered or dropped)"""
+    with _sendq_lock:
+        L = sendq_all().get(pid, [])
+        it = next((x for x in L if x["q"] == q), None)
+        if not it:
+            return ""
+        L.remove(it)
+        if not L:
+            sendq_all().pop(pid, None)
+        _sendq_save()
+    sessions_stale()
+    return it["text"]
+
+
+def sendq_kick(pid):
+    with _sendq_lock:
+        if pid in _sendq_run or not sendq_all().get(pid):
+            return
+        _sendq_run.add(pid)
+    threading.Thread(target=_sendq_loop, args=(pid,), name="sendq " + pid, daemon=True).start()
+
+
+def _sendq_loop(pid):
+    """deliver this session's held sends one at a time, oldest first, each the moment the session can take it"""
+    held_since = time.time()
+    try:
+        while True:
+            with _sendq_lock:
+                L = sendq_all().get(pid)
+                if not L:
+                    sendq_all().pop(pid, None)
+                    _sendq_run.discard(pid)          # under the lock: a send added from now on starts a new thread
+                    return
+                it = dict(L[0])
+            s = find(pid)
+            if (not s and pid not in panes_info()) or (s and it.get("ppid") and str(getattr(s, "ppid", "")) != it["ppid"]):
+                sendq_ended(pid)                             # the session is gone (or its pane id is another's now)
+                return
+            if not s:                                        # Claude restarting in its pane (an account move)
+                time.sleep(SENDQ_POLL_S * 4)
+                continue
+            why = send_hold(s)
+            if why:
+                if why != it["why"]:
+                    _sendq_why(pid, it["q"], why); held_since = time.time()
+                # a prompt can stay up for hours: look twice a second at first, then every few seconds
+                time.sleep(SENDQ_POLL_S if time.time() - held_since < 60 else SENDQ_POLL_S * 6)
+                continue
+            with _sendq_lock:                                # cancelled meanwhile? then not this one
+                L = sendq_all().get(pid) or []
+                if not L or L[0]["q"] != it["q"]:
+                    continue
+            try:
+                type_wait(pid, it["text"], True, s=s, hold=True)
+            except SendHold as e:                            # a prompt came up between the look and the keys
+                _sendq_why(pid, it["q"], str(e))
+                time.sleep(SENDQ_POLL_S)
+                continue
+            except ValueError as e:
+                # typed but not confirmed: the text may sit in its box. Never type it again (a duplicate)
+                print(f"sendq: {pid}: {e}; not retried", flush=True)
+            with _sendq_lock:
+                L = sendq_all().get(pid) or []
+                if L and L[0]["q"] == it["q"]:
+                    L.pop(0)
+                    if not L:
+                        sendq_all().pop(pid, None)
+                    _sendq_save()
+            beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(it["text"]), text=it["text"][:300], held=True)
+            sessions_stale()
+    finally:
+        with _sendq_lock:
+            _sendq_run.discard(pid)
+
+
+def sendq_ended(pid):
+    """the session ended with sends held for it: they leave the queue (never typed into whatever gets its pane id
+    next) for a log, text and all"""
+    with _sendq_lock:
+        L = sendq_all().pop(pid, [])
+        if not L:
+            return
+        _sendq_save()
+        with open(SENDQ_F + ".ended.jsonl", "a") as f:
+            for it in L:
+                f.write(json.dumps({"ended": time.time(), "pid": pid, **it}, ensure_ascii=False) + "\n")
+    print(f"sendq: {pid} ended with {len(L)} held send(s); kept in {SENDQ_F}.ended.jsonl", flush=True)
+    sessions_stale()
+
+
+def _sendq_why(pid, q, why):
+    with _sendq_lock:
+        it = next((x for x in sendq_all().get(pid, []) if x["q"] == q), None)
+        if it:
+            it["why"] = str(why)
+            _sendq_save()
+    sessions_stale()
+
+
+def sendq_start():
+    """at start: a delivery thread for every session with held sends"""
+    for pid in list(sendq_all()):
+        sendq_kick(pid)
+
+
+def page_send(pid, s, text):
+    """a send from the page: typed now if the session can take it, else held behind its earlier held sends.
+    Returns {'done': 'sent'} or {'queued': item}"""
+    with _sendq_lock:
+        behind = bool(sendq_all().get(pid))
+    if not behind:
+        try:
+            done = type_wait(pid, text, True, s=s, hold=True)
+        except SendHold as e:
+            return {"queued": sendq_add(pid, text, str(e), s)}
+        auto_touch(pid)
+        if send_kind(text) != "status question":
+            auto_grant(pid)
+        beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(text), text=text[:300])
+        return {"done": done}
+    return {"queued": sendq_add(pid, text, "behind an earlier held send", s)}
 
 
 BATCH_DO = ("send", "draft", "key", "label", "archive", "unarchive", "new", "exit")
@@ -15505,6 +15709,8 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/exit":                      # an exit card: /exit only when idle, clean and pushed
                 r, dup = card_run_once(cid, lambda: {"done": exit_session(pid)})
                 return self.json({"ok": True, **r, **({"dup": True} if dup else {})})
+            if path == "/api/sendq/cancel":              # a held send: dropped, its text back to the page
+                return self.json({"ok": True, "text": sendq_cancel(pid, str(req.get("q", "")))})
             if path == "/api/close":
                 close_session(pid)
             elif path == "/api/wheel":
@@ -15559,6 +15765,13 @@ class H(BaseHTTPRequestHandler):
                 if cid:                                  # a card: send, draft or key, run once under its claim
                     r, dup = card_run_once(cid, lambda: {"done": card_act(path, pid, s, req)})
                     return self.json({"ok": True, **r, **({"dup": True} if dup else {})})
+                if path == "/api/send" and req.get("queue"):   # the page's own send: typed now, or held (page_send)
+                    text = str(req.get("text", "")).strip("\n")
+                    if not text.strip():
+                        raise ValueError("empty reply")
+                    r = page_send(pid, s, text)
+                    sessions_stale()
+                    return self.json({"ok": True, **r})
                 if path in ("/api/send", "/api/draft", "/api/key"):
                     card_act(path, pid, s, req)
                 elif path == "/api/archive":
@@ -15931,6 +16144,7 @@ def main():
     _scan_kick.set()
     print(f"sessions snapshot: {'served from disk until the first scan' if warm else 'none on disk, first scan running'}", flush=True)
     threading.Thread(target=monitor, daemon=True).start()
+    sendq_start()                           # held sends from before a restart: delivered as their sessions free up
     threading.Thread(target=auto_loop, daemon=True).start()
     threading.Thread(target=learn_loop, name="learner", daemon=True).start()
     threading.Thread(target=perf_loop, name="perf", daemon=True).start()

@@ -309,12 +309,10 @@ function insertAt(ta, text) {
   ta.setRangeText(s, a, b, "end");
   ta.dispatchEvent(new Event("input", {bubbles: true}));
 }
-function stillOk(t) {                            // the same guard as copilot cards: only send where you meant, while it waits for you
-  if (t.kind === "field") return "that is not a reply box";
-  if (t.kind === "copilot") return H.copilotOpen() ? "" : "the copilot was closed";
-  const s = H.session(t.id);
-  if (!s) return "that session has ended";
-  if (s.state === "busy") return "that session is working again";
+function stillOk(t) {                            // only send where you meant. A session that is working, or shows a prompt,
+  if (t.kind === "field") return "that is not a reply box";   // still takes it: baton types it now or holds it, queued
+  if (t.kind === "copilot") return H.copilotOpen() ? "" : "the copilot was closed";   // on its tile, until it can
+  if (!H.session(t.id)) return "that session has ended";
   return "";
 }
 function autoSend(r, text, box) {

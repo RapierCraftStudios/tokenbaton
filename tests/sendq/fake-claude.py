@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""A stand-in Claude for tests/sendq.py: draws Claude Code's screen in one of three states, read from $FAKE_CTL
+({"state": "idle"|"busy"|"ask", "draft": text, "v": n}; a new v puts draft in the box, as if typed by hand) and reads
+keys raw. Enter with text in the box: 'SUBMIT <text>' in $FAKE_OUT (while busy Claude Code queues it: the same, it is
+delivered). Any key while a permission prompt is on screen: 'PROMPTKEY <key>' (a held send must never cause one)."""
+import json, os, select, sys, termios, tty
+open("/proc/self/comm", "w").write("claude")
+ctl, out = os.environ["FAKE_CTL"], os.environ["FAKE_OUT"]
+st, box, v, got, W = {"state": "idle"}, "", None, [], 100
+
+
+def note(w):
+    with open(out, "a") as f:
+        f.write(w + "\n")
+
+
+def draw():
+    o = ["● Ready."] + ["❯ " + g for g in got[-6:]]
+    if st.get("state") == "ask":
+        o += ["", "╭" + "─" * (W - 2) + "╮", "│ Bash command".ljust(W - 1) + "│", "│   git push".ljust(W - 1) + "│",
+              "╰" + "─" * (W - 2) + "╯", "", " Do you want to proceed?", " ❯ 1. Yes", "   2. No", "",
+              " Esc to cancel · Tab to amend", "", "  account 1 · 5h 20% · 7d 41%"]
+    elif st.get("state") == "busy":
+        o += ["", "✢ Thinking… (2m 10s · ↓ 3.1k tokens)", "", "─" * W, "❯ " + box, "─" * W,
+              "  account 1 · 5h 20% · 7d 41%", "  ⏵⏵ bypass permissions on · esc to interrupt"]
+    else:
+        o += ["", "─" * W, "❯ " + (box or "\x1b[2mTry \"fix the tests\"\x1b[0m"), "─" * W,
+              "  account 1 · 5h 20% · 7d 41%", "  ⏵⏵ bypass permissions on (shift+tab to cycle)"]
+    sys.stdout.write("\x1b[H\x1b[2J" + "\r\n".join(o)); sys.stdout.flush()
+
+
+fd = sys.stdin.fileno(); old = termios.tcgetattr(fd); tty.setraw(fd)
+try:
+    draw()
+    while True:
+        try:
+            n = json.load(open(ctl))
+        except (OSError, ValueError):
+            n = st
+        if n != st:
+            if n.get("v") != v:
+                v = n.get("v"); box = n.get("draft", box)
+            st = n; draw()
+        r, _, _ = select.select([fd], [], [], 0.1)
+        if not r:
+            continue
+        data = os.read(fd, 4096).decode("utf-8", "replace")
+        if st.get("state") == "ask":
+            for ch in data:
+                note("PROMPTKEY " + repr(ch))
+            continue
+        i = 0
+        while i < len(data):
+            ch = data[i]
+            if ch == "\x1b":                      # an escape sequence (bracketed paste marks): skipped
+                j = i + 1
+                if j < len(data) and data[j] == "[":
+                    j += 1
+                    while j < len(data) and not data[j].isalpha() and data[j] != "~":
+                        j += 1
+                i = j + 1
+                continue
+            if ch in "\r\n":
+                if box:
+                    note("SUBMIT " + box); got.append(box)
+                box = ""
+            elif ch == "\x15":
+                box = ""
+            elif ch in "\x7f\x08":
+                box = box[:-1]
+            elif ch == "\x05":
+                pass
+            elif ch.isprintable():
+                box += ch
+            i += 1
+        draw()
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)

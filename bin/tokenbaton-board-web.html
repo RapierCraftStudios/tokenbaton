@@ -200,6 +200,14 @@ pre.scr .cur{background:var(--tfg);color:var(--term);animation:blink 1.1s steps(
 .fsbar button:disabled{background:var(--panel2);color:var(--dim)}
 .fsbar.err{color:var(--ask)}
 .panel.tile .ph,.panel.ptile .ph{min-height:32px;padding:3px 4px 3px 10px;gap:6px}
+.sq{display:flex;flex-direction:column;gap:2px;padding:3px 8px;border-bottom:1px solid var(--line);background:var(--panel);font-size:12px}
+.sq:empty{display:none}
+.sq .sqi{display:flex;align-items:center;gap:6px;min-width:0}
+.sq .sqb{flex:none;font-size:10px;font-weight:700;letter-spacing:.06em;color:var(--idle);border:1px solid currentColor;border-radius:4px;padding:0 4px}
+.sq .sqt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sq .sqw{flex:0 1 auto;color:var(--dim);max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:820px){.sq .sqi:first-child{flex-wrap:wrap}.sq .sqi:first-child .sqw{order:9;flex-basis:100%;max-width:none;padding-left:4px;white-space:normal}}
+.sq .sqx{flex:none;min-width:28px;min-height:24px}
 .panel.tile .ph .sub{display:none}
 .panel.tile .ph .ib,.panel.ptile .ph .ib{width:24px;height:24px}
 .panel.tile .ph .tl,.panel.ptile .ph .tl{font-size:13px}
@@ -1516,7 +1524,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const PHONE_MQ = matchMedia("(max-width:820px)"), phone = () => PHONE_MQ.matches;   // one query, not a new one per call
 const TAG = {ask: "needs you", idle: "your move", busy: "working", job: "waiting on job", gone: "closed"};
 // copilot tasks still open to a session, and a working session with no progress for a while
-const qh = s => (s.queue ? ` · ${s.queue} queued` : "") + (s.hung ? ` · possibly hung ${s.hung.min}m` : "")
+const qh = s => (s.sendq?.length ? ` · ${s.sendq.length} to send` : "") + (s.queue ? ` · ${s.queue} queued` : "") + (s.hung ? ` · possibly hung ${s.hung.min}m` : "")
   + (s.state === "job" && s.job ? ` · ${s.job.length > 90 ? s.job.slice(0, 89) + "…" : s.job}` : "")
   + (s.stuck ? ` · possibly stuck: ${s.stuck.length > 90 ? s.stuck.slice(0, 89) + "…" : s.stuck}` : "");
 const LAYOUTS = {"1": [1, 1], "2": [2, 1], "3": [3, 1], "2x2": [2, 2], "3x2": [3, 2], "4x2": [4, 2]};
@@ -5919,6 +5927,7 @@ function patchHead(p, s, sl) {
   const ph = $(".ph", p), wp = waitPct(s);
   if (wp < 0) { if (ph.dataset.st) { delete ph.dataset.st; ph.style.removeProperty("--tw"); } }
   else if (ph.dataset.st !== s.state || ph.dataset.tw !== String(wp)) { ph.dataset.st = s.state; ph.dataset.tw = wp; ph.style.setProperty("--tw", wp + "%"); }
+  sqDraw(p, s);
   const ms = $(".tl .ms", p); if (ms) { const t = `${TAG[s.state]}${s.since && s.state !== "busy" ? " · " + age(s.since) : ""}${qh(s)}`; if (ms.textContent !== t) { ms.textContent = t; ms.className = "ms st " + s.state + (s.hung || s.stuck ? " hung" : ""); } }
   $(".ph", p).title = [s.group || s.dir, s.loc, s.acct].filter(Boolean).join(" · ");
   $(".sub", p).innerHTML = `<span class="st ${s.state}">${TAG[s.state]}</span>${s.since && s.state !== "busy" ? " · " + age(s.since) : ""}${esc(qh(s))}`
@@ -5927,6 +5936,55 @@ function patchHead(p, s, sl) {
   $(".pinb", p).classList.toggle("on", !!sl.pin && !noPin); $(".pinb", p).classList.toggle("hidden", noPin);
   $(".pinb", p).title = sl.pin ? "Unpin (back to auto)" : "Pin this session here";
 }
+// held sends (a send to a session that can't take it now: a prompt or menu on screen, text in its box, a Codex or pi
+// turn): kept by the server, delivered in order once it can; shown on its tile with ✕ to take one back
+// the sessions snapshot can lag a send by a scan: what this page just held or cancelled counts until the server's own
+// list agrees (or 15 s)
+const SQL = {add: new Map(), del: new Map()};   // q -> {id, it, t} / q -> t
+function sqList(s) {
+  const t = Date.now(), L = (s.sendq || []).filter(x => !SQL.del.has(x.q)), have = new Set(L.map(x => x.q));
+  for (const [q, a] of SQL.add) { if (t - a.t > 15000 || have.has(q) && a.id === s.id) SQL.add.delete(q); else if (a.id === s.id && !SQL.del.has(q)) L.push(a.it); }
+  for (const [q, at] of SQL.del) if (t - at > 15000) SQL.del.delete(q);
+  return L;
+}
+function sqDraw(p, s, at = $(".ph", p)) {     // on a tile under its header; on a Waiting row under its head
+  const L = sqList(s), sig = L.map(x => x.q + x.why).join("|");
+  let el = $(":scope > .sq", p);
+  if (!el) { if (!L.length || !at) return; el = document.createElement("div"); el.className = "sq"; at.after(el); }
+  if (el.dataset.sig === sig) return;
+  el.dataset.sig = sig;
+  el.innerHTML = L.map((x, i) => `<div class="sqi" title="${esc(x.text)}"><span class="sqb">QUEUED</span><span class="sqt">${esc(x.text)}</span>`
+    + (i ? "" : `<span class="sqw">${esc("sends when " + sqWhen(x.why))}</span>`)   // the rest wait behind it, in order
+    + `<button class="ib sqx" data-sqx="${esc(x.q)}" data-sid="${esc(s.id)}" title="Cancel: take it back">✕</button></div>`).join("");
+}
+function sqWhen(why) {
+  return {"it is showing a prompt": "its prompt is answered", "a prompt or menu is on screen": "its prompt or menu closes",
+    "its input box has text": "the text in its input box is sent or cleared", "it is working": "its turn ends",
+    "Claude Code isn't running there": "Claude Code is back", "behind an earlier held send": "the one before it is sent"}[why] || "it can take it" + (why ? ` (${why})` : "");
+}
+function sqLocal(id, it) { SQL.add.set(it.q, {id, it, t: Date.now()}); render(); }
+document.addEventListener("click", async e => {
+  const b = e.target.closest?.("[data-sqx]"); if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const id = b.dataset.sid, q = b.dataset.sqx; b.disabled = true;
+  try {
+    const j = await api("/api/sendq/cancel", {id, q});
+    SQL.del.set(q, Date.now()); SQL.add.delete(q);
+    if (!j.text) { toast("Already sent"); render(); return; }
+    const row = b.closest(".wr");
+    if (row && !WL.open.has(id)) { drafts[id] = (drafts[id]?.trim() ? drafts[id].replace(/\s*$/, " ") : "") + j.text; saveDrafts(); wlToggle(id, true, true); toast("Cancelled: the text is back in the reply box"); return; }
+    const ta = b.closest(".panel, .wr")?.querySelector("textarea:not(.kin)") || $(`.panel[data-key="${CSS.escape(id)}"] textarea:not(.kin)`);
+    if (ta) { ta.value = (ta.value.trim() ? ta.value.replace(/\s*$/, " ") : "") + j.text; grow(ta); drafts[id] = ta.value; saveDrafts(); toast("Cancelled: the text is back in the reply box"); }
+    else { navigator.clipboard?.writeText(j.text).catch(() => {}); toast("Cancelled: the text is copied"); }
+    render();
+  } catch (x) { b.disabled = false; toast("Couldn't cancel: " + x.message, true); }
+}, true);
+async function sendOrQueue(s, text) {   // the page's send: typed now if the session can take it, else held ({queued})
+  const j = await api("/api/send", {id: s.id, text, queue: 1});
+  if (j.queued) sqLocal(s.id, j.queued);
+  return j;
+}
+const sqToast = (s, j) => j.queued ? `Queued for ${nm(s)}: it sends when ${sqWhen(j.queued.why)}` : `Sent to ${nm(s)}`;
 function emptyHTML(i, term) {
   return `<div class="ph"><span class="no">${i + 1}</span><div class="ti"><div class="tl"><span class="x" style="color:var(--dim)">Auto</span></div>
     <div class="sub"></div></div></div>
@@ -6619,6 +6677,7 @@ function renderWaitList() {
       const s = w.s, open = WL.open.has(s.id), cls = `wr ${s.state}${open ? " open" : ""}${WL.sel === s.id ? " sel" : ""}`;
       if (x.className !== cls) x.className = cls;
       const h = wlHead(s), hd = $(".wh", x); if (hd.dataset.h !== h) { hd.innerHTML = h; hd.dataset.h = h; }
+      sqDraw(x, s, hd);
       let wx = $(".wx", x);
       if (open && !wx) {
         x.insertAdjacentHTML("beforeend", `<div class="wx"><div class="wpp"></div><div class="wf"><textarea rows="1" placeholder="Reply to ${esc(nm(s))}…  (Enter sends)"></textarea><button class="wsend" title="Send (Enter)">Send</button></div></div>`);
@@ -6651,8 +6710,8 @@ function wlToggle(id, on = !WL.open.has(id), focus) {
 async function wlSend(id, ta) {
   const s = byId(id), text = ta.value.trim(); if (!s || !text) return;
   try {
-    await api("/api/send", {id, text});
-    ta.value = ""; drafts[id] = ""; saveDrafts(); s.state = "busy"; WL.open.delete(id); toast(`Sent to ${nm(s)}`); render(); setTimeout(poll, 900);
+    const j = await sendOrQueue(s, text);
+    ta.value = ""; drafts[id] = ""; saveDrafts(); if (!j.queued) s.state = "busy"; WL.open.delete(id); toast(sqToast(s, j)); render(); setTimeout(poll, 900);
   } catch (e) { toast("Not sent: " + e.message, true); }
 }
 function wlOpen(id) { if (phone()) { openMobile(id); return; } setMode("term"); place(id); }
@@ -6779,17 +6838,18 @@ async function send(p, text) {
   const s = panelSession(p); text = text.trim(); if (!s || !text) return;
   const ta = $("textarea", p); $(".send", p).disabled = true;
   try {
-    await api("/api/send", {id: s.id, text});
+    const j = await sendOrQueue(s, text);
     ta.value = ""; drafts[s.id] = ""; saveDrafts(); grow(ta); attClear(s.id);
-    s.state = "busy"; navigator.vibrate?.(10); readFor(s.id);
+    if (!j.queued) s.state = "busy"; navigator.vibrate?.(10); readFor(s.id);
     const i = slotIndex(p);
-    if (i === -1) {
+    if (i === -1 && !j.queued) {
       const nx = waiting().find(x => x.id !== s.id);
       toast(`Sent to ${nm(s)}` + (nx ? " · next up" : " · all clear"));
       if (nx) openMobile(nx.id); else history.back();
     } else {
-      toast(`Sent to ${nm(s)}`);
-      if (!W().slots[i].pin) { render(); setTimeout(() => focusInput(i), 30); }
+      toast(sqToast(s, j));
+      if (i === -1) render();                     // the phone's view: it stays on this session, its held send on show
+      else if (!W().slots[i].pin) { render(); setTimeout(() => focusInput(i), 30); }
     }
     setTimeout(poll, 900);
   } catch (e) { toast("Not sent: " + e.message, true); grow(ta); }
@@ -7749,7 +7809,8 @@ window.batonVoiceHost = {
       if (COP.busy || box.value.trim()) { box.value += (box.value && !/\s$/.test(box.value) ? " " : "") + text; editDraft(box.value); box.focus(); toast("Added to your copilot draft"); return; }
       return copSend(text);
     }
-    try { await api("/api/send", {id: t.id, text}); toast(`Sent to ${nm(byId(t.id) || {})}`); setTimeout(poll, 900); }
+    const s = byId(t.id) || {id: t.id};
+    try { toast(sqToast(s, await sendOrQueue(s, text))); setTimeout(poll, 900); }
     catch (e) { toast("Not sent: " + e.message, true); }
   },
   knownNames: () => (D.all || D.sessions).flatMap(s => [s.label, s.group, s.dir, ...(s.tags || [])]),
