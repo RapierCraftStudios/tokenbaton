@@ -19,7 +19,7 @@ yourself; delete the token file to sign every device out.
 TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 """
 import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
-import collections, datetime, glob, gzip, hashlib, sys, tempfile, threading, time, uuid
+import collections, datetime, glob, gzip, hashlib, socket, struct, sys, tempfile, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 try:
     from compression import zstd             # Python 3.14+
@@ -16034,19 +16034,44 @@ _rescan = _perf_timed("/api/sessions·snapshot", _rescan)
 _body_build = _perf_timed("/api/sessions·build", _body_build)
 
 
+# A client that takes nothing in for SEND_STALL_S, or hasn't taken a whole write in after SEND_MAX_S, is cut (its
+# reply counts as aborted): a phone that left the network or a starved host must not hold a thread, and its connection,
+# for minutes (2026-12-16: 173 s to the Legion app). 120 kB, the gzipped snapshot, in 60 s is 2 kB/s.
+SEND_STALL_S = float(os.environ.get("TOKENBATON_SEND_STALL_S") or 20)
+SEND_MAX_S = float(os.environ.get("TOKENBATON_SEND_MAX_S") or 60)
+
+
 class _AbortWatch:
-    """the connection's writer: notes a reply the client hung up on, whoever catches the error"""
+    """the connection's writer: notes a reply the client hung up on, whoever catches the error, and how long writes
+    waited on the client (h._perf_w): that is the client's link, not baton's time, and /api/perf keeps it apart"""
     __slots__ = ("f", "h")
 
     def __init__(self, f, h):
         self.f, self.h = f, h
 
     def write(self, b):
+        """socketserver's sendall, with a deadline: send() gives up after SEND_STALL_S without progress (SO_SNDTIMEO),
+        and a client that trickles (a window that opens a little at a time) is cut after SEND_MAX_S"""
+        t0 = time.perf_counter()
         try:
-            return self.f.write(b)
+            sock = getattr(self.f, "_sock", None)        # socketserver's _SocketWriter; anything else writes as it does
+            if sock is None:
+                return self.f.write(b)
+            view = memoryview(b)
+            while view:
+                view = view[sock.send(view):]
+                if view and time.perf_counter() - t0 > SEND_MAX_S:
+                    raise TimeoutError(f"client took {SEND_MAX_S:.0f} s and still hadn't taken a reply in")
+            return len(b)
         except (BrokenPipeError, ConnectionResetError):
             self.h._perf_ab = True
             raise
+        except (BlockingIOError, TimeoutError) as e:    # nothing went out for SEND_STALL_S, or not all in SEND_MAX_S
+            self.h._perf_ab = True
+            self.h.close_connection = True               # part of a reply went: this connection can't carry another
+            raise ConnectionResetError(str(e) or f"client took nothing in for {SEND_STALL_S:.0f} s") from e
+        finally:
+            self.h._perf_w = getattr(self.h, "_perf_w", 0.0) + time.perf_counter() - t0
 
     def __getattr__(self, k):
         return getattr(self.f, k)
@@ -16057,14 +16082,20 @@ def _perf_req(fn):
         key = bperf.endpoint(self.path.split("?", 1)[0])
         if key is None:                   # streams stay open on purpose
             return fn(self)
-        self._perf_ab = False
+        self._perf_ab, self._perf_w = False, 0.0
         t0 = time.perf_counter()
         try:
             if TEST_MODE and _perf_delay[0] and key == "/api/sessions":
                 time.sleep(_perf_delay[0])
             return fn(self)
         finally:
-            PERF.add(key, (time.perf_counter() - t0) * 1000)
+            w = self._perf_w
+            PERF.add(key, max(0.0, time.perf_counter() - t0 - w) * 1000)     # baton's own time
+            try:
+                peer = self.peer() or self.client_address[0]
+            except Exception:                      # noqa: BLE001  never let the bookkeeping fail a reply
+                peer = ""
+            PERF.drain(key, peer, w * 1000)         # the client's: its link, its host
             if self._perf_ab:
                 PERF.abort(key)
     w.__wrapped__ = fn
@@ -16076,7 +16107,12 @@ _h_setup = H.setup
 
 def _perf_setup(self):
     _h_setup(self)
-    self._perf_ab = False
+    self._perf_ab, self._perf_w = False, 0.0
+    try:                                      # sends only: a long poll or an idle kept-alive connection still waits
+        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO,
+                                   struct.pack("ll", int(SEND_STALL_S), int(SEND_STALL_S % 1 * 1e6)))
+    except (OSError, AttributeError):
+        pass
     self.wfile = _AbortWatch(self.wfile, self)
 
 
@@ -16114,6 +16150,9 @@ def perf_report():
         return _perf_cache["r"]
     r = PERF.report(now)
     s1 = PERF.stats("/api/sessions", now, 60)
+    for ip, e in r["slow_clients"].items():
+        e["name"] = _peer_names.get(ip, "")
+        e["app"] = (APPS_SEEN.get(ip) or {}).get("version", "")
     r.update(now=now, budget=bperf.BUDGET_MS, load=perf_load(), cpus=os.cpu_count(), pid=os.getpid(),
              starts=bperf.starts_summary(_perf_starts, now), sessions=len(_cache), tests=perf_tests(),
              quiet_wakes={"n": _quiet["n"], "t": _quiet["t"], "last": _quiet["last"][-5:]},
@@ -16122,10 +16161,18 @@ def perf_report():
     return r
 
 
+_peer_names = {}                          # tailnet ip -> host name, looked up by perf_loop (never on a request)
+
+
+def perf_slow_peers(now):
+    return [(f"{_peer_names.get(ip) or ip} ({ip})" if _peer_names.get(ip) else ip, e["n"], e["max"])
+            for ip, e in PERF.slow_clients(now).items()]
+
+
 def perf_copilot_line():
     now = time.time()
     return bperf.perf_line(PERF.stats("/api/sessions", now), len(PERF.aborts(now)), perf_load()[0],
-                           bperf.starts_summary(_perf_starts, now))
+                           bperf.starts_summary(_perf_starts, now), perf_slow_peers(now))
 
 
 def perf_loop():
@@ -16138,6 +16185,10 @@ def perf_loop():
             now = time.time()
             if now - _perf_cache["tests"][0] >= 15:
                 perf_tests_scan()
+            for ip in PERF.slow_clients(now):
+                if ip not in _peer_names and ip.startswith("100."):
+                    n = (_ts_json("whois", ip).get("Node") or {})
+                    _peer_names[ip] = ((n.get("Hostinfo") or {}).get("Hostname") or n.get("ComputedName") or "")[:40]
             st = PERF.stats("/api/sessions", now, 60)
             if b.update(st["p95"] if st["n"] >= 5 else None, now):
                 with _auto_lock:

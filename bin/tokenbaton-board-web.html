@@ -7883,9 +7883,9 @@ function pfReadout() {
 function pfAge(s) { return s == null ? "?" : s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m` : `${s}s`; }
 function pfPanel() {
   const el = $("#perfp"), r = PF.r; if (!el || !PF.open || !r) return;
-  const E = r.endpoints, first = ["/api/sessions", "/api/sessions·snapshot", "/api/sessions·build", "scan"];
+  const E = r.endpoints, first = ["/api/sessions", "/api/sessions·snapshot", "/api/sessions·build", "scan", "drain"];
   const keys = [...first.filter(k => E[k]), ...Object.keys(E).filter(k => !first.includes(k)).sort((a, b) => (E[b].p95 ?? 0) - (E[a].p95 ?? 0))];
-  const label = {"/api/sessions": "/api/sessions · send", "/api/sessions·snapshot": "  · snapshot (scan + JSON)", "/api/sessions·build": "  · build (shared reply)", "scan": "background scan"};
+  const label = {"/api/sessions": "/api/sessions · serve", "drain": "client drain (their link)", "/api/sessions·snapshot": "  · snapshot (scan + JSON)", "/api/sessions·build": "  · build (shared reply)", "scan": "background scan"};
   const row = (name, st, spark, budget, n) => `<tr${budget && (st.p95 ?? 0) > budget ? ' class="ov"' : ""}><td title="${esc(name)}">${esc(name)}</td><td>${n ?? st.n}</td><td>${pfMs(st.p50)}</td><td>${pfMs(st.p95)}</td><td>${pfMs(st.max)}</td><td>${pfSpark(spark, budget)}</td></tr>`;
   const cl = (a) => ({n: a.length, p50: pfPct(a, 50), p95: pfPct(a, 95), max: a.length ? Math.max(...a.map(x => x[1])) : null});
   const lt = cl(PF.lt), ltSum = PF.lt.reduce((s, x) => s + x[1], 0), {bad, over} = pfState(r);
@@ -7900,6 +7900,7 @@ function pfPanel() {
     <table class="pft"><thead><tr><th>server</th><th>n</th><th>p50</th><th>p95</th><th>max</th><th>p95 per 10 s</th></tr></thead><tbody>
       ${keys.map(k => row(label[k] || k, E[k], E[k].spark, k === "/api/sessions" ? r.budget : 0)).join("")}
       <tr><td>aborted replies</td><td>${r.aborts.n}</td><td></td><td></td><td></td><td>${pfSpark(r.aborts.spark.map(v => v || null))}</td></tr>
+      ${Object.entries(r.slow_clients || {}).slice(0, 4).map(([ip, c]) => `<tr class="ov"><td title="took over 1 s to take in a reply: its network or its host, not baton's time">slow client ${esc(c.name || ip)}${c.app ? ` (app ${esc(c.app)})` : ""}</td><td>${c.n}</td><td></td><td></td><td>${pfMs(c.max)}</td><td>${esc(c.keys.slice(0, 2).join(", "))}</td></tr>`).join("")}
     </tbody></table>
     <table class="pft"><thead><tr><th>this page</th><th>n</th><th>p50</th><th>p95</th><th>max</th><th>p95 per 10 s</th></tr></thead><tbody>
       ${row("poll round-trip", cl(PF.rtt), pfBins(PF.rtt), r.budget)}

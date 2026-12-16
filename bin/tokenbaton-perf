@@ -11,6 +11,7 @@ CAP = 6000            # samples kept per endpoint (a burst can't grow memory)
 MAX_KEYS = 80         # distinct endpoints; the rest are counted as /api/other
 BUDGET_MS = 200       # /api/sessions p95 over this is over budget (amber)
 HOLD_S = 120          # over budget this long wakes the copilot
+SLOW_DRAIN_MS = 1000  # a reply that took the client this long to take in: a slow client (its network or its host)
 
 # replies that stay open (event streams, a copilot turn, big downloads): their length isn't speed
 STREAMS = {"/api/term", "/api/copilot/live", "/api/copilot"}
@@ -49,6 +50,7 @@ class Perf:
         self.lock = threading.Lock()
         self.s = {}                                       # key -> deque of (t, ms)
         self.ab = collections.deque(maxlen=2000)          # (t, key) of replies the client hung up on
+        self.slow = collections.deque(maxlen=2000)        # (t, peer, key, ms) of replies a client was slow to take in
 
     def add(self, key, ms, t=None):
         t = self.clock() if t is None else t
@@ -59,6 +61,30 @@ class Perf:
                     key = "/api/other"
                 dq = self.s.setdefault(key, collections.deque(maxlen=self.cap))
             dq.append((t, ms))
+
+    def drain(self, key, peer, ms, t=None):
+        """the time a reply waited on the client to take it in (blocked socket writes). Kept apart from the endpoint's
+        own time: one client on a bad link (2026-12-16: the Legion app, 173 s) must not read as 'baton is slow'"""
+        t = self.clock() if t is None else t
+        self.add("drain", ms, t)
+        if ms >= SLOW_DRAIN_MS:
+            with self.lock:
+                self.slow.append((t, peer or "?", key, ms))
+
+    def slow_clients(self, now=None, span=None):
+        """{peer: {n, max, last, keys}} over the last span seconds (default: the window), worst first"""
+        now = self.clock() if now is None else now
+        out = {}
+        with self.lock:
+            rows = [x for x in self.slow if now - x[0] <= (span or self.window)]
+        for t, peer, key, ms in rows:
+            e = out.setdefault(peer, {"n": 0, "max": 0.0, "last": 0.0, "keys": []})
+            e["n"] += 1
+            e["max"] = _r(max(e["max"], ms))
+            e["last"] = max(e["last"], t)
+            if key not in e["keys"]:
+                e["keys"].append(key)
+        return dict(sorted(out.items(), key=lambda kv: -kv[1]["max"]))
 
     def abort(self, key, t=None):
         with self.lock:
@@ -105,7 +131,7 @@ class Perf:
                 eps[k] = dict(st, spark=self.spark(k, now))
         ab = self.aborts(now)
         by = collections.Counter(k for _, k in ab)
-        return {"window": self.window, "bucket": BUCKET, "endpoints": eps,
+        return {"window": self.window, "bucket": BUCKET, "endpoints": eps, "slow_clients": self.slow_clients(now),
                 "aborts": {"n": len(ab), "last": max((t for t, _ in ab), default=None), "by": dict(by),
                            "spark": [sum(1 for t, _ in ab if self.window - BUCKET * (i + 1) < now - t <= self.window - BUCKET * i)
                                      for i in range(self.window // BUCKET)]}}
@@ -182,14 +208,16 @@ def test_instances(proc="/proc", me=None):
     return n
 
 
-def perf_line(sess, aborts, load, starts):
-    """the copilot snapshot's one line"""
+def perf_line(sess, aborts, load, starts, slow=None):
+    """the copilot snapshot's one line. slow: [(name, n, max ms)] of clients slow to take their replies in"""
     p95 = sess.get("p95")
     r = (f"restarted {starts['last30']}x in 30 min" if starts.get("last30", 0) > 1 else
          f"up {_dur(starts.get('up'))}, {starts.get('today', 0)} start(s) today")
     return (f"PERF: /api/sessions p95 {'-' if p95 is None else f'{p95:.0f} ms'}"
             f"{' (over the ' + str(BUDGET_MS) + ' ms budget)' if p95 is not None and p95 > BUDGET_MS else ''}, "
-            f"{aborts} abort{'' if aborts == 1 else 's'} in 5 min, load {load:.0f}, {r}")
+            f"{aborts} abort{'' if aborts == 1 else 's'} in 5 min, load {load:.0f}, {r}"
+            + (("; slow clients (their link, not baton's time): "
+                + ", ".join(f"{n} {k}x, max {m / 1000:.0f} s" for n, k, m in slow[:3])) if slow else ""))
 
 
 def _dur(s):
