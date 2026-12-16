@@ -1,0 +1,47 @@
+// stream-worker.js: the in-browser model (sherpa) loads only when the local GPU speech server isn't there, and if the
+// server drops mid-clip sherpa is handed the whole clip. Runs the worker in node with Worker/WebSocket stubbed.
+//   node tests/voice/stream-lazy.test.mjs
+import {readFileSync} from "node:fs";
+import vm from "node:vm";
+const src = readFileSync(new URL("../../bin/voice/stream-worker.js", import.meta.url), "utf8");
+let ok = true; const check = (n, c, i = "") => { if (!c) ok = false; console.log(`${c ? "PASS" : "FAIL"}  ${n}${i ? "  · " + i : ""}`); };
+const tick = () => new Promise(r => setTimeout(r, 5));
+
+function make(serverUp) {
+  const sub = [], out = [], sockets = [];
+  class FakeWorker { constructor() { this.onmessage = null; } postMessage(m) { sub.push(m); } }
+  class FakeWS {
+    constructor() { this.sent = []; sockets.push(this); setTimeout(() => serverUp ? this.onmessage?.({data: JSON.stringify({t: "ready", model: "m", device: "cuda"})}) : this.onerror?.(), 1); }
+    send(x) { this.sent.push(x); } close() { this.onclose?.(); }
+  }
+  const ctx = {Worker: FakeWorker, WebSocket: FakeWS, postMessage: m => out.push(m), performance, setTimeout, clearTimeout, console: {warn() {}}, Int16Array, Float32Array, Promise, JSON, Date};
+  vm.createContext(ctx); vm.runInContext(src, ctx);
+  return {send: m => ctx.onmessage({data: m}), sub, out, sockets};
+}
+
+{ // the server answers: no sherpa at load, none during a clip
+  const w = make(true);
+  w.send({t: "load", key: "live-en", gpu: true}); await tick(); await tick();
+  check("server up: ready on the GPU", w.out.some(m => m.t === "ready" && m.device === "gpu-local"));
+  w.send({t: "load", key: "live-en", gpu: true}); w.send({t: "start", id: 1, key: "live-en", gpu: true});
+  w.send({t: "audio", id: 1, pcm: new Float32Array(320)}); w.send({t: "audio", id: 1, pcm: new Float32Array(320)});
+  check("server up: the in-browser model never loads or hears the clip", w.sub.length === 0, JSON.stringify(w.sub.map(m => m.t)));
+  // the server drops mid-clip: sherpa starts and gets both chunks heard so far, then the rest
+  w.sockets[0].close();
+  w.send({t: "audio", id: 1, pcm: new Float32Array(320)});
+  const t = w.sub.map(m => m.t);
+  check("server drops: sherpa takes the clip with all its audio", t[0] === "start" && t.filter(x => x === "audio").length === 3, t.join(","));
+}
+{ // no server: sherpa loads with the page and takes the clip
+  const w = make(false);
+  w.send({t: "load", key: "live-en", gpu: true}); await tick(); await tick();
+  check("no server: the in-browser model loads", w.sub.some(m => m.t === "load"));
+  w.send({t: "start", id: 2, key: "live-en", gpu: true}); w.send({t: "audio", id: 2, pcm: new Float32Array(320)});
+  check("no server: sherpa hears the clip", w.sub.some(m => m.t === "start") && w.sub.some(m => m.t === "audio"));
+}
+{ // GPU turned off in the Voice drawer
+  const w = make(true);
+  w.send({t: "load", key: "live-en", gpu: false}); await tick();
+  check("GPU off: the in-browser model loads", w.sub.some(m => m.t === "load"));
+}
+console.log(ok ? "ALL PASS" : "SOME FAILED"); process.exit(ok ? 0 : 1);

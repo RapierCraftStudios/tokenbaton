@@ -2,14 +2,16 @@
 //  - the GPU speech server on THIS machine (bin/voice/gpu/stt-ws.py: Parakeet on CUDA, ws://127.0.0.1:7471; on Legion only):
 //    first words ~0.3 s after you start, final text ~0.05 s after you stop. Reached over loopback: the audio stays on the device.
 //  - sherpa-onnx in the browser (sherpa-worker.js, a worker of its own: its start-up blocks its thread for seconds, and this
-//    one must never wait behind it): everywhere else, and fed the same audio alongside the server, so it takes over
-//    mid-clip, with the words so far, if the server goes away or doesn't give the final text within 400 ms.
+//    one must never wait behind it): everywhere else. Only loaded when the server isn't there: while the server answers,
+//    the clip's audio is kept here instead, and if the server goes away mid-clip (or gives no final text within 3 s)
+//    sherpa loads then and is handed the whole clip. (It used to load with every page and hear every clip alongside the
+//    server: on the Main PC that was a 71 MB model and a CPU core of decoding per window, for nothing; 2026-12-16.)
 // This worker only routes: it gets the audio straight from the capture worklet (its own channel, not through the page),
 // sends it to the server first, then to sherpa. Audio lives only in memory and is dropped when the clip ends or is cancelled.
 "use strict";
 const SR = 16000;
 let key = "", t0 = 0;
-let clip = null;                 // {id, port, gpu, gtext, wtext, last, len, ended, eos, endWanted, wfinal}
+let clip = null;                 // {id, port, gpu, wasm, kept, gtext, wtext, last, len, ended, eos, endWanted}
 let ready = false;               // sherpa loaded
 
 // ── sherpa, in its own worker ──
@@ -49,7 +51,7 @@ function gpuConnect() {
     try { ws = new WebSocket(GPU_URL); } catch (e) { return fin(false); }
     ws.binaryType = "arraybuffer";
     ws.onerror = () => fin(false);
-    ws.onclose = () => { fin(false); if (gpu && gpu.ws === ws) { gpu = null; if (clip?.gpu) gpuDrop(clip, "closed"); announce(); } };
+    ws.onclose = () => { fin(false); if (gpu && gpu.ws === ws) { gpu = null; if (clip?.gpu) gpuDrop(clip, "closed"); else wasmLoad(); announce(); } };
     ws.onmessage = ({data}) => {
       let m; try { m = JSON.parse(data); } catch (e) { return; }
       if (m.t === "ready") { gpu = {ws, info: m}; fin(true); announce(); return; }
@@ -67,20 +69,31 @@ function announce() {
   postMessage({t: "ready", key, device: gpu ? "gpu-local" : "wasm-stream", engine: gpu ? `${gpu.info.model} (${gpu.info.device}, local server)` : "kroko (wasm)",
                ms: Math.round(performance.now() - t0), threads: 1});
 }
-// the server went away or failed this clip: sherpa has heard everything too, carry on with it
+// the in-browser model, for when there is no server: loaded in the background, so the next clip doesn't wait for it
+function wasmLoad() { if (key) S().postMessage({t: "load", key}); }
+// sherpa takes the clip: told about it, then handed what the server heard so far (it queues it until it has loaded)
+function wasmStart(c) {
+  if (c.wasm) return;
+  c.wasm = true;
+  S().postMessage({t: "start", id: c.id, key});
+  for (const pcm of c.kept || []) S().postMessage({t: "audio", id: c.id, pcm}, [pcm.buffer]);
+  c.kept = null;
+}
+// the server went away or failed this clip: carry on in the browser with the whole clip
 function gpuDrop(c, why) {
   if (!c.gpu) return;
   console.warn("voice: local GPU server dropped (" + why + "), carrying on in the browser");
   clearTimeout(c.guard);
   try { c.gpu.send(JSON.stringify({t: "cancel"})); } catch (e) {}
   c.gpu = null;
+  wasmStart(c);
   if (c.wtext) post(c, c.wtext, 0);
   if (c.ended) S().postMessage({t: "end", id: c.id});
 }
 function post(c, text, ms, at) { if (text !== c.last) { c.last = text; postMessage({t: "partial", id: c.id, text, ms: Math.round(ms || 0), at, src: c.gpu ? "gpu" : "wasm"}); } }
 function done(c, text, src, ms) {
   clearTimeout(c.guard); clearTimeout(c.eosWait);
-  if (src === "gpu") S().postMessage({t: "cancel", id: c.id});
+  if (src === "gpu" && c.wasm) S().postMessage({t: "cancel", id: c.id});
   try { c.port?.close(); } catch (e) {}
   if (clip === c) clip = null;
   postMessage({t: "final", id: c.id, text, key: src === "gpu" ? key + "+gpu" : key, src, ms: Math.round(ms || 0), sec: +(c.len / SR).toFixed(2)});
@@ -99,21 +112,22 @@ function audio(c, pcm) {
     for (let i = 0; i < pcm.length; i++) { const v = pcm[i] < -1 ? -1 : pcm[i] > 1 ? 1 : pcm[i]; o[i] = v < 0 ? v * 32768 : v * 32767; }
     try { c.gpu.send(o.buffer); } catch (e) { gpuDrop(c, e.message); }
   }
-  S().postMessage({t: "audio", id: c.id, pcm}, [pcm.buffer]);
+  if (c.wasm) S().postMessage({t: "audio", id: c.id, pcm}, [pcm.buffer]);
+  else c.kept.push(pcm);                                   // kept for sherpa in case the server drops (10 min at most: ~38 MB)
 }
 // release: the GPU server's final if it is on (one decode away: 30-60 ms), else sherpa's flush. A server that hasn't
-// answered within 400 ms (Legion starving its WSL VM) is given up on: sherpa has the whole clip
+// answered within 3 s (Legion starving its WSL VM) is given up on: sherpa then loads and decodes the whole clip
 function end(c) {
   if (c.ended) return;
   clearTimeout(c.eosWait);
   c.ended = true;
   if (!c.gpu) { S().postMessage({t: "end", id: c.id}); return; }
   try { c.gpu.send(JSON.stringify({t: "end"})); } catch (e) { return gpuDrop(c, e.message); }
-  c.guard = setTimeout(() => gpuDrop(c, "no final in 400 ms"), 400);
+  c.guard = setTimeout(() => gpuDrop(c, "no final in 3 s"), 3000);
 }
 function cancel(c) {
   if (c.gpu) try { c.gpu.send(JSON.stringify({t: "cancel"})); } catch (e) {}
-  S().postMessage({t: "cancel", id: c.id});
+  if (c.wasm) S().postMessage({t: "cancel", id: c.id});
   drop(c);
 }
 
@@ -121,13 +135,15 @@ onmessage = ({data: m}) => {
   if ("gpu" in m) useGpu = m.gpu !== false;
   if (m.t === "load") {
     if (!t0) t0 = performance.now();
-    key = m.key; gpuConnect(); S().postMessage({t: "load", key: m.key});
+    key = m.key;
+    if (gpu && useGpu) return;                            // the server is up: no in-browser model
+    Promise.resolve(gpuConnect()).then(() => { if (!(gpu && useGpu)) wasmLoad(); });
     return;
   }
   if (m.t === "start") {
     if (clip) cancel(clip);
     key = m.key;
-    const c = clip = {id: m.id, gpu: null, gtext: "", wtext: "", last: "", len: 0, ended: false};
+    const c = clip = {id: m.id, gpu: null, wasm: false, kept: [], gtext: "", wtext: "", last: "", len: 0, ended: false};
     if (m.port) {                                         // the capture worklet's own channel: audio, then "eos"
       c.port = m.port;
       c.port.onmessage = ({data}) => {
@@ -137,8 +153,7 @@ onmessage = ({data: m}) => {
       };
     }
     if (gpu && useGpu) { c.gpu = gpu.ws; try { c.gpu.send(JSON.stringify({t: "start", lang: "en"})); } catch (e) { c.gpu = null; } }
-    else gpuConnect();                                    // (for the next clip: this one is under way)
-    S().postMessage({t: "start", id: m.id, key: m.key});  // sherpa queues the audio until it has loaded
+    if (!c.gpu) { gpuConnect(); wasmStart(c); }           // (the server, for the next clip: this one is under way in sherpa, which queues the audio until it has loaded)
     return;
   }
   const c = clip;
