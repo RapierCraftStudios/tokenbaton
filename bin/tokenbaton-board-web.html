@@ -3088,7 +3088,9 @@ async function copAnswer(S) {       // one answer per question, once: the server
   // record's cards for the pick. S.oi < 0: an answer in the owner's own words
   const {qid, title, pick: text, cards} = S, opt = S.oi >= 0 ? text : undefined, redraw = () => { copDraw(); copQsDraw(); };
   let j;
-  try { j = await api("/api/copilot/question", Object.assign({id: qid, op: "answer", text}, cards ? {} : {server: true, pick: opt || ""})); }
+  // a click (or Run) always names its option (pick) and never says words: the server supersedes option cards only
+  // for words: true, so a click's cards are never blocked, whatever the free-text box holds (q102-q104, 2026-12-16)
+  try { j = await api("/api/copilot/question", Object.assign({id: qid, op: "answer", text, words: opt === undefined, pick: opt || ""}, cards ? {} : {server: true})); }
   catch (e) { S.st = "error"; S.err = e.message; redraw(); return; }
   COP.qs = j.questions || []; COP.qsT = Date.now();
   let prev = null;

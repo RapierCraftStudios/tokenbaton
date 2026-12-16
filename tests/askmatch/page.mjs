@@ -27,9 +27,9 @@ const said = "Right? Uh yeah, we can probably cut. uh subs can remain off They w
 try {
   await b.goto();
   await ev(`(WAIT.open = true), localStorage.setItem("baton.waitopen", "true"), copToggle(true), 1`);
-  await until(`document.querySelectorAll("#copdec .deci").length >= 11`, 20000, 100);
+  await until(`document.querySelectorAll("#copdec .deci").length >= 12`, 20000, 100);
   for (const i of (await ev(`fetch("/api/decisions").then(r => r.json())`)).items) if (i.kind === "question") ids[i.q] = i.id;
-  check("seeded asks in the tray (qa, qb, qd, q2)", ["qa", "qb", "qd", "q2"].every(q => ids[q]), ids);
+  check("seeded asks in the tray (qa, qb, qd, qe, q2)", ["qa", "qb", "qd", "qe", "q2"].every(q => ids[q]), ids);
   await spy();
   const D = "#copdec";
 
@@ -85,6 +85,28 @@ try {
   check("desktop: …as the owner's words", c5.op === "answer" && c5.text === "let us talk about it tomorrow morning" && !c5.pick, c5);
   const logs = await until(`window.__log.filter(x => x.endsWith(":ql")).length >= 2 && window.__log.filter(x => x.endsWith(":ql"))`, 8000, 50);
   check("desktop: the page logs its dropped option cards as supersede, never dismiss", Array.isArray(logs) && logs.every(x => x === "supersede:ql"), logs);
+
+  // 3b. a CLICK on an option always runs that option's cards, whatever the free-text box holds (2026-12-16 q102-q104:
+  // the server superseded a click's cards, so the page's run of them was refused). The chat's own ask (its cards on
+  // this page, run by the page) and an ask shown from its record (qe: the server runs its cards)
+  const askk = {do: "ask", id: "qk", title: "Template OK?", options: ["Template OK", "Changes needed"], to: I3,
+    cards: [{do: "send", to: I3, text: "QCARD click local ok", for: "Template OK", why: "click ok"}, {do: "send", to: I3, text: "QCARD click local changes", for: "Changes needed", why: "click changes"}]};
+  await ev(`copSend(${Q("[sflow:" + b64([askk]) + "]")}), 1`);
+  const kid = await until(`(decItems().find(x => x.q === "qk" && x.kind === "question") || {}).id`, 20000, 100);
+  check("desktop: the chat's ask qk reaches the tray", !!kid, kid);
+  for (const [k, q, words] of [[kid, "qk", "Changes needed: tighten the hero, I think the template is"], [ids.qe, "qe", "Template OK but uh"]]) {
+    const K = `${D} .deci[data-id="${k}"]`;
+    check(`desktop: ${q}'s box takes the words`, await type(K + " [data-dec-txt], " + K + " [data-qtxt]", words));               // words left in the box (dictation, a draft) …
+    await sleep(600); const n1 = (await calls()).length;
+    await ev(`(document.querySelector(${Q(K + ' [data-dec="answer"][data-o="0"]')}) || document.querySelector(${Q(K + ' [data-qo="0"]')})).click(), 1`);   // … then a click on "Template OK"
+    await until(`window.__q.length > ${n1}`, 8000, 50);
+    const c = (await calls())[n1] || {};
+    check(`desktop: a click on ${q} with words in the box answers with the option (pick, words false)`,
+      c.op === "answer" && c.text === "Template OK" && c.pick === "Template OK" && c.words === false, c);
+    check(`desktop: no confirm for ${q}'s click`, !(await ev(`!!document.querySelector(${Q(K + " .aqc")})`)));
+  }
+  const kl = await until(`window.__log.filter(x => x.endsWith(":qk")).length >= 2 && window.__log.filter(x => x.endsWith(":qk"))`, 8000, 50);
+  check("desktop: qk's clicked card is approved, the other dismissed, none superseded", Array.isArray(kl) && kl.includes("approve:qk") && kl.includes("dismiss:qk") && !kl.includes("supersede:qk"), kl);
 
   // 4. phone, 390 px: dictated, no match → Send / Edit, under 100 ms; then a typed match → Run
   await b.viewport(390, 844, true); await b.goto(); await spy();

@@ -6390,12 +6390,15 @@ def cop_questions_add(acts, aid):
         print("decisions:", ex, file=sys.stderr, flush=True)
 
 
-def cop_question_answer(qid, text, server=False, pick=""):
+def cop_question_answer(qid, text, server=False, pick="", words=None):
     """the owner's answer to a question; the first one wins, atomically (two tabs, a double click, a retry after lag):
     the record is closed in the same locked step that checks it is open. A repeat gets {"already": the first answer,
     "prev": what its cards did} and runs nothing. server: the page has no cards for it (shown from the record, e.g.
     after a reload), so the record's cards for pick run here, once; the other options' cards are logged dismissed
     (pick "": an answer in the owner's own words runs none, and its cards are superseded: "free-text answer").
+    words: the page says the answer came from the free-text box (True) or not. Only then, or on the server path with no
+    pick, are the cards superseded: a click on an option runs its cards on the page, which sends no pick there (pages
+    from before 2026-12-16 19:30), and superseding them here blocked that run (q102-q104, 2026-12-16).
     Returns {"ran": [{do, to, done|error}]} or {}."""
     res, take = {}, []
 
@@ -6414,9 +6417,12 @@ def cop_question_answer(qid, text, server=False, pick=""):
             return
         q.update(state="answered", answer=str(text)[:1000], tc=time.time())
         res["t"] = q["t"]
-        if pick:                                       # the pick's labels: as shown, and as first asked (an owner edit renames)
-            opts, orig = list(q.get("options") or []), list((q.get("edited") or {}).get("orig") or [])
-            res["picked"] = {pick} | ({orig[opts.index(pick)]} if pick in opts and len(orig) == len(opts) else set())
+        res["pick"] = pick
+        if not pick and not server and words is not True and str(text) in (q.get("options") or []):
+            res["pick"] = str(text)                    # an older page's click (no pick sent): its label is the pick
+        if res["pick"]:                                # the pick's labels: as shown, and as first asked (an owner edit renames)
+            pk, opts, orig = res["pick"], list(q.get("options") or []), list((q.get("edited") or {}).get("orig") or [])
+            res["picked"] = {pk} | ({orig[opts.index(pk)]} if pk in opts and len(orig) == len(opts) else set())
         if server:
             for c in q.get("cards") or []:
                 if not c.get("ran"):
@@ -6428,12 +6434,13 @@ def cop_question_answer(qid, text, server=False, pick=""):
     if "t" in res:
         iid = dec_ask_id(qid, res["t"])
         dec_note(iid, "answered", by="owner", how="answer", answer=str(text)[:300])
-        if pick:                                       # the other options' cards will never run
+        pk = res["pick"]
+        if pk:                                         # the other options' cards will never run
             for c in ds().pending(kind="card"):
                 b = c["body"]
                 if b.get("q") == qid and b.get("for") not in res["picked"] and c["raised_at"] >= res["t"] - 5:
-                    dec_note(c["id"], "dismissed", by="owner", how="answer", reason=f"you picked {pick}")
-        else:                                          # own words: every option card is superseded by the answer
+                    dec_note(c["id"], "dismissed", by="owner", how="answer", reason=f"you picked {pk}")
+        elif words is True or (server and words is None):     # own words: every option card is superseded by the answer
             for c in ds().pending(kind="card"):
                 if c["body"].get("q") == qid and c["raised_at"] >= res["t"] - 5:
                     dec_note(c["id"], "superseded", by="owner", how="answer", reason=FREE_TEXT)
@@ -15838,7 +15845,8 @@ class H(BaseHTTPRequestHandler):
                 if req.get("op") == "answer":                  # also closed when the ANSWER turn reaches the copilot
                     if TEST_MODE and os.environ.get("TOKENBATON_TEST_QDELAY"):     # tests: a slow server
                         time.sleep(float(os.environ["TOKENBATON_TEST_QDELAY"]))
-                    extra = cop_question_answer(qid, str(req.get("text", "")), bool(req.get("server")), str(req.get("pick") or ""))
+                    extra = cop_question_answer(qid, str(req.get("text", "")), bool(req.get("server")), str(req.get("pick") or ""),
+                                                  req["words"] is True if "words" in req else None)
                 return self.json({"ok": True, "questions": [q for q in cop_questions() if q.get("state") == "open"], **extra})
             if path == "/api/dec/guard":                  # may this card run? '' or why not (replaced, retracted, dismissed, expired)
                 return self.json({"why": dec_guard_card(str(req.get("cid") or "")[:80])})

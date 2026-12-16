@@ -23,7 +23,7 @@ for i in $(seq 1 30); do curl -sf -o /dev/null -H "Cookie: bt=$TOK" "$BASE/api/s
 CFG="$(nice -n19 python3 tests/askmatch/seed.py "$H" "$S" "$BASE" "$TOK" "$O")" || { echo "seeding failed"; exit 1; }
 CFG="$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])))' "$CFG")"
 echo "   page against $BASE"
-for i in $(seq 1 40); do n="$(curl -s -H "Cookie: bt=$TOK" "$BASE/api/sessions" | python3 -c 'import json,sys; print(json.load(sys.stdin)["decisions"]["n"])' 2>/dev/null)"; [[ "$n" == 11 ]] && break; sleep 0.5; done
+for i in $(seq 1 40); do n="$(curl -s -H "Cookie: bt=$TOK" "$BASE/api/sessions" | python3 -c 'import json,sys; print(json.load(sys.stdin)["decisions"]["n"])' 2>/dev/null)"; [[ "$n" == 12 ]] && break; sleep 0.5; done
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/askmatch/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?
 else timeout 400 legion-run env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/askmatch/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
 { grep -v '^SHOTB64:' "$O/page.log" || true; } | sed 's/^/   /'
@@ -51,6 +51,10 @@ check("server: the chat's ask (ql): its cards logged supersede, none dismissed",
 qls = [r for r in rows if r[0] == "ql"]
 check("server: ql's cards in the store are superseded (free-text answer)", len(qls) == 2 and all(r[2:] == ("superseded", "free-text answer") for r in qls), qls)
 check("server: nothing typed for ql", "QCARD local" not in typed, typed)
+check("server: the click on qk (words left in the box) ran its card", "QCARD click local ok" in typed and "QCARD click local changes" not in typed, typed)
+check("server: the click on qe (record, words left in the box) ran its card", "QCARD qe template ok" in typed and "QCARD qe changes" not in typed, typed)
+qks = [r for r in rows if r[0] in ("qk", "qe")]
+check("server: no qk/qe card superseded", not [r for r in qks if r[2] == "superseded"], qks)
 check("server: no store card of qb is dismissed", not [r for r in rows if r[0] == "qb" and r[2] != "superseded"], [r for r in rows if r[0] == "qb"])
 sys.exit(1 if bad else 0)
 PY
