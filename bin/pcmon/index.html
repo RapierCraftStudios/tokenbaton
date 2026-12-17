@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Main PC monitor</title>
+<style>
+:root{color-scheme:light;--bg:#f6f6f5;--card:#fff;--ink:#191919;--ink2:#5f5f5f;--line:#e4e4e2;--s1:#257de0;--s2:#f47230;--warn:#fbb315;--crit:#dc3c3d;--good:#0aac23;--band:rgba(220,60,61,.13)}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#111;--card:#191919;--ink:#efefef;--ink2:#9c9c9c;--line:#303030;--s1:#338ced;--s2:#e76624;--band:rgba(220,60,61,.22)}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,"Segoe UI",sans-serif}
+main{max-width:1180px;margin:0 auto;padding:18px 16px 40px}
+header{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline}h1{font-size:19px;margin:0}h2{font-size:14px;margin:0 0 2px}
+.sub{color:var(--ink2);font-size:12.5px}.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;min-width:0}
+#tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:10px;margin-top:12px}#tiles .card{margin:0;padding:10px 12px}
+#tiles b{display:block;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}#tiles span{color:var(--ink2);font-size:12.5px}
+#say{margin:12px 0 0;padding:0;list-style:none}#say li{padding:3px 0}#say i{font-style:normal;display:inline-block;width:20px;font-weight:700}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:0 12px}
+svg{display:block;width:100%;height:150px;margin-top:6px;touch-action:pan-y}svg text{fill:var(--ink2);font-size:11px}
+.key{display:inline-flex;gap:5px;align-items:center;margin-right:12px;color:var(--ink2);font-size:12.5px}.key:before{content:"";width:14px;height:3px;border-radius:2px;background:var(--c)}.key.b:before{height:10px;width:10px}
+.scroll{overflow-x:auto;max-height:430px;overflow-y:auto;margin-top:6px}table{border-collapse:collapse;width:100%;font-size:12.5px}th{position:sticky;top:0;background:var(--card);text-align:left;color:var(--ink2);font-weight:500}
+th,td{padding:4px 10px 4px 0;border-bottom:1px solid var(--line);vertical-align:top}td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}th.n{text-align:right}
+td.c{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;word-break:break-all;min-width:260px}tr.burst td:first-child{box-shadow:inset 3px 0 var(--crit);padding-left:8px}
+#tip{position:fixed;pointer-events:none;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:7px 9px;font-size:12px;box-shadow:0 3px 14px rgba(0,0,0,.18);display:none;max-width:290px;z-index:5}#tip b{font-variant-numeric:tabular-nums}
+code{font-family:ui-monospace,Consolas,monospace;font-size:12px;background:var(--bg);padding:1px 5px;border-radius:4px;word-break:break-all}
+</style></head><body><main>
+<header><h1>Main PC monitor</h1><span class="sub" id="when">waiting for data…</span></header>
+<ul id="say"></ul><div id="tiles"></div>
+<div class="sub" style="margin-top:12px">Last hour. Red bands: a lag spike (CPU at 90% or more, or a 100 ms timer that fired 100 ms or more late). A burst: 30 or more shells, or 100 or more programs of any kind, started in one minute.</div>
+<div class="two">
+<section class="card"><h2>CPU and GPU, %</h2><span class="key" style="--c:var(--s1)">CPU</span><span class="key" style="--c:var(--s2)">GPU</span><svg id="c1"></svg></section>
+<section class="card"><h2>RAM and VRAM in use, %</h2><span class="key" style="--c:var(--s1)">RAM</span><span class="key" style="--c:var(--s2)">VRAM</span><svg id="c2"></svg></section>
+<section class="card"><h2>Programs started per minute</h2><span class="key b" style="--c:var(--s1)">shells (powershell, cmd, conhost, wsl, ssh, bash)</span><span class="key b" style="--c:var(--s2)">other</span><span class="sub">▲ burst</span><svg id="c3"></svg></section>
+<section class="card"><h2>Timer delay, ms (worst in each 10 s)</h2><span class="sub">how late the PC runs a program that is due</span><svg id="c4"></svg></section>
+</div>
+<section class="card"><h2>Who starts processes</h2><span class="sub">last hour, all programs; "peak" is the most in one minute</span><div class="scroll"><table id="groups"></table></div></section>
+<section class="card"><h2>SSH logins to the PC</h2><div class="scroll"><table id="ssh"></table></div></section>
+<section class="card"><h2>Lag spikes and bursts</h2><div class="scroll"><table id="spikes"></table></div></section>
+<section class="card"><h2>Latest shells</h2><div class="scroll"><table id="recent"></table></div></section>
+<section class="card sub"><span id="self"></span> Log on the PC: <code>C:\ProgramData\baton-pcmon\log</code> (48 hours).<br>Remove, in an admin PowerShell on the PC: <code>powershell -ExecutionPolicy Bypass -File C:\ProgramData\baton-pcmon\uninstall.ps1</code></section>
+</main><div id="tip"></div>
+<script>
+const $ = id => document.getElementById(id), SHELL = new Set(["powershell","pwsh","cmd","conhost","openconsole","windowsterminal","wsl","wslhost","sshd","sshd-session","ssh","bash"]);
+const BURST = 30, MANY = 100, HOT = 90, LATE = 100, MIN = 60000, HOUR = 3600000;
+const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+const S = (t, a, x) => { const e = document.createElementNS("http://www.w3.org/2000/svg", t); for (const k in a) e.setAttribute(k, a[k]); if (x != null) e.textContent = x; return e; };
+const hm = t => new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}), hms = t => new Date(t).toLocaleTimeString();
+const spike = s => s.cpu >= HOT || s.lag >= LATE, pct = (a, b) => a >= 0 && b ? 100 * a / b : null;
+function rows(id, head, list) {
+  const t = $(id); t.replaceChildren(); const h = el("tr"); head.forEach(([x, c]) => h.append(el("th", c, x))); t.append(h);
+  if (!list.length) { const r = el("tr"), d = el("td", "sub", "none in the last hour"); d.colSpan = head.length; r.append(d); t.append(r); }
+  for (const [cells, cls] of list) { const r = el("tr", cls); cells.forEach((x, i) => r.append(el("td", head[i][1], x))); t.append(r); }
+}
+function tip(ev, lines) {
+  const t = $("tip"); if (!lines) { t.style.display = "none"; return; }
+  t.replaceChildren(...lines.map(([v, l]) => { const d = el("div"); d.append(el("b", "", v), " ", el("span", "sub", l)); return d; }));
+  t.style.display = "block"; t.style.left = Math.max(6, Math.min(innerWidth - t.offsetWidth - 8, ev.clientX + 14)) + "px"; t.style.top = Math.max(6, Math.min(innerHeight - t.offsetHeight - 8, ev.clientY + 14)) + "px";
+}
+// one chart: lines ([colour, t => value]) or bars over the last hour, the spike bands behind, a crosshair that names the nearest point
+function chart(id, d, o) {
+  const g = $(id), W = g.clientWidth || 500, H = 150, l = 34, r = 8, t = 8, b = 20, end = d.at, from = end - HOUR; g.replaceChildren(); g.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const X = v => l + (v - from) / HOUR * (W - l - r), Y = v => H - b - Math.min(v, o.max) / o.max * (H - t - b);
+  for (const s of d.samples) if (spike(s)) g.append(S("rect", {x: X(s.t - 10000), y: t, width: Math.max(2, 10000 / HOUR * (W - l - r)), height: H - t - b, fill: "var(--band)"}));
+  for (const f of [0, .5, 1]) { const v = o.max * f; g.append(S("line", {x1: l, x2: W - r, y1: Y(v), y2: Y(v), stroke: "var(--line)"}), S("text", {x: l - 5, y: Y(v) + 4, "text-anchor": "end"}, Math.round(v))); }
+  for (let m = Math.ceil(from / (15 * MIN)) * 15 * MIN; m <= end; m += 15 * MIN) if (X(m) > l + 12 && X(m) < W - 20) g.append(S("text", {x: X(m), y: H - 5, "text-anchor": "middle"}, hm(m)));
+  for (const [c, f] of o.lines || []) { let p = "", last = 0; for (const s of d.samples) { const v = f(s); if (v == null) continue; p += (s.t - last > 35000 ? "M" : "L") + X(s.t).toFixed(1) + " " + Y(v).toFixed(1); last = s.t; } g.append(S("path", {d: p, fill: "none", stroke: c, "stroke-width": 2, "stroke-linejoin": "round"})); }
+  const bw = (o.step || MIN) / HOUR * (W - l - r);
+  for (const [at, v, hot, low = v] of o.bars || []) if (v > 0 && at >= from) { const x = X(at) + bw * .12, w = Math.max(1.5, bw * .76); for (const [lo, hi, c] of [[0, low, "var(--s1)"], [low, v, "var(--s2)"]]) if (hi > lo) g.append(S("rect", {x, y: Y(hi), width: w, height: Math.max(1, Y(lo) - Y(hi) - (lo ? 1 : 0)), fill: c})); if (hot) g.append(S("text", {x: x + w / 2, y: Math.max(9, Y(v) - 2), "text-anchor": "middle"}, "▲")); }
+  const hair = S("line", {y1: t, y2: H - b, stroke: "var(--ink2)", "stroke-width": 1, visibility: "hidden"}); g.append(hair);
+  g.onpointermove = ev => { const at = from + (ev.clientX - g.getBoundingClientRect().left - l) / (W - l - r) * HOUR, n = o.tip(at); hair.setAttribute("visibility", n ? "visible" : "hidden"); if (n) { hair.setAttribute("x1", X(n.t)); hair.setAttribute("x2", X(n.t)); } tip(ev, n && n.lines); };
+  g.onpointerleave = () => { hair.setAttribute("visibility", "hidden"); tip(); };
+}
+const top5 = s => s.top.map(([n, c]) => `${n} ${c}%`).join(", ");
+let D = null;
+function draw() {
+  const d = D; if (!d) return; const sm = d.samples, s = sm[sm.length - 1]; if (!s) return;
+  const mins = d.minutes.map(m => { let n = 0, all = 0; for (const k in m.n) { all += m.n[k]; if (SHELL.has(k.toLowerCase())) n += m.n[k]; } return {t: m.t, n, all, hot: n >= BURST || all >= MANY, by: m.n}; });
+  const age = Date.now() - d.at, spikes = sm.filter(spike), bursts = mins.filter(m => m.hot), full = mins.filter(m => m.t + MIN <= d.at), last = full[full.length - 1];
+  $("when").textContent = `${d.host}, updated ${hms(d.at)}` + (age > 3 * MIN ? `: ${Math.round(age / MIN)} min ago, the PC is off or the monitor stopped` : ", every minute");
+  const peakCpu = Math.max(...sm.map(x => x.cpu)), say = [];
+  say.push(spikes.length ? ["▲", "--crit", `${spikes.length} lag spike${spikes.length > 1 ? "s" : ""} (10 s each) in the last hour, the latest at ${hm(spikes[spikes.length - 1].t)}`] : ["✓", "--good", `No lag spike in the last hour (CPU peak ${Math.round(peakCpu)}%)`]);
+  say.push(bursts.length ? ["▲", "--crit", `${bursts.length} minute${bursts.length > 1 ? "s" : ""} with a burst of program starts, the worst ${Math.max(...bursts.map(m => m.all))} at ${hm(bursts.reduce((a, b) => b.all > a.all ? b : a).t)}`] : ["✓", "--good", "No burst of program starts in the last hour"]);
+  for (const [k, tot, what] of [["ram", d.ramTotal, "RAM"], ["vram", d.vramTotal, "GPU memory"]]) { const full = sm.filter(x => pct(x[k], tot) >= 90), top = Math.max(...sm.map(x => x[k])); if (full.length) say.push(["!", "--warn", `${what} was over 90% full for ${Math.max(1, Math.round(full.length / 6))} min of the last hour (peak ${(top / 1024).toFixed(1)} of ${(tot / 1024).toFixed(1)} GB)`]); }
+  for (const k in d.errors) if (d.errors[k]) say.push(["!", "--warn", `Monitor problem (${k}): ${d.errors[k]}`]);
+  $("say").replaceChildren(...say.map(([i, c, x]) => { const li = el("li"), ic = el("i", "", i); ic.style.color = `var(${c})`; li.append(ic, x); return li; }));
+  $("tiles").replaceChildren(...[[Math.round(s.cpu) + "%", "CPU"], [(s.ram / 1024).toFixed(1) + " GB", `RAM of ${(d.ramTotal / 1024).toFixed(0)}`], [s.gpu < 0 ? "–" : s.gpu + "%", "GPU"], [s.vram < 0 ? "–" : (s.vram / 1024).toFixed(1) + " GB", `VRAM of ${(d.vramTotal / 1024).toFixed(0)}`],
+    [last ? last.all : 0, "programs started, last minute"], [s.con, "consoles open"], [s.lag + " ms", "timer delay"]].map(([v, l]) => { const c = el("div", "card"); c.append(el("b", "", v), el("span", "", l)); return c; }));
+  const near = at => { let n = null; for (const x of sm) if (!n || Math.abs(x.t - at) < Math.abs(n.t - at)) n = x; return n && Math.abs(n.t - at) < 90000 ? n : null; };
+  const at = f => a => { const n = near(a); return n && {t: n.t, lines: [...f(n), [hms(n.t), ""], ["", top5(n)]]}; };
+  chart("c1", d, {max: 100, lines: [["var(--s2)", x => x.gpu < 0 ? null : x.gpu], ["var(--s1)", x => x.cpu]], tip: at(x => [[x.cpu + "%", "CPU"], [x.gpu + "%", "GPU"]])});
+  chart("c2", d, {max: 100, lines: [["var(--s2)", x => pct(x.vram, d.vramTotal)], ["var(--s1)", x => pct(x.ram, d.ramTotal)]], tip: at(x => [[(x.ram / 1024).toFixed(1) + " GB", "RAM"], [(x.vram / 1024).toFixed(1) + " GB", "VRAM"]])});
+  chart("c3", d, {max: Math.max(40, ...mins.map(m => m.all)), bars: mins.map(m => [m.t, m.all, m.hot, m.n]), tip: a => { const m = mins.find(m => a >= m.t && a < m.t + MIN); return m && {t: m.t + MIN / 2, lines: [[m.n, "shells"], [m.all, "programs in all, at " + hm(m.t)], ["", Object.entries(m.by).map(([k, n]) => `${k} ${n}`).join(", ")]]}; }});
+  chart("c4", d, {max: Math.max(200, ...sm.map(x => x.lag)), step: 10000, bars: sm.map(x => [x.t - 10000, x.lag, false]), tip: at(x => [[x.lag + " ms", "late"]])});
+  rows("groups", [["starts", "n"], ["peak", "n"], ["program", ""], ["started by", ""], ["command (latest)", "c"], ["last", "n"]], d.groups.map(g => [[g.n, g.peak, g.name, g.chain || "?", g.cmd, hm(g.last)], g.peak >= BURST ? "burst" : ""]));
+  rows("ssh", [["minute", ""], ["logins", "n"], ["from", ""], ["as", ""]], d.ssh.slice().reverse().map(x => [[hm(x.t), x.n, x.ip, x.user], ""]));
+  rows("spikes", [["time", ""], ["what", ""], ["busiest", "c"]], [...spikes.map(x => [x.t, hms(x.t), [x.cpu >= HOT ? `CPU ${x.cpu}%` : "", x.lag >= LATE ? `${x.lag} ms late` : ""].filter(Boolean).join(", "), top5(x)]), ...bursts.map(m => [m.t, hm(m.t), `burst: ${m.all} starts, ${m.n} of them shells`, Object.entries(m.by).map(([k, n]) => `${k} ${n}`).join(", ")])].sort((a, b) => b[0] - a[0]).map(x => [x.slice(1), ""]));
+  rows("recent", [["time", ""], ["program", ""], ["started by", ""], ["command", "c"]], d.recent.map(p => [[hms(p.t), p.name, p.chain || "?", p.cmd || ""], ""]));
+  $("self").textContent = `The monitor itself uses ${d.self.cpu}% CPU and ${d.self.mb} MB, and starts no processes.`;
+}
+window.pcmonData = () => { D = window.PCMON; draw(); };
+function load() { const s = document.createElement("script"); s.src = "data.js?t=" + Date.now(); s.onload = s.onerror = () => { s.remove(); draw(); }; document.head.append(s); }
+load(); setInterval(() => { if (!document.hidden) load(); }, 60000); document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(draw, 150); });
+</script></body></html>

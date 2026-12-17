@@ -282,6 +282,15 @@ Tests: `tests/panels.py` (server side) and `tests/panels/e2e.sh` (its own test i
 GitHub tiles: `tests/ghtiles/unit.sh` and `tests/ghtiles/e2e.sh`, from synthetic replies (`tests/ghtiles/make_fixtures.py`).
 Scrollback across reconnects: `tests/reconnect/unit.sh` (the `have` argument: missing, `undefined`, garbage, valid) and `tests/reconnect/e2e.sh` (a reply cut short, a network drop and a baton restart, desktop and 390 px).
 
+## Main PC monitor
+
+`bin/pcmon/` watches a Windows PC for lag and for storms of short-lived terminals, without causing any. `pcmon.cs` runs there as
+the scheduled task `baton-pcmon`: one window-less process at below-normal priority that never starts another. Every 10 s it
+records CPU, RAM, GPU, VRAM and the 5 busiest programs, and as they happen every process start (kernel events, with the chain
+of parents) and SSH login. It keeps 48 h of logs there and POSTs the last hour once a minute to `pcmon-recv.py` (user unit
+`pcmon-recv`), which feeds the page `~/reports/mainpc-monitor/`. `pcmon.sh install` sets all of it up, `pcmon.sh uninstall`
+removes it. Nothing here may poll that PC over SSH: each command is an sshd, a PowerShell and a conhost. Test: `tests/pcmon.py`.
+
 ## Caveats
 
 - The usage endpoint isn't a documented public API and may change; the status line
