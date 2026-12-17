@@ -6178,8 +6178,12 @@ def cop_card(a, live):
     if do in ("watch", "unwatch"):
         if do == "unwatch":
             card["id"] = str(a.get("id", ""))[:8]
-            if not any(w["id"] == card["id"] and w["state"] == "active" for w in watches()["watches"]):
-                card["invalid"] = f"no active watch {card['id']}"
+            w = next((w for w in watches()["watches"] if w["id"] == card["id"]), None)
+            if not w:
+                card["invalid"] = f"no watch {card['id'] or '(no id)'}: nothing to stop"
+            elif w["state"] != "active":              # nothing to approve: it never reaches the tray
+                card["invalid"] = f"{WATCH_OVER}: {w['id']} {w['state']}" + \
+                    (time.strftime(" %a %H:%M", time.localtime(w["ended"])) if w.get("ended") else "")
         else:
             spec, err = watch_spec(a)
             card.update(kind=str(a.get("kind", ""))[:12], target=str(a.get("target", ""))[:300],
@@ -7252,6 +7256,7 @@ def _decisions_build(sessions_now, now):
     alive = tuple(sorted(live))
     closed = goals_closed()
     key = (S.seq(), _dec_mt(COP_Q_F), _dec_mt(DEC_F), _dec_mt(AUTO_FEED_F), _dec_mt(PCOP_F), asking, alive, closed,
+           watches_active(),                          # an unwatch card's watch ended
            _exit_git_v[0],                            # an exit card's folder turned clean and pushed, or not
            int(now // 60),                            # a minute bucket: snoozes end and cards expire on time
            int(now // 5) if _dec_cache.get("retiring") else 0)     # a struck item leaves a minute after it was struck
@@ -7271,7 +7276,8 @@ def _decisions_build(sessions_now, now):
               and now - (x["resolved_at"] or 0) < DEC_STRUCK_S and not x["body"].get("q")]
     pcards = S.pending(kind="card")
     cwds = panes_info() if any(x["body"].get("do") == "exit" for x in pcards) else {}
-    gone = dec_panes_gone({t_ for x in pcards if (t_ := str(x["body"].get("to") or "")).startswith("%")} - set(live))   # tmux's word, not the list's
+    gone = dec_panes_gone({t_ for x in pcards for t_ in (str(x["body"].get("to") or ""), str(x["body"].get("target") or ""))
+                           if re.fullmatch(r"%\d+", t_)} - set(live))   # tmux's word, not the list's
 
     def off_prompt(pid):                               # on screen, out of its prompt for a while (not a scan's blip)
         s_ = live.get(pid)
@@ -7301,11 +7307,18 @@ def _decisions_build(sessions_now, now):
         if pend and now - t > DEC_CARD_WINDOW:
             dec_note(iid, "expired", by="system", how="day", reason="nobody answered it for a day")
             continue
-        if pend and to in gone and a.get("do") not in ("unarchive",):
+        if pend and to in gone:
             dec_note(iid, "expired", by="system", how="session gone", reason="its session is gone")
             continue
         if pend and a.get("do") == "key" and (to in gone or off_prompt(to)):
             dec_note(iid, "expired", by="system", how="prompt gone", reason="the prompt it answered is gone")
+            continue
+        if pend and (why := card_moot(a, gone, now)):  # nothing left to act on: it leaves the tray, the copilot is told
+            dec_note(iid, "expired", by="system", how="moot", reason=why)
+            try:                                       # for the learner: nobody's answer, never 'ignored'
+                cop_log(ev="blocked", cop=x["copilot"], item=iid, cid=list(_card_id(a)), reason=why)
+            except OSError as ex:
+                print("decisions:", ex, file=sys.stderr, flush=True)
             continue
         tgt, what = _card_sum(a)
         s = live.get(to)
@@ -9948,7 +9961,7 @@ def auto_stale_cards(feed=None, now=None, st=None, oldest=False):
             continue
         for c in w.get("actions", []):
             if c.get("auto") == "needs you" and not c.get("done") and not c.get("dismissed") \
-                    and not c.get("invalid") and not c.get("blocked") \
+                    and not c.get("invalid") and not c.get("blocked") and not card_moot(c) \
                     and (not re.fullmatch(r"%\d+", str(c.get("to", ""))) or c["to"] in live):
                 n += 1
                 t0 = min(t0 or w["t"], w["t"])
@@ -10146,8 +10159,7 @@ def aa_run_card(c):
     if do == "watch":
         return "watching as " + watch_add(c, "copilot")["id"]
     if do == "unwatch":
-        watch_cancel(str(c.get("id", "")), "copilot")
-        return "cancelled"
+        return unwatch(str(c.get("id", "")))
     if do == "new":
         tm = (board.tmux("list-sessions", "-F", "#{session_name}").split() or ["0"])[0]
         r = start_session({**{k: c.get(k) for k in NEW_KEYS}, "tmux": tm},
@@ -12047,6 +12059,70 @@ def watch_cancel(wid, by="user"):
                 return w
         raise ValueError(f"no active watch {wid}")
     return watches(cancel)
+
+
+WATCH_OVER = "watch already ended"
+
+
+def unwatch(wid, by="copilot"):
+    """carry out an unwatch card: stop the watch if it still runs. One that already ended (or never was) needs nothing
+    more, so the card is done either way: refusing it only put the card back in the owner's tray (w27, 2026-12-17)"""
+    try:
+        watch_cancel(wid, by)
+        return "cancelled"
+    except ValueError:
+        return f"done ({WATCH_OVER})"
+
+
+_watch_act = {"mt": None, "val": None}
+
+
+def watches_active():
+    """the ids of the running watches, re-read only when watches.json changed; None when it can't be read (not known)"""
+    mt = _dec_mt(WATCH_F)
+    if mt is None:
+        return None
+    if mt != _watch_act["mt"]:
+        try:
+            val = frozenset(w["id"] for w in json.load(open(WATCH_F))["watches"] if w["state"] == "active")
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        _watch_act.update(mt=mt, val=val)
+    return _watch_act["val"]
+
+
+def card_moot(c, gone=(), now=None):
+    """why a pending card has nothing left to act on ('' when it has): its watch ended, the session it would watch is
+    gone, its timer's time has passed, its sketch was deleted. Cheap (the tray's build asks it for every card)"""
+    do = c.get("do")
+    if do == "unwatch":
+        act = watches_active()
+        return WATCH_OVER if act is not None and str(c.get("id", "")) not in act else ""
+    if do == "watch" and c.get("kind") == "session":
+        return "the session it would watch is gone" if str(c.get("target", "")) in gone else ""
+    if do == "watch" and c.get("kind") == "timer":
+        now = now or time.time()
+        at = _wtime(c.get("until"), now)
+        return "its time has passed" if at and at <= now else ""
+    if do == "open" and c.get("kind") == "sketch" and c.get("target"):
+        return "" if os.path.exists(os.path.join(SKETCH_DIR, _sk_id(c["target"]) + ".json")) else "its sketch is gone"
+    return ""
+
+
+def watch_card_ran(c, res, wake=None, i=None):
+    """an approved watch or unwatch card is settled here, in the store and (for an automatic update's card, which the
+    page doesn't log) in the log and the feed: it has left the tray before the page hears back"""
+    its = [x for r in (str(c.get("item") or ""), card_cid(c)) if r and (x := ds().get(r))]
+    ref = next((x["id"] for x in its if x["status"] in ("pending", "failed")), "")
+    if isinstance(wake, int) and isinstance(i, int):
+        if ref or not its:                           # a second click on a settled card is not a second approval
+            cop_log_card("approve", {**c, "done": res}, wake, i, task=False)
+        else:
+            auto_mark(wake, i, res)
+    if ref and (ds().get(ref) or {}).get("status") in ("pending", "failed"):
+        aa = c.get("aauto") in ("running", "ran")
+        with dec_as("auto" if aa else "owner", "auto-approve" if aa else "approve"):
+            dec_ran(c, res, cid=ref)
 
 
 def watch_result(wid, outcome, text, tail="", final=True):
@@ -15899,12 +15975,10 @@ class H(BaseHTTPRequestHandler):
                     w = watch_add(c, "copilot")
                     res = f"watching as {w['id']}"
                 elif c.get("do") == "unwatch":
-                    watch_cancel(str(c.get("id", "")), "copilot")
-                    res = "cancelled"
+                    res = unwatch(str(c.get("id", "")))
                 else:
                     raise ValueError("not a watch card")
-                if isinstance(req.get("wake"), int) and isinstance(req.get("i"), int):
-                    auto_mark(req["wake"], req["i"], res)
+                watch_card_ran(c, res, req.get("wake"), req.get("i"))
                 return self.json({"ok": True, "done": res})
             if path == "/api/watch":                     # contract v1: the copilot's tools register a watch
                 src = str(req.get("source") or "copilot-tool")[:20]
