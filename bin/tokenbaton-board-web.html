@@ -1,6 +1,11 @@
 <!doctype html>
 <html lang="en" data-theme="black"><head>
-<script>document.documentElement.dataset.theme = localStorage.getItem("baton.theme") || "black";</script>
+<script>document.documentElement.dataset.theme = localStorage.getItem("baton.theme") || "black";
+// a tablet (iPad): touch on a big screen. iPad Safari calls itself a Mac ("MacIntel") but has touch points; with a
+// trackpad attached its pointer is "fine", so the screen size and touch points decide, not the pointer alone
+window.TABLET = (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) || /\biPad\b/.test(navigator.userAgent)
+  || (matchMedia("(pointer:coarse)").matches && Math.min(screen.width, screen.height) >= 700);
+if (TABLET) document.documentElement.classList.add("tablet");</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="var(--bg)">
@@ -1462,6 +1467,32 @@ del.dstale{color:var(--faint);text-decoration-color:var(--dim)}
   #cop.focusmode>:is(.coph,.copsw,.coplog,.copf,.roomnav,.copwait,.copstat,.copmem,#copmigw){width:min(100%,800px);align-self:center}
   #cop.focusmode .copgrip{display:none}
 }
+
+/* ── tablet (html.tablet, iPad): everything a finger presses is 44 px; nothing waits for a hover; one big hold-to-talk.
+   The talk button: landscape in the rail's empty foot (the list ends in 80 px of padding) above the key bar; portrait
+   above the composers. Over the phone-width session view and copilot (20, 40), under sheets, drawer and menus (45+) ── */
+html.tablet header.top .hbtn{height:44px;min-width:44px}
+html.tablet header.top .md{height:44px}
+html.tablet header.top .perfro{height:44px}
+html.tablet .rtab{min-height:44px}
+html.tablet .tabs{height:45px}
+html.tablet .tab .tx,html.tablet .tab .tpop{visibility:visible;width:44px;height:44px}
+html.tablet .tab{padding-right:0}
+html.tablet .tadd{width:44px}
+html.tablet .row.on .rarch{display:block;min-width:44px;min-height:44px;right:2px;bottom:2px}   /* the selected row's (tap a row first): on every row it would hide their times */
+html.tablet .roomnav button{height:44px}
+html.tablet .mtabs button{min-height:44px}
+html.tablet .rsearch{height:44px}
+.talk{display:none}
+html.tablet .talk{display:grid;place-items:center;position:fixed;left:16px;bottom:calc(40px + var(--safe-b));z-index:42;width:72px;height:72px;padding:0;
+  border-radius:50%!important;border:1px solid var(--line2);background:var(--panel2);color:var(--text);box-shadow:0 6px 24px var(--shadow);cursor:pointer;
+  transition:background-color 140ms ease-out,transform 140ms ease-out}
+html.tablet .talk svg{width:30px;height:30px}
+@media (max-width:820px){html.tablet .talk{bottom:calc(170px + var(--safe-b))}}   /* portrait: above the composers, the key row and the copilot's room bar */
+html.tablet .talk:active{transform:scale(.94)}
+body.vrec .talk{color:#fff;background:oklch(0.6 0.2 25);border-color:oklch(0.6 0.2 25);box-shadow:0 0 0 calc(4px + var(--vlevel,0) * 10px) oklch(0.6 0.2 25 / .35)}
+body.popwin .talk{display:none!important}
+@media (prefers-reduced-motion:reduce){.talk{transition:none}}
 </style></head>
 <body>
 <div id="app">
@@ -1516,6 +1547,7 @@ del.dstale{color:var(--faint);text-decoration-color:var(--dim)}
   <footer class="keybar" id="keybar"></footer>
 </div>
 <button class="fab" id="fab">＋ New</button>
+<button class="talk" id="talk" data-mic aria-label="Hold to talk" title="Hold to talk, release to finish. Tap to start, tap again to finish. Shift+tap: voice settings"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5"/><path d="M3 8a5 5 0 0010 0M8 13v2"/></svg></button>
 <div class="notes" id="notes"></div>
 <div id="drawer"></div>
 <div id="ov"></div>
@@ -1670,6 +1702,11 @@ const WS_SYNC = !new URLSearchParams(location.search).has("nosync") && !navigato
 if (WS_SYNC && POP) wsSynced = true;          // a pop-out starts from this device's layout and pushes its own changes
 else if (WS_SYNC) (function go() { D.all ? wsSync() : setTimeout(go, 300); })();   // after the session list, so the score sees live sessions
 const IN_APP = /baton-app/.test(navigator.userAgent);
+// the key an Alt shortcut means. On a Mac or an iPad, Option composes characters (Option+T is "†", Option+E a dead key),
+// so baton's Alt+letter / digit / [ ] = - shortcuts read the physical key then; plain ASCII stays as typed (other layouts)
+const AK_CODE = {BracketLeft: "[", BracketRight: "]", Minus: "-", Equal: "=", Backquote: "`"};
+const altKey = e => { if (!e.altKey || /^[\x20-\x7e]$/.test(e.key)) return e.key; const c = e.code || "";
+  const m = c.match(/^Key([A-Z])$/) || c.match(/^Digit(\d)$/); if (m) return m[1].toLowerCase(); return c === "Equal" && e.shiftKey ? "+" : AK_CODE[c] || e.key; };
 if (IN_APP && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
 document.addEventListener("keydown", e => {          // Ctrl+W deletes a word in text boxes too (the app lets it through)
   const t = e.target; if (!(e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "w")) return;
@@ -3245,7 +3282,7 @@ function copOpenPick() {
   qi.addEventListener("input", draw);
   qi.addEventListener("keydown", e => { if (e.key !== "Enter") return; const b = $("#cpkl [data-op]"); if (!b) return;
     e.preventDefault(); closeOv(); copOpenProject(b.dataset.op, b.dataset.on); });
-  if (!matchMedia("(pointer:coarse)").matches) setTimeout(() => qi.focus(), 20);   // no keyboard popping up over the list on a phone
+  if (TABLET || !matchMedia("(pointer:coarse)").matches) setTimeout(() => qi.focus(), 20);   // (a tablet: usually a keyboard)   // no keyboard popping up over the list on a phone
   draw();
   if (!PICK.f || Date.now() - PICK.t > 30000)
     api("/api/copilot/folders").then(j => { PICK.f = j; PICK.t = Date.now(); draw(); }).catch(e => { PICK.f = PICK.f || {folders: []}; draw(); toast(e.message, true); });
@@ -6789,8 +6826,8 @@ function termKeydown(e, p) {
     else w.scrollTop += (e.key === "PageUp" ? -1 : 1) * w.clientHeight * .9;
     return;
   }
-  if (e.altKey && /^[1-9]$/.test(e.key)) return;                       // panel focus
-  if (e.altKey && (e.shiftKey || ["[", "]", "=", "+", "-"].includes(e.key))) return;   // baton's: Alt+Shift+letter, tabs, text size
+  if (e.altKey && /^[1-9]$/.test(altKey(e))) return;                    // panel focus
+  if (e.altKey && (e.shiftKey || ["[", "]", "=", "+", "-"].includes(altKey(e)))) return;   // baton's: Alt+Shift+letter, tabs, text size
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !e.shiftKey) return;   // palette
   if (e.metaKey) return;                                               // let the browser copy/paste
   if (e.ctrlKey && e.key.toLowerCase() === "v") return;
@@ -6803,7 +6840,7 @@ function termKeydown(e, p) {
   else if (SPECIAL[e.key]) k = SPECIAL[e.key];
   else if (/^F\d{1,2}$/.test(e.key)) k = e.key;
   else if (e.ctrlKey && e.key.length === 1) k = "C-" + e.key.toLowerCase();
-  else if (e.altKey && e.key.length === 1) k = "M-" + e.key.toLowerCase();
+  else if (e.altKey && (e.key.length === 1 || e.key === "Dead")) k = "M-" + altKey(e).toLowerCase();
   if (k) { e.preventDefault(); queueKey(id, {key: k}); }
 }
 
@@ -6959,7 +6996,7 @@ function wlOpen(id) { if (phone()) { openMobile(id); return; } setMode("term"); 
     if (t.id === "wlq") { if (e.key === "Escape") { t.value = WL.q = ""; t.blur(); renderWaitList(); } return; }
     if (t.tagName !== "TEXTAREA") return;
     const id = t.closest(".wr")?.dataset.k;
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !(phone() && matchMedia("(pointer:coarse)").matches)) { e.preventDefault(); wlSend(id, t); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !(phone() && !TABLET && matchMedia("(pointer:coarse)").matches)) { e.preventDefault(); wlSend(id, t); }
     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (t.value) { t.value = ""; drafts[id] = ""; saveDrafts(); } else wlToggle(id, false); }
   });
 }
@@ -7672,7 +7709,7 @@ ws_.addEventListener("keydown", e => {
   if (e.target.tagName !== "TEXTAREA") return;
   if (AC.key(e)) return;
   const p = e.target.closest(".panel"), s = panelSession(p), ta = e.target;
-  if (e.key === "Enter" && !e.shiftKey && !(phone() && matchMedia("(pointer:coarse)").matches)) { e.preventDefault(); send(p, ta.value); }
+  if (e.key === "Enter" && !e.shiftKey && !(phone() && !TABLET && matchMedia("(pointer:coarse)").matches)) { e.preventDefault(); send(p, ta.value); }
   else if (e.key === "Tab" && !e.shiftKey && !ta.value && s && (s.suggest || s.draft)) { e.preventDefault(); ta.value = s.suggest || s.draft; grow(ta); }
   else if (e.key === "Escape") { if (ta.value) { ta.value = ""; grow(ta); saveDraft(p); } else ta.blur(); }
 });
@@ -7797,25 +7834,25 @@ ws_.addEventListener("touchend", e => {
   i = (i + (dx < 0 ? 1 : -1) + L.length) % L.length; saveDraft($(".panel.mob")); mobId = L[i].id; renderMobile(true); syncStream();
 }, {passive: true});
 addEventListener("keydown", e => {
-  const mod = e.ctrlKey || e.metaKey;
+  const mod = e.ctrlKey || e.metaKey, akey = altKey(e);
   if (mod && e.key.toLowerCase() === "k" && !e.shiftKey) { e.preventDefault(); $("#ov").innerHTML ? closeOv() : palette(); return; }
   if ($("#ov").innerHTML) { if (e.key === "Escape") closeOv(); return; }
   if ($("#drawer").innerHTML && e.key === "Escape" && !e.target.classList?.contains("kin")) { $("#drawer").innerHTML = ""; return; }
-  if (e.altKey && /^[1-9]$/.test(e.key)) { e.preventDefault(); focusSlot(+e.key - 1); return; }
-  if (e.altKey && !e.shiftKey && /^[a-z]$/i.test(e.key) && e.target.classList?.contains("kin")) return;   // typing in a tile: Alt+letter is Claude's
-  if (e.altKey && e.key.toLowerCase() === "m") { e.preventDefault(); const w = W(); w.max = w.max === w.focus ? null : w.focus; saveWs(); render(); setTimeout(redrawAll, 30); return; }
-  if (e.altKey && (e.key === "=" || e.key === "+" || e.key === "-")) { e.preventDefault(); bumpFs(e.key === "-" ? -1 : 1); return; }
-  if (e.altKey && (e.key === "[" || e.key === "]") && ws.mode === "term") { e.preventDefault(); const k = ws.tabs.findIndex(t => t.id === curTab().id); switchTab(ws.tabs[(k + (e.key === "]" ? 1 : -1) + ws.tabs.length) % ws.tabs.length].id, true); return; }
+  if (e.altKey && /^[1-9]$/.test(akey)) { e.preventDefault(); focusSlot(+akey - 1); return; }
+  if (e.altKey && !e.shiftKey && /^[a-z]$/i.test(akey) && e.target.classList?.contains("kin")) return;   // typing in a tile: Alt+letter is Claude's
+  if (e.altKey && akey.toLowerCase() === "m") { e.preventDefault(); const w = W(); w.max = w.max === w.focus ? null : w.focus; saveWs(); render(); setTimeout(redrawAll, 30); return; }
+  if (e.altKey && (akey === "=" || akey === "+" || akey === "-")) { e.preventDefault(); bumpFs(akey === "-" ? -1 : 1); return; }
+  if (e.altKey && (akey === "[" || akey === "]") && ws.mode === "term") { e.preventDefault(); const k = ws.tabs.findIndex(t => t.id === curTab().id); switchTab(ws.tabs[(k + (akey === "]" ? 1 : -1) + ws.tabs.length) % ws.tabs.length].id, true); return; }
   if (e.altKey && e.shiftKey && /^Digit[1-9]$/.test(e.code)) { e.preventDefault(); const t = ws.tabs[+e.code.slice(5) - 1]; if (t) { if (ws.mode !== "term") setMode("term"); switchTab(t.id); } return; }
-  if (e.altKey && e.key.toLowerCase() === "n" && (!e.shiftKey || e.target.classList?.contains("kin"))) { e.preventDefault(); tabMenu(); return; }
-  if (e.altKey && e.key.toLowerCase() === "e" && isAuto()) { e.preventDefault(); equalize(); return; }
-  if (e.altKey && e.key.toLowerCase() === "r" && isAuto()) { e.preventDefault(); retile(); return; }
-  if (e.altKey && e.key.toLowerCase() === "c") { e.preventDefault(); copToggleSoon(); return; }
-  if (e.altKey && e.key.toLowerCase() === "y") { e.preventDefault(); cycleTheme(); return; }
-  if (e.altKey && e.key.toLowerCase() === "x" && isAuto()) { e.preventDefault(); untile(W().focus); return; }
-  if (e.altKey && e.key.toLowerCase() === "p") { e.preventDefault(); $(`.panel[data-slot="${W().focus}"] [data-act="pin"]`)?.click(); return; }
-  if (e.altKey && e.key.toLowerCase() === "g") { e.preventDefault(); setMode("work"); return; }
-  if (e.altKey && ["t", "w", "o"].includes(e.key.toLowerCase())) { e.preventDefault(); setMode({t: "term", w: "inbox", o: "overview"}[e.key.toLowerCase()], true); return; }
+  if (e.altKey && akey.toLowerCase() === "n" && (!e.shiftKey || e.target.classList?.contains("kin"))) { e.preventDefault(); tabMenu(); return; }
+  if (e.altKey && akey.toLowerCase() === "e" && isAuto()) { e.preventDefault(); equalize(); return; }
+  if (e.altKey && akey.toLowerCase() === "r" && isAuto()) { e.preventDefault(); retile(); return; }
+  if (e.altKey && akey.toLowerCase() === "c") { e.preventDefault(); copToggleSoon(); return; }
+  if (e.altKey && akey.toLowerCase() === "y") { e.preventDefault(); cycleTheme(); return; }
+  if (e.altKey && akey.toLowerCase() === "x" && isAuto()) { e.preventDefault(); untile(W().focus); return; }
+  if (e.altKey && akey.toLowerCase() === "p") { e.preventDefault(); $(`.panel[data-slot="${W().focus}"] [data-act="pin"]`)?.click(); return; }
+  if (e.altKey && akey.toLowerCase() === "g") { e.preventDefault(); setMode("work"); return; }
+  if (e.altKey && ["t", "w", "o"].includes(akey.toLowerCase())) { e.preventDefault(); setMode({t: "term", w: "inbox", o: "overview"}[akey.toLowerCase()], true); return; }
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("header.top button:focus-visible, #hmenu button, .clab, .deci")) return;   // a header button or a chat label reached by keyboard: Enter presses it
   if (wlOn() && !mod && !e.altKey && wlKey(e)) { e.preventDefault(); return; }
@@ -8001,6 +8038,55 @@ if (POP) {                                  // this window shows one item: no ra
 try { snapBoot(); } catch (e) { console.warn("snapshot", e); }
 poll(POP && BC ? true : undefined);          // a pop-out takes the latest answer from the other windows when there is a fresh one
 
+// ── coming back to baton (iPad, phone): iOS discards a background tab and reloads it when you return. The layout, tabs
+// and drafts are kept already; this keeps the rest: the session open on a phone-width screen, where each list, chat and
+// terminal was scrolled to (unless it was at the end: then it follows new output as usual), and the box you were typing
+// in with its caret. Saved each time the page is hidden; applied once after a load, within 2 hours. sessionStorage
+// first (it lives exactly as long as this browser tab, so a new tab starts fresh), localStorage as the fallback ──
+const RESUME_K = "baton.resume", RESUME_MAX = 2 * 3600e3;
+const resumeScrollers = () => [["rail", $(".rlist")], ["ovw", $("#ovw:not(.hidden), .ovw:not(.hidden)")], ["cop", COP.open && $("#coplog")],
+  ...$$(".panel[data-key]").flatMap(p => [["pb:" + p.dataset.key, $(".pb", p)], ["term:" + p.dataset.key, $(".scrwrap", p)]])].filter(x => x[1]);
+function resumeSave() {
+  if (POP) return;
+  const r = {t: Date.now(), mob: phone() ? mobId : null, mode: ws.mode, scroll: {}, focus: null};
+  for (const [k, el] of resumeScrollers()) if (el.scrollHeight > el.clientHeight + 8 && el.scrollTop + el.clientHeight < el.scrollHeight - 8) r.scroll[k] = Math.round(el.scrollTop);
+  const a = document.activeElement;
+  if (a && /^(TEXTAREA|INPUT)$/.test(a.tagName) && a.type !== "checkbox") {
+    const p = a.closest(".panel[data-key]"), sel = [a.selectionStart || 0, a.selectionEnd || 0];
+    if (a.id === "copin") r.focus = {cop: 1, sel};
+    else if (p && a.tagName === "TEXTAREA") r.focus = {key: p.dataset.key, kin: a.classList.contains("kin"), sel};
+  }
+  const j = JSON.stringify(r);
+  try { sessionStorage.setItem(RESUME_K, j); } catch (e) {}
+  try { localStorage.setItem(RESUME_K, j); } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) resumeSave(); });
+addEventListener("pagehide", resumeSave);
+(function resumeApply() {
+  let r = null;
+  try { r = JSON.parse(sessionStorage.getItem(RESUME_K) || "null") || JSON.parse(localStorage.getItem(RESUME_K) || "null"); } catch (e) {}
+  if (POP || !r || !(Date.now() - r.t < RESUME_MAX)) return;
+  try { sessionStorage.removeItem(RESUME_K); localStorage.removeItem(RESUME_K); } catch (e) {}
+  const left = new Set(Object.keys(r.scroll || {})); let focusDone = !r.focus, mobDone = !r.mob, tries = 0;
+  const step = () => {
+    if (!mobDone && phone() && byId(r.mob)) { mobDone = true; if (r.mode && ws.mode !== r.mode && r.mode !== "overview") ws.mode = r.mode; openMobile(r.mob); }
+    for (const [k, el] of resumeScrollers()) {
+      if (!left.has(k)) continue;
+      const top = r.scroll[k];
+      if (el.scrollHeight - el.clientHeight < top) continue;                // its content isn't all there yet
+      if (k.startsWith("term:")) el.dataset.follow = "0";                     // a terminal read further up stays there
+      el.scrollTop = top; left.delete(k);
+      if (k === "cop") copScrolled(el);
+    }
+    if (!focusDone && (TABLET || !matchMedia("(pointer:coarse)").matches)) {   // (a phone: no keyboard popping up by itself)
+      const f = r.focus, box = f.cop ? (COP.open && $("#copin")) : $(`.panel[data-key="${CSS.escape(f.key)}"] ${f.kin ? ".kin" : "textarea:not(.kin)"}`);
+      if (box) { focusDone = true; box.focus({preventScroll: true}); try { box.setSelectionRange(...f.sel); } catch (e) {} }
+    } else focusDone = true;
+    if ((left.size || !focusDone || !mobDone) && ++tries < 40) setTimeout(step, 250);   // up to 10 s: the first poll, the chats' history
+  };
+  setTimeout(step, 0);
+})();
+
 // ── voice dictation (bin/voice/voice.js): the page's side. Loaded on first use, or at start when it's on for this device ──
 let VOICE = null;
 // the hold-to-talk key's name: voice.js says once loaded (a key the user picked); before that, this platform's default
@@ -8046,7 +8132,7 @@ document.addEventListener("click", e => {
   const b = e.target.closest?.("[data-mic]"); if (!b) return;
   e.preventDefault(); voiceLoad().then(v => v.click(b, e)).catch(() => {});
 });
-if (!phone() || LS("baton.voice", {}).enabled) voiceLoad().catch(() => {});   // a computer always: its keys (hold Right Ctrl / Right ⌘) must answer even when voice is off here, if only to say so. A phone has no such keys: at start only when voice is on for it (hold-to-talk, the mic chip), else on the first tap of the mic (mobile data)
+if (!phone() || TABLET || LS("baton.voice", {}).enabled) voiceLoad().catch(() => {});   // a computer always: its keys (hold Right Ctrl / Right ⌘) must answer even when voice is off here, if only to say so. A phone has no such keys: at start only when voice is on for it (hold-to-talk, the mic chip), else on the first tap of the mic (mobile data)
 </script>
 <script>
 // ── perf: baton's speed, live. The top bar's readout (/api/sessions over the last minute, load), amber over budget, red
