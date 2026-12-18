@@ -2792,7 +2792,7 @@ def project_detail(d):
 # ── actions ─────────────────────────────────────────────────────────────────
 CODEX_ACCT_RE = r"codex(:[1-9]\d?)?"
 PI_ACCT_RE = r"pi(:[1-9]\d?)?(:[a-z0-9][a-z0-9._-]{0,40})?"
-NEW_KEYS = ("dir", "prompt", "tmux", "name", "group", "tags", "track", "worktree", "harness", "account", "model")
+NEW_KEYS = ("dir", "prompt", "tmux", "name", "group", "tags", "track", "worktree", "harness", "account", "model", "again")
 
 
 def new_harness(a):
@@ -3104,6 +3104,46 @@ def make_worktree(d, *names):
     return start, wt, br, base, note
 
 
+# one 'new' card, one session (owner, 2026-12-18): a copilot that re-proposed 'plan conversion: balance holders' 8 s
+# after its first card had started (a revision supersedes only a card still pending) got a second session. A 'new' card
+# from a copilot never starts a session with the same name in the same project (folder, below, or its -wt/ worktrees)
+# as one a card started in the last NEW_DUP_S while that session is alive, whichever copilot proposed either;
+# "again": true starts another on purpose. Checked when the card is raised (it shows why at once) and again, atomically
+# with a reservation, when it runs (two approvals at once, two copilots, a page countdown).
+NEW_DUP_S = 1800
+_new_started, _new_started_lock = [], threading.Lock()    # [{"name", "dir", "t", "pid" (None while starting)}]
+
+
+def _new_key(req):
+    return re.sub(r"\s+", " ", str(req.get("name") or "")).strip().casefold(), pcop_tilde(req.get("dir") or "")
+
+
+def new_dup(req, now=None, live=None):
+    """the earlier start a 'new' card would duplicate, {"name", "dir", "t", "pid"}, else None"""
+    if req.get("again") in (True, "true", 1, "1"):
+        return None
+    name, d = _new_key(req)
+    if not name or not d:
+        return None
+    now = now or time.time()
+    for e in reversed(_new_started):
+        if now - e["t"] > NEW_DUP_S or e["name"] != name or not (proj_takes(e["dir"], d) or proj_takes(d, e["dir"])):
+            continue
+        if e["pid"] is None:                       # starting right now
+            return e if now - e["t"] < 300 else None
+        if live is None:
+            live = {x.id for x in sessions_last()}
+        if e["pid"] in live:
+            return e
+    return None
+
+
+def new_dup_why(e):
+    return (f"a session named '{e['name']}' was already started in {e['dir']} at "
+            f"{time.strftime('%H:%M', time.localtime(e['t']))}" + (f" ({e['pid']})" if e.get("pid") else " (starting now)")
+            + ": send it a message instead, or add \"again\": true to start a second one on purpose")
+
+
 def start_session(req, cop=None, t0=None):
     """start a session the way a "new" card (or a goal spawn) asks: dir, prompt, name, group, account, tmux, plus
     worktree (true: a fresh git worktree off origin/main) and track (a tracker id: the session and its task are linked
@@ -3113,6 +3153,27 @@ def start_session(req, cop=None, t0=None):
     why = new_block(req)                  # before a worktree is made: a missing harness or login leaves nothing behind
     if why:
         raise ValueError(why)
+    res = None
+    if cop:                               # a copilot's card: one session per name and project (new_dup)
+        live = {x.id for x in sessions_last()}
+        with _new_started_lock:
+            dup = new_dup(req, live=live)
+            if dup:
+                raise ValueError("not started: " + new_dup_why(dup))
+            name, d = _new_key(req)
+            if name and d:
+                res = {"name": name, "dir": d, "t": time.time(), "pid": None}
+                _new_started[:] = [e for e in _new_started if time.time() - e["t"] < NEW_DUP_S][-200:] + [res]
+    try:
+        return _start_session(req, cop, t0, out, notes, res)
+    except BaseException:
+        if res is not None:
+            with _new_started_lock:
+                _new_started[:] = [e for e in _new_started if e is not res]
+        raise
+
+
+def _start_session(req, cop, t0, out, notes, res):
     if req.get("worktree") in (True, "true", 1, "1"):
         d = os.path.realpath(os.path.expanduser(str(req.get("dir") or "~/Projects").strip()))
         if not (d == HOME or d.startswith(HOME + os.sep)) or not os.path.isdir(d):
@@ -3122,6 +3183,8 @@ def start_session(req, cop=None, t0=None):
         notes += [note] if note else []
     pid = new_session(req)
     out["id"] = pid
+    if res is not None:
+        res["pid"] = pid
     hx, _ = new_harness(req)
     if hx.get("harness", "claude") != "claude":
         out["harness"] = hx["harness"]
@@ -3960,6 +4023,22 @@ def _claim_res(res):
     return res if isinstance(res, (str, int, float, bool)) or res is None else str(res)
 
 
+# a card's last check and its claim happen under one lock that supersede and retract take too (2026-12-18): a card
+# superseded or retracted a moment before it runs never runs, and one already claimed is never superseded or retracted
+# (the copilot is told it ran, instead of a struck-through card whose session starts anyway)
+_card_gate = threading.RLock()
+
+
+def card_run_started(rec):
+    """has this store item's card been claimed to run (running now, or done)?"""
+    cid = str(((rec or {}).get("body") or {}).get("cid") or "")
+    if not cid:
+        return False
+    with _claims_lock:
+        _claims_load()
+        return cid in _claims
+
+
 def card_run_once(cid, fn, wait=90.0):
     """(fn(), False) the first time this card id is claimed; (the first run's result, True) for every later or
     concurrent claim. A run that raises gives the id back (its error goes to whoever waited on it). No id: just fn()"""
@@ -3970,9 +4049,18 @@ def card_run_once(cid, fn, wait=90.0):
         held = _claims_local.held = set()
     if cid in held:                                # this thread is running that card already (a nested path)
         return fn(), False
-    g = dec_guard_card(cid)                        # the store first: a superseded, retracted, dismissed or expired card never runs
-    if g:
-        raise ValueError("not run: " + g)
+    _card_gate.acquire()                           # the guard and the claim together (supersede/retract wait on it)
+    try:
+        g = dec_guard_card(cid)                    # the store first: a superseded, retracted, dismissed or expired card never runs
+        if g:
+            raise ValueError("not run: " + g)
+        mine, e = _card_claim(cid)
+    finally:
+        _card_gate.release()
+    return _card_run_claimed(cid, fn, wait, mine, e)
+
+
+def _card_claim(cid):
     with _claims_lock:
         _claims_load()
         e = _claims.get(cid)
@@ -3986,6 +4074,11 @@ def card_run_once(cid, fn, wait=90.0):
             mine = True
         else:
             mine = False
+    return mine, e
+
+
+def _card_run_claimed(cid, fn, wait, mine, e):
+    held = _claims_local.held
     if not mine:
         e["ev"].wait(wait)
         if e["st"] == "failed":
@@ -4575,7 +4668,7 @@ def pcop_scope(acts, ctx=None, info=None):
         if do in PCOP_NEVER:
             why = PCOP_NEVER[do] + " (message the main copilot)"
         elif do == "tab":
-            why = pcop_tab(c, ctx)
+            why = pcop_tab(c, ctx, info, acts)
         elif do == "new":
             if not pcop_in_rule(c.get("dir") or "", ctx["rule"]):
                 why = f"a new session must start in {ctx['rule']}"
@@ -4593,27 +4686,99 @@ def pcop_scope(acts, ctx=None, info=None):
     return acts
 
 
-def pcop_tab(c, ctx):
-    """a project copilot's tab card: only 'show' (or 'create') of the project tab whose rule is exactly its own folder,
-    made into one 'show' (switch to it, creating it if missing). Returns why it is refused ('' when allowed)."""
+_pcop_tabs = {}           # project copilot key -> the tabs its page sent with its last turn (name, kind, rule, ids, art)
+
+
+def pcop_tab_members(kind, rule, ctx, info, acts=()):
+    """(ids, ids outside this project copilot) of the live sessions a group or project tab would take in. A label card
+       in the same turn counts as applied (group sessions and make their tab in one go)."""
+    meta = meta_load()["panes"]
+    grp = {pid: str(meta.get(pid, {}).get("group") or "") for pid in info}
+    for a in acts or ():
+        if a.get("do") == "label" and not a.get("invalid") and "group" in a and str(a.get("to") or "") in info:
+            grp[str(a["to"])] = str(a.get("group") or "")
+    if kind == "group":
+        ids = [p for p in info if (grp.get(p) or "Ungrouped") == rule]
+    else:
+        ids = [p for p in info if proj_takes(pcop_tilde(rule), pcop_tilde(info[p].get("cwd", "")))]
+    return ids, [p for p in ids if not pcop_owner(p, ctx, info)]
+
+
+def pcop_tab(c, ctx, info=None, acts=()):
+    """a project copilot's tab card (owner, 2026-12-18: 'group sessions by area' must show on screen). Allowed:
+       switch to (or create) its own project tab; create, switch to or close a project tab for a folder inside its own
+       (or its -wt/ worktrees) or a group tab, when every session it takes in is this project copilot's. Refused:
+       anything that takes in another project's session, manual and artifact tabs, rename / move / remove. Returns why it is refused ('' when allowed)."""
     op, own = c.get("op"), ctx["rule"]
-    if op not in ("show", "create"):
-        return f"{op or 'that'} is the main copilot's; your one tab card is switch to your own project tab ({own})"
+    info = panes_info() if info is None else info
     form = f'{{"do": "tab", "op": "switch", "kind": "project", "rule": "{own}"}}'
-    rule = pcop_tilde(c.get("rule")) if c.get("rule") else ""
-    if not rule:                                   # named by its tab name: only its own name or its folder's
-        if op == "create" or c.get("kind") not in ("", "project"):
-            return f"only your own project tab: {form}"
+    if op not in ("show", "create", "close"):
+        return (f"{op or 'that'} is the main copilot's; you may switch to, create or close project and group tabs that "
+                f"hold only {own} sessions")
+    if op == "close":
+        name = str(c.get("tab") or c.get("name") or "").strip()
+        t = next((x for x in _pcop_tabs.get(ctx["key"], []) if str(x.get("name") or "").strip().lower() == name.lower()), None)
+        if not t:
+            return f"no tab named {name or '(none)'} in your view of tabs"
+        if t.get("art") or [p for p in (t.get("panels") or []) if p]:
+            return f"tab {name} holds pages or panel tiles: closing it is the main copilot's"
+        kind = t.get("kind") or "manual"
+        if kind not in ("group", "project"):
+            return f"tab {name} is a manual tab: closing it is the main copilot's"
+        if kind == "project" and not pcop_in_rule(t.get("rule") or "", own):
+            return f"tab {name} is the project tab of {t.get('rule')}, not inside {own}"
+        if pcop_tilde(t.get("rule") or "") == own and kind == "project":
+            return f"tab {name} is your own project tab: keep it"
+        ids = [i for i in map(str, t.get("ids") or []) if re.fullmatch(r"%\d+", i)]
+        if kind in ("group", "project"):
+            ids += pcop_tab_members(kind, str(t.get("rule") or ""), ctx, info)[0]
+        out = sorted({i for i in ids if not pcop_owner(i, ctx, info)})
+        if out:
+            return f"tab {name} holds sessions outside {own} ({', '.join(out[:4])})"
+        c.update(tab=t.get("name"), kind=kind, rule=str(t.get("rule") or ""), ids=[], id="")
+        return ""
+    kind = c.get("kind") or ("manual" if op == "create" and not c.get("rule") else "project")
+    rule = str(c.get("rule") or "").strip()
+    if op == "show" and not rule:                  # named by its tab name: its own project tab, or one of its group tabs
+        nm = str(c.get("tab") or c.get("name") or "").strip()
         names = {ctx["name"].lower(), os.path.basename(pcop_full(own)).lower()}
-        if str(c.get("tab") or c.get("name") or "").strip().lower() not in names:
-            return f"you can switch only to your own project's tab ({ctx['name']}, {own}), not {c.get('tab') or c.get('name') or 'that tab'}: {form}"
-        c["name"] = c.get("name") or c.get("tab")
-    elif c.get("kind") != "project":
-        return f"only your own project tab: {form}"
-    elif rule != own:
-        return f"you can switch only to your own project's tab: {c.get('rule')} is not yours (yours: {form})"
-    c.update(op="show", kind="project", rule=own, tab="", ids=[], id="", name=c.get("name") or ctx["name"])
-    return ""
+        if nm.lower() in names and c.get("kind") in ("", None, "project"):
+            c.update(op="show", kind="project", rule=own, tab="", ids=[], id="", name=c.get("name") or ctx["name"])
+            return ""
+        t = next((x for x in _pcop_tabs.get(ctx["key"], []) if str(x.get("name") or "").strip().lower() == nm.lower()), None)
+        if t and t.get("kind") in ("group", "project") and not t.get("art"):
+            kind, rule = t["kind"], str(t.get("rule") or "")
+            c["name"] = t.get("name")
+        else:
+            return f"you can switch only to your own project's tab ({ctx['name']}, {own}) or a tab of only its sessions, not {nm or 'that tab'}: {form}"
+    if kind == "project":
+        rule = pcop_tilde(rule) if rule else own
+        if rule == own:
+            c.update(op="show", kind="project", rule=own, tab="", ids=[], id="", name=c.get("name") or ctx["name"])
+            return ""
+        if not pcop_in_rule(rule, own):
+            return f"you can switch only to your own project's tab: {c.get('rule')} is not inside {own} (yours: {form})"
+        hit = pcop_for_cwd(pcop_full(rule), pcops())
+        if hit and hit["key"] != ctx["key"]:
+            return f"{rule} belongs to the {hit['name']} project copilot"
+        out = pcop_tab_members("project", rule, ctx, info, acts)[1]
+        if out:
+            return f"that tab would take in sessions outside {own} ({', '.join(out[:4])})"
+        c.update(kind="project", rule=rule, ids=[], id="", tab="",
+                 name=(c.get("name") or os.path.basename(pcop_full(rule)))[:40])
+        return ""
+    if kind == "group":
+        if not rule or rule.lower() in ("ungrouped", "no group"):
+            return "a group tab needs the group name as its rule (not Ungrouped)"
+        ids, out = pcop_tab_members("group", rule, ctx, info, acts)
+        if out:
+            return (f"group {rule} also holds sessions outside {own} ({', '.join(out[:4])}): a group tab would take them "
+                    f"in; use a group name only your sessions carry")
+        if not ids:
+            return f"no session carries group {rule}: label your sessions into it first (same turn is fine)"
+        c.update(kind="group", rule=rule[:200], ids=[], id="", tab="", name=(c.get("name") or rule)[:40])
+        return ""
+    return f"only your own project tab, or project and group tabs of only your sessions: {form}"
 
 
 def pcop_tag_q():
@@ -4701,23 +4866,35 @@ above holds, with these differences:
 - Your snapshot, OPEN TASKS, ACTIVE TRACKERS, ACTIVE WATCHES, TABS and PROJECT MEMORY show only this project's
   sessions. Wake events for them come to you, not to the main copilot.
 - You act only on this project's sessions: a card for any other session, a new session outside {rule}, layout
-  and goal cards, and every tab card but one are refused by baton. Anything outside the project is the main
-  copilot's: message it.
-- The one tab card you have: switch the owner's view to this project's own tab (the project tab whose rule is
-  {rule}, or by its name "{name}"); it is created if missing ("show" is the same op):
+  and goal cards, and any tab card that would take in another project's session are refused by baton. Anything
+  outside the project is the main copilot's: message it.
+- Tab cards you have (each one only while every session the tab takes in is one of this project's: in {rule},
+  below it, or in its {rule}-wt/ worktrees):
+  - switch the owner's view to this project's own tab (rule {rule}, or by its name "{name}"); created if missing:
 ```baton-action
 {{"do": "tab", "op": "switch", "kind": "project", "rule": "{rule}", "name": "{name}", "why": "..."}}
 ```
-  A switch to any other tab is refused.
+  - create a group tab, e.g. after labelling sessions into areas (label cards in the same turn count). The group
+    name must be one no other project's session carries, so pick names like "{name} Billing":
+```baton-action
+{{"do": "tab", "op": "create", "kind": "group", "rule": "{name} Billing", "name": "Billing", "why": "..."}}
+```
+  - create a project tab for a subfolder or worktree ("kind": "project", "rule": "{rule}/web"); switch to one of
+    these tabs by "tab": its name.
+  - close a project or group tab of only your sessions: {{"do": "tab", "op": "close", "tab": "Billing"}} (not your
+    own project tab, nor one holding another project's session, pages or panel tiles).
+  Manual and artifact tabs, rename, move and remove, and every other tab, are the main copilot's.
   Add "tab": "{name}" to an "open" card (one of your sessions, or a web/sketch/gh panel tile) to open it in that
-  tab. Other projects' tabs, manual and group tabs, rename, close, move and remove are the main copilot's.
+  tab.
 - Your cards don't go straight to the owner: the main copilot's approval rules route them (standing and learned
   approvals run by themselves; the rest waits in the owner's Decisions tray tagged {name}). Merges to main,
   deploys, releases, production, deletion, secrets and permission prompts always reach the owner.
 - Message the main copilot (it reads it as a wake event; don't chat back and forth, at most a few a day):
 ```baton-action
 {{"do": "copilot", "op": "message", "to": "main", "text": "Acme: the release branch needs the infra session's fix first"}}
-```"""
+```
+  It reaches the main copilot within about a minute. What became of it (delivered, or FAILED and why) shows in
+  your next snapshot under COPILOT MESSAGES: if it failed, it did not arrive; tell the owner."""
 
 PCOP_MAIN_SYSTEM = """
 
@@ -4768,10 +4945,16 @@ def pcop_apply(text, hop=0):
 
 
 def pcop_message(frm, to, text, hop=0):
-    """deliver a message from one copilot to another as a wake event; frm/to: registry entries or None/'' (main)"""
+    """deliver a message from one copilot to another as a wake event; frm/to: registry entries or None/'' (main).
+       Every message gets a delivery record (pcop_mrec): queued, then delivered or failed, shown to the sender on its
+       page and in its next snapshot, so a message never vanishes without a word (owner, 2026-12-18)."""
     text = re.sub(r"\s+", " ", text).strip()[:1500]
     if not text:
         raise ValueError("empty message")
+    st = auto_settings()
+    if not st["wake"] or st["paused"]:             # it would sit in the queue unseen: say so now
+        raise ValueError("not delivered: automatic updates are " + ("off" if not st["wake"] else "paused")
+                         + ", so the other copilot would not see it; tell the owner instead")
     dest = pcop_get(to) if to else None
     if to and not dest:
         raise ValueError(f"no open project copilot {to!r}")
@@ -4786,11 +4969,131 @@ def pcop_message(frm, to, text, hop=0):
         if sum(1 for t, f, d in _pcop_msgs if f == fk and d == tk) >= PCOP_MSG_HOUR:
             raise ValueError(f"not delivered: {PCOP_MSG_HOUR} messages an hour to that copilot already")
         _pcop_msgs.append((now, fk, tk))
-        _auto_q.append({"t": now, "kind": "msg", "id": "", "task": uuid.uuid4().hex[:8], "cop": tk, "hop": hop + 1,
+        mid = uuid.uuid4().hex[:8]
+        _auto_q.append({"t": now, "kind": "msg", "id": "", "task": mid, "cop": tk, "hop": hop + 1,
                         "from": (frm or {}).get("name") or "main", "from_key": fk, "text": text})
-        del _auto_q[:-50]
+        auto_q_trim()
+    tname = (dest or {}).get("name") or "the main copilot"
+    pcop_mrec(mid, t=now, from_key=fk, to_key=tk, to=tname, text=text[:160], status="queued", why="", at=now)
     _auto_kick.set()
-    return f"message to {(dest or {}).get('name') or 'the main copilot'} queued"
+    return f"message {mid} to {tname} queued: it reaches it as a wake event within about a minute"
+
+
+PCOP_MSG_KEEP = 40            # delivery records kept in the auto feed
+PCOP_MSG_LATE = 600           # a message still queued after this long is reported to its sender as late
+
+
+def pcop_mrec(mid, **upd):
+    """a copilot message's delivery record, kept in the auto feed ('msgs'), so the sender's page (which already
+       refetches the feed when its stamp moves) and the sender's next snapshot see it: no extra work on any hot path.
+       Never call with _auto_lock held (auto_feed takes it)."""
+    def mut(feed):
+        ms = feed.setdefault("msgs", [])
+        r = next((m for m in ms if m.get("id") == mid), None)
+        if r is None:
+            r = {"id": mid}
+            ms.append(r)
+        if r.get("status") in ("delivered", "failed") and upd.get("status") == "queued":
+            return                                 # a final state never goes back
+        r.update(upd)
+        feed["msgs"] = ms[-PCOP_MSG_KEEP:]
+    auto_feed(mut)
+
+
+def pcop_mdone(evs, error=""):
+    """the wake turn that carried these events ended: their messages were delivered, or failed with the turn's error"""
+    now = time.time()
+    for e in evs:
+        if e.get("kind") == "msg" and e.get("task"):
+            pcop_mrec(e["task"], status="failed" if error else "delivered", at=now,
+                      why=f"the receiving copilot's turn failed: {str(error)[:200]}" if error else "")
+
+
+def pcop_mcheck(st, now=None):
+    """a queued message that can't be delivered fails now, visibly (automatic updates turned off or paused, the daily
+       cap, its copilot closed with nowhere to go); one queued since before a restart failed with it. Runs in the
+       auto loop, off the request path."""
+    now = now or time.time()
+    with _auto_lock:
+        pcop_tag_q()
+        q = list(_auto_q)
+    live = {e.get("task") for e in q if e.get("kind") == "msg"}
+    if not live and pcop_mcheck.booted:
+        return
+    fail = []
+    for e in q:
+        if e.get("kind") != "msg":
+            continue
+        k = e.get("cop", "")
+        if k:
+            w = _pcop_wake.get(k, {"last": 0.0, "runs": []})
+            due, why = auto_next([x for x in q if x.get("cop") == k and not x.get("goal")], st, now, last=w["last"], runs=w["runs"])
+        else:
+            due, why = auto_next([x for x in q if not x.get("cop") and not x.get("goal")], st, now)
+        if due is None:
+            fail.append((e, why or "it could not be delivered"))
+    if fail:
+        gone = {id(e) for e, _ in fail}
+        with _auto_lock:
+            _auto_q[:] = [e for e in _auto_q if id(e) not in gone]
+        for e, why in fail:
+            pcop_mrec(e["task"], status="failed", why=f"not delivered: {why}", at=now)
+    if not pcop_mcheck.booted:                     # once: queued before this process started = lost with the restart
+        pcop_mcheck.booted = True
+        for m in auto_feed().get("msgs", []):
+            if m.get("status") == "queued" and (m.get("t") or now) < _PCOP_BOOT and m.get("id") not in live:
+                pcop_mrec(m["id"], status="failed", why="not delivered: baton restarted before it went out", at=now)
+
+
+pcop_mcheck.booted = False
+_PCOP_BOOT = time.time()
+
+
+def pcop_msgs_section():
+    """for the sender's snapshot: its messages whose fate it hasn't heard yet (failed, delivered, or late), once each"""
+    me, now = cop_key(), time.time()
+    out, seen = [], []
+    for m in auto_feed().get("msgs", []):
+        if m.get("from_key", "") != me or m.get("told") == m.get("status"):
+            continue
+        st_ = m.get("status")
+        if st_ == "queued" and now - (m.get("t") or now) < PCOP_MSG_LATE:
+            continue
+        hm = time.strftime("%H:%M", time.localtime(m.get("t") or now))
+        if st_ == "failed":
+            out.append(f"- FAILED: your {hm} message {m['id']} to {m.get('to')} (\"{m.get('text', '')[:80]}\"): "
+                       f"{m.get('why') or 'not delivered'}. It did NOT arrive: tell the owner, or send it again if that can help")
+        elif st_ == "delivered":
+            out.append(f"- delivered: your {hm} message {m['id']} to {m.get('to')} at "
+                       f"{time.strftime('%H:%M', time.localtime(m.get('at') or now))}")
+        else:
+            out.append(f"- still queued since {hm}: your message {m['id']} to {m.get('to')} ({m.get('why') or 'waiting for its next update'})")
+        seen.append((m["id"], st_))
+    if not out:
+        return ""
+
+    def told(feed):
+        for m in feed.get("msgs", []):
+            for i, s_ in seen:
+                if m.get("id") == i:
+                    m["told"] = s_
+    auto_feed(told)
+    return "COPILOT MESSAGES (what became of the messages you sent other copilots):\n" + "\n".join(out)
+
+
+def auto_q_trim(n=50):
+    """keep the wake queue at n events (call with _auto_lock held): the oldest go first, but a copilot's message is
+       never dropped (its sender waits on it; PCOP_MSG_HOUR bounds them)"""
+    over = len(_auto_q) - n
+    if over <= 0:
+        return
+    keep = []
+    for e in _auto_q:
+        if over > 0 and e.get("kind") != "msg":
+            over -= 1
+            continue
+        keep.append(e)
+    _auto_q[:] = keep
 
 COP_SYSTEM = """You are the copilot inside baton, the web console of tokenbaton. The user runs many Claude Code
 sessions ("agents") at once, each in its own tmux window on a dev box, working on their projects. baton shows them
@@ -5229,6 +5532,13 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
             gist = re.sub(r"\s+", " ", t.get("answer", ""))[:300] if t["state"] != "asked" else re.sub(r"\s+", " ", t["q"])[:120]
             lines.append(f"- {t['id']} {t['to']} \"{t['label']}\" {st_}: {gist}")
         lines.append("")
+    try:
+        msec = pcop_msgs_section() if val else ""  # no project copilot open: no copilot messages to report
+    except Exception as e:                          # a snapshot never fails for want of it
+        msec = ""
+        print("copilot messages:", e, file=sys.stderr, flush=True)
+    if msec:
+        lines += [msec, ""] if lines[-1] == "" else ["", msec, ""]
     okeys = {e["key"] for e in val}
     wsec = watches_section(*([] if not (ctx or val) else [(lambda w: w.get("cop", "") == ctx["key"]) if ctx else
                                                            (lambda w: w.get("cop", "") not in okeys)]))
@@ -5316,8 +5626,11 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
                       f"- ARCHIVED, not listed in full ({len(archived)}; a change or an unarchive request brings one back "
                       "in full; read one for details): ") + ", ".join(archived))
     if tabs and ctx:                               # a project copilot: the tabs of its own folder or sessions
-        tabs = [t for t in tabs if (t.get("kind") == "project" and pcop_in_rule(t.get("rule") or "", ctx["rule"]))
-                or set(map(str, t.get("ids") or [])) & mine]
+        tabs = [t for t in tabs if isinstance(t, dict) and ((t.get("kind") == "project" and pcop_in_rule(t.get("rule") or "", ctx["rule"]))
+                or set(map(str, t.get("ids") or [])) & mine
+                or (t.get("kind") == "group" and not t.get("art") and set(map(str, t.get("ids") or [])) <= mine))]
+    if ctx and tabs is not None:                   # what its tab cards this turn may close or switch to (pcop_tab)
+        _pcop_tabs[ctx["key"]] = tabs
     if tabs:
         lines += ["", "TABS (terminal view; * = the one on screen):"]
         for t in tabs[:30]:
@@ -6198,7 +6511,8 @@ def cop_card(a, live):
         return card
     if do == "new":
         card.update(dir=str(a.get("dir") or "~/Projects"), prompt=str(a.get("prompt", "")),
-                    **({"name": str(a["name"]).strip()[:48]} if str(a.get("name") or "").strip() else {}), **new_extras(a))
+                    **({"name": str(a["name"]).strip()[:48]} if str(a.get("name") or "").strip() else {}), **new_extras(a),
+                    **({"again": True} if a.get("again") in (True, "true", 1, "1") else {}))
         why = new_block(a)
         if why:
             card["invalid"] = why
@@ -6830,13 +7144,27 @@ def dec_card_body(a, **extra):
 def dec_raise_turn(t, acts, cop=None):
     """a finished turn's cards become items (one per card version). A card that revises a pending one (same key, same
     action and target, or "supersedes": the old item) supersedes it at once: the old one can't run any more, the new
-    one carries 'replaces' and what changed. Each card learns its item id ("item")."""
+    one carries 'replaces' and what changed. Each card learns its item id ("item"). Under _card_gate: a card already
+    claimed to run is never superseded (and a superseded one is never claimed)."""
+    with _card_gate:
+        return _dec_raise_turn(t, acts, cop)
+
+
+def _dec_raise_turn(t, acts, cop=None):
     cop = dec_copilot() if cop is None else cop
     seen = {}
     S = ds()
+    live = None
     for a in acts:
         if not isinstance(a, dict) or a.get("do") in ("ask", None) or a.get("invalid"):
             continue
+        if a.get("do") == "new" and not a.get("q"):   # the same session started already (by any copilot): say so now
+            if live is None:
+                live = {x.id for x in sessions_last()}
+            dup = new_dup(a, t, live)
+            if dup:
+                a["invalid"] = new_dup_why(dup)
+                continue
         vid = dec_cid(t, a)
         a["item"] = vid
         tgt_ = ""
@@ -6856,6 +7184,7 @@ def dec_raise_turn(t, acts, cop=None):
         for r_ in list(sup):                          # a ref by its key: the pending card with that key
             if not S.get(r_):
                 sup += [x["id"] for x in S.pending(kind="card", copilot=cop) if x["body"].get("key") == r_ and x["raised_at"] < t]
+        sup = [x for x in sup if not card_run_started(S.get(x))]   # it runs (or ran) already: nothing to supersede
         old = next((o for o in (S.get(x) for x in sup) if o and o["status"] in ("pending", "failed")), None)
         diff = (dec_diff_fields(old["body"], a, DEC_REV_FIELDS) or "proposed again") if old else ""
         first = (old["body"].get("_first") or old["raised_at"]) if old else t
@@ -7017,7 +7346,7 @@ def dec_on_change(it, prev):
         if not (TEST_MODE and ev["id"] and ev["id"] not in test_own()):
             with _auto_lock:
                 _auto_q.append(ev)
-                del _auto_q[:-50]
+                auto_q_trim()
 
 
 def dec_changes_section(since, cop=""):
@@ -7521,7 +7850,10 @@ def dec_retract(ref, why, by="copilot", to=""):
             return rec["id"], ""
     if rec["kind"] != "card":
         return "", "only a card or a question can be retracted"
-    ok, now_ = ds().transition(rec["id"], "retracted", by=by, how="retract", reason=why, expect=("pending", "failed"))
+    with _card_gate:                               # never between a card's last check and its run (card_run_once)
+        if card_run_started(rec):
+            return "", "it already ran (or is running now): send its session a message instead"
+        ok, now_ = ds().transition(rec["id"], "retracted", by=by, how="retract", reason=why, expect=("pending", "failed"))
     if not ok:
         return "", f"it is {decstore.status_line(now_)}"
     cop_log(ev="retire", item=rec["id"], card=rec["body"], reason=why, by=by)
@@ -7877,7 +8209,7 @@ def cop_run_stream(r, after, write):
 # ── what the copilot did: built by baton from what it actually sent and ran, never from the copilot's own text ──
 COP_ACT_F = os.path.join(COP_DIR, "activity.jsonl")
 SECTION_RE = re.compile(r"^(BATON SNAPSHOT|OPEN TASKS|SESSIONS|TABS|FOCUSED SESSION|COPILOT MEMORY|PROJECT MEMORY|STANDING APPROVALS|"
-                        r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|DECISION CHANGES|WORKSTREAMS|ACTIVE WATCHES|ACTIVE TRACKERS)\b")
+                        r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|DECISION CHANGES|WORKSTREAMS|ACTIVE WATCHES|ACTIVE TRACKERS|COPILOT MESSAGES)\b")
 
 
 def cop_sections(prompt):
@@ -7978,7 +8310,7 @@ def cop_log_tail(n=4000):
 
 def cop_act_public(rec, full=False, log_tail=None, feed=None):
     """the summary the page shows under a reply; full=True adds the read results the copilot received"""
-    pub = {k: rec.get(k) for k in ("id", "t", "snap_tok", "sections", "mem", "rounds", "wake", "pm")}
+    pub = {k: rec.get(k) for k in ("id", "t", "snap_tok", "sections", "mem", "rounds", "wake", "pm", "copnotes", "msgs")}
     pub["reads"] = [{k: r.get(k) for k in ("kind", "target", "chars", "tok", "ok")} | ({"text": r.get("text", "")} if full else {})
                     for r in rec.get("reads", [])]
     pub["cards"] = [{"do": c.get("do"), "to": c.get("to") or c.get("id") or "", "what": c.get("what", "")} for c in rec.get("cards", [])]
@@ -9343,6 +9675,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     track_notes = track_apply(full)
     hop = max([0] + [int(h) for h in re.findall(r"\(hop (\d+)", msg)])
     cop_notes = pcop_apply(full, hop)              # open / close / message: applied at once (they touch no session)
+    msg_ids = re.findall(r"^message ([0-9a-f]{8}) to ", "\n".join(cop_notes), re.M)   # their delivery records' ids
     goal_notes = goal_apply(full, True)
     try:                                           # retired tray items: struck through for a minute, then gone
         rec["retired"] = dec_retire_apply(full)
@@ -9362,7 +9695,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     except Exception as ex:
         print("decisions:", ex, file=sys.stderr, flush=True)
     cop_log(ev="turn", t=t_turn, msg=msg[:2000], focus=focus, answer=full[-4000:], actions=acts)
-    rec.update(rounds=rnd, mem=mem_notes, track=track_notes, copnotes=cop_notes, cards=[{**{k: c.get(k) for k in ("do", "to", "id", "goal", "text", "prompt", "name", "title")},
+    rec.update(rounds=rnd, mem=mem_notes, track=track_notes, copnotes=cop_notes, msgs=msg_ids, cards=[{**{k: c.get(k) for k in ("do", "to", "id", "goal", "text", "prompt", "name", "title")},
                                                   "what": str(c.get("why") or c.get("text") or c.get("prompt") or "")[:120]} for c in acts])
     try:
         cop_act_save(rec)
@@ -9380,7 +9713,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         pcop_last(full)
     except (OSError, ValueError) as ex:
         print("project copilot:", ex, file=sys.stderr, flush=True)
-    emit({"t": "done", "actions": acts, "memory": mem_notes, "trackers": track_notes, "copnotes": cop_notes, "retired": rec.get("retired") or [], "text": full, "goals": goal_notes, "sketches": rec["sketches"],
+    emit({"t": "done", "actions": acts, "memory": mem_notes, "trackers": track_notes, "copnotes": cop_notes, "msgs": msg_ids, "retired": rec.get("retired") or [], "text": full, "goals": goal_notes, "sketches": rec["sketches"],
           "activity": cop_act_public(rec, log_tail=[])})
     if acts and not wk:                            # auto mode: the page runs approved cards after a 10 s undo window
         try:
@@ -9667,7 +10000,11 @@ def auto_next(q, st, now=None, last=None, runs=None):
     if len(_auto_runs_) >= AUTO_T["per_day"]:
         return None, f"daily cap ({AUTO_T['per_day']} updates)"
     due, why = max(waits)
-    if not ask and auto_quiet(st, max(due, now)):     # quiet hours: the update waits until they end (never 'needs you')
+    # quiet hours: the update waits until they end. Never for 'needs you', and never for a copilot's message: a copilot
+    # only writes one in a turn the owner (or a session that needs them) just started, so the owner is up and waiting
+    # on it (2026-12-18: five AlterLab-copilot messages from 06:07-07:53 sat until quiet hours ended at 08:00)
+    msg = any(e["kind"] == "msg" for e in q)
+    if not ask and not msg and auto_quiet(st, max(due, now)):
         t = max(due, now)
         while auto_quiet(st, t) and t < now + 86400:
             t += 60
@@ -9787,7 +10124,7 @@ def auto_event(e):
         return
     with _auto_lock:                                   # every turn end counts, even one you just typed into
         _auto_q.append({"t": time.time(), "kind": "ask" if to == "ask" else "move", "id": pid, "label": e.get("label", ""), **job})
-        del _auto_q[:-50]
+        auto_q_trim()
     if to == "ask":
         _auto_kick.set()
 
@@ -9945,7 +10282,7 @@ def auto_idle(st, ss, now=None):
     if hits:
         with _auto_lock:
             _auto_q.extend(hits)
-            del _auto_q[:-50]
+            auto_q_trim()
     return hits
 
 
@@ -10446,6 +10783,7 @@ def auto_since():
         _auto_q[:] = [e for e in _auto_q if not take(e)]
     if not evs:
         return ""
+    pcop_mdone(evs)                                # a message folded into the user's turn reaches its copilot there
     evs, lines = auto_lines(evs, auto_settings())
     return ("SINCE YOUR LAST MESSAGE (automatic updates folded into this turn; answer the user first, then mention "
             "what needs them):\n" + "\n".join(lines)) if lines else ""
@@ -10455,10 +10793,15 @@ def auto_wake(evs):
     """one copilot turn for a batch of events, run without the user; pages watching /api/copilot/live see it as
     it is written, and 'end' once the feed has it (its cards and their automatic state)"""
     _wake_ids.update(e["id"] for e in evs if e.get("id"))     # its cards aren't in the log yet: idle wakes wait
+    err = "the wake turn crashed"
     try:
-        _auto_wake(evs)
+        err = _auto_wake(evs) or ""
     finally:
         _wake_ids.clear()
+        try:
+            pcop_mdone(evs, err)                   # its copilot messages: delivered, or failed with the turn
+        except Exception as ex:
+            print("copilot message status:", ex, file=sys.stderr, flush=True)
         live_emit({"t": "end"})
 
 
@@ -10557,6 +10900,7 @@ def _auto_wake(evs):
         feed["wakes"].append(entry)
     auto_feed(add)
     cop_log(ev="wake", id=wid, events=evs, actions=acts, error=out.get("error", ""))
+    return out.get("error", "")
 
 
 def auto_loop():
@@ -10580,6 +10924,8 @@ def auto_loop():
                 pcop_tag_q()
                 q = list(_auto_q)
             pcop_loop_tick(st, now, [e for e in q if e.get("cop") and not e.get("goal")])
+            if not pcop_mcheck.booted or any(e.get("kind") == "msg" for e in q):
+                pcop_mcheck(st, now)
             q = [e for e in q if not e.get("cop") or e.get("goal")]
             _goal_runs[:] = [t for t in _goal_runs if now - t < 3600]
             gq = [e for e in q if e.get("goal")]
@@ -12153,7 +12499,7 @@ def watch_result(wid, outcome, text, tail="", final=True):
             _auto_q.append({"t": time.time(), "kind": "watch", "id": "", "task": f"{wid}#{out['results']}", "watch": wid,
                             "wkind": out["kind"], "outcome": outcome, "text": text, "external": out["kind"] == "external",
                             "label": ""})
-            del _auto_q[:-50]
+            auto_q_trim()
     return bool(out)
 
 
@@ -15380,7 +15726,8 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/copilot/auto":
             f = auto_feed()
             return self.json({"settings": auto_settings(), "classes": AUTO_CLASSES, "limits": AUTO_T, "test": TEST_MODE,
-                              "wakes": f["wakes"][-12:], "seq": f.get("seq", 0), "v": f.get("v", 0), "waiting": len(_auto_q)})
+                              "wakes": f["wakes"][-12:], "seq": f.get("seq", 0), "v": f.get("v", 0), "waiting": len(_auto_q),
+                              "msgs": f.get("msgs", [])[-PCOP_MSG_KEEP:]})
         if u.path == "/api/copilot/aa":
             return self.json(aa_public())
         if u.path == "/api/copilot/live":

@@ -487,5 +487,144 @@ for _ in range(100):
 dt = (time.perf_counter() - t1) / 100 * 1e3
 check(f"a full tray rebuild from the store is cheap ({dt:.2f} ms)", dt < 25, dt)
 
+# ══ one 'new' card, one session (2026-12-18 07:50: 'plan conversion: balance holders' re-proposed 8 s after the first
+# had started got a second session; a revision supersedes only a card still pending) ══
+import threading
+LIVE, NEXT = set(), [900]
+
+
+def together(n, fn):
+    """n calls of fn() released at the same instant; their results (or exceptions) in order"""
+    gate, out = threading.Barrier(n), [None] * n
+
+    def one(i):
+        gate.wait()
+        try:
+            out[i] = fn()
+        except Exception as ex:          # noqa: BLE001
+            out[i] = ex
+    th = [threading.Thread(target=one, args=(i,)) for i in range(n)]
+    [t.start() for t in th]
+    [t.join(30) for t in th]
+    return out
+
+
+def fake_new(req):
+    time.sleep(0.05)                                   # a window takes a moment to open: room for a race
+    pid = f"%{NEXT[0]}"
+    NEXT[0] += 1
+    LIVE.add(pid)
+    return pid
+
+
+bw.new_session = fake_new
+bw.new_block = lambda req: ""
+bw.new_harness = lambda req: ({"harness": "claude"}, None)
+bw.cop_task_add = lambda *a, **k: "t1"
+bw.sessions_last = lambda: [types.SimpleNamespace(id=p) for p in LIVE]
+COP = {"why": "", "user": ""}
+NEWC = lambda **k: {"do": "new", "dir": "~/Projects/AlterLab", "name": "plan conversion: balance holders", "key": "plan-conversion-balance",
+                    "prompt": "Look into converting balance holders to plans", "why": "", **k}
+FIELDS = lambda c: {k: c.get(k) for k in bw.NEW_KEYS if k in c}
+tn = time.time()
+c1 = turn(tn, [NEWC()])[0]
+r1, again1 = bw.card_run_once(c1["cid"], lambda: bw.start_session(FIELDS(c1), COP))
+check("the first card starts its session", r1["id"] in LIVE and not again1, r1)
+c2 = turn(tn + 8, [NEWC(prompt="Investigation only: look into converting balance holders")])[0]
+check("07:50:28: the same name re-proposed after the first started: invalid at once, says where it runs",
+      "already started" in str(c2.get("invalid")) and r1["id"] in c2["invalid"] and "again" in c2["invalid"], c2)
+check("…and it never becomes an approvable item", "item" not in c2)
+c3 = turn(tn + 9, [NEWC(dir="~/Projects/AlterLab-wt/plan-conversion")])[0]
+check("in its worktree folder too", "already started" in str(c3.get("invalid")), c3)
+c4 = NEWC()
+bw.dec_raise_turn(tn + 10, [dict(c4, cid="x.0")], cop="alterlab-f9b2e")
+c4 = dict(NEWC(), cid="x.1")
+bw.dec_raise_turn(tn + 10, [c4], cop="alterlab-f9b2e")
+check("from another copilot too", "already started" in str(c4.get("invalid")), c4)
+c5 = turn(tn + 11, [NEWC(dir="~/Projects/Other")])[0]
+check("the same name in another project: a card as usual", not c5.get("invalid"), c5)
+c6 = turn(tn + 12, [NEWC(again=True, key="second")])[0]
+check('"again": true starts a second one on purpose', not c6.get("invalid") and c6.get("again") is True, c6)
+try:
+    bw.start_session(FIELDS(NEWC()), COP)
+    check("run time: a second start with the same name is refused (an older page, a batch)", False)
+except ValueError as e:
+    check("run time: a second start with the same name is refused (an older page, a batch)", "not started" in str(e), str(e))
+LIVE.discard(r1["id"])
+c7 = turn(tn + 13, [NEWC(key="after")])[0]
+check("once that session is gone, the name is free again", not c7.get("invalid"), c7)
+bw._new_started.clear()
+# two approvals of two different same-name cards at once (two copilots, a page countdown and a click): one session
+n0 = len(LIVE)
+out = together(4, lambda: bw.start_session(FIELDS(NEWC(name="race me")), COP))
+started = [o for o in out if isinstance(o, dict)]
+check("four same-name starts at once: exactly one session", len(started) == 1 and len(LIVE) == n0 + 1
+      and all("not started" in str(o) for o in out if not isinstance(o, dict)), out)
+bw._new_started.clear()
+# a failed start gives the name back
+bw.new_session = lambda req: (_ for _ in ()).throw(ValueError("no tmux"))
+try:
+    bw.start_session(FIELDS(NEWC(name="fails")), COP)
+except ValueError:
+    pass
+bw.new_session = fake_new
+check("a start that failed gives the name back", bw.new_dup(NEWC(name="fails")) is None)
+r = bw.start_session(FIELDS(NEWC(name="no copilot")), None)
+check("a start that isn't a copilot's card (goal spawns, the owner's New) isn't held back", bw.start_session(FIELDS(NEWC(name="no copilot")), None)["id"] != r["id"])
+
+# ── approve against supersede and against retract, released at the same instant: never both ──
+both_sup = both_ret = 0
+for i in range(15):
+    k = f"race-{i}"
+    p = turn(tn + 200 + i, [{"do": "send", "to": "%38", "key": k + "b", "text": "do A", "why": ""}])[0]
+    ran, gate = [], threading.Barrier(2)
+
+    def approve():
+        gate.wait()
+        try:
+            bw.card_run_once(p["cid"], lambda: (time.sleep(0.02), ran.append(1)))
+        except ValueError:
+            pass
+
+    def revise():
+        gate.wait()
+        turn(tn + 200.5 + i, [{"do": "send", "to": "%38", "key": k + "b", "text": "do A, faster", "why": ""}])
+    th = [threading.Thread(target=approve), threading.Thread(target=revise)]
+    [t.start() for t in th]
+    [t.join(10) for t in th]
+    both_sup += bool(ran) and bw.ds().get(p["item"])["status"] == "superseded"
+    p = turn(tn + 300 + i, [{"do": "send", "to": "%38", "key": k + "c", "text": "do C", "why": ""}])[0]
+    ran, gate, notes = [], threading.Barrier(2), []
+
+    def approve2():
+        gate.wait()
+        try:
+            bw.card_run_once(p["cid"], lambda: (time.sleep(0.02), ran.append(1)))
+        except ValueError:
+            pass
+
+    def retract():
+        gate.wait()
+        notes.append(bw.dec_retract(p["item"], "not needed"))
+    th = [threading.Thread(target=approve2), threading.Thread(target=retract)]
+    [t.start() for t in th]
+    [t.join(10) for t in th]
+    rid, why = notes[0]
+    both_ret += bool(ran) and bool(rid)
+check("approve vs supersede at the same instant: a card that ran is never also superseded (15 rounds)", both_sup == 0, both_sup)
+check("approve vs retract at the same instant: a card that ran is never also retracted (15 rounds)", both_ret == 0, both_ret)
+# a claimed card: the revision stands alone, the copilot is told nothing was replaced
+p = turn(tn + 400, [{"do": "send", "to": "%38", "key": "slow", "text": "x", "why": ""}])[0]
+started_ev, release = threading.Event(), threading.Event()
+th = threading.Thread(target=lambda: bw.card_run_once(p["cid"], lambda: (started_ev.set(), release.wait(5))))
+th.start()
+started_ev.wait(5)
+q = turn(tn + 401, [{"do": "send", "to": "%38", "key": "slow", "text": "y", "why": ""}])[0]
+rid, why = bw.dec_retract(p["item"], "x")
+release.set()
+th.join(5)
+check("a revision while the card runs: the running one isn't superseded", bw.ds().get(p["item"])["status"] != "superseded" and not q.get("replaces"), bw.ds().get(p["item"]))
+check("a retract while it runs: refused, says it ran", not rid and "already ran" in why, why)
+
 print(f"\n{'all passed' if not fails else str(fails) + ' FAILED'}")
 sys.exit(1 if fails else 0)

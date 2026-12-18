@@ -44,21 +44,7 @@ async function ownTab(pre) {
   check(pre + "refused cards offer no Approve", await ev(`[1, 2, 3].every(c => !document.querySelector('[data-cx="ok"][data-m="${mi}"][data-c="' + c + '"]'))`));
   // approve as the owner would: the chat card's Approve on a desktop; on a phone the chat shows label rows and the card
   // is approved in the Decisions sheet (the tray's approve path)
-  const PH = pre.startsWith("phone");
-  const approve = async (m, c) => {
-    // auto mode may approve it by itself (the classifier learns from the approvals before it): then it runs on its own
-    if (await until(`(c => c.aauto === "queued" || c.auto === "queued" || c.auto === "page" || !!c.done)(COP.items[${m}].acts[${c}]) || !!document.querySelector('[data-cx="ok"][data-m="${m}"][data-c="${c}"]') || (D.decisions?.items || []).some(x => x.card?.cid === COP.items[${m}].acts[${c}].cid)`, 15000)
-        && await ev(`(c => c.aauto === "queued" || c.auto === "queued" || c.auto === "page" || !!c.done)(COP.items[${m}].acts[${c}])`)) return true;
-    if (!PH) return tap(`[data-cx="ok"][data-m="${m}"][data-c="${c}"]`);
-    const cid = await ev(`COP.items[${m}].acts[${c}].cid`);
-    const id = await until(`(D.decisions?.items || []).find(x => x.kind === "approval" && x.card?.cid === ${Q(cid)})?.id || ""`, 15000);
-    if (!id) return false;
-    await ev(`decSheet(true), 1`);
-    const sel = `#decsheet .deci[data-id="${id}"] [data-dec="approve"]`;
-    if (!await until(`!!document.querySelector(${Q(sel)})`, 8000)) return false;
-    await sleep(300); await shot(pre.replace(/\W+/g, "") + "-owntab-tray-" + c);
-    const r = await tap(sel); await sleep(300); await ev(`decSheet(false), 1`); return r;
-  };
+  const PH = pre.startsWith("phone"), approve = mkApprove(pre);
   if (!PH) check(pre + "the show card reads as bringing up the project tab", await until(`/bring up the project tab/.test(document.querySelector('[data-cx="ok"][data-m="${mi}"][data-c="0"]')?.closest(".card")?.textContent || "")`, 5000));
   else check(pre + "the tray holds the show card tagged Proj, not the refused ones", await until(`(I => I.some(x => x.card?.do === "tab" && x.card?.op === "show" && x.card?.rule === ${Q(RULE)} && x.pcop === ${Q(KEY)})
     && !I.some(x => x.card?.do === "tab" && (x.card?.op !== "show" || x.card?.rule !== ${Q(RULE)})))(D.decisions?.items || [])`, 15000));
@@ -89,6 +75,54 @@ async function ownTab(pre) {
   check(pre + "main copilot: approve, and the view is on " + startName, m2 && await approve(m2, 0)
     && await until(`ws.tab === ${Q(start)} && /switched to tab/.test(COP.items[${m2}].acts[0].done || "")`, 25000), await ev(`[ws.tab, COP.items[COP.items.findLastIndex(it => (it.acts || []).length)].acts[0]]`));
   await ev(`copSwitch(${Q(KEY)}), 1`); await until(`COP.cur === ${Q(KEY)} && !COP.loading`, 10000);
+}
+function mkApprove(pre) {
+  const PH = pre.startsWith("phone");
+  return async (m, c) => {
+    // auto mode may approve it by itself (the classifier learns from the approvals before it): then it runs on its own
+    if (await until(`(c => c.aauto === "queued" || c.auto === "queued" || c.auto === "page" || !!c.done)(COP.items[${m}].acts[${c}]) || !!document.querySelector('[data-cx="ok"][data-m="${m}"][data-c="${c}"]') || (D.decisions?.items || []).some(x => x.card?.cid === COP.items[${m}].acts[${c}].cid)`, 15000)
+        && await ev(`(c => c.aauto === "queued" || c.auto === "queued" || c.auto === "page" || !!c.done)(COP.items[${m}].acts[${c}])`)) return true;
+    if (!PH) return tap(`[data-cx="ok"][data-m="${m}"][data-c="${c}"]`);
+    const cid = await ev(`COP.items[${m}].acts[${c}].cid`);
+    const id = await until(`(D.decisions?.items || []).find(x => x.kind === "approval" && x.card?.cid === ${Q(cid)})?.id || ""`, 15000);
+    if (!id) return false;
+    await ev(`decSheet(true), 1`);
+    const sel = `#decsheet .deci[data-id="${id}"] [data-dec="approve"]`;
+    if (!await until(`!!document.querySelector(${Q(sel)})`, 8000)) return false;
+    await sleep(300); await shot(pre.replace(/\W+/g, "") + "-owntab-tray-" + c);
+    const r = await tap(sel); await sleep(300); await ev(`decSheet(false), 1`); return r;
+  };
+}
+// group tabs (owner, 2026-12-18: "group sessions by area" never showed on screen): a project copilot labels its sessions
+// into groups and makes, then closes, their group tab; a group another project's session carries is refused. Its message
+// to the main copilot shows its fate under the reply (on its way, then delivered), never vanishing without a word.
+async function groupTabs(pre) {
+  const approve = mkApprove(pre), tag = pre.replace(/\W+/g, "");
+  if (await ev(`COP.cur`) !== KEY) { await ev(`copSwitch(${Q(KEY)}), 1`); await until(`COP.cur === ${Q(KEY)} && !COP.loading`, 10000); }
+  await ev(`(() => { for (const t of ws.tabs.filter(t => t.kind === "group" && /^Proj Area|^Shared/.test(t.rule))) closeTab(t.id); })(), 1`);
+  for (const [id, group] of [[P1, "Proj Area"], [P2, "Shared"]]) await api("/api/meta", {id, group});
+  await until(`(D.sessions.find(s => s.id === ${Q(P1)}) || {}).group === "Proj Area"`, 10000);
+  check(pre + "group turn: a group tab of its own, a shared group, a message to main", await turn([
+    {do: "tab", op: "create", kind: "group", rule: "Proj Area", name: "Area", why: "area tab"},
+    {do: "tab", op: "create", kind: "group", rule: "Shared", why: "not ours"},
+    {do: "copilot", op: "message", to: "main", text: `e2e ${tag}: made the Area tab`}], "group my sessions by area"));
+  const mi = await ev(`COP.items.findLastIndex(it => (it.acts || []).length)`), acts = await ev(`COP.items[${mi}].acts.map(c => ({op: c.op, kind: c.kind, inv: c.invalid || ""}))`);
+  check(pre + "a group tab holding only its sessions: a valid card", acts[0] && !acts[0].inv && acts[0].kind === "group", acts);
+  check(pre + "a group another project's session carries: refused, naming it", acts[1] && /outside this project copilot/.test(acts[1].inv) && acts[1].inv.includes(P2), acts);
+  const msg = () => ev(`(e => e ? {t: e.textContent, r: e.getBoundingClientRect().right, w: innerWidth, bad: e.classList.contains("bad")} : null)([...document.querySelectorAll("#coplog .cmsg")].pop())`);
+  let M = await until(`!!document.querySelector("#coplog .cmsg") && 1`, 8000) && await msg();
+  check(pre + "the message shows under the reply, addressed to the main copilot", M && /message to the main copilot/.test(M.t) && !M.bad, M);
+  check(pre + "the message line fits the width", M && M.r <= M.w + 1, M);
+  check(pre + "approve the group tab card", await approve(mi, 0));
+  check(pre + "the Area group tab exists and holds lanes, not other", await until(`(t => !!t && tabIds(t).includes(${Q(P1)}) && !tabIds(t).includes(${Q(P2)}))(ws.tabs.find(t => t.kind === "group" && t.rule === "Proj Area"))`, 10000));
+  M = await until(`/delivered/.test([...document.querySelectorAll("#coplog .cmsg")].pop()?.textContent || "") && 1`, 40000, 500) && await msg();
+  check(pre + "the message line turns to delivered once the main copilot's turn read it", M && /delivered \d\d:\d\d/.test(M.t), M || await msg());
+  await sleep(300); await shot(tag + "-grouptab");
+  check(pre + "a close card for that group tab", await turn([{do: "tab", op: "close", tab: "Area", why: "done"}], "close the Area tab"));
+  const mc = await ev(`COP.items.findLastIndex(it => (it.acts || []).length)`);
+  check(pre + "close of its own group tab: valid", !(await ev(`COP.items[${mc}].acts[0].invalid || ""`)), await ev(`COP.items[${mc}].acts[0]`));
+  check(pre + "approve: the tab is gone", await approve(mc, 0) && await until(`!ws.tabs.some(t => t.kind === "group" && t.rule === "Proj Area")`, 10000));
+  for (const id of [P1, P2]) await api("/api/meta", {id, group: ""});
 }
 async function desktop() {
   const pre = "desktop: ";
@@ -152,6 +186,7 @@ async function desktop() {
   check(pre + "... and main's history never gets it", !(await api("/api/copilot/history")).items.some(it => it.k === "wake"));
   await shot("desktop-project");
   await ownTab(pre);
+  await groupTabs(pre);
   check(pre + "no page errors", (await ev(`window.__errs`)).length === 0, await ev(`window.__errs`));
 }
 async function phone() {
@@ -175,6 +210,7 @@ async function phone() {
   check(pre + "pick Proj: back to the project copilot", await until(`COP.cur === ${Q(KEY)} && !COP.loading`, 10000));
   await ownTab(pre);
   await ev(`copToggle(true), 1`);
+  await groupTabs(pre);
   check(pre + "a phone turn", await turn([{do: "send", to: P1, text: "e2e proj ph", why: "phone"}]));
   check(pre + "the tray sheet shows it tagged Proj", await until(`(D.decisions?.items || []).some(x => x.card?.text === "e2e proj ph" && x.pcop === ${Q(KEY)})`, 15000)
     && (await ev(`decSheet(true), 1`), await until(`[...document.querySelectorAll("#decsheet .deci")].some(e => /e2e proj ph/.test(e.textContent) && e.querySelector(".decproj")?.textContent === "Proj")`, 8000)));

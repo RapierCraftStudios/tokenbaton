@@ -174,9 +174,12 @@ for k in ("show", "show-slash", "create", "byname-own", "byname-own-lc", "switch
 check("create keeps its name for the tab it makes", tabs["create"]["name"] == "Acme")
 check("by its own name: the name kept for the tab it makes", tabs["byname-own"]["name"] == "Acme")
 check("create of a manual tab named like its project: refused", "outside this project copilot" in str(tabs["create-byname-own"].get("invalid")), tabs["create-byname-own"])
-check("switch to another tab: the card says why", "you can switch only to your own project's tab (Acme, ~/Projects/Acme), not tokenbaton" in tabs["switch-other"]["invalid"], tabs["switch-other"]["invalid"])
+check("switch to another tab: the card says why", "you can switch only to your own project's tab (Acme, ~/Projects/Acme) or a tab of only its sessions, not tokenbaton" in tabs["switch-other"]["invalid"], tabs["switch-other"]["invalid"])
 check("a refusal gives the exact form", '"op": "switch", "kind": "project", "rule": "~/Projects/Acme"' in tabs["byname"]["invalid"], tabs["byname"]["invalid"])
-for k in ("other", "other-create", "sub", "group", "byname", "group-byname-own", "switch-other", "switch-main", "close", "rename", "move", "remove", "layout", "open-other"):
+check("a project tab for its own subfolder: allowed (2026-12-18)", ok("sub") and tabs["sub"]["rule"] == "~/Projects/Acme/web", tabs["sub"])
+check("a group tab no session carries: refused", "no session carries group Acme" in str(tabs["group"].get("invalid")), tabs["group"])
+check("by its own name with kind group: its own project tab", ok("group-byname-own") and tabs["group-byname-own"]["rule"] == "~/Projects/Acme")
+for k in ("other", "other-create", "group", "byname", "switch-other", "switch-main", "close", "rename", "move", "remove", "layout", "open-other"):
     check(f"tab/layout card {k}: refused", "outside this project copilot" in str(tabs[k].get("invalid")), tabs[k])
 check("another project's tab: the refusal names its own", "yours: {" in tabs["other"]["invalid"] and '"rule": "~/Projects/Acme"' in tabs["other"]["invalid"], tabs["other"]["invalid"])
 check("open its own session with a tab: into its own project tab", ok("open-own") and tabs["open-own"]["ptab"] == "~/Projects/Acme", tabs["open-own"])
@@ -196,6 +199,55 @@ check("main copilot: an open card's tab is its own choice", mt[9]["tab"] == "Rep
 main_acts = [bw.cop_card({"do": "send", "to": "%4", "text": "go"}, live)]
 bw.pcop_scope(main_acts)
 check("the main copilot's cards are untouched", "pcop" not in main_acts[0] and not main_acts[0].get("invalid"))
+
+# ── 4b. group and project tabs of its own (owner, 2026-12-18: 'group sessions by area' must show on screen) ──
+GRP = {"%1": "Acme Billing", "%2": "Acme Web", "%4": "Billing", "%3": "Billing"}
+bw.meta_load = lambda *a, **k: {"panes": {p: {"group": g} for p, g in GRP.items()}}
+TT = lambda **k: bw.cop_card({"do": "tab", **k}, live)
+lab5 = bw.cop_card({"do": "label", "id": "%5", "label": "lane", "group": "Acme Fresh"}, live)
+lab4 = bw.cop_card({"do": "label", "id": "%4", "label": "x", "group": "Acme Steal"}, live)
+g = {"group-own": TT(op="create", kind="group", rule="Acme Billing", name="Billing"),
+     "group-mixed": TT(op="create", kind="group", rule="Billing"),
+     "group-fresh-labelled": TT(op="create", kind="group", rule="Acme Fresh"),
+     "group-steal": TT(op="create", kind="group", rule="Acme Steal"),
+     "group-show-own": TT(op="switch", kind="group", rule="Acme Web"),
+     "group-ungrouped": TT(op="create", kind="group", rule="Ungrouped"),
+     "proj-worktree": TT(op="create", kind="project", rule="~/Projects/Acme-wt/lane", name="lane"),
+     "proj-other": TT(op="create", kind="project", rule="~/Projects/Studio"),
+     "proj-parent": TT(op="create", kind="project", rule="~/Projects"),
+     "proj-sibling": TT(op="create", kind="project", rule="~/Projects/AcmeX"),
+     "manual-own": TT(op="create", kind="manual", name="Mine", ids=["%1", "%5"]),
+     "manual-mixed": TT(op="create", kind="manual", name="Mixed", ids=["%1", "%4"])}
+with bw.cop_in(A):
+    bw.cop_snapshot("", [], tabs=[{"name": "Web", "kind": "group", "rule": "Acme Web", "ids": ["%2"]},
+                                  {"name": "Billing", "kind": "group", "rule": "Billing", "ids": ["%1", "%4"]},
+                                  {"name": "Pages", "kind": "manual", "art": True, "ids": ["%1"]},
+                                  {"name": "Mine", "kind": "manual", "ids": ["%1", "%5"]},
+                                  {"name": "Acme", "kind": "project", "rule": "~/Projects/Acme", "ids": ["%1", "%2", "%5"]},
+                                  {"name": "Studio", "kind": "project", "rule": "~/Projects/Studio", "ids": ["%3"]}])
+    cl = {k: TT(op="close", tab=n) for k, n in (("close-group-own", "Web"), ("close-group-mixed", "Billing"), ("close-art", "Pages"),
+                                                ("close-manual-own", "mine"), ("close-own-project", "Acme"), ("close-other", "Studio"),
+                                                ("close-missing", "Nope"))}
+    rest = {"rename": TT(op="rename", tab="Web", name="W"), "move": TT(op="move", id="%1", tab="Mine"), "remove": TT(op="remove", id="%1", tab="Mine")}
+    bw.pcop_scope([lab5, lab4] + list(g.values()) + list(cl.values()) + list(rest.values()))
+g.update(cl, **rest)
+okg = lambda k: not g[k].get("invalid")
+for k in ("group-own", "group-fresh-labelled", "group-show-own", "proj-worktree", "close-group-own"):
+    check(f"project copilot tab {k}: allowed", okg(k), g[k].get("invalid"))
+check("a group tab keeps its op, kind, rule and name", g["group-own"]["op"] == "create" and g["group-own"]["kind"] == "group"
+      and g["group-own"]["rule"] == "Acme Billing" and g["group-own"]["name"] == "Billing", g["group-own"])
+check("switch to a group tab of its own sessions stays a show of that group", g["group-show-own"]["op"] == "show" and g["group-show-own"]["kind"] == "group")
+for k in ("group-mixed", "group-steal", "group-ungrouped", "proj-other", "proj-parent", "proj-sibling", "manual-own", "manual-mixed", "close-manual-own",
+          "close-group-mixed", "close-art", "close-own-project", "close-other", "close-missing", "rename", "move", "remove"):
+    check(f"project copilot tab {k}: refused", "outside this project copilot" in str(g[k].get("invalid")), g[k])
+check("a group shared with another project: the refusal names the session", "%4" in g["group-mixed"]["invalid"] or "%3" in g["group-mixed"]["invalid"], g["group-mixed"]["invalid"])
+check("a label card for another project's session doesn't count", lab4.get("invalid") and "no session carries" in g["group-steal"]["invalid"], g["group-steal"])
+with bw.cop_in(A):
+    snap = bw.cop_snapshot("", [], tabs=[{"name": "Web", "kind": "group", "rule": "Acme Web", "ids": ["%2"]},
+                                         {"name": "Infra", "kind": "group", "rule": "Infra", "ids": ["%4"]}])
+check("its snapshot shows a group tab of its own sessions, not another project's", "Web:" in snap and "Infra:" not in snap, snap)
+GRP.clear()
+bw.meta_load = lambda *a, **k: {"panes": {}}
 
 # ── 5. approvals routed through the main copilot's rules ──
 bw.auto_settings({"classes": {"status": True, "steer": True}})
@@ -284,6 +336,73 @@ with bw.cop_in(None):
     out = [bw.pcop_apply('```baton-action\n{"do": "copilot", "op": "message", "to": "Other", "text": "hi %d"}\n```' % i) for i in range(8)]
 check(f"at most {bw.PCOP_MSG_HOUR} messages an hour to one copilot", sum("queued" in o[0] for o in out) == bw.PCOP_MSG_HOUR, out)
 bw.pcop_close("Other")
+
+# ── 6b. message delivery is never silent (owner, 2026-12-18: three AlterLab-copilot messages sat unseen 06:07-08:00) ──
+bw._auto_q[:] = []
+st = dict(bw.auto_settings(), quiet_from="00:00", quiet_to="23:59")   # quiet hours, all day
+with bw.cop_in(A):
+    n = bw.pcop_apply('```baton-action\n{"do": "copilot", "op": "message", "to": "main", "text": "make group tabs please"}\n```')
+mid = bw._auto_q[-1]["task"]
+rec = lambda i: next((m for m in bw.auto_feed().get("msgs", []) if m["id"] == i), {})
+check("a sent message gets a delivery record: queued", rec(mid).get("status") == "queued" and rec(mid).get("from_key") == A["key"], rec(mid))
+check("the sender's note names the message", mid in n[0], n)
+due, why = bw.auto_next(list(bw._auto_q), st, NOW + 3600)
+check("quiet hours never hold a copilot's message", due is not None and why != "quiet hours", (due, why))
+due2, why2 = bw.auto_next([{"t": NOW, "kind": "move", "id": "%4"}], st, NOW + 3600)
+check("...but still hold an ordinary update", why2 == "quiet hours", why2)
+bw.pcop_mdone([dict(bw._auto_q[-1])])
+check("a wake that carried it marks it delivered", rec(mid).get("status") == "delivered", rec(mid))
+with bw.cop_in(A):
+    snap = bw.cop_snapshot("", [], tabs=None)
+check("the sender's next snapshot says it was delivered", "COPILOT MESSAGES" in snap and f"delivered: your" in snap and mid in snap, snap[-600:])
+with bw.cop_in(A):
+    snap = bw.cop_snapshot("", [], tabs=None)
+check("...once", mid not in snap)
+bw.pcop_mdone([{"kind": "msg", "task": mid}], "boom")
+check("a delivered message never goes back to queued", (bw.pcop_mrec(mid, status="queued") or rec(mid)).get("status") != "queued")
+# a wake turn that fails: the message failed, visibly
+with bw.cop_in(A):
+    bw.pcop_apply('```baton-action\n{"do": "copilot", "op": "message", "to": "main", "text": "second"}\n```')
+m2 = bw._auto_q[-1]["task"]
+bw.pcop_mdone([dict(bw._auto_q[-1])], "rate limited")
+check("the receiving turn failed: the message failed with why", rec(m2).get("status") == "failed" and "rate limited" in rec(m2).get("why", ""), rec(m2))
+with bw.cop_in(A):
+    snap = bw.cop_snapshot("", [], tabs=None)
+check("the sender's next snapshot says FAILED and that it did not arrive", "FAILED" in snap and m2 in snap and "did NOT arrive" in snap, snap[-600:])
+# a message that can't be delivered fails at once
+bw._auto_q[:] = []
+real_settings = bw.auto_settings
+bw.auto_settings = lambda *a, **k: dict(real_settings(), paused=True)
+with bw.cop_in(A):
+    n = bw.pcop_apply('```baton-action\n{"do": "copilot", "op": "message", "to": "main", "text": "third"}\n```')
+check("automatic updates paused: the message is refused at once, with why", "failed" in n[0] and "paused" in n[0] and not bw._auto_q, n)
+bw.auto_settings = real_settings
+# queued, then updates turned off (or the daily cap): the loop fails it and takes it out of the queue
+with bw.cop_in(A):
+    bw.pcop_apply('```baton-action\n{"do": "copilot", "op": "message", "to": "main", "text": "fourth"}\n```')
+m4 = bw._auto_q[-1]["task"]
+bw.pcop_mcheck(dict(bw.auto_settings(), wake=False), NOW)
+check("queued when updates go off: failed, out of the queue", rec(m4).get("status") == "failed" and "off" in rec(m4).get("why", "")
+      and not any(e.get("task") == m4 for e in bw._auto_q), rec(m4))
+# lost in a restart
+bw.pcop_mrec("deadbeef", t=bw._PCOP_BOOT - 60, from_key=A["key"], to_key="", to="the main copilot", text="old", status="queued")
+bw.pcop_mcheck.booted = False
+bw.pcop_mcheck(bw.auto_settings(), NOW)
+check("queued before a restart and gone from the queue: failed", rec("deadbeef").get("status") == "failed" and "restarted" in rec("deadbeef").get("why", ""), rec("deadbeef"))
+# a full queue never drops a message
+bw._auto_q[:] = [{"t": NOW, "kind": "msg", "id": "", "task": "keepme00", "cop": ""}] + [{"t": NOW + i, "kind": "move", "id": "%4"} for i in range(60)]
+bw.auto_q_trim()
+check("a full queue drops old events, never a message", len(bw._auto_q) == 50 and bw._auto_q[0]["task"] == "keepme00")
+# a user turn that folds the message in delivers it
+bw._auto_q[:] = []
+with bw.cop_in(A):
+    bw.pcop_apply('```baton-action\n{"do": "copilot", "op": "message", "to": "main", "text": "fifth"}\n```')
+m5 = bw._auto_q[-1]["task"]
+with bw.cop_in(None):
+    bw.auto_since()
+check("folded into the receiver's user turn: delivered", rec(m5).get("status") == "delivered", rec(m5))
+check("the page gets the records with the auto feed", isinstance(bw.auto_feed().get("msgs"), list))
+bw._auto_q[:] = []
 
 # ── 7. ids never collide ──
 with bw.cop_in(A):
