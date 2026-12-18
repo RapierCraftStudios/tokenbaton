@@ -1477,7 +1477,7 @@ del.dstale{color:var(--faint);text-decoration-color:var(--dim)}
     </div>
     <div class="sp"></div>
     <button class="perfro hide-m" id="perfro" title="baton is slow: click for details"></button>
-    <button class="hbtn hide-m micbtn" id="micbtn" data-mic title="Dictating: click to finish (hold Right Ctrl to talk; Shift+click: settings)" aria-label="Voice dictation"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2h4v8H6zM3 8a5 5 0 0010 0M8 13v2"/></svg></button>
+    <button class="hbtn hide-m micbtn" id="micbtn" data-mic data-pttt="Dictating: click to finish (hold {k} to talk; Shift+click: settings)" title="Dictating: click to finish (hold Right Ctrl to talk; Shift+click: settings)" aria-label="Voice dictation"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2h4v8H6zM3 8a5 5 0 0010 0M8 13v2"/></svg></button>
     <button class="hbtn cmdk hide-m" id="cmdk" title="Jump to a session, view or command (Ctrl+K)" aria-label="Jump to a session (Ctrl+K)"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2.5a4.5 4.5 0 110 9 4.5 4.5 0 010-9zM10.5 10.5l3 3"/></svg><span class="hl2">Jump</span><kbd>Ctrl K</kbd></button>
     <button class="hbtn decbtn hidden" id="decbtn" title="Decisions: nothing waiting" aria-label="Decisions"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5h3l1 2h3l1-2h3M2.5 9.5l2-6h7l2 6v4h-11z"/></svg><span class="hl2">Decisions</span><b class="decn"></b></button>
     <button class="hbtn copbtn" id="copbtn" title="Copilot (Alt+C)" aria-label="Copilot"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7.5h-6l-3 2.5v-2.5h-2z"/></svg><span class="hl2">Copilot</span></button>
@@ -1491,7 +1491,7 @@ del.dstale{color:var(--faint);text-decoration-color:var(--dim)}
     <div class="hmsec hmfs"><span class="hml">Terminal text</span><div class="fsz" id="fsz" title="Terminal text size (Alt + / Alt −)"><button data-fs="-1" role="menuitem" aria-label="Smaller terminal text">A−</button><span id="fsv"></span><button data-fs="1" role="menuitem" aria-label="Larger terminal text">A+</button></div></div>
     <button class="hmi hmtouch" data-hm="jump" role="menuitem"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2.5a4.5 4.5 0 110 9 4.5 4.5 0 010-9zM10.5 10.5l3 3"/></svg><span>Jump to a session</span><small>Ctrl+K</small></button>
     <button class="hmi" data-hm="speed" role="menuitem"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 12a5.5 5.5 0 1111 0M8 12l3-4"/></svg><span>Speed</span><small id="hmspeed"></small></button>
-    <button class="hmi" data-hm="voice" role="menuitem"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2h4v8H6zM3 8a5 5 0 0010 0M8 13v2"/></svg><span>Voice dictation</span><small>hold Right Ctrl</small></button>
+    <button class="hmi" data-hm="voice" role="menuitem"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2h4v8H6zM3 8a5 5 0 0010 0M8 13v2"/></svg><span>Voice dictation</span><small data-pttt="hold {k}">hold Right Ctrl</small></button>
     <button class="hmi" data-hm="voiceset" role="menuitem"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h12M2 11h12M5 3v4M11 9v4"/></svg><span>Voice settings</span></button>
     <button class="hmi" data-hm="theme" role="menuitem"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 100 12A6 6 0 008 2zM8 2v12"/></svg><span>Theme</span><small>Alt+Y</small></button>
   </div>
@@ -4807,7 +4807,7 @@ function copInit() {
     <div class="copbar" id="copbar"></div>
     <div class="copf"><div class="copctx" id="copctx"></div><div class="att" data-att="copilot"></div>
       <div class="cq" id="copq"></div>
-      <div class="cmp"><button class="attbtn" data-attach title="Attach a screenshot, photo or file: the copilot sees images">${ICON.clip}</button><button class="attbtn micb" data-mic title="Dictate (hold Right Ctrl · Alt+Shift+V)">${ICON.mic}</button><textarea id="copin" rows="1" placeholder="Ask the copilot…" title="↵ send · ⇧↵ new line"></textarea>
+      <div class="cmp"><button class="attbtn" data-attach title="Attach a screenshot, photo or file: the copilot sees images">${ICON.clip}</button><button class="attbtn micb" data-mic data-pttt="Dictate (hold {k} · Alt+Shift+V)" title="Dictate (hold ${esc(pttName())} · Alt+Shift+V)">${ICON.mic}</button><textarea id="copin" rows="1" placeholder="Ask the copilot…" title="↵ send · ⇧↵ new line"></textarea>
       <button class="send" id="copgo" title="Send" aria-label="Send">${CI.up}</button></div></div>
     <nav class="roomnav" aria-label="Copilot workspace"><button id="copchat">Chat</button><button id="copsessions">Sessions</button><button id="copinbox">Inbox</button><button id="copfocus">Focus</button></nav>
     <div class="copgrip" id="copgrip" title="Drag to resize"></div>`;
@@ -6235,7 +6235,7 @@ function patchPanel(p, sl, i) {
     <div class="pf"><div class="chips"></div><div class="att" data-att="${esc(s.id)}"></div>
       <div class="cmp"><textarea rows="1" enterkeyhint="send"></textarea>
         <button class="attbtn" data-attach title="Attach a screenshot, photo or file (or drop / paste it here)">${ICON.clip}</button>
-        <button class="attbtn micb" data-mic title="Dictate (hold Right Ctrl · Alt+Shift+V)">${ICON.mic}</button>
+        <button class="attbtn micb" data-mic data-pttt="Dictate (hold {k} · Alt+Shift+V)" title="Dictate (hold ${esc(pttName())} · Alt+Shift+V)">${ICON.mic}</button>
         <button class="keysbtn" data-act="keys" title="Keys: esc, arrows, tab…">${ICON.keys}</button>
         <button class="send" disabled title="Send (Enter)">↑</button></div></div>`);
   if (!s) return;
@@ -8003,6 +8003,15 @@ poll(POP && BC ? true : undefined);          // a pop-out takes the latest answe
 
 // ── voice dictation (bin/voice/voice.js): the page's side. Loaded on first use, or at start when it's on for this device ──
 let VOICE = null;
+// the hold-to-talk key's name: voice.js says once loaded (a key the user picked); before that, this platform's default
+// (keys.js: Right ⌘ on macOS / iPadOS, else Right Ctrl). [data-pttt] labels ({k} = the name) follow it: pttLabels()
+function pttName() {               // (a declaration: the copilot's composer renders before this line runs)
+  return window.batonVoicePtt?.() || (/^(macOS|iOS|iPadOS)$/i.test(navigator.userAgentData?.platform || "")
+    || (!navigator.userAgentData?.platform && /^(Mac|iPhone|iPad|iPod)/.test(navigator.platform || "")) ? "Right ⌘" : "Right Ctrl");
+}
+const pttLabels = () => document.querySelectorAll("[data-pttt]").forEach(e => { const t = e.dataset.pttt.replace("{k}", pttName()); e.tagName === "SMALL" ? e.textContent = t : e.title = t; });
+pttLabels();
+window.batonPttLabels = pttLabels;
 const voiceLoad = () => VOICE ??= import("/voice/voice.js").then(m => m.default).catch(e => { VOICE = null; toast("Voice didn't load: " + e.message, true); throw e; });
 window.batonVoiceHost = {
   esc, toast: (msg, err) => toast(msg, err, err ? 8000 : 0),      // voice errors stay up long enough to read
@@ -8037,7 +8046,7 @@ document.addEventListener("click", e => {
   const b = e.target.closest?.("[data-mic]"); if (!b) return;
   e.preventDefault(); voiceLoad().then(v => v.click(b, e)).catch(() => {});
 });
-if (!phone() || LS("baton.voice", {}).enabled) voiceLoad().catch(() => {});   // a computer always: its keys (hold Right Ctrl) must answer even when voice is off here, if only to say so. A phone has no such keys: at start only when voice is on for it (hold-to-talk, the mic chip), else on the first tap of the mic (mobile data)
+if (!phone() || LS("baton.voice", {}).enabled) voiceLoad().catch(() => {});   // a computer always: its keys (hold Right Ctrl / Right ⌘) must answer even when voice is off here, if only to say so. A phone has no such keys: at start only when voice is on for it (hold-to-talk, the mic chip), else on the first tap of the mic (mobile data)
 </script>
 <script>
 // ── perf: baton's speed, live. The top bar's readout (/api/sessions over the last minute, load), amber over budget, red

@@ -3,19 +3,21 @@
 // On Legion, live text comes from a GPU speech server on the same machine (127.0.0.1, bin/voice/gpu) when it runs.
 // Audio never leaves the device and nothing is stored. Settings are this device's only (localStorage "baton.voice").
 import {correct, autoTerms} from "/voice/vocab.js";
+import {isApple, settings, stored, holdToTalk, isModifier} from "/voice/keys.js";
 
 const H = window.batonVoiceHost;                // the page's side: targets, composers, send, toast (tokenbaton-board-web.html)
 const KEY = "baton.voice";
 const APP = /\bbaton-app\//.test(navigator.userAgent);  // the desktop app: built for voice (mic allowed), so on unless turned off
 const DEFAULTS = {
   enabled: APP,
-  ptt: {code: "ControlRight", alt: false, shift: false, ctrl: false, meta: false},
+  // ptt (hold to talk): Right ⌘ on macOS / iPadOS, Right Ctrl elsewhere, until the user records one (keys.js settings())
   toggle: {code: "KeyV", alt: true, shift: true, ctrl: false, meta: false},
   mic: "default", model: "auto", twoPass: false, language: "auto", target: "auto",
   autoSend: false, vocab: ["ForgeDock", "Legion", "marcode2", "tokenbaton", "baton"], vocabAuto: true, replace: [], keepWarm: false, localGpu: true,
 };
-export const S = Object.assign({}, DEFAULTS, (() => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } })());
-const save = () => localStorage.setItem(KEY, JSON.stringify(S));
+export const S = settings(DEFAULTS, (() => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } })());
+const save = () => localStorage.setItem(KEY, JSON.stringify(stored(S)));
+const MAC = isApple();
 
 // keys baton (and the desktop app) already use: a recorded hotkey may not take them
 const TAKEN = [/^Escape$/, /^F(5|11|12)$/, /^Enter$/, /^Arrow/];
@@ -28,8 +30,9 @@ export function clash(k) {
   if (!/^(Control|Alt|Shift|Meta)/.test(k.code) && !k.alt && !k.ctrl && !k.meta && !/^F\d+$/.test(k.code)) return "a plain key would type into your sessions";
   return "";
 }
-const keyName = k => [k.ctrl && "Ctrl", k.alt && "Alt", k.shift && "Shift", k.meta && "Meta"].filter(Boolean)
-  .concat(k.code.replace(/^Key|^Digit/, "").replace(/^(Control|Alt|Shift|Meta)(Left|Right)$/, "$2 $1")).join("+");
+const META = MAC ? "⌘" : "Meta";
+const keyName = k => [k.ctrl && "Ctrl", k.alt && "Alt", k.shift && "Shift", k.meta && META].filter(Boolean)
+  .concat(k.code.replace(/^Key|^Digit/, "").replace(/^(Control|Alt|Shift|Meta)(Left|Right)$/, "$2 $1").replace(/ Meta$/, " " + META).replace(/ Control$/, " Ctrl")).join("+");
 const matches = (e, k) => e.code === k.code && e.altKey === !!k.alt && e.shiftKey === !!k.shift && (e.ctrlKey === !!k.ctrl || /^Control/.test(k.code)) && e.metaKey === !!k.meta;
 
 // ── why voice can't run here (secure page, a mic, a browser that can do it) ──
@@ -442,27 +445,16 @@ function strip() {
   place(s, anchorOf(rec.target));
 }
 
-// ── keys: hold to talk (alone, 200 ms, so Ctrl+W and friends still work), toggle, Escape ──
-let pttTimer = null, pttDown = false;
+// ── keys: hold to talk (a modifier alone for 200 ms, so Ctrl+W, ⌘C and friends still work; keys.js), toggle, Escape ──
+const ptt = holdToTalk({key: () => S.ptt, mode: () => rec ? rec.mode : "", start, stop, cancel});
 addEventListener("keydown", e => {
   if (rec && e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); cancel(); return; }
-  if (e.repeat || keyCapture) return;
-  if (!S.enabled && e.code !== S.ptt.code) return;               // off: only the hold-to-talk key, to say it's off
+  if (keyCapture) return;
+  if (ptt.keydown(e) || e.repeat || !S.enabled) return;           // off: only the hold-to-talk key, to say it's off
   if (matches(e, S.toggle)) { e.preventDefault(); e.stopImmediatePropagation(); rec ? stop() : start("toggle"); return; }
-  if (e.code === S.ptt.code && !rec) {
-    pttDown = true; clearTimeout(pttTimer);
-    pttTimer = setTimeout(() => { if (pttDown) start("ptt"); }, /^(Control|Alt|Shift|Meta)/.test(S.ptt.code) ? 200 : 0);
-    if (!/^(Control|Alt|Shift|Meta)/.test(S.ptt.code)) { e.preventDefault(); e.stopImmediatePropagation(); }
-    return;
-  }
-  if (pttDown && !rec) { clearTimeout(pttTimer); pttDown = false; }      // a combination (Ctrl+W…): not talking
 }, true);
-addEventListener("keyup", e => {
-  if (e.code !== S.ptt.code) return;
-  clearTimeout(pttTimer); pttDown = false;
-  if (rec && rec.mode === "ptt") stop();
-}, true);
-const lost = () => { clearTimeout(pttTimer); pttDown = false; press = null; if (rec && /^(ptt|hold)$/.test(rec.mode)) { rec.mode = "lost"; stop(); } };
+addEventListener("keyup", e => { if (!keyCapture) ptt.keyup(e); }, true);
+const lost = () => { ptt.lost(); press = null; if (rec && /^(ptt|hold)$/.test(rec.mode)) { rec.mode = "lost"; stop(); } };
 addEventListener("blur", lost);                                            // the key-up may never come: keep the text, never auto-send
 document.addEventListener("visibilitychange", () => { if (document.hidden) lost(); });
 
@@ -617,14 +609,16 @@ function recordKey(btn) {
     if (/^(Control|Alt|Shift|Meta)/.test(k.code)) { k.alt = k.shift = k.ctrl = k.meta = false; }                // a lone modifier for hold-to-talk
     const other = which === "ptt" ? S.toggle : S.ptt;
     const c = clash(k) || (other.code === k.code && keyName(other) === keyName(k) ? "already used for the other action" : "");
-    if (c && !(which === "ptt" && /^(Control|Alt|Shift|Meta)/.test(k.code))) { H.toast(`${keyName(k)}: ${c}`, true); return done(); }
-    S[which] = k; save(); done();
+    if (c && !(which === "ptt" && isModifier(k.code))) { H.toast(`${keyName(k)}: ${c}`, true); return done(); }
+    S[which] = k; if (which === "ptt") S.pttSet = true; save(); window.batonPttLabels?.(); done();
   };
   const done = () => { removeEventListener("keydown", keyCapture, true); keyCapture = null; drawerDraw(); };
   addEventListener("keydown", keyCapture, true);
 }
 
 document.body.classList.toggle("voice", S.enabled);
+window.batonVoicePtt = () => keyName(S.ptt);                  // the page's hold-to-talk labels ([data-pttt], composer mics)
+window.batonPttLabels?.();
 // for tests and the Voice drawer's diagnostics: where the background load stands
 // for tests: each clip's timings (performance.now() ms): press, listening, audio0 (first sample), voice (speech starts),
 // first (first words shown), partials [[t, text]], stop (release), final (final text placed), text. Nothing about the audio.
