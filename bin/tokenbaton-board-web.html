@@ -2914,7 +2914,8 @@ async function artCheck(stamp) {
     if (a.pt <= A.since || a.p <= (A.h[a.id] || 0)) continue;
     A.h[a.id] = a.p; ch = true;
     if (ptHolders(id).length) { toast(`◫ ${a.title} was updated`); continue; }
-    const r = ptOpen("web", a.url, {tab: a.tab || a.title, tabSpec: {art: 1, dir: a.dir}, focus: false,
+    const h = artHome(ws.tabs, a, a.pid ? byId(a.pid) : null);
+    const r = ptOpen("web", a.url, {tabObj: h.tab || ptNewTab(h.name, {art: 1, dir: a.dir}), focus: false,
       init: {title: a.title, dir: a.dir, src: a.src, aid: a.id, v: a.v, seen: a.v}});
     if (r) opened.push([a, r.tab]);
   }
@@ -5451,6 +5452,24 @@ const tabMatch = (t, s) => t.kind === "group" ? (s.group || "Ungrouped") === t.r
   : t.kind === "project" ? inProj(t.rule, s.cwd) : false;
 // an artifact tab: a manual tab made for pages (art, the Board) or holding only panel tiles. Sessions never land there by themselves.
 const artTab = t => (!t.kind || t.kind === "manual") && (!!t.art || !!t.board || (t.slots.length > 0 && t.slots.every(sl => isPt(sl.pin))));
+// where a page a session announced opens (2026-12-18: a Website session's pages went to
+// artifact tabs, not the Website group tab):
+// the tab the line names > a group tab whose rule takes the session > the most specific project tab that takes it (its
+// folder, or the session's, or <folder>-wt/) > a new artifact tab named after the page (or the
+// artifact tab of that name). Never the tab on screen. Pure: tests/tabs/placement.mjs runs it.
+// {tab}: the tab to use; {tab: null, name}: make a new artifact tab of that name.
+function artHome(tabs, a, s) {
+  const named = n => tabs.find(t => t.name.toLowerCase() === String(n).slice(0, 32).toLowerCase());   // (ptNewTab cuts names at 32)
+  if (a.tab) return {tab: named(a.tab) || null, name: a.tab};
+  const room = t => t.slots.filter(sl => sl.pin).length < MAX_TILES;
+  const grp = s ? tabs.find(t => t.kind === "group" && tabMatch(t, s) && room(t)) : null;
+  if (grp) return {tab: grp};
+  const cwd = s?.cwd || a.dir;
+  const pj = tabs.filter(t => t.kind === "project" && inProj(t.rule, cwd) && room(t)).sort((x, y) => String(y.rule).length - String(x.rule).length);
+  if (pj.length) return {tab: pj[0]};
+  const own = named(a.title || "page");
+  return own && artTab(own) && room(own) ? {tab: own} : {tab: null, name: a.title || "page"};
+}
 // where a session that just started goes. A project/group tab whose rule takes it: that tab only (the one on screen if
 // it is one of them, else the most specific folder, then a group). Otherwise the tab on screen when it is a normal manual
 // tab, else another normal manual tab with room; {tab: null}: make one. Pure: tests/tabs/placement.mjs runs it.

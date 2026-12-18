@@ -14,9 +14,10 @@ const src = [
   grab(/const inProj = [^\n]+/),
   grab(/const tabMatch = [^\n]+\n[^\n]+/),
   grab(/const artTab = [^\n]+/),
+  grab(/function artHome\([\s\S]*?\n}\n/),
   grab(/function newHome\([\s\S]*?\n}\n/),
 ].join("\n");
-const {newHome, artTab, inProj, tabMatch} = new Function(src + "\nreturn {newHome, artTab, inProj, tabMatch};")();
+const {newHome, artHome, artTab, inProj, tabMatch} = new Function(src + "\nreturn {newHome, artHome, artTab, inProj, tabMatch};")();
 
 let fails = 0;
 const check = (name, cond, info) => { if (!cond) fails++; console.log(`${cond ? "PASS" : "FAIL"}  ${name}${!cond && info !== undefined ? "  · " + JSON.stringify(info) : ""}`); };
@@ -103,6 +104,49 @@ check("the Board → artifact tab", artTab(board));
 check("only panel tiles → artifact tab", artTab(onlyPanels));
 check("a manual tab with a session → normal", !artTab(main) && !artTab(tab("empty")));
 check("a project tab is never an artifact tab", !artTab(tab("p", {kind: "project", rule: "~/x", slots: sl("@web:y")})));
+
+// where a page a session announced opens (artHome): the tab the line names > a group tab that takes the session > the
+// most specific project tab that takes it > a new artifact tab. 2026-12-18: the Website session's pages (folder
+// ~/Projects/AlterLab-wt/public-site-redesign, group Website) went to artifact tabs, not the Website group tab.
+{
+  const manualPass = tab("Alterlab Redesign manual pass", {art: 1, slots: sl("@web:signup", "%309")});
+  const website = tab("Website", {kind: "group", rule: "Website", slots: sl("%309", "%299")});
+  const alp = tab("AlterLab", {kind: "project", rule: "~/Projects/AlterLab", slots: sl("%271")});
+  const alwt = tab("Redesign wt", {kind: "project", rule: "~/Projects/AlterLab-wt/public-site-redesign"});
+  const ss = {id: "%309", cwd: "~/Projects/AlterLab-wt/public-site-redesign", group: "Website"};
+  const A = (o = {}) => ({title: "Playground audit", tab: "", dir: "~/Projects/AlterLab-wt/public-site-redesign", pid: "%309", ...o});
+  const all = [manualPass, alp, website, main];
+  let g = artHome(all, A({tab: "alterlab redesign MANUAL pass"}), ss);
+  check("art 1: the tab the line names wins (any case), even over a group tab", g.tab === manualPass, g);
+  g = artHome(all, A({tab: "Reports"}), ss);
+  check("art 1: a named tab that doesn't exist yet is made with that name", g.tab === null && g.name === "Reports", g);
+  g = artHome(all, A(), ss);
+  check("art 2: the owner's case: the Website group tab, not the artifact tab or the project tab", g.tab === website, g.tab?.id);
+  g = artHome([main, alp, alwt], A(), ss);
+  check("art 3: no group tab: the most specific project tab (the worktree's own)", g.tab === alwt, g.tab?.id);
+  g = artHome([manualPass, main, alp], A(), ss);
+  check("art 3: a project tab takes its <folder>-wt/ worktree session", g.tab === alp, g.tab?.id);
+  g = artHome([manualPass, main, alp], A(), null);
+  check("art 3: the session gone: the page's own folder still finds the project tab", g.tab === alp, g.tab?.id);
+  g = artHome([website, main], A(), null);
+  check("art 2: the session gone: its group is unknown, no group tab", g.tab === null, g.tab?.id);
+  g = artHome([manualPass, main, tab("Other", {kind: "group", rule: "Other"}), tab("x", {kind: "project", rule: "~/Projects/AlterLabFoo"})], A(), ss);
+  check("art 4: nothing takes it: a new artifact tab named after the page, never the tab on screen", g.tab === null && g.name === "Playground audit", g);
+  const own = tab("Playground audit", {art: 1, slots: sl("@web:old")});
+  g = artHome([manualPass, own], A(), ss);
+  check("art 4: an artifact tab of that name already there is reused", g.tab === own, g.tab?.id);
+  const longT = "Run live hand-off and plan finder";
+  const ownLong = tab(longT.slice(0, 32), {art: 1, slots: sl("@web:old2")});
+  g = artHome([ownLong], A({title: longT}), ss);
+  check("art 4: also when its name was cut at 32 characters", g.tab === ownLong, g.tab?.id);
+  g = artHome([tab("Playground audit", {slots: sl("%5")})], A(), ss);
+  check("art 4: a normal manual tab of that name is not taken", g.tab === null, g.tab?.id);
+  const fullW = tab("Website", {kind: "group", rule: "Website", slots: sl(...Array.from({length: 12}, (_, i) => "%" + (200 + i)))});
+  g = artHome([fullW, alp], A(), ss);
+  check("a full group tab is skipped for the next step", g.tab === alp, g.tab?.id);
+  const page = readFileSync(join(ROOT, "bin/tokenbaton-board-web.html"), "utf8");
+  check("artCheck places pages with artHome", /artHome\(ws\.tabs, a, a\.pid \? byId\(a\.pid\) : null\)/.test(page) && !/tab: a\.tab \|\| a\.title/.test(page));
+}
 
 // the copilot's card: {"do": "tab", "op": "remove", "id", "tab"}
 const py = `
