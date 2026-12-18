@@ -118,6 +118,24 @@ async function groupTabs(pre) {
   M = await until(`/delivered/.test([...document.querySelectorAll("#coplog .cmsg")].pop()?.textContent || "") && 1`, 40000, 500) && await msg();
   check(pre + "the message line turns to delivered once the main copilot's turn read it", M && /delivered \d\d:\d\d/.test(M.t), M || await msg());
   await sleep(300); await shot(tag + "-grouptab");
+  // an open card naming a tab (2026-12-18: three Website pages landed in the AlterLab project tab): the named group tab
+  // of its own sessions wins; a group another project's session carries, or a tab it has no right to, is refused
+  check(pre + "open turn: a page into its group tab, one into a shared group, one into the start tab", await turn([
+    {do: "open", kind: "web", target: "https://example.com/e2e-area", title: "Area page", tab: "Area", why: "into Area"},
+    {do: "open", kind: "web", target: "https://example.com/e2e-shared", title: "Shared page", tab: "Shared", why: "not ours"},
+    {do: "open", kind: "web", target: "https://example.com/e2e-main", title: "Main page", tab: await ev(`ws.tabs[0].name`), why: "not ours"}], "open the area page in Area"));
+  const mo = await ev(`COP.items.findLastIndex(it => (it.acts || []).length)`), oa = await ev(`COP.items[${mo}].acts.map(c => ({inv: c.invalid || "", ptab: c.ptab || "", ptabk: c.ptabk || ""}))`);
+  check(pre + "the page for its own group tab: valid, resolved to that group tab", oa[0] && !oa[0].inv && oa[0].ptab === "Proj Area" && oa[0].ptabk === "group", oa);
+  check(pre + "the page for a shared group's tab: refused with the reason on the card, naming the session", oa[1] && /^outside this project copilot: tab Shared: /.test(oa[1].inv) && oa[1].inv.includes(P2) && !oa[1].ptab, oa);
+  check(pre + "the page for a tab it has no right to: refused, not redirected", oa[2] && /^outside this project copilot: tab /.test(oa[2].inv) && !oa[2].ptab, oa);
+  const where = () => ev(`ws.tabs.filter(t => t.slots.some(sl => isPt(sl.pin) && ws.panels[sl.pin]?.title === "Area page")).map(t => t.kind + ":" + (t.rule || t.name))`);
+  check(pre + "approve the page card: the tile lands in the Area group tab, on screen", await approve(mo, 0)
+    && await until(`(t => !!t && ws.tab === t.id && t.slots.some(sl => isPt(sl.pin) && ws.panels[sl.pin]?.title === "Area page"))(ws.tabs.find(t => t.kind === "group" && t.rule === "Proj Area"))`, 10000), await where());
+  check(pre + "... in no other tab (not the project tab)", JSON.stringify(await where()) === JSON.stringify(["group:Proj Area"]), await where());
+  check(pre + "... and the card says Area", await until(`/in tab Area/.test(COP.items[${mo}].acts[0].done || "")`, 5000), await ev(`COP.items[${mo}].acts[0]`));
+  check(pre + "the refused cards never ran", !(await ev(`ws.tabs.some(t => t.slots.some(sl => isPt(sl.pin) && /Shared page|Main page/.test(ws.panels[sl.pin]?.title || "")))`)));
+  await sleep(400); await shot(tag + "-grouptab-page");
+  await ev(`(webSheet(null), (t => { t.slots = t.slots.filter(sl => !isPt(sl.pin)); saveWs(); render(true); })(ws.tabs.find(t => t.kind === "group" && t.rule === "Proj Area"))), 1`);
   check(pre + "a close card for that group tab", await turn([{do: "tab", op: "close", tab: "Area", why: "done"}], "close the Area tab"));
   const mc = await ev(`COP.items.findLastIndex(it => (it.acts || []).length)`);
   check(pre + "close of its own group tab: valid", !(await ev(`COP.items[${mc}].acts[0].invalid || ""`)), await ev(`COP.items[${mc}].acts[0]`));

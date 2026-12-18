@@ -4679,11 +4679,33 @@ def pcop_scope(acts, ctx=None, info=None):
             if pid and not pcop_owner(pid, ctx, info):
                 cwd = pcop_tilde(info.get(pid, {}).get("cwd", "")) or "an unknown folder"
                 why = f"{pid} is not in {ctx['rule']} (it is in {cwd})"
-        if not why and do == "open" and c.get("tab"):
-            c["ptab"] = ctx["rule"]                # "tab" names no tab of its choosing: always its own project tab
+        if not why and do == "open" and str(c.get("tab") or "").strip():
+            why = pcop_open_tab(c, ctx, info, acts)
         if why:
             c["invalid"] = "outside this project copilot: " + why
     return acts
+
+
+def pcop_open_tab(c, ctx, info, acts=()):
+    """an open card's explicit "tab" from a project copilot (2026-12-18: three Website pages opened in its project tab
+       instead): the tab it names wins when pcop_tab would let it switch to that tab: its own project tab, or a project
+       or group tab of only its sessions; a group tab not made yet is made only when its rule passes the same check.
+       Sets ptab / ptabk / ptabn (rule, kind, name) for the page. Returns why it is refused ('' when allowed)."""
+    name = str(c.get("tab") or "").strip()
+    t = {"do": "tab", "op": "show", "tab": name}
+    why = pcop_tab(t, ctx, info, acts)
+    known = any(str(x.get("name") or "").strip().lower() == name.lower() for x in _pcop_tabs.get(ctx["key"], []))
+    if why and not known:                          # no tab by that name in its view: a group tab of that name, made if missing
+        g = {"do": "tab", "op": "show", "kind": "group", "rule": name, "name": name}
+        gwhy = pcop_tab(g, ctx, info, acts)
+        if not gwhy:
+            t, why = g, ""
+        elif not gwhy.startswith("no session carries"):  # a group of that name holds another project's session: say so
+            why = gwhy
+    if why:
+        return f"tab {name}: " + why
+    c.update(ptab=t["rule"], ptabk=t["kind"], ptabn=str(t.get("name") or name)[:40])
+    return ""
 
 
 _pcop_tabs = {}           # project copilot key -> the tabs its page sent with its last turn (name, kind, rule, ids, art)
@@ -4884,8 +4906,9 @@ above holds, with these differences:
   - close a project or group tab of only your sessions: {{"do": "tab", "op": "close", "tab": "Billing"}} (not your
     own project tab, nor one holding another project's session, pages or panel tiles).
   Manual and artifact tabs, rename, move and remove, and every other tab, are the main copilot's.
-  Add "tab": "{name}" to an "open" card (one of your sessions, or a web/sketch/gh panel tile) to open it in that
-  tab.
+  Add "tab" to an "open" card (one of your sessions, or a web/sketch/gh panel tile) to open it in that tab: your
+  own project tab ("{name}") or any project or group tab you may switch to, by its name (a group tab not made yet
+  is made when only your sessions carry that group). A tab you may not switch to is refused, with the reason.
 - Your cards don't go straight to the owner: the main copilot's approval rules route them (standing and learned
   approvals run by themselves; the rest waits in the owner's Decisions tray tagged {name}). Merges to main,
   deploys, releases, production, deletion, secrets and permission prompts always reach the owner.

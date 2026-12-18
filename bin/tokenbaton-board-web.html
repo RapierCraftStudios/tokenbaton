@@ -4035,12 +4035,12 @@ async function copApprove(mi, ci, btn, pick) {
     else if (c.do === "exit") { const j = await api("/api/exit", Object.assign({id: c.to}, K)); c.done = (j.done || "sent /exit") + dupNote(j); }
     else if (c.do === "open" && c.kind) {
       if (ws.mode !== "term") setMode("term");
-      const pt = c.ptab ? ruleTab("project", c.ptab, c.tab).t : null, tab = pt ? "" : c.tab || "";      // a project copilot: its own project tab only
+      const pt = c.ptab ? pcopOpenTab(c) : null, tab = pt ? "" : c.tab || "";      // a project copilot: the tab the server let it name
       const r = c.kind === "gh" ? ghOpen(c.target, c.sel || 0, {tab, tabObj: pt, title: c.title}) : ptOpen(c.kind, c.target, {tab, tabObj: pt, init: {title: c.title, src: c.src}}); if (!r) throw new Error("couldn't open it: that tab is full");
       if (r.tab !== curTab()) switchTab(r.tab.id); else render();
       c.done = "opened" + (c.tab || pt ? " in tab " + r.tab.name : "");
     }
-    else if (c.do === "open" && c.ptab) { const {t} = ruleTab("project", c.ptab, c.tab); if (ws.mode !== "term") setMode("term"); switchTab(t.id); place(c.to); c.done = "opened in tab " + t.name; }
+    else if (c.do === "open" && c.ptab) { const t = pcopOpenTab(c); if (ws.mode !== "term") setMode("term"); switchTab(t.id); place(c.to); c.done = "opened in tab " + t.name; }
     else if (c.do === "open") { place(c.to); c.done = "opened"; }
     else if (c.do === "label") { await api("/api/meta", Object.assign({id: c.to}, c.label ? {label: c.label} : {}, c.group ? {group: c.group} : {})); c.done = "updated"; }
     else if (c.do === "key") { const j = await api("/api/key", Object.assign({id: c.to, key: c.key}, K)); c.done = (j.done || "pressed " + c.key) + dupNote(j); }
@@ -4048,11 +4048,9 @@ async function copApprove(mi, ci, btn, pick) {
     else if (c.do === "tab") {
       const cur = ws.tab;
       if (c.pcop && c.proj) {        // a project copilot's tab: still only its own project's sessions now (the server checked when it was raised)
-        const own = id => { const s = byId(id); return !!s && inProj(c.proj, s.cwd); };
         const t0 = c.op === "close" ? tabByName(c.tab) : {kind: c.kind, rule: c.rule, slots: []};
-        if (t0 && (!t0.kind || t0.kind === "manual" || artTab(t0) || c.op === "close" && t0.kind === "project" && t0.rule === c.proj)) throw new Error("not a tab this project copilot may create or close");
-        const out = t0 ? [...D.sessions.filter(s => tabMatch(t0, s)).map(s => s.id), ...tabIds(t0)].filter(id => !isPt(id) && !own(id)) : [];
-        if (out.length) throw new Error(`that tab would take in sessions outside ${c.proj} (${out.slice(0, 3).map(id => (byId(id) && nm(byId(id))) || id).join(", ")})`);
+        if (t0 && c.op === "close" && t0.kind === "project" && t0.rule === c.proj) throw new Error("not a tab this project copilot may create or close");
+        pcopTabCheck(c.proj, t0);
       }
       if (c.op === "show") {
         const r = c.rule ? ruleTab(c.kind, c.rule, c.name) : {t: tabByName(c.tab)}; if (!r.t) throw tabGone(c.tab);
@@ -5542,6 +5540,25 @@ function addTab(t) {
   ws.tab = id; saveWs(); if (ws.mode !== "term") ws.mode = "term"; render(true); return id;
 }
 // the project or group tab whose rule is exactly this one ({t, made}); made (and the view moved there) when missing
+// a project copilot's tab (its tab cards, and its open cards' "tab"): a project or group tab that takes in only sessions
+// of its own folder (or its -wt/ worktrees), checked again now; throws why it is refused
+function pcopTabCheck(proj, t0) {
+  if (!t0) return;
+  if (!t0.kind || t0.kind === "manual" || artTab(t0)) throw new Error(`${t0.name ? "tab " + t0.name : "that tab"} is not a project or group tab of ${proj}'s sessions`);
+  const own = id => { const s = byId(id); return !!s && inProj(proj, s.cwd); };
+  const out = [...D.sessions.filter(s => tabMatch(t0, s)).map(s => s.id), ...tabIds(t0)].filter(id => !isPt(id) && !own(id));
+  if (out.length) throw new Error(`that tab would take in sessions outside ${proj} (${out.slice(0, 3).map(id => (byId(id) && nm(byId(id))) || id).join(", ")})`);
+}
+// the tab a project copilot's open card goes to: the one the server resolved (ptab rule, ptabk kind, ptabn name), made if
+// missing; its own project tab as it always was; never another tab, never silently a different one
+function pcopOpenTab(c) {
+  const kind = c.ptabk || "project", norm = r => String(r || "").replace(/\/+$/, "");
+  if (kind === "project" && norm(c.ptab) === norm(c.proj)) return ruleTab("project", c.ptab, c.ptabn || c.tab).t;
+  const named = c.ptabn && tabByName(c.ptabn), t0 = ws.tabs.find(t => t.kind === kind && norm(t.rule) === norm(c.ptab));
+  if (named && named !== t0) throw new Error(`tab ${named.name} is not the ${kind} tab ${c.ptab}: not opened`);
+  pcopTabCheck(c.proj, t0 || {kind, rule: c.ptab, slots: []});
+  return ruleTab(kind, c.ptab, c.ptabn || c.tab).t;
+}
 function ruleTab(kind, rule, name) {
   const norm = r => String(r || "").replace(/\/+$/, ""), t = ws.tabs.find(t => t.kind === kind && norm(t.rule) === norm(rule));
   if (t) return {t, made: false};

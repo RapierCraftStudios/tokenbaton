@@ -182,8 +182,10 @@ check("by its own name with kind group: its own project tab", ok("group-byname-o
 for k in ("other", "other-create", "group", "byname", "switch-other", "switch-main", "close", "rename", "move", "remove", "layout", "open-other"):
     check(f"tab/layout card {k}: refused", "outside this project copilot" in str(tabs[k].get("invalid")), tabs[k])
 check("another project's tab: the refusal names its own", "yours: {" in tabs["other"]["invalid"] and '"rule": "~/Projects/Acme"' in tabs["other"]["invalid"], tabs["other"]["invalid"])
-check("open its own session with a tab: into its own project tab", ok("open-own") and tabs["open-own"]["ptab"] == "~/Projects/Acme", tabs["open-own"])
-check("open a panel tile naming another tab: forced into its own project tab", ok("open-web") and tabs["open-web"]["ptab"] == "~/Projects/Acme")
+check("open its own session into a tab that isn't there: refused with why, not redirected (2026-12-18)",
+      "tab Whatever: " in str(tabs["open-own"].get("invalid")) and "ptab" not in tabs["open-own"], tabs["open-own"])
+check("open a panel tile naming another tab: refused, not forced into its own project tab",
+      "tab Other: " in str(tabs["open-web"].get("invalid")) and "ptab" not in tabs["open-web"], tabs["open-web"])
 check("open a panel tile with no tab: the tab on screen, as before", ok("open-web-here") and "ptab" not in tabs["open-web-here"])
 # the main copilot: tab powers unchanged (and show works for it too)
 mt = [T(op="close", tab="Old"), T(op="rename", tab="A", name="B"), T(op="create", name="O", kind="project", rule="~/Projects/Other"),
@@ -245,6 +247,37 @@ check("a label card for another project's session doesn't count", lab4.get("inva
 with bw.cop_in(A):
     snap = bw.cop_snapshot("", [], tabs=[{"name": "Web", "kind": "group", "rule": "Acme Web", "ids": ["%2"]},
                                          {"name": "Infra", "kind": "group", "rule": "Infra", "ids": ["%4"]}])
+# open cards with an explicit tab (2026-12-18: three Website pages opened in the AlterLab tab): the named tab wins when
+# pcop_tab would let it switch there; anything else refused with a reason, never redirected
+GRP.update({"%5": "Acme Web", "%3": "Infra"})
+W = lambda tab=None, **k: bw.cop_card({"do": "open", "kind": "web", "target": "https://example.com/x", "title": "x", **({"tab": tab} if tab else {}), **k}, live)
+with bw.cop_in(A):
+    bw.cop_snapshot("", [], tabs=[{"name": "Website", "kind": "group", "rule": "Acme Web", "ids": ["%2", "%5"]},
+                                  {"name": "Billing", "kind": "group", "rule": "Billing", "ids": ["%1", "%4"]},
+                                  {"name": "Mine", "kind": "manual", "ids": ["%1", "%5"]},
+                                  {"name": "Acme", "kind": "project", "rule": "~/Projects/Acme", "ids": ["%1", "%2", "%5"]},
+                                  {"name": "Studio", "kind": "project", "rule": "~/Projects/Studio", "ids": ["%3"]}])
+    o = {"group": W("Website"), "group-lc": W("website"), "own": W("Acme"), "none": W(),
+         "foreign-proj": W("Studio"), "foreign-group": W("Billing"), "manual": W("Mine"),
+         "group-new": W("Acme Billing"), "group-new-mixed": W("Infra"), "sess": bw.cop_card({"do": "open", "id": "%2", "tab": "Website"}, live)}
+    bw.pcop_scope(list(o.values()))
+oko = lambda k: not o[k].get("invalid")
+check("open card, its own group tab: into that group tab", oko("group") and (o["group"]["ptab"], o["group"]["ptabk"], o["group"]["ptabn"]) == ("Acme Web", "group", "Website"), o["group"])
+check("open card, its own group tab named in another case: same tab", oko("group-lc") and o["group-lc"]["ptabn"] == "Website", o["group-lc"])
+check("open card, its own session into its group tab", oko("sess") and o["sess"]["ptabk"] == "group" and o["sess"]["ptab"] == "Acme Web", o["sess"])
+check("open card, its project tab: into its project tab", oko("own") and (o["own"]["ptab"], o["own"]["ptabk"]) == ("~/Projects/Acme", "project"), o["own"])
+check("open card, no tab: the tab on screen, as before", oko("none") and "ptab" not in o["none"], o["none"])
+for k in ("foreign-proj", "foreign-group", "manual", "group-new-mixed"):
+    check(f"open card, {k}: refused with a reason, nothing pinned", str(o[k].get("invalid", "")).startswith("outside this project copilot: tab ")
+          and "ptab" not in o[k], o[k])
+check("open card into a group tab not made yet: made when only its sessions carry the group", oko("group-new")
+      and (o["group-new"]["ptab"], o["group-new"]["ptabk"]) == ("Acme Billing", "group"), o["group-new"])
+check("a group of that name holding another project's session: the refusal names it", "group Infra also holds sessions outside" in o["group-new-mixed"]["invalid"] and "%3" in o["group-new-mixed"]["invalid"], o["group-new-mixed"]["invalid"])
+check("a foreign group tab: the refusal names the session", "%4" in o["foreign-group"]["invalid"], o["foreign-group"]["invalid"])
+mo = [W("Studio")]
+bw.pcop_scope(mo)
+check("main copilot: an open card's tab untouched", not mo[0].get("invalid") and mo[0]["tab"] == "Studio" and "ptab" not in mo[0], mo[0])
+GRP.pop("%5"); GRP["%3"] = "Billing"
 check("its snapshot shows a group tab of its own sessions, not another project's", "Web:" in snap and "Infra:" not in snap, snap)
 GRP.clear()
 bw.meta_load = lambda *a, **k: {"panes": {}}
