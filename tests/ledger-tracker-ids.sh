@@ -79,7 +79,7 @@ with m.cop_in(B):
 ok(r[0]["id"] == "pa233-k99", "a brand-new id is still its own")
 r = m.track_apply(blk({"do": "track", "id": "k61", "note": "main"}))
 ok(r[0]["id"] == "k61" and K("k61")["note"] == "main", "the main copilot: ids as written")
-L.mut(lambda d, e: [A._new(d, "w", {"kind": "filed"}, "copilot", "copilot", now) for _ in range(21)])
+L.mut(lambda d, e: [A._new(d, "w", {"kind": "filed"}, "copilot", "copilot", now) for _ in range(26)])
 with m.cop_in(B):
     m.asks_bind_tracks(blk({"do": "track", "id": "k61", "ask": "a21"}))
 ok(K("k61").get("ask") == "a21" and not K("pa233-k61").get("ask"), "binding a ledger line follows the same id rule")
@@ -112,6 +112,37 @@ ok("ask a7 (ledger): FAILED: pr: needs owner/repo#N" in sec, "a bad until: the e
 ok("ask a8 (ledger): FAILED: proof 'tokenbaton commit b727c3c5x on origin/main' is not one I can check" in sec
    and "owner/repo@SHA" in sec, "a bad proof: the error on a8's line, with the forms it takes")
 ok("needs a title" not in sec and "ask a7 (ledger): updated · waiting until PR" in sec, "no title error; the earlier update listed too")
+
+# the rule widened (main copilot, 09:30): a line update with no options and no title is the ledger's too
+for blk_, want, why in [
+        ({"do": "ask", "id": "a25", "holder": "%9"}, True, "a25 holder update (AlterLab, 09:16)"),
+        ({"do": "ask", "state": "waiting", "until": "time:+1h"}, True, "state + until, no id, no title"),
+        ({"do": "ask", "id": "x1", "status": "doing"}, True, "status, no title"),
+        ({"do": "ask", "id": "x2", "proof": "Org/app#3"}, True, "proof, no title"),
+        ({"do": "ask", "id": "q3", "title": "Merge?", "state": "open"}, False, "a title: a question"),
+        ({"do": "ask", "id": "q4", "options": ["yes", "no"], "holder": "%9"}, False, "options: a question")]:
+    ok(m.asks_is_ledger(blk_) == want, f"routing: {why}")
+with m.cop_in(B):
+    acts = m.cop_actions(blk({"do": "ask", "id": "q4", "options": ["yes", "no"], "holder": "%9"}))
+    notes = m.asks_apply(blk({"do": "ask", "id": "a25", "status": "needs you", "note": "owner picks"},
+                             {"do": "ask", "id": "q4", "options": ["yes", "no"], "holder": "%9"}))
+ok(acts and acts[0].get("invalid") == "a question needs a title", "a question with options and no title still needs its title")
+ok(len(notes) == 1 and notes[0]["id"] == "a25" and L.get("a25")["state"] == "needs", "status maps to the line's state; the question isn't the ledger's")
+with m.cop_in(B):
+    acts = m.cop_actions(blk({"do": "ask", "state": "waiting", "until": "time:+1h"}))
+    notes = m.asks_apply(blk({"do": "ask", "state": "waiting", "until": "time:+1h"}))
+ok(acts == [] and notes[0]["op"] == "failed" and "no line" in notes[0]["error"], "a ledger update with no line id fails on its own line, never as a question")
+with m.cop_in(B):                                # turns logged before the fix: the old misrouted card is not shown
+    m.cop_log(ev="turn", actions=[{"do": "ask", "q": "pa233-a7", "title": "", "invalid": "a question needs a title"},
+                                  {"do": "ask", "q": "pa233-q9", "title": "", "invalid": "a question needs a title"}], msg="x", answer="")
+    sec = m.cop_actions_section()
+ok("pa233-a7" not in sec and sec.count("couldn't run: a question needs a title") == 1, "old a7 misroute hidden; a real title-less question still shown")
+
+# a21 replay: closed with a checked proof at 08:03 stays done (no re-close, a tick keeps it)
+L.mut(lambda d, e: A._find(d, "a21").update(state="done", proof=[{"url": "https://github.com/RapierCraftStudios/tokenbaton/commit/b727c3c520aa1267bcadbd79a735c1d4b65c6209",
+                                                                  "kind": "commit", "status": "ok", "t": now, "checked": now}]))
+A.tick(L, lambda k, key: {"exists": True, "on_default": True} if k == "commit" else None, now + 60)
+ok(L.get("a21")["state"] == "done" and L.get("a21")["proof"][-1]["status"] == "ok", "a21 stays done after a tick")
 
 # ── 3) proof forms ──
 ok(A.gh_key("Org/app@abc1234") == ("commit", "Org/app@abc1234"), "owner/repo@sha is a commit")

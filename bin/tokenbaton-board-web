@@ -6333,7 +6333,8 @@ def cop_actions_section():
             if d.get("cop", "") != me:
                 continue
             for a in d.get("actions") or []:
-                cards.append((d["t"], a))
+                if not asks_old_misroute(a):
+                    cards.append((d["t"], a))
         elif ev == "asks" and d.get("cop", "") == me:   # ledger blocks: their own line each, with what baton did
             for n in d.get("notes") or []:
                 if isinstance(n, dict):
@@ -14768,6 +14769,8 @@ def asks_apply(text, now=None):
         if not asks_is_ledger(a):                      # a decision question ("q3", a title) is cop_ask's
             continue
         try:
+            if a.get("status") and not a.get("state"):  # "status" is the tracker word; the ledger's is "state"
+                a["state"] = a["status"]
             if a.get("holder") in ("me", "self"):
                 a["holder"] = by
             r = askstore.apply(ASKS, a, by, asks_alive, now, home_cop=cop_key() or "", repo_dirs=asks_repo_dirs)
@@ -14779,10 +14782,22 @@ def asks_apply(text, now=None):
     return notes
 
 
+ASK_LEDGER_KEYS = ("state", "status", "holder", "proof", "until")
+
+
 def asks_is_ledger(a):
-    """an ask block for the ledger: an aN id, or split / merge / new. Anything else is a decision question"""
+    """an ask block for the ledger: an aN id; split / merge / new; or a line update (state, status, holder, proof or
+    until) with no options and no title. Anything else is a decision question (and needs its title)"""
     return isinstance(a, dict) and a.get("do") == "ask" and (
-        bool(re.fullmatch(r"a\d{1,6}", str(a.get("id") or "").strip())) or any(a.get(k) for k in ("split", "merge", "new")))
+        bool(re.fullmatch(r"a\d{1,6}", str(a.get("id") or "").strip())) or any(a.get(k) for k in ("split", "merge", "new"))
+        or (any(k in a for k in ASK_LEDGER_KEYS) and not a.get("options") and not a.get("title")))
+
+
+def asks_old_misroute(a):
+    """a ledger update that a turn before 2026-12-19 09:30 logged as a title-less question card (its ledger result is
+    its own line now): not shown as 'couldn't run: a question needs a title'"""
+    return a.get("do") == "ask" and a.get("invalid") == "a question needs a title" \
+        and bool(re.fullmatch(r"(p[0-9a-f]{4}-)?a\d{1,6}", str(a.get("q") or "")))
 
 
 def asks_repo_dirs(x, by):
