@@ -9,6 +9,11 @@
 # and Claude reads it through apiKeyHelper (again every 5 minutes, and at once on a 401). So the account follows
 # tokenbaton's ranking by itself, mid-conversation, with no restart. The status line says "account N · on HOST",
 # which is what baton shows.
+# Claude's header calls this "API Usage Billing" (it labels any apiKeyHelper so), but the token is a subscription
+# OAuth token: the server counts it in that account's 5-hour and weekly limits, with no pay-as-you-go overage
+# (checked 2026-12-19: the replies carry anthropic-ratelimit-unified-5h/7d headers). CLAUDE_CODE_OAUTH_TOKEN would
+# carry the subscription label, but Claude reads it once at start and never again, so the account could not follow
+# tokenbaton's ranking and the token would lapse in a long session; apiKeyHelper is re-read, so it stays.
 #
 # baton finds the pane like any Claude pane: its ssh carries TOKENBATON_REMOTE= (bin/tokenbaton-harness REMOTE),
 # and it reads the screen for state (there are no hooks on the other machine).
@@ -72,6 +77,10 @@ $s = if (Test-Path $sp) { Get-Content -Raw $sp | ConvertFrom-Json } else { [pscu
 $set = @{ apiKeyHelper = "node $fw/key.js"; statusLine = @{ type = "command"; command = "node $fw/line.js"; padding = 0 } }
 if (-not $s.model) { $set.model = $model }
 foreach ($k in $set.Keys) { $s | Add-Member -Force -NotePropertyName $k -NotePropertyValue $set[$k] }
+if ($s.env) {                         # nor from settings (RUNPS clears them from the environment)
+  foreach ($v in "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
+                 "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY") { $s.env.PSObject.Properties.Remove($v) }
+}
 [IO.File]::WriteAllText($sp, ($s | ConvertTo-Json -Depth 8))
 $cj = Join-Path $cfg ".claude.json"
 if (-not (Test-Path $cj)) { [IO.File]::WriteAllText($cj, "{`"hasCompletedOnboarding`": true}") }
@@ -83,6 +92,12 @@ PS
 RUNPS=$(cat <<'PS'
 (Get-Process -Id $PID).PriorityClass = $prio
 $base = Join-Path $env:USERPROFILE ".tokenbaton-remote\$name"
+# apiKeyHelper is the only credential: Claude prefers an API key or token from the environment over it (a stray
+# ANTHROPIC_API_KEY there would bill pay-as-you-go), and a base URL or provider switch would send it elsewhere
+foreach ($v in "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
+               "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY") {
+  Remove-Item -LiteralPath "Env:$v" -ErrorAction SilentlyContinue
+}
 $env:CLAUDE_CONFIG_DIR = Join-Path $base "config"
 $env:CLAUDE_CODE_API_KEY_HELPER_TTL_MS = "300000"
 $env:DISABLE_AUTOUPDATER = "1"
