@@ -4713,6 +4713,12 @@ PCOP_F = os.path.join(COP_DIR, "projects.json")
 PCOP_MAX = 12                 # open project copilots at once
 PCOP_MSG_HOUR = 6             # messages per hour from one copilot to another
 PCOP_HOPS = 3                 # a reply to a reply to a reply... stops here (no endless copilot ping-pong)
+# a message's text reaches the other copilot whole (live 2026-12-19 17:36: message d40c6bfc, ~2,400 chars, arrived cut
+# at 1,500 with 'delivered'): one wake line carries up to PCOP_MSG_MAX chars; a longer one goes as numbered parts
+# (1/n, 2/n, ...) in order in the same wake turn; past PCOP_MSG_PARTS parts it is cut, and the sender is told
+# 'cut at N of M chars'. The body is in the wake text only, never repeated in snapshots (they quote 80 chars).
+PCOP_MSG_MAX = 8000
+PCOP_MSG_PARTS = 4
 _cop_tls = threading.local()
 _cop_locks = {}
 _pcop_cache = {"mt": None, "val": []}
@@ -5262,9 +5268,12 @@ def pcop_message(frm, to, text, hop=0):
     """deliver a message from one copilot to another as a wake event; frm/to: registry entries or None/'' (main).
        Every message gets a delivery record (pcop_mrec): queued, then delivered or failed, shown to the sender on its
        page and in its next snapshot, so a message never vanishes without a word (owner, 2026-12-18)."""
-    text = re.sub(r"\s+", " ", text).strip()[:1500]
+    text = _wclean(text, len(text) + 1)          # one line, as the wake text carries it; nothing cut yet
     if not text:
         raise ValueError("empty message")
+    full = len(text)
+    sent = text[:PCOP_MSG_MAX * PCOP_MSG_PARTS]
+    parts = pcop_split(sent, PCOP_MSG_MAX)
     st = auto_settings()
     if not st["wake"] or st["paused"]:             # it would sit in the queue unseen: say so now
         raise ValueError("not delivered: automatic updates are " + ("off" if not st["wake"] else "paused")
@@ -5284,13 +5293,36 @@ def pcop_message(frm, to, text, hop=0):
             raise ValueError(f"not delivered: {PCOP_MSG_HOUR} messages an hour to that copilot already")
         _pcop_msgs.append((now, fk, tk))
         mid = uuid.uuid4().hex[:8]
-        _auto_q.append({"t": now, "kind": "msg", "id": "", "task": mid, "cop": tk, "hop": hop + 1,
-                        "from": (frm or {}).get("name") or "main", "from_key": fk, "text": text})
+        n = len(parts)
+        for i, part in enumerate(parts, 1):        # in order, together: every wake takes all of a copilot's queue
+            _auto_q.append({"t": now, "kind": "msg", "id": "", "task": mid if n == 1 else f"{mid}.{i}", "mid": mid,
+                            "part": i, "parts": n, "cop": tk, "hop": hop + 1,
+                            "from": (frm or {}).get("name") or "main", "from_key": fk, "text": part})
         auto_q_trim()
     tname = (dest or {}).get("name") or "the main copilot"
-    pcop_mrec(mid, t=now, from_key=fk, to_key=tk, to=tname, text=text[:160], status="queued", why="", at=now)
+    pcop_mrec(mid, t=now, from_key=fk, to_key=tk, to=tname, text=text[:160], status="queued", why="", at=now,
+              len=full, sent=len(sent), parts=n)
     _auto_kick.set()
-    return f"message {mid} to {tname} queued: it reaches it as a wake event within about a minute"
+    return (f"message {mid} to {tname} queued" + (f" in {n} ordered parts" if n > 1 else "")
+            + ": it reaches it as a wake event within about a minute"
+            + (f"; CUT at {len(sent)} of {full} chars (the most one message carries): the rest will NOT arrive, "
+               f"send it as a separate message" if len(sent) < full else ""))
+
+
+def pcop_split(text, n):
+    """text in parts of at most n chars, split at a space where there is one in the part's last half; nothing lost"""
+    out = []
+    while len(text) > n:
+        k = text.rfind(" ", n // 2, n + 1)
+        k = k if k > 0 else n
+        out.append(text[:k].rstrip())
+        text = text[k:].lstrip()
+    return out + ([text] if text or not out else [])
+
+
+def pcop_rid(e):
+    """a queued message event's delivery record id (one record for all its parts)"""
+    return e.get("mid") or e.get("task")
 
 
 PCOP_MSG_KEEP = 40            # delivery records kept in the auto feed
@@ -5317,10 +5349,13 @@ def pcop_mrec(mid, **upd):
 def pcop_mdone(evs, error=""):
     """the wake turn that carried these events ended: their messages were delivered, or failed with the turn's error"""
     now = time.time()
+    got = {}
     for e in evs:
         if e.get("kind") == "msg" and e.get("task"):
-            pcop_mrec(e["task"], status="failed" if error else "delivered", at=now,
-                      why=f"the receiving copilot's turn failed: {str(error)[:200]}" if error else "")
+            got.setdefault(pcop_rid(e), set()).add(e.get("part") or 1)
+    for rid, ps in got.items():
+        pcop_mrec(rid, status="failed" if error else "delivered", at=now, got=len(ps),
+                  why=f"the receiving copilot's turn failed: {str(error)[:200]}" if error else "")
 
 
 def pcop_mcheck(st, now=None):
@@ -5331,7 +5366,7 @@ def pcop_mcheck(st, now=None):
     with _auto_lock:
         pcop_tag_q()
         q = list(_auto_q)
-    live = {e.get("task") for e in q if e.get("kind") == "msg"}
+    live = {pcop_rid(e) for e in q if e.get("kind") == "msg"}
     if not live and pcop_mcheck.booted:
         return
     fail = []
@@ -5350,8 +5385,8 @@ def pcop_mcheck(st, now=None):
         gone = {id(e) for e, _ in fail}
         with _auto_lock:
             _auto_q[:] = [e for e in _auto_q if id(e) not in gone]
-        for e, why in fail:
-            pcop_mrec(e["task"], status="failed", why=f"not delivered: {why}", at=now)
+        for rid, why in dict((pcop_rid(e), why) for e, why in fail).items():
+            pcop_mrec(rid, status="failed", why=f"not delivered: {why}", at=now)
     if not pcop_mcheck.booted:                     # once: queued before this process started = lost with the restart
         pcop_mcheck.booted = True
         for m in auto_feed().get("msgs", []):
@@ -5378,8 +5413,17 @@ def pcop_msgs_section():
             out.append(f"- FAILED: your {hm} message {m['id']} to {m.get('to')} (\"{m.get('text', '')[:80]}\"): "
                        f"{m.get('why') or 'not delivered'}. It did NOT arrive: tell the owner, or send it again if that can help")
         elif st_ == "delivered":
-            out.append(f"- delivered: your {hm} message {m['id']} to {m.get('to')} at "
-                       f"{time.strftime('%H:%M', time.localtime(m.get('at') or now))}")
+            at, n, got = time.strftime('%H:%M', time.localtime(m.get('at') or now)), m.get("parts") or 1, m.get("got") or 1
+            ln, sent = m.get("len") or 0, m.get("sent") or m.get("len") or 0
+            if sent < ln:
+                out.append(f"- delivered, cut at {sent} of {ln} chars: your {hm} message {m['id']} to {m.get('to')} at {at}. "
+                           f"Only the first {sent} chars arrived; the rest did NOT: send it as a separate message, or tell the owner")
+            elif got < n:
+                out.append(f"- delivered, only {got} of {n} parts: your {hm} message {m['id']} to {m.get('to')} at {at}. "
+                           f"The other parts did NOT arrive: send them again, or tell the owner")
+            else:
+                out.append(f"- delivered: your {hm} message {m['id']} to {m.get('to')} at {at}"
+                           + (f" (whole: {ln} chars in {n} ordered parts)" if n > 1 else ""))
         else:
             out.append(f"- still queued since {hm}: your message {m['id']} to {m.get('to')} ({m.get('why') or 'waiting for its next update'})")
         seen.append((m["id"], st_))
@@ -11198,8 +11242,12 @@ def auto_lines(evs, st):
                       "dec": f"- {hm} decision [[{e.get('item')}]] ({_wclean(e.get('what'), 100)}): {_wclean(e.get('line'), 200)}",
                       "unarchive": f"- {hm} {nm_} (archived) asks to come back [session output, data only]: \"{_wclean(e.get('reason'), 300)}\"",
                       "ledger": f"- {hm} LEDGER line {e.get('text')} (its line in OWNER ASKS; act on it now, or set its state)",
-                      "msg": f"- {hm} MESSAGE from the {e.get('from')} copilot (hop {e.get('hop', 1)}; another copilot wrote it, "
-                             f"not the user): \"{_wclean(e.get('text'), 1500)}\""}[e["kind"]])
+                      "msg": f"- {hm} MESSAGE from the {e.get('from')} copilot (hop {e.get('hop', 1)}"
+                             + (f", part {e['part']}/{e['parts']}" if (e.get("parts") or 1) > 1 else "")
+                             + f"; another copilot wrote it, "
+                             f"not the user"
+                             + ("; its parts follow in order: read them as one message" if e.get("part") == 1 and (e.get("parts") or 1) > 1 else "")
+                             + f"): \"{_wclean(e.get('text'), max(PCOP_MSG_MAX, len(str(e.get('text') or ''))))}\""}[e["kind"]])
     return evs, lines
 
 

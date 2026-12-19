@@ -3687,7 +3687,9 @@ function msgLine(id, to) {
   const hm = t => t ? new Date(t * 1000).toTimeString().slice(0, 5) : "";
   const late = m.status === "queued" && m.t && Date.now() / 1000 - m.t > 600;
   const [cls, t] = m.status === "failed" ? ["bad", `✕ message to ${who} failed: ${m.why || "not delivered"}`]
-    : m.status === "delivered" ? ["", `→ message to ${who}: delivered ${hm(m.at)}`]
+    : m.status === "delivered" && (m.sent || m.len || 0) < (m.len || 0) ? ["warn", `→ message to ${who}: delivered ${hm(m.at)}, cut at ${m.sent} of ${m.len} chars`]
+    : m.status === "delivered" && (m.got || 1) < (m.parts || 1) ? ["warn", `→ message to ${who}: delivered ${hm(m.at)}, only ${m.got} of ${m.parts} parts`]
+    : m.status === "delivered" ? ["", `→ message to ${who}: delivered ${hm(m.at)}${(m.parts || 1) > 1 ? ` (${m.parts} parts)` : ""}`]
     : late ? ["warn", `→ message to ${who}: still waiting since ${hm(m.t)}${m.why ? " (" + m.why + ")" : ""}`]
     : ["", `→ message to ${who}: on its way`];
   return `<div class="cmsg ${cls}" data-mid="${esc(id)}" role="status">${esc(t)}</div>`;

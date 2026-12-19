@@ -437,6 +437,60 @@ check("folded into the receiver's user turn: delivered", rec(m5).get("status") =
 check("the page gets the records with the auto feed", isinstance(bw.auto_feed().get("msgs"), list))
 bw._auto_q[:] = []
 
+# ── 6c. a message arrives whole (live 2026-12-19 17:36: d40c6bfc, ~2,400 chars, arrived cut at 1,500 as 'delivered') ──
+import random
+rnd = random.Random(7)
+words = lambda n: " ".join("".join(rnd.choice("abcdefghij") for _ in range(rnd.randint(2, 9))) for _ in range(n))
+
+
+def send_whole(n_chars, who=A):
+    body = (words(n_chars // 3) + " ")[:n_chars].strip()
+    bw._auto_q[:] = []
+    bw._pcop_msgs[:] = []
+    with bw.cop_in(who):
+        note = bw.pcop_apply('```baton-action\n' + json.dumps({"do": "copilot", "op": "message", "to": "main", "text": body}) + '\n```')
+    evs = [dict(e) for e in bw._auto_q]
+    _, lines = bw.auto_lines([dict(e) for e in evs], bw.auto_settings())
+    got = " ".join(l.split('): "', 1)[1][:-1] for l in lines)    # the bodies, as the receiving copilot reads them
+    bw.pcop_mdone(evs)
+    with bw.cop_in(who):
+        snap = bw.cop_snapshot("", [], tabs=None)
+    return body, note, evs, lines, got, snap
+
+
+body, note, evs, lines, got, snap = send_whole(2400)
+check("a 2,400-char message: one wake line carrying all of it", len(lines) == 1 and got == body and len(body) == 2400, (len(got), lines[0][-80:]))
+check("... its status: plainly delivered, no cut", "delivered: your" in snap and evs[0]["mid"] in snap and "cut at" not in snap, snap[-400:])
+check("... the snapshot doesn't carry the body", body[100:300] not in snap)
+body, note, evs, lines, got, snap = send_whole(10000)
+check("a 10,000-char message: ordered parts 1/2, 2/2 in one wake", [l.split(", part ")[1].split(";")[0] for l in lines] == ["1/2", "2/2"]
+      and "in 2 ordered parts" in note[0], [l[:90] for l in lines])
+check("... that join back into the whole text", got == body, (len(got), len(body)))
+check("... and every part fits one wake line", all(len(e["text"]) <= bw.PCOP_MSG_MAX for e in evs))
+check("... its status says delivered whole, in parts", "whole: 10000 chars in 2 ordered parts" in snap and "cut at" not in snap, snap[-400:])
+check("... the page record says so", next(m for m in bw.auto_feed()["msgs"] if m["id"] == evs[0]["mid"]).get("got") == 2)
+max_, parts_ = bw.PCOP_MSG_MAX, bw.PCOP_MSG_PARTS
+bw.PCOP_MSG_MAX, bw.PCOP_MSG_PARTS = 1000, 2                    # force a cut: at most 2,000 chars
+body, note, evs, lines, got, snap = send_whole(5000)
+bw.PCOP_MSG_MAX, bw.PCOP_MSG_PARTS = max_, parts_
+check("a forced cut: the sender's note says CUT at once", "CUT at 2000 of 5000 chars" in note[0], note)
+check("... what arrives is the start of it", body.startswith(got) and len(got) <= 2000 and len(lines) == 2, len(got))
+check("... and COPILOT MESSAGES says 'delivered, cut at N of M chars', not plain 'delivered'",
+      "delivered, cut at 2000 of 5000 chars" in snap and "- delivered: your" not in snap, snap[-500:])
+bw._auto_q[:] = []
+bw._pcop_msgs[:] = []
+with bw.cop_in(A):
+    bw.pcop_apply('```baton-action\n{"do": "copilot", "op": "message", "to": "main", "text": "%s"}\n```' % words(3000)[:12000])
+mp = bw._auto_q[-1]["mid"]
+bw.pcop_mdone([dict(bw._auto_q[0])])                           # only part 1 of 2 reached a turn
+with bw.cop_in(A):
+    snap = bw.cop_snapshot("", [], tabs=None)
+check("parts that never arrived are reported", f"only 1 of 2 parts: your" in snap and mp in snap, snap[-400:])
+bw.pcop_mcheck(dict(bw.auto_settings(), wake=False), NOW)
+check("a multi-part message that can't go fails as one record", sum(1 for m in bw.auto_feed()["msgs"] if m["id"] == mp) == 1 and not bw._auto_q)
+bw._auto_q[:] = []
+bw._pcop_msgs[:] = []
+
 # ── 7. ids never collide ──
 with bw.cop_in(A):
     q = bw.cop_ask({"do": "ask", "id": "q1", "title": "Free the disk?", "options": ["Yes", "No"]}, {})[0]
