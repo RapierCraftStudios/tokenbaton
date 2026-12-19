@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""seed a TEST instance's owner-asks ledger ($TOKENBATON_HOME/copilot/asks.json): N lines in every state, a few needing
+the owner, a few changed since the owner last looked. Never the real baton's home."""
+import importlib.machinery, importlib.util, os, sys, time
+home = os.environ.get("TOKENBATON_HOME", "")
+if not home or os.path.realpath(home) == os.path.realpath(os.path.expanduser("~/.claude-accounts")):
+    sys.exit("give a test instance's TOKENBATON_HOME, never the real one")
+L_ = importlib.machinery.SourceFileLoader("asks", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "tokenbaton-asks"))
+A = importlib.util.module_from_spec(importlib.util.spec_from_loader("asks", L_)); L_.exec_module(A)
+L = A.Ledger(os.path.join(home, "copilot", "asks.json"))
+n = int(sys.argv[1]) if len(sys.argv) > 1 else 40
+now = time.time()
+said = ["after the release: fast checks, census corrections, #44771 check and the Linux identity count",
+        "fix the failing e2e on the release branch, the flaky one in checkout", "tell me when the Main PC is back",
+        "at 09:15 IST remind the AlterLab copilot to look at the canary", "why is the nightly census 4% short?",
+        "ship the iPad layout to production the usual way", "rerun the coverage job on Legion, not here"]
+for i in range(n):
+    w = said[i % len(said)] + ("" if i < len(said) else f" (#{i})")
+    x = A.capture(L, w, {"kind": "copilot", "cop": ""} if i % 3 else {"kind": "session", "pid": "%1", "name": "release"},
+                  "copilot" if i % 3 else "%1", now=now - 3600 * (n - i))
+for i, x in enumerate(list(L.load()["lines"])):
+    lid = x["id"]
+    if i % 7 == 1:
+        A.apply(L, {"id": lid, "state": "needs", "note": "which branch: release/12 or main?"}, "copilot", now=now - 60)
+    elif i % 7 == 2:
+        A.apply(L, {"id": lid, "state": "waiting", "until": "host:main-pc", "note": "Main PC is off"}, "copilot", now=now - 7200)
+    elif i % 7 == 3:
+        A.apply(L, {"id": lid, "state": "waiting", "until": "time:+3h"}, "copilot", now=now - 7200)
+    elif i % 7 == 5:
+        def f(d, e, lid=lid):
+            y = A._find(d, lid); y["state"] = "done"; y["proof"] = [{"url": "https://github.com/Org/app/pull/44816", "kind": "pr", "status": "ok", "why": "PR Org/app#44816 merged"}]
+            A._hist(y, "baton", "PR Org/app#44816 merged", now - 600)
+        L.mut(f)
+    elif i % 7 == 6 and i > 20:
+        A.apply(L, {"id": lid, "note": "first fix pushed, CI running"}, "copilot", now=now - 30)
+L.mut(lambda d, e: d.update(seen=now - 300))
+print(len(L.load()["lines"]), "lines")

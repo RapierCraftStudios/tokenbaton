@@ -1,0 +1,749 @@
+#!/usr/bin/env python3
+"""baton's owner-asks ledger: one line per thing the owner asked for, in their own words, with who holds it and its state.
+
+  tokenbaton-asks list [--all] [--mine]     open lines (--all: every line; --mine: held by this session)
+  tokenbaton-asks show aN                   one line in full, with its history
+  tokenbaton-asks find TEXT                 open lines whose words match (check before starting work on something)
+  tokenbaton-asks take aN                   this session holds aN now (refused while another live session holds it)
+  tokenbaton-asks release aN [NOTE]         give aN back to its copilot
+  tokenbaton-asks wait aN COND [NOTE]       waiting until COND: time:09:15 | time:+2h | pr:owner/repo#N | run:URL |
+                                            host:NAME | idle:%N | line:aN | free text (shown as needing a real condition)
+  tokenbaton-asks needs aN WHY              the owner has to decide or do something
+  tokenbaton-asks done aN PROOF-URL         closes once baton has checked the proof (PR merged, run green, commit on the
+                                            default branch, issue exists, page answers 200); no proof, no close
+  tokenbaton-asks note aN TEXT              a progress note (keeps the line fresh)
+  tokenbaton-asks new TEXT [--take]         file a work line yourself (marked as filed by this session, not the owner)
+
+The session is $TMUX_PANE (override with --as %N). A line is never deleted: split, merged and "not an ask" lines stay,
+saying where they went. Storage: $TOKENBATON_HOME/copilot/asks.json (written under an flock, atomically) plus
+asks.jsonl (every change, append-only). baton (bin/tokenbaton-board-web) imports this module; the rules live here.
+"""
+import datetime, fcntl, json, os, re, subprocess, sys, time
+
+STATES = ("doing", "waiting", "needs", "done", "split", "merged", "noask")
+OPEN = ("doing", "waiting", "needs")
+SHOW = {"needs": "needs you"}
+ALIAS = {"needs you": "needs", "need you": "needs", "blocked": "needs", "on track": "doing", "in progress": "doing",
+         "wait": "waiting", "not an ask": "noask", "no ask": "noask", "not-an-ask": "noask", "closed": "done"}
+HIST = 30
+WORDS_MAX = 4000
+STALE_PING = 12 * 3600      # an open line nobody touched this long: its holder is woken once
+STALE_OWNER = 48 * 3600     # ... and this long: it shows as "needs you · stale"
+KEEP_DONE = 14 * 86400      # closed lines stay in the file this long (asks.jsonl keeps them forever)
+DEDUPE_S = 90               # the same words from the same place within this long are one line (a resent POST)
+OK_WORDS = {"y", "yes", "ok", "okay", "k", "go", "continue", "proceed", "do it", "go ahead", "ship it", "sure", "yep",
+            "yes please", "approved", "lgtm", "merge it", "keep going", "carry on", "thanks", "thank you", "no", "n", "nope"}
+
+
+def _clean1(s, n):
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", str(s or ""))).strip()[:n]
+
+
+def _words(s):
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(s or "")).strip()[:WORDS_MAX]
+
+
+def state_of(s):
+    s = re.sub(r"\s+", " ", str(s or "")).strip().lower()
+    s = ALIAS.get(s, s)
+    return s if s in STATES else ""
+
+
+def show_state(s):
+    return SHOW.get(s, s)
+
+
+def is_go_ahead(text):
+    t = re.sub(r"\s+", " ", str(text)).strip().lower().rstrip(".!")
+    return t in OK_WORDS or len(t) <= 3 or re.fullmatch(r"[\d\s,.]+", t) is not None
+
+
+# ── links and conditions ──
+def gh_key(s):
+    """('pr'|'run'|'issue'|'commit', 'owner/repo#N' or 'owner/repo@sha') from a github.com URL or owner/repo#N"""
+    s = str(s or "").strip()
+    m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)", s)
+    if m:
+        return "pr", f"{m.group(1)}#{m.group(2)}"
+    m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/actions/runs/(\d+)", s)
+    if m:
+        return "run", f"{m.group(1)}#{m.group(2)}"
+    m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)", s)
+    if m:
+        return "issue", f"{m.group(1)}#{m.group(2)}"
+    m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/commit/([0-9a-f]{7,40})", s)
+    if m:
+        return "commit", f"{m.group(1)}@{m.group(2)}"
+    m = re.fullmatch(r"([\w.-]+/[\w.-]+)#(\d+)", s)
+    if m:
+        return "pr", f"{m.group(1)}#{m.group(2)}"
+    return None, None
+
+
+def gh_url(kind, key):
+    if kind == "commit":
+        repo, sha = key.split("@")
+        return f"https://github.com/{repo}/commit/{sha}"
+    repo, n = key.split("#")
+    return f"https://github.com/{repo}/" + {"pr": "pull", "run": "actions/runs", "issue": "issues"}[kind] + f"/{n}"
+
+
+def when(s, now):
+    """'09:15' (the next one), '09:15 IST', '+30m', an ISO time or an epoch → a time, or None"""
+    s = re.sub(r"\s*\b(IST|local)\b", "", str(s or "").strip(), flags=re.I)
+    m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", s)
+    if m:
+        t = datetime.datetime.fromtimestamp(now).replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0).timestamp()
+        return t + 86400 if t <= now else t
+    m = re.fullmatch(r"\+?(\d{1,5})\s*([smhd])", s)
+    if m:
+        return now + int(m.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+    if re.fullmatch(r"\d{10}", s):
+        return int(s)
+    try:
+        return datetime.datetime.fromisoformat(s).timestamp()
+    except ValueError:
+        return None
+
+
+def parse_until(s, now=None):
+    """a wait condition → {"kind": ..., ..., "text": what it says}. kind: time | pr | run | host | idle | line | text
+    (text: no machine check; shown as needing a real condition)"""
+    now = now or time.time()
+    raw = _clean1(s, 200)
+    if not raw:
+        raise ValueError("a wait needs a condition (time:09:15, pr:owner/repo#N, run:URL, host:NAME, idle:%N, line:aN)")
+    m = re.fullmatch(r"(time|at|pr|run|host|idle|line|session)\s*:\s*(.+)", raw, re.I)
+    kind, v = (m.group(1).lower(), m.group(2).strip()) if m else ("", raw)
+    if not kind:                                   # bare forms: a time, a PR/run URL, %N, aN
+        if when(v, now) and re.fullmatch(r"[\d:+\s smhdIST-]+|\d{4}-\d\d-\d\d.*", v, re.I):
+            kind = "time"
+        elif gh_key(v)[0] in ("pr", "run"):
+            kind = gh_key(v)[0]
+        elif re.fullmatch(r"%\d{1,6}", v):
+            kind = "idle"
+        elif re.fullmatch(r"a\d{1,6}", v):
+            kind = "line"
+    kind = {"at": "time", "session": "idle"}.get(kind, kind)
+    if kind == "time":
+        t = when(v, now)
+        if not t:
+            raise ValueError(f"can't read the time {v!r} (09:15, +2h, an ISO time)")
+        return {"kind": "time", "at": t, "text": "until " + time.strftime("%a %H:%M", time.localtime(t))}
+    if kind in ("pr", "run"):
+        k, key = gh_key(v if v.startswith("http") or "#" in v else "")
+        if k != kind and not (kind == "pr" and k == "pr"):
+            if kind == "run" and k is None:
+                raise ValueError("run: needs a github.com/owner/repo/actions/runs/N URL")
+            raise ValueError(f"{kind}: needs owner/repo#N or its github.com URL")
+        return {"kind": kind, "key": key, "text": ("until PR " if kind == "pr" else "until run ") + key
+                + (" is merged" if kind == "pr" else " finishes")}
+    if kind == "host":
+        if not re.fullmatch(r"[\w.-]{1,64}", v):
+            raise ValueError("host: needs a host name (an ssh alias or a tailnet name)")
+        return {"kind": "host", "host": v, "text": f"until {v} is up"}
+    if kind == "idle":
+        if not re.fullmatch(r"%\d{1,6}", v):
+            raise ValueError("idle: needs a session id like %12")
+        return {"kind": "idle", "pid": v, "text": f"until {v} is idle"}
+    if kind == "line":
+        if not re.fullmatch(r"a\d{1,6}", v):
+            raise ValueError("line: needs a line id like a12")
+        return {"kind": "line", "line": v, "text": f"until {v} is done"}
+    return {"kind": "text", "text": "until " + re.sub(r"^until\s+", "", raw, flags=re.I)}
+
+
+# ── the store ──
+class Ledger:
+    def __init__(self, path):
+        self.path = path
+        self.log = re.sub(r"\.json$", "", path) + ".jsonl"
+        self._cache = (None, None)               # (mtime_ns, data)
+
+    def _read(self):
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return {"seq": 0, "lines": [], "seen": 0}
+        if self._cache[0] == st.st_mtime_ns:
+            return self._cache[1]
+        try:
+            with open(self.path) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            d = {"seq": 0, "lines": [], "seen": 0}
+        self._cache = (st.st_mtime_ns, d)
+        return d
+
+    def load(self):
+        """the current data (cached by mtime: treat it as read-only)"""
+        return self._read()
+
+    def mut(self, fn, ev=None):
+        """fn(d) under an flock across processes; written atomically; ev (or what fn returns under "ev") logged"""
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path + ".lock", "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            try:
+                try:
+                    with open(self.path) as f:
+                        d = json.load(f)
+                except (OSError, ValueError):
+                    d = {"seq": 0, "lines": [], "seen": 0}
+                evs = []
+                r = fn(d, evs)
+                now = time.time()
+                keep = [x for x in d["lines"] if x["state"] in OPEN or now - x.get("upd", now) < KEEP_DONE]
+                d["lines"] = keep[-600:]
+                tmp = f"{self.path}.{os.getpid()}.tmp"
+                with open(tmp, "w") as f:
+                    json.dump(d, f, ensure_ascii=False, indent=0)
+                os.replace(tmp, self.path)
+                if evs:
+                    with open(self.log, "a") as f:
+                        for e in evs:
+                            f.write(json.dumps({"t": now, **e}, ensure_ascii=False) + "\n")
+                self._cache = (None, None)
+                return r
+            finally:
+                fcntl.flock(lk, fcntl.LOCK_UN)
+
+    def get(self, lid):
+        return next((x for x in self.load()["lines"] if x["id"] == lid), None)
+
+
+def _find(d, lid):
+    x = next((x for x in d["lines"] if x["id"] == lid), None)
+    if x is None:
+        raise ValueError(f"no line {lid}")
+    return x
+
+
+def _hist(x, by, text, now, touch=True):
+    x.setdefault("hist", []).append({"t": now, "by": by, "text": _clean1(text, 300), "state": x["state"]})
+    del x["hist"][:-HIST]
+    if touch:                                       # a real change: the line is fresh again
+        x["upd"], x["upd_by"] = now, by
+        x.pop("stale", None)
+        x.pop("stale_ping", None)
+    else:
+        x["seen_upd"] = now                         # the owner's "changed since you looked" still notices it
+
+
+def _new(d, words, where, holder, by, now, cop="", state="doing"):
+    d["seq"] = d.get("seq", 0) + 1
+    x = {"id": f"a{d['seq']}", "words": words, "t": now, "where": where, "by": by, "cop": cop,
+         "holder": holder, "hsince": now, "state": state, "until": None, "proof": [], "note": "", "upd": now, "upd_by": by,
+         "hist": []}
+    d["lines"].append(x)
+    return x
+
+
+def capture(L, words, where, holder, cop="", now=None):
+    """the owner said something: a line, at once. where: {"kind": "copilot"|"session"|"terminal", "cop", "pid", "name"}.
+    A bare go-ahead ("ok", "yes", "3") is kept as "not an ask" (visible, never dropped). Returns the line (or the one a
+    resend of the same words from the same place made)"""
+    now = now or time.time()
+    words = _words(words)
+    if not words:
+        return None
+
+    def fn(d, evs):
+        for x in reversed(d["lines"][-40:]):
+            if x["words"] == words and x.get("where") == where and now - x["t"] < DEDUPE_S:
+                return x
+        go = is_go_ahead(words)
+        x = _new(d, words, where, holder, "owner", now, cop, "noask" if go else "doing")
+        _hist(x, "owner", ("said in " + _where_text(where)) + (" · a go-ahead, not an ask" if go else ""), now)
+        if go:
+            x["note"] = "a go-ahead, not an ask"
+        evs.append({"ev": "capture", "id": x["id"], "words": words, "where": where, "holder": holder, "state": x["state"]})
+        return x
+    return L.mut(fn)
+
+
+def _where_text(w):
+    w = w or {}
+    k = w.get("kind")
+    if k == "copilot":
+        return "the " + (f"{w.get('name') or w.get('cop')} project copilot" if w.get("cop") else "main copilot") + " panel"
+    if k == "session":
+        return f"{w.get('pid')} " + (f"“{w['name']}” " if w.get("name") else "") + "reply box"
+    if k == "terminal":
+        return f"{w.get('pid')} " + (f"“{w['name']}” " if w.get("name") else "") + "terminal"
+    if k == "filed":
+        return "a line filed by " + str(w.get("by") or "a copilot")
+    return k or "?"
+
+
+def holder_live(h, alive):
+    """a session holder is live while alive(pid) says so; a copilot always is"""
+    return not str(h or "").startswith("%") or alive(h)
+
+
+def apply(L, op, by, alive=lambda pid: True, now=None, home_cop=None):
+    """one change from a copilot ({"do": "ask", ...}), a session's CLI or the page. by: "copilot" | "copilot:KEY" |
+    "%N" | "owner" | "baton". Returns a note {"op", "id", ...}; raises ValueError with a reason the caller shows.
+      id + state/holder/until/proof/note     update one line
+      take: true                             by takes it (a session: refused while another live session holds it)
+      release: true                          back to the line's copilot
+      split: aN, into: [texts]               children carry the parent's words; the parent says where they went
+      merge: aN, into: aM                    aN points at aM
+      new: text                              a line filed by `by` (not the owner's words)"""
+    now = now or time.time()
+    res = {}
+
+    def fn(d, evs):
+        if op.get("new"):
+            text = _words(op["new"])
+            if not text:
+                raise ValueError("new needs its text")
+            hold = _holder_arg(op.get("holder")) or by
+            cop = op.get("cop", home_cop if home_cop is not None else _cop_of(by))
+            x = _new(d, text, {"kind": "filed", "by": by}, hold, by, now, cop or "")
+            if op.get("parent"):
+                x["parent"] = op["parent"]
+            _hist(x, by, "filed", now)
+            _set(d, x, op, by, now, alive, evs, res)
+            evs.append({"ev": "new", "id": x["id"], "words": text, "by": by, "holder": hold})
+            res.update(op="filed", id=x["id"])
+            return
+        if op.get("split"):
+            p = _find(d, str(op["split"]))
+            parts = [_words(t) for t in (op.get("into") or []) if _words(t)] if isinstance(op.get("into"), list) else []
+            if len(parts) < 2:
+                raise ValueError("split needs into: [at least two parts]")
+            kids = []
+            for t in parts[:12]:
+                k = _new(d, p["words"], p["where"], p["holder"], p["by"], now, p.get("cop", ""))
+                k.update(t=p["t"], part=t, parent=p["id"])
+                _hist(k, by, f"split from {p['id']}: {t}", now)
+                kids.append(k["id"])
+            p["state"], p["into"] = "split", kids
+            _hist(p, by, "split into " + ", ".join(kids), now)
+            evs.append({"ev": "split", "id": p["id"], "into": kids, "by": by})
+            res.update(op="split", id=p["id"], into=kids)
+            return
+        if op.get("merge"):
+            a, b = _find(d, str(op["merge"])), _find(d, str(op.get("into") or ""))
+            if a is b:
+                raise ValueError("a line can't merge into itself")
+            a["state"], a["into"] = "merged", [b["id"]]
+            _hist(a, by, f"merged into {b['id']}", now)
+            b.setdefault("merged", []).append(a["id"])
+            _hist(b, by, f"{a['id']} merged in: “{_clean1(a['words'], 120)}”", now)
+            evs.append({"ev": "merge", "id": a["id"], "into": b["id"], "by": by})
+            res.update(op="merged", id=a["id"], into=b["id"])
+            return
+        x = _find(d, str(op.get("id") or ""))
+        if op.get("take"):
+            h = x.get("holder")
+            if h != by and str(h).startswith("%") and str(by).startswith("%") and alive(h) and x["state"] in OPEN:
+                raise ValueError(f"{x['id']} is held by {h}" + (f" “{x['hname']}”" if x.get("hname") else "")
+                                 + f" since {time.strftime('%H:%M', time.localtime(x.get('hsince') or x['t']))} ({show_state(x['state'])})"
+                                 + ": ask its holder or the copilot to hand it over")
+            if h != by:
+                x["holder"], x["hsince"] = by, now
+                x.pop("hname", None)
+                _hist(x, by, f"taken from {h}", now)
+            if x["state"] == "noask":
+                x["state"] = "doing"
+            evs.append({"ev": "take", "id": x["id"], "by": by, "from": h})
+        if op.get("release"):
+            back = "copilot" + (f":{x['cop']}" if x.get("cop") else "")
+            x["holder"], x["hsince"] = back, now
+            x.pop("hname", None)
+            _hist(x, by, f"released to {back}" + (f": {_clean1(op.get('note'), 200)}" if op.get("note") else ""), now)
+            evs.append({"ev": "release", "id": x["id"], "by": by})
+        _set(d, x, op, by, now, alive, evs, res)
+        res.setdefault("op", "updated")
+        res["id"] = x["id"]
+    L.mut(fn)
+    return res
+
+
+def _cop_of(by):
+    return by.split(":", 1)[1] if str(by).startswith("copilot:") else ""
+
+
+def _holder_arg(h):
+    h = str(h or "").strip()
+    if not h:
+        return ""
+    if re.fullmatch(r"%\d{1,6}", h) or h == "copilot" or re.fullmatch(r"copilot:[\w-]{1,40}", h):
+        return h
+    raise ValueError("holder must be %N, copilot or copilot:KEY")
+
+
+def _set(d, x, op, by, now, alive, evs, res):
+    ch = []
+    if op.get("holder"):
+        h = _holder_arg(op["holder"])
+        if h != x.get("holder"):
+            old = x.get("holder")
+            if str(by).startswith("%") and str(old).startswith("%") and old != by and alive(old) and x["state"] in OPEN:
+                raise ValueError(f"{x['id']} is held by {old}: only its holder or a copilot can hand it over")
+            x["holder"], x["hsince"] = h, now
+            x.pop("hname", None)
+            ch.append(f"holder {old} → {h}")
+    if op.get("hname"):
+        x["hname"] = _clean1(op["hname"], 60)
+    st = state_of(op.get("state")) if op.get("state") else ""
+    if op.get("state") and not st:
+        raise ValueError("state must be doing, waiting, needs you, done or noask")
+    if st in ("split", "merged"):
+        raise ValueError("use split or merge for that")
+    proof = _clean1(op.get("proof"), 400) if op.get("proof") else ""
+    if proof and not re.match(r"https?://[^\s\"'<>]+$", proof):
+        k, key = gh_key(proof)
+        if not k:
+            raise ValueError("proof must be a link: a PR, an Actions run, a commit, an issue or a page URL")
+        proof = gh_url(k, key)
+    if st == "done" and not proof:
+        if not any(p.get("status") == "ok" for p in x.get("proof", [])):
+            raise ValueError("done needs proof: a PR merged, a run green, a page live, an issue filed or a commit on main "
+                             "(\"proof\": URL); without one the line stays open")
+        st = "done"
+        x["state"] = "done"
+        x.pop("want_done", None)
+        ch.append("done")
+    if proof:
+        k, _ = gh_key(proof)
+        ps = [p for p in x.get("proof", []) if p["url"] != proof]
+        ps.append({"url": proof, "kind": k or "page", "status": "checking", "t": now})
+        x["proof"] = ps[-6:]
+        x["want_done"] = True
+        ch.append(f"proof {proof} (checking)")
+    if st == "waiting" or op.get("until"):
+        if not op.get("until") and not x.get("until"):
+            raise ValueError("waiting needs until: a condition (time:09:15, pr:owner/repo#N, run:URL, host:NAME, idle:%N, line:aN)")
+        if op.get("until"):
+            x["until"] = parse_until(op["until"], now)
+        x["state"] = "waiting"
+        ch.append(x["until"]["text"])
+    elif st == "needs":
+        x["state"], x["until"] = "needs", None
+        ch.append("needs you")
+    elif st in ("doing", "noask"):
+        if st == "noask" and not _clean1(op.get("note"), 300):
+            raise ValueError("noask needs a note saying why it isn't an ask (a question answered in chat, chatter)")
+        x["state"], x["until"] = st, None
+        if st == "doing":
+            x.pop("want_done", None)
+        ch.append(show_state(st))
+    note = _clean1(op.get("note"), 300)
+    if note:
+        x["note"] = note
+    if ch or note:
+        _hist(x, by, "; ".join(ch + ([note] if note else [])), now)
+        evs.append({"ev": "update", "id": x["id"], "by": by, "what": ch, "note": note, "state": x["state"]})
+
+
+# ── baton's own updates: proof checked, a condition met, a stale line, a holder gone ──
+def baton_set(L, lid, fn_x, text, now=None, touch=True):
+    """fn_x(x) → True to record text on line lid (by baton); touch=False keeps its last-update time (a staleness flag)"""
+    now = now or time.time()
+
+    def fn(d, evs):
+        x = next((x for x in d["lines"] if x["id"] == lid), None)
+        if x is None or not fn_x(x):
+            return False
+        _hist(x, "baton", text, now, touch)
+        evs.append({"ev": "baton", "id": lid, "text": text, "state": x["state"]})
+        return True
+    return L.mut(fn)
+
+
+def proof_verdict(p, look):
+    """one proof link → ("ok"|"pending"|"failed"|"stale", why, extra). look(kind, key_or_url) gives GitHub/HTTP facts:
+      pr  {"state": OPEN|MERGED|CLOSED}       run {"status", "conclusion", "newer": run id or None}
+      issue {"state"}  commit {"on_default": bool}  page {"code": int}"""
+    k, key = gh_key(p["url"])
+    if k == "pr":
+        j = look("pr", key)
+        st = (j or {}).get("state", "").upper()
+        if st == "MERGED":
+            return "ok", f"PR {key} merged", None
+        if st == "OPEN":
+            return "pending", f"PR {key} is open, not merged yet", {"kind": "pr", "key": key, "text": f"until PR {key} is merged"}
+        return "failed", f"PR {key} is {st.lower() or 'not visible'}, not merged", None
+    if k == "run":
+        j = look("run", key) or {}
+        if j.get("newer"):
+            repo = key.split("#")[0]
+            return "stale", f"run {key} is stale: a newer run {repo}#{j['newer']} replaced it", {"newer": f"{repo}#{j['newer']}"}
+        if j.get("status") and j["status"] != "completed":
+            return "pending", f"run {key} is {j['status']}", {"kind": "run", "key": key, "text": f"until run {key} finishes"}
+        if j.get("conclusion") == "success":
+            return "ok", f"run {key} green", None
+        return "failed", f"run {key} " + (j.get("conclusion") or "not visible"), None
+    if k == "issue":
+        j = look("issue", key) or {}
+        return ("ok", f"issue {key} filed", None) if j.get("state") else ("failed", f"issue {key} not found", None)
+    if k == "commit":
+        j = look("commit", key) or {}
+        if j.get("on_default"):
+            return "ok", f"commit {key} on the default branch", None
+        return "failed", f"commit {key} " + ("is not on the default branch" if j.get("exists") else "not found"), None
+    j = look("page", p["url"]) or {}
+    code = j.get("code") or 0
+    return ("ok", f"page answers {code}", None) if code == 200 else ("failed", f"page answers {code or 'nothing'}", None)
+
+
+def cond_met(c, look, now):
+    """a wait condition met? look as in proof_verdict, plus ("host", name) {"up"}, ("idle", pid) {"state"},
+    ("line", id) {"state"}. Returns (met, why)"""
+    k = (c or {}).get("kind")
+    if k == "time":
+        return now >= c["at"], c["text"]
+    if k == "pr":
+        st = ((look("pr", c["key"]) or {}).get("state") or "").upper()
+        return st in ("MERGED", "CLOSED"), f"PR {c['key']} " + (st.lower() or "?")
+    if k == "run":
+        j = look("run", c["key"]) or {}
+        return j.get("status") == "completed", f"run {c['key']} " + (j.get("conclusion") or j.get("status") or "?")
+    if k == "host":
+        return bool((look("host", c["host"]) or {}).get("up")), f"{c['host']} is up"
+    if k == "idle":
+        st = (look("idle", c["pid"]) or {}).get("state")
+        return st in ("idle", "gone"), f"{c['pid']} is {st or '?'}"
+    if k == "line":
+        st = (look("line", c["line"]) or {}).get("state")
+        return st in ("done", "merged", "split", "noask"), f"{c['line']} is {st or '?'}"
+    return False, ""
+
+
+def tick(L, look, now=None, alive=lambda pid: True):
+    """one pass: proofs checked, conditions met, stale lines, gone holders. Returns wakes:
+    [{"id", "holder", "cop", "why", "words"}] for the caller to deliver (a copilot wake, or a held send)"""
+    now = now or time.time()
+    d = L.load()
+    wakes, work = [], []
+    for x in d["lines"]:
+        if x["state"] not in OPEN:
+            continue
+        for p in x.get("proof", []):
+            if p.get("status") in ("checking", "pending") and now - p.get("checked", 0) >= (60 if p["status"] == "pending" else 0):
+                work.append(("proof", x["id"], p["url"]))
+        if x["state"] == "waiting" and x.get("until") and x["until"].get("kind") != "text":
+            work.append(("cond", x["id"], None))
+        h = x.get("holder", "")
+        if str(h).startswith("%") and not alive(h):
+            work.append(("gone", x["id"], h))
+        idle = now - x.get("upd", x["t"])
+        if x["state"] != "waiting" or (x.get("until") or {}).get("kind") == "text":
+            if idle > STALE_OWNER and not x.get("stale"):
+                work.append(("stale", x["id"], None))
+            elif idle > STALE_PING and not x.get("stale_ping"):
+                work.append(("ping", x["id"], None))
+    for kind, lid, arg in work:
+        try:
+            if kind == "proof":
+                x = L.get(lid)
+                p = next((p for p in (x or {}).get("proof", []) if p["url"] == arg), None)
+                if not p:
+                    continue
+                v, why, extra = proof_verdict(p, look)
+                _proof_apply(L, lid, arg, v, why, extra, now, wakes)
+            elif kind == "cond":
+                x = L.get(lid)
+                if not x or x["state"] != "waiting":
+                    continue
+                met, why = cond_met(x["until"], look, now)
+                if met:
+                    def f(y, why=why):
+                        if y["state"] != "waiting":
+                            return False
+                        y["state"], y["woke"], y["until_was"], y["until"] = "doing", now, y["until"]["text"], None
+                        return True
+                    if baton_set(L, lid, f, f"woke: {why}", now):
+                        y = L.get(lid)
+                        wakes.append(_wake(y, f"its wait is over ({why})"))
+                        if y.get("want_done"):            # a pending proof: check it again now
+                            for p in y.get("proof", []):
+                                if p.get("status") == "pending":
+                                    v, w2, ex = proof_verdict(p, look)
+                                    _proof_apply(L, lid, p["url"], v, w2, ex, now, wakes)
+            elif kind == "gone":
+                def f(y, h=arg):
+                    if y.get("holder") != h:
+                        return False
+                    y["holder"], y["hsince"] = "copilot" + (f":{y['cop']}" if y.get("cop") else ""), now
+                    y.pop("hname", None)
+                    return True
+                if baton_set(L, lid, f, f"holder {arg} closed: back to its copilot", now):
+                    wakes.append(_wake(L.get(lid), f"its holder {arg} closed"))
+            elif kind == "stale":
+                baton_set(L, lid, lambda y: not y.get("stale") and (y.update(stale=True) or True),
+                          "stale: no update for 48 h (shown to the owner as needing them)", now, touch=False)
+            elif kind == "ping":
+                if baton_set(L, lid, lambda y: not y.get("stale_ping") and (y.update(stale_ping=now) or True),
+                             "no update for 12 h: holder woken", now, touch=False):
+                    wakes.append(_wake(L.get(lid), "no update for 12 h: move it on, wait it on a condition, or say it needs the owner"))
+        except Exception as ex:                    # one bad line never stops the rest
+            print("asks tick:", lid, ex, file=sys.stderr, flush=True)
+    return wakes
+
+
+def _proof_apply(L, lid, url, v, why, extra, now, wakes):
+    def f(y):
+        p = next((p for p in y.get("proof", []) if p["url"] == url), None)
+        if not p:
+            return False
+        was = (p.get("status"), y["state"])
+        p.update(status={"ok": "ok", "pending": "pending", "failed": "failed", "stale": "stale"}[v], why=why, checked=now)
+        if v == "ok" and y.get("want_done"):
+            y["state"], y["until"] = "done", None
+            y.pop("want_done", None)
+        elif v == "pending" and extra and y["state"] != "waiting":
+            y["state"], y["until"] = "waiting", extra
+        elif v == "stale" and extra:
+            new = gh_url("run", extra["newer"])
+            if not any(q["url"] == new for q in y["proof"]):
+                y["proof"].append({"url": new, "kind": "run", "status": "checking", "t": now, "replaces": url})
+        elif v == "failed" and y["state"] == "waiting" and (y.get("until") or {}).get("key") == gh_key(url)[1]:
+            y["state"], y["until"] = "doing", None
+        return (p["status"], y["state"]) != was
+    if baton_set(L, lid, f, why + {"ok": "", "pending": "", "failed": ": the line stays open", "stale": ": checking the newer run"}[v], now):
+        y = L.get(lid)
+        if v in ("failed", "stale"):
+            wakes.append(_wake(y, f"its proof didn't hold: {why}"))
+
+
+def _wake(x, why):
+    return {"id": x["id"], "holder": x.get("holder", ""), "cop": x.get("cop", ""), "why": why,
+            "words": _clean1(x.get("part") or x["words"], 160)}
+
+
+def match(L, text, n=5):
+    """open lines whose words share the most words with text"""
+    ws = set(re.findall(r"[a-z0-9#]{3,}", str(text).lower()))
+    out = []
+    for x in L.load()["lines"]:
+        if x["state"] not in OPEN:
+            continue
+        s = len(ws & set(re.findall(r"[a-z0-9#]{3,}", (x["words"] + " " + x.get("part", "")).lower())))
+        if s:
+            out.append((s, x))
+    return [x for s, x in sorted(out, key=lambda t: -t[0])[:n] if s >= max(1, min(3, len(ws) // 3))]
+
+
+def line_text(x, now=None, full=True):
+    now = now or time.time()
+    h = x.get("holder", "")
+    st = show_state(x["state"]) + (" · stale" if x.get("stale") else "")
+    if x["state"] == "waiting" and x.get("until"):
+        st += " " + x["until"]["text"] + (" (no machine check: give it a real condition)" if x["until"]["kind"] == "text" else "")
+    pr = [p for p in x.get("proof", [])]
+    s = (f"- {x['id']} [{st}] held by {h}{' “' + x['hname'] + '”' if x.get('hname') else ''} · "
+         f"{time.strftime('%d %b %H:%M', time.localtime(x['t']))} in {_where_text(x.get('where'))}"
+         + ("" if x.get("by") == "owner" else f" (filed by {x.get('by')}, not the owner's words)") + ": "
+         + "“" + (x["words"] if full else _clean1(x["words"], 90)) + "”")
+    if x.get("part"):
+        s += f" → part: {x['part']}"
+    if x.get("into"):
+        s += f" → {x['state']} into {', '.join(x['into'])}"
+    if full:
+        if pr:
+            s += " · proof: " + "; ".join(f"{p['url']} ({p.get('status')}{': ' + p['why'] if p.get('why') else ''})" for p in pr[-3:])
+        if x.get("note"):
+            s += f" · note: {x['note']}"
+        if x.get("tracker"):
+            s += f" · tracker {x['tracker']}"
+    return s
+
+
+# ── CLI ──
+def _home():
+    return os.path.join(os.environ.get("TOKENBATON_HOME") or os.path.expanduser("~/.claude-accounts"), "copilot", "asks.json")
+
+
+def _alive_pane(pid):
+    sock = os.environ.get("TOKENBATON_TMUX_SOCKET", "").strip()
+    try:
+        r = subprocess.run(["tmux", *(["-L", sock] if sock else []), "display-message", "-p", "-t", pid, "#{pane_id}"],
+                           capture_output=True, text=True, timeout=5)
+        return r.returncode == 0 and r.stdout.strip() == pid
+    except (OSError, subprocess.TimeoutExpired):
+        return True                                 # can't tell: assume it is (never steal on a guess)
+
+
+def main(argv):
+    args = list(argv)
+    me = os.environ.get("TMUX_PANE", "")
+    if "--as" in args:
+        i = args.index("--as")
+        me = args[i + 1] if i + 1 < len(args) else ""
+        del args[i:i + 2]
+    L = Ledger(_home())
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    cmd, rest = args[0], args[1:]
+    flag = lambda f: (f in rest) and (rest.remove(f) or True)
+    need_me = cmd in ("take", "release", "wait", "needs", "done", "note", "new")
+    if need_me and not re.fullmatch(r"%\d{1,6}", me):
+        print("tokenbaton-asks: run it inside a tmux session (TMUX_PANE), or pass --as %N", file=sys.stderr)
+        return 2
+    try:
+        if cmd == "list":
+            alll, mine = flag("--all"), flag("--mine")
+            xs = [x for x in L.load()["lines"] if (alll or x["state"] in OPEN) and (not mine or x.get("holder") == me)]
+            for x in xs:
+                print(line_text(x, full=False))
+            if not xs:
+                print("no lines" + (" held by " + me if mine else " open"))
+            return 0
+        if cmd == "show":
+            x = L.get(rest[0]) if rest else None
+            if not x:
+                print("no such line", file=sys.stderr)
+                return 1
+            print(line_text(x))
+            for h in x.get("hist", []):
+                print(f"  {time.strftime('%d %b %H:%M', time.localtime(h['t']))} {h['by']}: {h['text']}")
+            return 0
+        if cmd == "find":
+            xs = match(L, " ".join(rest))
+            for x in xs:
+                print(line_text(x, full=False))
+            if not xs:
+                print("no open line matches")
+            return 0
+        if cmd == "new":
+            take = flag("--take")
+            anyway = flag("--anyway")
+            text = " ".join(rest)
+            held = [x for x in match(L, text) if str(x.get("holder", "")).startswith("%") and x["holder"] != me and _alive_pane(x["holder"])]
+            if held and not anyway:
+                print("these open lines look like the same work and another session holds them:", file=sys.stderr)
+                for x in held:
+                    print("  " + line_text(x, full=False), file=sys.stderr)
+                print("talk to its holder, or pass --anyway if this really is different", file=sys.stderr)
+                return 3
+            r = apply(L, {"new": text, **({"holder": me} if take else {"holder": "copilot"})}, me, _alive_pane)
+            print(f"filed {r['id']}" + (f", held by {me}" if take else ""))
+            return 0
+        lid = rest[0] if rest else ""
+        more = " ".join(rest[1:])
+        op = {"take": lambda: {"id": lid, "take": True},
+              "release": lambda: {"id": lid, "release": True, "note": more},
+              "wait": lambda: {"id": lid, "state": "waiting", "until": rest[1] if len(rest) > 1 else "",
+                               "note": " ".join(rest[2:])},
+              "needs": lambda: {"id": lid, "state": "needs", "note": more},
+              "done": lambda: {"id": lid, "state": "done", "proof": rest[1] if len(rest) > 1 else ""},
+              "note": lambda: {"id": lid, "note": more}}.get(cmd)
+        if not op:
+            print(f"unknown command {cmd!r}; see tokenbaton-asks --help", file=sys.stderr)
+            return 2
+        r = apply(L, op(), me, _alive_pane)
+        x = L.get(r["id"])
+        print(f"{r['id']}: {show_state(x['state'])}" + (" (proof is being checked; the line closes once it holds)" if cmd == "done" else ""))
+        return 0
+    except ValueError as ex:
+        print(f"tokenbaton-asks: {ex}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

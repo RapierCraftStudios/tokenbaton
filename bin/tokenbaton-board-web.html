@@ -1016,6 +1016,18 @@ svg.bars{height:auto}
 .tkhist{max-height:150px;overflow-y:auto;font-size:11px;color:var(--text2);display:grid;gap:2px}.tkhist small{color:var(--faint);font-variant-numeric:tabular-nums;margin-right:4px}.tkhist em{font-style:normal;color:var(--faint);font-size:10px}
 .tkdone{padding:3px 12px;font-size:10.5px;color:var(--faint);border-top:1px solid var(--line);cursor:pointer}.tkdone:hover{color:var(--dim)}
 .tkx{font-size:11px;padding:1px 8px;justify-self:start}
+/* the owner-asks ledger: needs you + changed since you looked; the rest folded */
+#copasks .trbar{display:flex;align-items:center;padding:5px 12px;cursor:pointer;gap:7px;flex-shrink:0}#copasks .trbar em{font-style:normal;text-transform:none;letter-spacing:0}
+.ak{padding:6px 12px 7px 10px;border-top:1px solid var(--line);border-left:2px solid transparent;font-size:12px;cursor:pointer;min-width:0}
+.ak.s-needs,.ak.stale{border-left-color:var(--acc)}.ak.open{background:var(--panel2);cursor:default}.ak.chg .akw::before{content:"● ";color:var(--acc);font-size:9px}
+.akh{display:flex;gap:7px;align-items:baseline;min-width:0}.akst{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--dim);white-space:nowrap;flex:none}
+.ak.s-needs .akst,.ak.stale .akst{color:var(--acc)}.akw{color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.ak.open .akw{white-space:pre-wrap;overflow-wrap:anywhere}.akm{margin-top:2px;color:var(--dim);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ak.open .akm{white-space:normal}.akm a{color:var(--hl);text-decoration:none}.akp{font-size:11px;color:var(--text2)}
+.akb{margin-top:6px;display:grid;gap:5px;cursor:auto}.akbtn{display:flex;gap:6px;flex-wrap:wrap}.akbtn .btn{font-size:11px;padding:1px 8px}
+.akall{padding:4px 12px;font-size:10.5px;color:var(--faint);border-top:1px solid var(--line);cursor:pointer}
+.akgrp{padding:5px 12px 2px;font-size:10px;color:var(--faint);letter-spacing:.08em;text-transform:uppercase}
+@media (max-width:699px),(pointer:coarse){.ak{min-height:44px;padding:8px 12px}.akw{font-size:14px}.akm{font-size:12px}.akall,#copasks .trbar{min-height:44px;display:flex;align-items:center}.akbtn .btn{min-height:44px;padding:0 14px;font-size:13px}}
 
 /* voice dictation (bin/voice) */
 @keyframes vpulse{0%{box-shadow:0 0 0 0 oklch(0.62 0.2 25 / .6)}100%{box-shadow:0 0 0 9px oklch(0.62 0.2 25 / 0)}}
@@ -3695,6 +3707,7 @@ function notesHTML(it) {
   const M = msgsHTML(it) + trkFailHTML(it);
   const N = [...(it.mem || []).map(n => n.op === "failed" ? `couldn't remember ${n.name}${n.error ? " (" + n.error + ")" : ""}` : `${n.op} ${n.name}`),
     ...(it.trk || it.activity?.track || []).filter(n => n.op !== "failed").map(n => `${n.op} tracker ${named(n.title || n.id)}`),
+    ...(it.asks || []).map(n => n.op === "failed" ? `couldn't update ask ${n.id}${n.error ? " (" + n.error + ")" : ""}` : `${n.op} ask ${n.id}${n.into ? " → " + [].concat(n.into).join(", ") : ""}`),
     ...(it.ret || []).map(n => String(n).replace(/^retired \S+: /, "retired: "))];
   if (!N.length) return M;
   const t = N.join(" · ");
@@ -3884,7 +3897,7 @@ function copTurnEvent(a, ev) {
   copEvent(a, ev);
   if (ev.t === "sketch") { (a.sk = a.sk || []).push(ev); skArrived(ev); }
   if (ev.t === "done" && ev.copnotes?.length) { toast(ev.copnotes.join(" · ")); poll(); }
-  if (ev.t === "done") { a.live = false; a.doneAt = Date.now(); a.acts = ev.actions || []; a.mem = ev.memory || []; a.copnotes = ev.copnotes || []; a.msgs = ev.msgs || []; if (a.msgs.length) setTimeout(() => copAutoSync(false, true), 300); a.trk = ev.trackers || []; a.ret = ev.retired || []; if (a.trk.length || a.ret.length) poll(); a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
+  if (ev.t === "done") { a.live = false; a.doneAt = Date.now(); a.acts = ev.actions || []; a.mem = ev.memory || []; a.copnotes = ev.copnotes || []; a.msgs = ev.msgs || []; if (a.msgs.length) setTimeout(() => copAutoSync(false, true), 300); a.trk = ev.trackers || []; a.asks = ev.asks || []; a.ret = ev.retired || []; if (a.trk.length || a.ret.length || a.asks.length) poll(); a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
   else if (ev.t === "aa") { const c = (a.acts || [])[ev.i]; if (c) aaSet(c, ev.aa); }
 }
 // read one NDJSON response into the reply. A stream that goes quiet (a phone that slept: the socket is dead but never
@@ -4533,17 +4546,17 @@ async function memAct(b) {
 // closes), closed by a tap above it, a swipe down or ✕. The Decisions badge stands out when something needs the owner (a
 // session asking, an open question); nothing opens by itself. The views and session filters are in a menu (☰). ──
 const NARROW_MQ = matchMedia("(max-width:699px)"), narrow = () => NARROW_MQ.matches;
-const PF_B = [["track", "Trackers", "coptrack", ""], ["goals", "Goals", "copgoals", ""], ["tasks", "Tasks", "coptasks", ""], ["watches", "Watches", "copwatches", ""]];
+const PF_B = [["asks", "Asks", "copasks", ""], ["track", "Trackers", "coptrack", ""], ["goals", "Goals", "copgoals", ""], ["tasks", "Tasks", "coptasks", ""], ["watches", "Watches", "copwatches", ""]];
 const ctList = () => (D.coptasks || []).filter(t => t.state === "asked" || t.state === "answered" || (t.state === "reported" && now - (t.tc || t.t) < 1800));
 const goalList = () => (D.goals || []).filter(g => g.status === "active" || g.status === "paused" || now - (g.ended || 0) < 86400);
 // status (trackers, tasks, goals, watches) behind one line; drawn only while it is open (the line itself is counts)
 const statOpen = () => COP.open && (narrow() ? BS.k === "status" : WAIT.stat);
 function statMeta() {
-  const ks = (D.trackers || []).filter(k => !tkClosed(k)), T = ctList();
-  return {trk: ks.length, bad: ks.filter(k => k.status === "blocked").length + (D.trackers || []).filter(k => k.status === "failed" && now - (k.ended || 0) < 3600).length,
+  const ks = (D.trackers || []).filter(k => !tkClosed(k)), T = ctList(), A = akMeta();
+  return {asks: A.open, aneed: A.need, achg: A.chg, trk: ks.length, bad: A.need + ks.filter(k => k.status === "blocked").length + (D.trackers || []).filter(k => k.status === "failed" && now - (k.ended || 0) < 3600).length,
     tasks: T.length, tnew: T.filter(t => t.state === "answered").length, goals: goalList().length, watches: (D.watches || []).filter(w => w.state === "active").length};
 }
-function statDraw() { if (!statOpen()) return; trackDraw(); goalsDraw(); watchesDraw(); copTasks(); }
+function statDraw() { if (!statOpen()) return; asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); copTasks(); }
 function foldMeta() {          // what the phone's two targets and the desktop's two bars count
   const it = decLive();
   return {dec: {n: it.length, hot: it.some(x => x.kind === "session" || x.kind === "question")}, stat: statMeta()};
@@ -4554,10 +4567,11 @@ function copWaitSync() {       // desktop: the "waiting on you" bar and the stat
   w.classList.toggle("hidden", !n && !later && !retired); w.classList.toggle("open", WAIT.open);
   const wh = `<b>Waiting on you</b><span class="cn${n ? " need" : ""}">${n}</span><span class="cwn">${esc(n ? decNext() : "nothing right now" + (later ? `, ${later} snoozed` : ""))}</span>${CI.chev}`;
   const wb = $(".cwbar", w); if (wb._h !== wh) { wb._h = wh; wb.innerHTML = wh; }
-  const any = S.trk || S.tasks || S.goals || S.watches;
+  const any = S.asks || S.trk || S.tasks || S.goals || S.watches;
   s.classList.toggle("hidden", !any); s.classList.toggle("open", WAIT.stat);
   const it = (k, l, x) => k ? `<span><span class="cn">${k}</span> ${l}${x || ""}</span>` : "";
-  const sh = it(S.trk, "tracking", S.bad ? ` · <em>${S.bad} need you</em>` : "") + it(S.tasks, S.tasks === 1 ? "task" : "tasks", S.tnew ? ` · <em>${S.tnew} new</em>` : "")
+  const sh = it(S.asks, S.asks === 1 ? "ask" : "asks", (S.aneed ? ` · <em>${S.aneed} need you</em>` : "") + (S.achg ? ` · <em>${S.achg} changed</em>` : ""))
+    + it(S.trk, "tracking", S.bad - S.aneed ? ` · <em>${S.bad - S.aneed} need you</em>` : "") + it(S.tasks, S.tasks === 1 ? "task" : "tasks", S.tnew ? ` · <em>${S.tnew} new</em>` : "")
     + it(S.goals, S.goals === 1 ? "goal" : "goals") + it(S.watches, S.watches === 1 ? "watch" : "watches") + CI.chev;
   const sb = $(".csbar", s); if (sb._h !== sh) { sb._h = sh; sb.innerHTML = sh; }
 }
@@ -4565,7 +4579,7 @@ function copFoldSync() {       // phone: two targets over the input (waiting on 
   copWaitSync();
   if (!narrow() || !COP.open) return;
   const bar = $("#copbar"); if (!bar) return;
-  const M = foldMeta(), S = M.stat, sn = S.trk + S.tasks + S.goals + S.watches, need = S.bad + S.tnew;
+  const M = foldMeta(), S = M.stat, sn = S.asks + S.trk + S.tasks + S.goals + S.watches, need = S.bad + S.tnew + S.achg;
   const h = (M.dec.n ? `<button class="cbadge cwait${M.dec.hot ? " hot" : ""}" data-sheet="dec" title="Waiting on you" aria-label="Waiting on you: ${M.dec.n}"><b>${M.dec.n}</b><span>${esc(decNext())}</span></button>` : "")
     + (sn ? `<button class="cbadge cstat" data-sheet="status" title="Status" aria-label="Status${need ? ": " + need + " need you" : ""}"><span>Status</span>${need ? `<b>${need}</b>` : ""}</button>` : "");
   if (bar._h !== h) { bar._h = h; bar.innerHTML = h; }
@@ -4644,6 +4658,59 @@ function copTasks() {
     (CT_X ? `<div class="trlist">${[...ans, ...done.filter(t => CT_OPEN.has(t.id))].sort((a, b) => (b.ta || b.t) - (a.ta || a.t)).concat(asked.slice().reverse(), done.filter(t => !CT_OPEN.has(t.id)).reverse()).map(card).join("")}</div>` : "");
   if (el.innerHTML !== h) el.innerHTML = h;
 }
+// ── the owner-asks ledger: one line per thing you asked for (your words, when and where, who holds it, its state).
+// Shown: what needs you and what changed since you last looked; everything else folded under "all lines" ──
+const AK = {x: new Set(), all: false, view: null, postT: 0};
+const AKST = {doing: "doing", waiting: "waiting", needs: "needs you", done: "done", split: "split", merged: "merged", noask: "not an ask"};
+const akOpen = x => x.state === "doing" || x.state === "waiting" || x.state === "needs";
+const akSeen = () => AK.view ?? (D.asks?.seen || 0);
+const akChanged = x => Math.max(x.upd || 0, x.seen_upd || 0) > akSeen() && x.upd_by !== "owner";
+const akNeed = x => x.state === "needs" || (x.stale && akOpen(x));
+function akMeta() {
+  const L = D.asks?.lines || [];
+  return {open: L.filter(akOpen).length, need: L.filter(akNeed).length, chg: L.filter(x => akChanged(x) && !akNeed(x)).length};
+}
+const akWhere = w => !w ? "" : w.kind === "copilot" ? (w.cop ? `${w.name || w.cop} copilot` : "copilot") : w.kind === "filed" ? `filed by ${named(w.by || "")}` : `${named(w.pid || "")} ${w.kind === "terminal" ? "terminal" : "reply box"}`;
+const akDay = t => { const d = new Date(t * 1000); return (Date.now() - d < 86400e3 && d.getDate() === new Date().getDate() ? "" : d.toLocaleDateString([], {day: "numeric", month: "short"}) + " ") + ghm(t); };
+function akRow(x) {
+  const open = AK.x.has(x.id), st = AKST[x.state] || x.state, pr = (x.proof || []).slice(-1)[0];
+  const until = x.state === "waiting" && x.until ? ` · ${esc(x.until.text)}${x.until.kind === "text" ? " (no check)" : ""}` : "";
+  const proof = pr ? ` · <a href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer" title="${esc(pr.why || pr.status)}">${pr.status === "ok" ? "✓" : pr.status === "failed" || pr.status === "stale" ? "✕" : "…"} ${esc(tkLink(pr.url))}</a>` : "";
+  const words = x.part ? `${x.part} — “${x.words}”` : x.words;
+  const body = !open ? "" : `<div class="akb">${x.note ? `<div class="akp">${esc(named(x.note))}</div>` : ""}
+      ${(x.proof || []).length > 1 ? `<div class="akp">${x.proof.map(p => `<a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(tkLink(p.url))}</a> ${esc(p.why || p.status)}`).join("<br>")}</div>` : ""}
+      <div class="tkhist">${(x.hist || []).slice().reverse().map(h => `<div><small>${ghm(h.t)}</small>${esc(named(h.text))} <em>· ${esc(named(h.by))}</em></div>`).join("")}</div>
+      <div class="akbtn">${String(x.holder || "").startsWith("%") && byId(x.holder) ? `<button class="btn" data-cto="${esc(x.holder)}">Open ${esc(named(x.holder))}</button>` : ""}
+        ${akOpen(x) ? `<button class="btn" data-akop="noask" data-id="${esc(x.id)}">Not an ask</button>` : `<button class="btn" data-akop="reopen" data-id="${esc(x.id)}">Reopen</button>`}
+        ${akOpen(x) && String(x.holder || "").startsWith("%") ? `<button class="btn" data-akop="release" data-id="${esc(x.id)}">Back to the copilot</button>` : ""}</div></div>`;
+  return `<div class="ak s-${esc(x.state)}${x.stale ? " stale" : ""}${akChanged(x) ? " chg" : ""}${open ? " open" : ""}" data-ak="${esc(x.id)}">
+    <div class="akh"><span class="akst">${esc(st)}${x.stale && akOpen(x) ? " · stale" : ""}</span><span class="akw" title="${esc(words)}">${esc(words)}</span></div>
+    <div class="akm">${esc(x.id)} · ${akDay(x.t)} · ${esc(akWhere(x.where))} · held by ${esc(named(x.hn || x.holder || ""))}${until}${proof}${x.into ? ` · → ${esc(x.into.join(", "))}` : ""}</div>${body}</div>`;
+}
+function asksDraw() {
+  const el = $("#copasks"); foldSoon(); if (!el || !statOpen()) { AK.view = null; return; }
+  const L = (D.asks?.lines || []).slice().reverse();
+  if (!L.length) { if (el.innerHTML) el.innerHTML = ""; return; }
+  if (AK.view === null) {                     // you are looking now: changes are marked against your last look, once
+    AK.view = D.asks?.seen || 0;
+    if (Date.now() - AK.postT > 10e3) { AK.postT = Date.now(); api("/api/asks", {op: "seen"}).then(j => { if (D.asks) D.asks.seen = j.seen; }).catch(() => {}); }
+  }
+  const need = L.filter(akNeed), chg = L.filter(x => akChanged(x) && !akNeed(x)), shown = new Set([...need, ...chg].map(x => x.id));
+  const rest = L.filter(x => !shown.has(x.id)), M = akMeta();
+  const grp = (t, xs) => xs.length ? `<div class="akgrp">${t} · ${xs.length}</div>` + xs.map(akRow).join("") : "";
+  const h = `<div class="cth trbar" data-akall><b>asks</b><span class="trn">${M.open}</span>${M.need ? `<em>${M.need} need you</em>` : ""}${M.chg ? `<em>${M.chg} changed</em>` : ""}<span class="sp"></span></div>` +
+    `<div class="trlist">${need.map(akRow).join("")}${chg.map(akRow).join("")}` +
+    (!need.length && !chg.length ? `<div class="akgrp">nothing needs you; nothing changed since you last looked</div>` : "") +
+    (rest.length ? `<div class="akall" data-akall>${AK.all ? "▾" : "▸"} all ${rest.length} other lines</div>` +
+      (AK.all ? grp("doing", rest.filter(x => x.state === "doing")) + grp("waiting", rest.filter(x => x.state === "waiting"))
+        + grp("done", rest.filter(x => x.state === "done")) + grp("split, merged, not an ask", rest.filter(x => !akOpen(x) && x.state !== "done")) : "") : "") + `</div>`;
+  if (el.innerHTML !== h) el.innerHTML = h;
+}
+async function akAct(op, id) {
+  const req = op === "noask" ? {op: "set", id, state: "noask", note: "the owner: not an ask"} : op === "reopen" ? {op: "set", id, state: "doing", note: "reopened by the owner"} : {op: "set", id, release: true, note: "the owner gave it back to the copilot"};
+  try { await api("/api/asks", req); poll(); } catch (e) { toast(e.message, true); }
+}
+
 // ── trackers: things the copilot keeps track of for the owner, live; one row each, click for history and links ──
 const TK = {open: LS("baton.tkopen", true), x: new Set(), done: false};
 const TKS = {"on track": "ok", waiting: "wait", blocked: "blk", done: "done", failed: "fail"};
@@ -4674,7 +4741,7 @@ function trackDraw() {
         <button class="btn tkx" data-tkx="${esc(k.id)}">Stop tracking</button></div>`;
     return `<div class="tk s-${sc}${open ? " open" : ""}${fade}" data-tk="${esc(k.id)}"><div class="tkh"><b title="${esc(k.title)}">${esc(named(k.title))}</b><span class="tkst">${esc(k.status)}</span><span class="sp"></span>${eta}</div>
       ${steps ? `<div class="tks">${steps}</div>` : ""}
-      <div class="tkn"><small>updated ${ago2(k.upd)}${k.upd_by === "baton" ? " by baton" : ""}${k.blocked_by && k.status === "blocked" ? " · " + esc(named(k.blocked_by.replace(/^session /, ""))) : ""} · </small>${esc(named(k.note || ""))}</div>${body}</div>`; };
+      <div class="tkn"><small>${k.ask ? `${esc(k.ask)} · ${esc(named(k.hn || ""))} · ` : ""}${k.proofwhy ? `<b>${esc(k.proofwhy)}</b> · ` : ""}updated ${ago2(k.upd)}${k.upd_by === "baton" ? " by baton" : ""}${k.blocked_by && k.status === "blocked" ? " · " + esc(named(k.blocked_by.replace(/^session /, ""))) : ""} · </small>${esc(named(k.note || ""))}</div>${body}</div>`; };
   const cnt = {}; act.forEach(k => { cnt[k.status] = (cnt[k.status] || 0) + 1; });
   const sum = ["blocked", "waiting", "on track"].filter(s => cnt[s]).map(s => `<em class="${TKS[s]}">${cnt[s]} ${s}</em>`).join("");
   const order = k => ({blocked: 0, failed: 1, waiting: 2, "on track": 3, done: 4})[k.status] ?? 5;
@@ -4910,6 +4977,14 @@ function copInit() {
     const o = e.target.closest("[data-cto]"); if (o) { place(o.dataset.cto); return; }
     const b = e.target.closest("[data-gc]"); if (b) { goalCtl(b); return; }
     const x = e.target.closest("[data-gx]"); if (x) { const id = x.dataset.gx; GB.x.has(id) ? GB.x.delete(id) : GB.x.add(id); goalsDraw(); }
+  });
+  $("#copasks").addEventListener("click", e => {
+    if (e.target.closest("a")) return;
+    const o = e.target.closest("[data-cto]"); if (o) { e.stopPropagation(); place(o.dataset.cto); return; }
+    const b = e.target.closest("[data-akop]"); if (b) { e.stopPropagation(); akAct(b.dataset.akop, b.dataset.id); return; }
+    if (e.target.closest("[data-akall]")) { AK.all = !AK.all; asksDraw(); return; }
+    if (e.target.closest(".akb")) return;
+    const r = e.target.closest("[data-ak]"); if (r) { const id = r.dataset.ak; AK.x.has(id) ? AK.x.delete(id) : AK.x.add(id); asksDraw(); }
   });
   $("#coptrack").addEventListener("click", async e => {
     if (e.target.closest("[data-tkfold]")) { if (narrow()) return; TK.open = !TK.open; localStorage.setItem("baton.tkopen", JSON.stringify(TK.open)); trackDraw(); return; }
@@ -5323,7 +5398,7 @@ function snapBoot() {
   if (!j?.sessions) return;
   j.events = []; D = j; D.all = j.sessions; D.archived = j.sessions.filter(s => s.archived); D.sessions = j.sessions.filter(s => !s.archived);
   now = j.now; $("#live").classList.add("off");      // not live until the first poll is back
-  render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); decDraw();
+  render(); copTasks(); asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); decDraw();
 }
 async function poll1() {
   const ac = new AbortController(), to = setTimeout(() => ac.abort(), 20000);
@@ -5362,7 +5437,7 @@ function took(txt, date) {                  // an /api/sessions answer: this win
     if (!booted && !phone()) (window.requestIdleCallback || setTimeout)(() => { skfWarm(); skWarm(); }, {timeout: 4000});   // not on a phone: the drawing code is a big download on mobile data, so a sketch loads when opened   // the drawing code, ready before it's needed
     booted = true;
     for (const id of pendingNew.filter(byId)) { pendingNew = pendingNew.filter(x => x !== id); placeNew(id); }
-    render(); copTasks(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); dsCheck(j.dstore); skCheck(j.sketch); artCheck(j.arts); ghOpensCheck(j.ghts);
+    render(); copTasks(); asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); dsCheck(j.dstore); skCheck(j.sketch); artCheck(j.arts); ghOpensCheck(j.ghts);
   } catch (e) { console.warn("sessions", e); }
 }
 const byId = id => (D.all || D.sessions).find(s => s.id === id);

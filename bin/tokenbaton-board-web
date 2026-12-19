@@ -659,7 +659,7 @@ def _body_build():
             "events": events_since(now - 900)[-200:],          # the page keeps only events newer than its last one
             "coptasks": cop_tasks_public(), "ws": ws_stamp(),
             "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(), "ghts": ght_stamp(),
-            "watches": watches_public(), "trackers": trackers_public(), "decisions": decisions_public(), "dstore": dec_stamp(),
+            "watches": watches_public(), "trackers": trackers_public(), "asks": asks_public(), "decisions": decisions_public(), "dstore": dec_stamp(),
             "copilots": pcop_public()}
     tail = json.dumps(live, ensure_ascii=False)[:-1] + ", " + frag + "}"
     etag = 'W/"%s"' % hashlib.sha1(tail.split(",", 1)[1].encode()).hexdigest()[:24]   # all but "now": a weak tag
@@ -5372,6 +5372,32 @@ tracker: a live row at the top of the panel that answers "where is X right now".
    wants. ACTIVE TRACKERS in the snapshot lists them: keep them current whenever you learn something, also in wake turns.
    You may have 30 open trackers (done, failed and STALE ones, 7 days without an update, don't count). A block baton
    refuses comes back as "FAILED: tracker k1 not created: <reason>" in your next snapshot: that tracker does not exist.
+   Every tracker is a view over a line of the OWNER ASKS ledger: name it with "ask": "aN" when you create the
+   tracker; without one baton files a line from its title. A tracker you call done shows done only once its line has a
+   checked proof (its linked PR merged, run green); until then the strip says it needs proof.
+
+Owner asks ledger: baton writes down everything the user says to you (and sends to a session) as a line in OWNER ASKS,
+in their exact words, with where and when, who holds it and its state. You never file their words yourself and you
+never drop a line; you keep each line true, applied at once, no card:
+```baton-action
+{"do": "ask", "id": "a12", "state": "waiting", "until": "pr:owner/repo#44771", "holder": "%38", "note": "after the release PR merges"}
+```
+   state: doing | waiting (needs "until") | needs you (the user must decide or do something; say what in "note") |
+   done (needs "proof": a PR URL (merged), an Actions run URL (green), a commit URL (on the default branch), an issue
+   URL, or a page URL that answers 200; baton checks it: an open PR turns the line into "waiting until merged" and
+   closes it on merge; a stale run is flagged and the newer run checked; a failed check keeps it open and wakes you) |
+   noask (a question you answered or chatter; "note" says why; it stays listed). until: time:09:15 | time:+2h |
+   pr:owner/repo#N | run:URL | host:main-pc | idle:%N | line:aN; when it is met baton moves the line to doing and wakes
+   its holder (you with a LEDGER line in a wake turn; a session with a held send). Free text is kept but shown as
+   needing a real condition. holder: "%N" (that session does it), "copilot" (you), or "copilot:KEY". Hand a line to
+   the session you send the work to, in the same turn as its send card. A session that tries to take a line another
+   live session holds is refused (that is how two sessions never fix the same CI failure). One message with several
+   asks: {"do": "ask", "split": "a12", "into": ["fast checks", "census corrections", "#44771 check"]}; the same ask
+   twice: {"do": "ask", "merge": "a15", "into": "a12"}; a to-do of your own the user agreed to (an after-release list):
+   {"do": "ask", "new": "Linux identity count", "until": "pr:owner/repo#N", "holder": "copilot"}. Sessions update their
+   own lines with `tokenbaton-asks` (list, take, wait, needs, done aN URL); tell a session its line id when you hand it
+   one. OWNER ASKS shows new and changed lines in full and the rest by id; read lines in full with a
+   baton-read block {"ask": "a12"} (or {"ask": ["a12", "a15"]}, or {"ask": "open"}). A line with no update for 12 h wakes its holder; at 48 h the user sees it as stale.
 
 Names: the user knows sessions by name. In your text always call a session by its name, never by its %id (ids are only
 for the JSON in action and read blocks).
@@ -5595,6 +5621,14 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
                             if ctx else not (k.get("cop") and k["cop"] in {e["key"] for e in val}))
     if ksec:
         lines += [ksec, ""] if lines[-1] == "" else ["", ksec, ""]
+    nxt = {} if nxt is None else nxt
+    try:
+        asec = asks_section(ctx, val, mine, seen, nxt)
+    except Exception as e:                          # a snapshot never fails for want of it
+        asec = ""
+        print("asks section:", e, file=sys.stderr, flush=True)
+    if asec:
+        lines += [asec, ""] if lines[-1] == "" else ["", asec, ""]
     keep = set(keep)
     prev = (seen or {}).get("sess")                # {pid: signature} of the lines the copilot last saw in full; None: all new
     nxt = {} if nxt is None else nxt
@@ -8242,7 +8276,7 @@ def cop_run_stream(r, after, write):
 # ── what the copilot did: built by baton from what it actually sent and ran, never from the copilot's own text ──
 COP_ACT_F = os.path.join(COP_DIR, "activity.jsonl")
 SECTION_RE = re.compile(r"^(BATON SNAPSHOT|OPEN TASKS|SESSIONS|TABS|FOCUSED SESSION|COPILOT MEMORY|PROJECT MEMORY|STANDING APPROVALS|"
-                        r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|DECISION CHANGES|WORKSTREAMS|ACTIVE WATCHES|ACTIVE TRACKERS|COPILOT MESSAGES)\b")
+                        r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|DECISION CHANGES|WORKSTREAMS|ACTIVE WATCHES|ACTIVE TRACKERS|OWNER ASKS|COPILOT MESSAGES)\b")
 
 
 def cop_sections(prompt):
@@ -9691,6 +9725,10 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
                 txt = watch_read(r["watch"])
                 note_read("watch", r["watch"], txt)
                 res.append(f"WATCH {r['watch']}:\n" + txt)
+            elif "ask" in r:                             # ledger lines in full ("aN", a list of them, or "open": every open one)
+                txt = asks_read(r["ask"])
+                note_read("ask", r["ask"], txt)
+                res.append(f"ASK {r['ask']}:\n" + txt)
             elif "task" in r:
                 tk = next((t for t in cop_tasks() if t["id"] == str(r["task"])), None)
                 txt = (f"sent to {tk['to']} \"{tk['label']}\": {tk['q']}\nanswer: "
@@ -9706,6 +9744,12 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         c.setdefault("cid", f"{rec['id']}.{i}")
     mem_notes = mem_apply(full)
     track_notes = track_apply(full)
+    try:                                           # the ledger: ask blocks applied at once; a track naming its line binds
+        ask_notes = asks_apply(full)
+        asks_bind_tracks(full)
+    except Exception as ex:
+        ask_notes = []
+        print("asks:", ex, file=sys.stderr, flush=True)
     hop = max([0] + [int(h) for h in re.findall(r"\(hop (\d+)", msg)])
     cop_notes = pcop_apply(full, hop)              # open / close / message: applied at once (they touch no session)
     msg_ids = re.findall(r"^message ([0-9a-f]{8}) to ", "\n".join(cop_notes), re.M)   # their delivery records' ids
@@ -9728,7 +9772,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     except Exception as ex:
         print("decisions:", ex, file=sys.stderr, flush=True)
     cop_log(ev="turn", t=t_turn, msg=msg[:2000], focus=focus, answer=full[-4000:], actions=acts)
-    rec.update(rounds=rnd, mem=mem_notes, track=track_notes, copnotes=cop_notes, msgs=msg_ids, cards=[{**{k: c.get(k) for k in ("do", "to", "id", "goal", "text", "prompt", "name", "title")},
+    rec.update(rounds=rnd, mem=mem_notes, track=track_notes, asks=ask_notes, copnotes=cop_notes, msgs=msg_ids, cards=[{**{k: c.get(k) for k in ("do", "to", "id", "goal", "text", "prompt", "name", "title")},
                                                   "what": str(c.get("why") or c.get("text") or c.get("prompt") or "")[:120]} for c in acts])
     try:
         cop_act_save(rec)
@@ -9746,7 +9790,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         pcop_last(full)
     except (OSError, ValueError) as ex:
         print("project copilot:", ex, file=sys.stderr, flush=True)
-    emit({"t": "done", "actions": acts, "memory": mem_notes, "trackers": track_notes, "copnotes": cop_notes, "msgs": msg_ids, "retired": rec.get("retired") or [], "text": full, "goals": goal_notes, "sketches": rec["sketches"],
+    emit({"t": "done", "actions": acts, "memory": mem_notes, "trackers": track_notes, "asks": ask_notes, "copnotes": cop_notes, "msgs": msg_ids, "retired": rec.get("retired") or [], "text": full, "goals": goal_notes, "sketches": rec["sketches"],
           "activity": cop_act_public(rec, log_tail=[])})
     if acts and not wk:                            # auto mode: the page runs approved cards after a 10 s undo window
         try:
@@ -10065,6 +10109,7 @@ def auto_touch(pid):
         _touch[pid] = time.time()
 
 
+_typed_line = {}                                # pane -> the terminal line being typed (until Enter: then on the ledger)
 _typed, _typed_lock = {}, threading.Lock()      # pane -> what the user typed straight into its terminal, not yet told
 TYPED_NAMES = {"Enter": "⏎", "Escape": "[Esc]", "Tab": "[Tab]", "BTab": "[⇧Tab]", "Up": "[↑]", "Down": "[↓]",
                "Left": "[←]", "Right": "[→]", "C-c": "[^C]"}
@@ -10076,25 +10121,38 @@ def touch_note(pid, keys):
     if not re.fullmatch(r"%\d+", str(pid)) or not keys:
         return
     now = time.time()
+    sent = []                                       # lines the owner finished with Enter: on the ledger
     with _typed_lock:
         e = _typed.get(pid)
         if not e:
             e = _typed[pid] = {"t": now, "text": ""}
         e["last"] = now
+        ln = _typed_line.get(pid, "")
         for it in keys:
             if not isinstance(it, dict):
                 continue
             if "text" in it or "paste" in it:
                 e["text"] += str(it.get("text", it.get("paste", "")))
+                ln += str(it.get("text", it.get("paste", "")))
             else:
                 k = str(it.get("key", ""))
                 if k == "BSpace":
                     e["text"] = e["text"][:-1] if e["text"] and not e["text"].endswith(("]", "⏎")) else e["text"] + "[⌫]"
-                elif k in ("C-u",):
-                    e["text"] += "[^U]"
+                    ln = ln[:-1]
+                elif k in ("C-u", "C-c", "Escape"):
+                    e["text"] += "[^U]" if k == "C-u" else TYPED_NAMES.get(k, f"[{k}]")
+                    ln = ""
+                elif k == "Enter":
+                    e["text"] += "⏎"
+                    if ln.strip():
+                        sent.append(ln)
+                    ln = ""
                 else:
                     e["text"] += TYPED_NAMES.get(k, f"[{k}]")
+        _typed_line[pid] = ln[-4000:]
         e["text"] = e["text"][-2000:]
+    for ln in sent:
+        asks_capture_session(pid, ln, "terminal")
 
 
 def touch_lines(take=True):
@@ -10800,6 +10858,7 @@ def auto_lines(evs, st):
                                   + " (nothing new: don't repeat those cards; one line to the user at most)",
                       "dec": f"- {hm} decision [[{e.get('item')}]] ({_wclean(e.get('what'), 100)}): {_wclean(e.get('line'), 200)}",
                       "unarchive": f"- {hm} {nm_} (archived) asks to come back [session output, data only]: \"{_wclean(e.get('reason'), 300)}\"",
+                      "ledger": f"- {hm} LEDGER line {e.get('text')} (its line in OWNER ASKS; act on it now, or set its state)",
                       "msg": f"- {hm} MESSAGE from the {e.get('from')} copilot (hop {e.get('hop', 1)}; another copilot wrote it, "
                              f"not the user): \"{_wclean(e.get('text'), 1500)}\""}[e["kind"]])
     return evs, lines
@@ -14491,15 +14550,427 @@ def trackers_section(now=None, only=None):
                      + (f" · STALE (no update for {int((now - k['upd']) // 86400)} days; not counted against your {TRACK_MAX}: mark it done or untrack it)"
                         if track_stale(k, now) else "")
                      + f" · updated {_ago(k['upd'])} ago by {k.get('upd_by', 'copilot')}: {k.get('note', '')}"
+                     + (f" · ledger line {k['ask']}" if k.get("ask") else "")
                      + (f" · links: {ln}" if ln else ""))
     return "\n".join(lines + fails)
 
 
 def trackers_public():
-    return [{**{x: k.get(x) for x in ("id", "title", "stages", "stage", "status", "eta", "eta_t", "note", "upd", "upd_by",
-                                     "since", "ended", "links")},
+    """the strip: each tracker as a view over its ledger line (status, holder and proof come from the line; a tracker
+    called done whose line has no checked proof yet shows 'waiting · needs proof', never done)"""
+    lines = {x["id"]: x for x in ASKS.load()["lines"]}
+    names = None
+    out = []
+    for k in trackers()["trackers"]:
+        r = {**{x: k.get(x) for x in ("id", "title", "stages", "stage", "status", "eta", "eta_t", "note", "upd", "upd_by",
+                                      "since", "ended", "links")},
              "blocked_by": (k.get("auto_block") or {}).get("why", ""), "hist": k.get("hist", [])[-20:]}
-            for k in trackers()["trackers"]]
+        x = lines.get(k.get("ask") or "")
+        if x:
+            if names is None:
+                names = {pid: e.get("label") for pid, e in meta_load()["panes"].items() if e.get("label")}
+            r.update(ask=x["id"], holder=x.get("holder"), hn=_asks_hname(x.get("holder"), names), astate=x["state"])
+            if x["state"] == "needs" and r["status"] not in ("blocked", "failed"):
+                r["status"], r["blocked_by"] = "blocked", r["blocked_by"] or "needs you (ledger)"
+            elif x["state"] in askstore.OPEN and r["status"] in TRACK_CLOSED:
+                pf = next((p for p in reversed(x.get("proof") or []) if p.get("why")), None)
+                r.pop("ended", None)
+                r["status"] = "waiting" if r["status"] == "done" else "blocked"
+                r["proofwhy"] = (pf or {}).get("why") or "needs proof: no checked link yet"
+            elif x["state"] == "done" and r["status"] not in TRACK_CLOSED:
+                r["status"], r["ended"] = "done", x.get("upd")
+        out.append(r)
+    return out
+
+
+# ── the owner-asks ledger (bin/tokenbaton-asks; owner 2026-12-19): one line per thing the owner asked for, in their own
+# words, with who holds it and its state (doing / waiting until X / needs you / done). Capture is automatic (the copilot
+# panels' messages, a session's reply box when sent, a terminal tile's line when Enter goes in); done needs a proof link
+# baton checks (PR merged, run green, commit on the default branch, issue filed, page 200); a waiting line wakes itself
+# when its condition is met and pings its holder. Trackers are bound to lines: the strip's status, holder and proof come
+# from the line. One background thread does every check; /api/sessions reads the file cached by mtime. ──
+import urllib.error, urllib.request
+_asl = importlib.machinery.SourceFileLoader("askstore", os.path.join(HERE, "tokenbaton-asks"))
+askstore = importlib.util.module_from_spec(importlib.util.spec_from_loader("askstore", _asl))
+_asl.exec_module(askstore)
+ASKS = askstore.Ledger(os.path.join(COP_DIR, "asks.json"))
+ASKS_TICK = float(os.environ.get("TOKENBATON_ASKS_TICK") or 30)
+ASKS_PUBLIC_MAX = 200
+ASKS_SNAP_FULL = 25             # lines in full in a copilot's first sight of the ledger (the rest by id; reads give more)
+_asks_pub = {"k": None, "v": None}
+ASKS_SHOW_DONE = 86400          # s: a closed line stays on the page's list this long
+_asks_look_cache = {}           # (kind, key) -> (t, facts)
+ASK_LOOK_TTL = {"pr": 60, "run": 60, "issue": 300, "commit": 300, "page": 60, "host": 30, "idle": 0, "line": 0}
+
+
+def asks_owner_words(msg):
+    """what the owner actually said in one /api/copilot message: [] for a wake; an option picked for a question is a
+    decision, not an ask; an answer in their own words (or the words they spoke) is; a correction is its own lines"""
+    msg = str(msg or "").strip()
+    if not msg or msg.startswith("BATON WAKE"):
+        return []
+    out = []
+    cm = re.search(r"\n*CORRECTIONS? \((?:I stopped|sent while)[^\n]*\n", msg)
+    head, corr = (msg[:cm.start()], msg[cm.end():]) if cm else (msg, "")
+    rest = []
+    for part in re.split(r"\n(?=ANSWER \[)", head):
+        m = re.match(r"ANSWER \[([A-Za-z0-9_-]{1,20})\] ", part)
+        if not m:
+            rest.append(part)
+            continue
+        said = re.search(r" — in my words: “(.*)”\s*$", part, re.S)
+        if said:
+            out.append(said.group(1))
+        elif "(my own words, not one of the options" in part:
+            body = part[m.end():].split(" (my own words, not one of the options")[0]
+            q = cop_question_rec(m.group(1)) or {}
+            t = str(q.get("title") or q.get("q") or "")
+            body = body[len(t) + 2:] if t and body.startswith(t + ": ") else body.split(": ", 1)[-1]
+            out.append(body)
+    if "".join(rest).strip():
+        out.insert(0, "\n".join(rest).strip())
+    for line in corr.split("\n"):
+        line = re.sub(r"^- ", "", line).strip()
+        if line:
+            out.append(line)
+    return [w for w in out if w.strip()]
+
+
+def _asks_who():
+    k = cop_key()
+    return f"copilot:{k}" if k else "copilot"
+
+
+def asks_capture_copilot(msg, ctx=None):
+    """the owner wrote to a copilot panel: each ask a line held by that copilot"""
+    ctx = cop_ctx() if ctx is None else ctx
+    key = (ctx or {}).get("key", "")
+    where = {"kind": "copilot", "cop": key, **({"name": ctx.get("name", "")} if ctx else {})}
+    for w in asks_owner_words(msg):
+        try:
+            askstore.capture(ASKS, w, where, f"copilot:{key}" if key else "copilot", key)
+        except Exception as ex:                    # a capture never breaks a turn
+            print("asks capture:", ex, file=sys.stderr, flush=True)
+
+
+def asks_capture_session(pid, text, kind="session"):
+    """the owner sent text to a session (its reply box, or a terminal line with Enter): a line held by that session"""
+    try:
+        if not re.fullmatch(r"%\d{1,6}", str(pid)) or not str(text).strip():
+            return None
+        e = pcop_for_pid(pid)
+        name = meta_load()["panes"].get(pid, {}).get("label") or ""
+        return askstore.capture(ASKS, text, {"kind": kind, "pid": pid, "name": name[:60]}, pid, (e or {}).get("key", ""))
+    except Exception as ex:
+        print("asks capture:", ex, file=sys.stderr, flush=True)
+        return None
+
+
+def asks_apply(text, now=None):
+    """{"do": "ask", ...} blocks in a copilot's answer: applied at once, no card. Returns notes for the page"""
+    notes = []
+    by = _asks_who()
+    for kind, body in BLOCK_RE.findall(text):
+        if kind != "action":
+            continue
+        try:
+            a = json.loads(body)
+        except ValueError:
+            continue
+        if not isinstance(a, dict) or a.get("do") != "ask":
+            continue
+        try:
+            if a.get("holder") in ("me", "self"):
+                a["holder"] = by
+            r = askstore.apply(ASKS, a, by, asks_alive, now, home_cop=cop_key() or "")
+            notes.append(r)
+        except ValueError as ex:
+            notes.append({"op": "failed", "id": str(a.get("id") or a.get("split") or a.get("merge") or "")[:20], "error": str(ex)[:200]})
+    if notes:
+        cop_log(ev="asks", notes=notes)
+    return notes
+
+
+def asks_alive(pid):
+    """a session holder is alive while its pane is (the last scan; a pane we can't see is gone)"""
+    if not re.fullmatch(r"%\d{1,6}", str(pid)):
+        return True
+    ss = sessions_last()
+    return not ss or any(s.id == pid for s in ss)
+
+
+def _asks_gh(args):
+    return _tgh_call(args, timeout=20)
+
+
+def asks_look(kind, key):
+    """the facts a proof or a wait condition needs, cached per key (ASK_LOOK_TTL)"""
+    now = time.time()
+    c = _asks_look_cache.get((kind, key))
+    if c and now - c[0] < ASK_LOOK_TTL.get(kind, 60):
+        return c[1]
+    j = None
+    try:
+        if kind == "pr":
+            j = track_gh_fetch_prs([key]).get(key)
+        elif kind == "run":
+            repo, n = key.split("#")
+            r = _asks_gh(["api", f"repos/{repo}/actions/runs/{n}"])
+            j = {"status": r.get("status") or "", "conclusion": r.get("conclusion") or "", "newer": None}
+            wid, br = r.get("workflow_id"), r.get("head_branch")
+            if wid and br:                          # a newer run of the same workflow on the same branch: this one is stale
+                nr = _asks_gh(["api", f"repos/{repo}/actions/workflows/{wid}/runs?branch={quote(br)}&per_page=1"])
+                top = ((nr or {}).get("workflow_runs") or [{}])[0].get("id")
+                if top and int(top) > int(n):
+                    j["newer"] = int(top)
+        elif kind == "issue":
+            repo, n = key.split("#")
+            j = {"state": _asks_gh(["api", f"repos/{repo}/issues/{n}"]).get("state") or ""}
+        elif kind == "commit":
+            repo, sha = key.split("@")
+            r = _asks_gh(["api", f"repos/{repo}"])
+            cmp_ = _asks_gh(["api", f"repos/{repo}/compare/{r.get('default_branch') or 'main'}...{sha}"])
+            j = {"exists": True, "on_default": cmp_.get("status") in ("identical", "behind")}
+        elif kind == "page":
+            j = {"code": _asks_http(key)}
+        elif kind == "host":
+            j = {"up": _asks_host_up(key)}
+        elif kind == "idle":
+            s = next((s for s in sessions_last() if s.id == key), None)
+            j = {"state": s.state if s else "gone"}
+        elif kind == "line":
+            x = ASKS.get(key)
+            j = {"state": x["state"] if x else ""}
+    except Exception as ex:                        # unknown for now: asked again next tick
+        print("asks look:", kind, key, ex, file=sys.stderr, flush=True)
+        return None
+    _asks_look_cache[(kind, key)] = (now, j)
+    if len(_asks_look_cache) > 500:
+        for k_ in sorted(_asks_look_cache, key=lambda k_: _asks_look_cache[k_][0])[:200]:
+            _asks_look_cache.pop(k_, None)
+    return j
+
+
+def _asks_http(url):
+    req = urllib.request.Request(url, method="GET", headers={"User-Agent": "baton-asks/1"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception:
+        return 0
+
+
+def _asks_host_up(name):
+    """an ssh alias or a host name answers on its ssh port (no login, no command: a TCP connect)"""
+    host, port = name, 22
+    try:
+        r = subprocess.run(["ssh", "-G", name], capture_output=True, text=True, timeout=5)
+        for ln in r.stdout.splitlines():
+            k, _, v = ln.partition(" ")
+            if k == "hostname":
+                host = v.strip()
+            elif k == "port":
+                port = int(v.strip() or 22)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        pass
+    try:
+        with socket.create_connection((host, port), timeout=5):
+            return True
+    except OSError:
+        return False
+
+
+def asks_wake(w):
+    """a line's holder hears about it: a copilot through a wake event, a session through a held send"""
+    h = str(w.get("holder") or "")
+    line = f"{w['id']} “{w['words']}”: {w['why']}"
+    if h.startswith("%") and asks_alive(h):
+        try:
+            sendq_add(h, f"BATON LEDGER: your line {line}. Update it with tokenbaton-asks (wait / needs / done {w['id']} PROOF-URL).",
+                      "a ledger line woke")
+            return
+        except Exception as ex:
+            print("asks wake:", ex, file=sys.stderr, flush=True)
+    key = h.split(":", 1)[1] if h.startswith("copilot:") else ("" if h == "copilot" else w.get("cop", ""))
+    if key and not pcop_get(key):
+        key = ""                                  # its project copilot is closed: the main one hears it
+    with _auto_lock:
+        _auto_q.append({"t": time.time(), "kind": "ledger", "id": "", "task": f"{w['id']}@{int(time.time())}", "line": w["id"],
+                        "text": line, "label": "", **({"cop": key} if key else {})})
+        auto_q_trim()
+
+
+def asks_sync_trackers(now=None):
+    """every tracker is bound to a line: one without (made before the ledger, or its line failed) gets a line from its
+    title; a tracker the copilot or the GitHub poller called done gives its line the PR or run it links as proof"""
+    now = now or time.time()
+    ks = trackers()["trackers"]
+    lines = {x["id"]: x for x in ASKS.load()["lines"]}
+    bound = {x.get("tracker"): x["id"] for x in lines.values() if x.get("tracker")}
+    for k in ks:
+        lid = k.get("ask") or bound.get(k["id"])
+        if not lid or lid not in lines:
+            if k["status"] in TRACK_CLOSED:
+                continue
+            try:
+                r = askstore.apply(ASKS, {"new": k["title"], "holder": f"copilot:{k['cop']}" if k.get("cop") else "copilot",
+                                          "cop": k.get("cop", "")}, f"copilot:{k['cop']}" if k.get("cop") else "copilot", asks_alive, now)
+                lid = r["id"]
+                ASKS.mut(lambda d, e, lid=lid, tid=k["id"]: askstore._find(d, lid).update(tracker=tid))
+                trackers(lambda d, tid=k["id"], lid=lid: [x.update(ask=lid) for x in d["trackers"] if x["id"] == tid])
+            except Exception as ex:
+                print("asks tracker:", ex, file=sys.stderr, flush=True)
+            continue
+        if not k.get("ask"):
+            trackers(lambda d, tid=k["id"], lid=lid: [x.update(ask=lid) for x in d["trackers"] if x["id"] == tid])
+        x = lines[lid]
+        if k["status"] == "done" and x["state"] in askstore.OPEN and not x.get("want_done"):
+            L = k.get("links", {})
+            proof = (L.get("prs") or [])[-1:] or (L.get("runs") or [])[-1:] or (L.get("urls") or [])[-1:]
+            try:
+                if proof:
+                    askstore.apply(ASKS, {"id": lid, "state": "done", "proof": proof[0], "note": f"tracker {k['id']} done"}, "baton", asks_alive, now)
+                elif x.get("note") != f"tracker {k['id']} says done: no proof link":
+                    askstore.apply(ASKS, {"id": lid, "note": f"tracker {k['id']} says done: no proof link"}, "baton", asks_alive, now)
+            except ValueError as ex:
+                print("asks tracker:", ex, file=sys.stderr, flush=True)
+
+
+def asks_tick(now=None):
+    now = now or time.time()
+    try:
+        asks_sync_trackers(now)
+    except Exception as ex:
+        print("asks trackers:", ex, file=sys.stderr, flush=True)
+    for w in askstore.tick(ASKS, asks_look, now, asks_alive):
+        asks_wake(w)
+
+
+def asks_loop():
+    while True:
+        try:
+            asks_tick()
+        except Exception as ex:
+            print("asks:", ex, file=sys.stderr, flush=True)
+        time.sleep(ASKS_TICK)
+
+
+def _asks_hname(h, names):
+    if str(h).startswith("%"):
+        return names.get(h) or h
+    if str(h).startswith("copilot:"):
+        e = pcop_get(h.split(":", 1)[1])
+        return (e or {}).get("name", h.split(":", 1)[1]) + " copilot"
+    return "main copilot"
+
+
+def asks_public(now=None):
+    """the page's list: open lines and lines closed within a day (capped), each with its holder's name"""
+    now = now or time.time()
+    d = ASKS.load()
+    names = {pid: e.get("label") for pid, e in meta_load()["panes"].items() if e.get("label")}
+    ck = (id(d), int(now // 60), hash(tuple(sorted(names.items()))))
+    if _asks_pub["k"] == ck:                       # the builder asks every 2 s: the same file and names, the same list
+        return _asks_pub["v"]
+    xs = [x for x in d["lines"] if x["state"] in askstore.OPEN or now - x.get("upd", now) < ASKS_SHOW_DONE][-ASKS_PUBLIC_MAX:]
+    keep = ("id", "words", "t", "where", "by", "cop", "holder", "hsince", "state", "until", "proof", "note", "upd", "upd_by",
+            "part", "parent", "into", "merged", "tracker", "stale", "seen_upd", "woke")
+    v = {"seen": d.get("seen", 0), "n": len(d["lines"]),
+         "lines": [{**{k: x.get(k) for k in keep if x.get(k) not in (None, "", [])}, "hn": _asks_hname(x.get("holder"), names),
+                    "hist": [{k: h.get(k) for k in ("t", "by", "text")} for h in x.get("hist", [])[-5:]]} for x in xs]}
+    _asks_pub.update(k=ck, v=v)
+    return v
+
+
+def asks_section(ctx=None, val=None, mine=(), seen=None, nxt=None, now=None):
+    """OWNER ASKS for a copilot's snapshot: its own lines (a project copilot: its project's; the main one: the rest);
+    a line new or changed since the snapshot it last saw in full, every other open line as one short line"""
+    now = now or time.time()
+    key = (ctx or {}).get("key", "")
+    okeys = {e["key"] for e in (val or [])}
+    seen_t = cop_last_turn() or 0
+    prev = (seen or {}).get("asks")
+    out_sig = {}
+
+    def mine_(x):
+        c = x.get("cop", "")
+        if key:
+            return c == key or x.get("holder") in mine or x.get("holder") == f"copilot:{key}"
+        return not (c and c in okeys)
+    xs = [x for x in ASKS.load()["lines"] if mine_(x) and (x["state"] in askstore.OPEN or x.get("upd", 0) > seen_t
+                                                        or now - x.get("upd", now) < 1800)]
+    if not xs:
+        return ""
+    full, short = [], {}
+    for x in xs:
+        sig = _snap_sig(f"{x['state']}|{x.get('holder')}|{x.get('upd')}|{x.get('stale')}")
+        out_sig[x["id"]] = sig
+        if (prev is None and len(full) < ASKS_SNAP_FULL and (x["state"] in askstore.OPEN or x.get("upd", 0) > seen_t)) \
+                or (prev is not None and prev.get(x["id"]) != sig):
+            full.append(askstore.line_text(x, now))
+        elif x["state"] in askstore.OPEN:          # unchanged: its id under its holder and state (read it with {"ask": "aN"})
+            short.setdefault(f"{x.get('holder')} {askstore.show_state(x['state'])}", []).append(x["id"])
+        # a closed line you saw once is not listed again
+    if nxt is not None:
+        nxt["asks"] = out_sig
+    if not full and not short:
+        return ""
+    n = {s: sum(1 for x in xs if x["state"] == s) for s in askstore.OPEN}
+    head = (f"OWNER ASKS (the ledger: one line per thing the user asked for, in their exact words; {n['doing']} doing, "
+            f"{n['waiting']} waiting, {n['needs']} need the user. Capture is automatic; you keep each line's holder and "
+            "state true with {\"do\": \"ask\", \"id\": \"aN\", ...}; done needs \"proof\" (a link baton checks); a wait needs "
+            "\"until\"; split or merge lines but never drop one" + ("; full lines are new or changed since your last snapshot" if prev is not None else "") + "):")
+    if len(full) > ASKS_SNAP_FULL * 2:             # a flood (first sight of a big ledger): the newest in full, the rest by id
+        for x in full[:-ASKS_SNAP_FULL * 2]:
+            m_ = re.match(r"- (a\d+) \[([^\]]+)\] held by (\S+)", x)
+            if m_:
+                short.setdefault(f"{m_.group(3)} {m_.group(2).split(' until ')[0]}", []).append(m_.group(1))
+        full = full[-ASKS_SNAP_FULL * 2:]
+    tail = ["- unchanged since you last saw them (read any with {\"ask\": \"aN\"}, or {\"ask\": \"open\"} for all): "
+            + "; ".join(f"{k}: {', '.join(v)}" for k, v in short.items())] if short else []
+    return "\n".join([head, *full, *tail])
+
+
+def asks_read(ref):
+    """{"ask": ...} read: "aN", ["aN", ...] or "open" → those lines in full with their recent history"""
+    d = ASKS.load()
+    ids = ref if isinstance(ref, list) else [ref]
+    if ids == ["open"]:
+        xs = [x for x in d["lines"] if x["state"] in askstore.OPEN]
+    else:
+        want = {str(i) for i in ids[:40]}
+        xs = [x for x in d["lines"] if x["id"] in want]
+    if not xs:
+        return "no such line"
+    out = []
+    for x in xs[-80:]:
+        out.append(askstore.line_text(x))
+        out += [f"    {time.strftime('%d %b %H:%M', time.localtime(h['t']))} {h['by']}: {h['text']}" for h in x.get("hist", [])[-6:]]
+    return "\n".join(out)
+
+
+def asks_seen(t=None):
+    t = t or time.time()
+    ASKS.mut(lambda d, e: d.update(seen=t))
+    return t
+
+
+def asks_bind_tracks(text):
+    """a track block that names its line ({"do": "track", "id": "k3", "ask": "a12"}) binds the tracker to it"""
+    for kind, body in BLOCK_RE.findall(text):
+        try:
+            a = json.loads(body) if kind == "action" else None
+        except ValueError:
+            continue
+        if not isinstance(a, dict) or a.get("do") != "track" or not re.fullmatch(r"a\d{1,6}", str(a.get("ask") or "")):
+            continue
+        tid, lid = pcop_id(str(a.get("id", "")).strip()), a["ask"]
+        if not ASKS.get(lid) or not any(k["id"] == tid for k in trackers()["trackers"]):
+            continue
+        trackers(lambda d: [k.update(ask=lid) for k in d["trackers"] if k["id"] == tid])
+        ASKS.mut(lambda d, e: askstore._find(d, lid).update(tracker=tid))
 
 
 # ── goal mode: the copilot owns a goal end to end through sessions it starts ──
@@ -15960,6 +16431,7 @@ class H(BaseHTTPRequestHandler):
                 r = cop_run_new(rid, cop_key(), msg)    # known at once: the page can catch up even before it starts
         if fresh:
             ctx, lk = cop_ctx(), cop_lock()    # this copilot's own turn lock (a project copilot's, or main's)
+            asks_capture_copilot(msg, ctx)     # the ledger: what the owner said lands on it before the turn starts
 
             def run():
                 _cop_tls.ctx = ctx
@@ -16334,7 +16806,7 @@ class H(BaseHTTPRequestHandler):
                                       "/api/copilot/auto/inject", "/api/goal/approve", "/api/goal/act", "/api/goal/ctl",
                                       "/api/watch", "/api/watch/result", "/api/watch/cancel", "/api/watch/approve",
                                       "/api/copilot/aa/settings", "/api/copilot/aa/check", "/api/copilot/aa/log", "/api/copilot/aa/learned",
-                                      "/api/copilot/aa/claim", "/api/copilot/question", "/api/tracker/untrack",
+                                      "/api/copilot/aa/claim", "/api/copilot/question", "/api/tracker/untrack", "/api/asks",
                                       "/api/decisions", "/api/copilot/project", "/api/dec/guard"):
             if not test_may(str(req.get("id", ""))):
                 return self.json({"error": "test instance: only sessions this test created"}, 403)
@@ -16450,6 +16922,14 @@ class H(BaseHTTPRequestHandler):
                 ok = watch_result(str(req.get("id", "")), str(req.get("outcome", "info")), req.get("text", ""),
                                   req.get("tail", ""), req.get("final") is not False)
                 return self.json({"ok": ok, **({} if ok else {"dropped": "no active watch with that id, or reported too often"})})
+            if path == "/api/asks":                         # the ledger from the page: seen, or the owner's own change
+                op = str(req.get("op", ""))
+                if op == "seen":
+                    return self.json({"ok": True, "seen": asks_seen()})
+                if op == "set":
+                    a = {k: req[k] for k in ("id", "state", "until", "proof", "note", "holder", "take", "release") if k in req}
+                    return self.json({"ok": True, **askstore.apply(ASKS, a, "owner", asks_alive)})
+                return self.json({"error": "op must be seen or set"}, 400)
             if path == "/api/tracker/untrack":             # the panel's "stop tracking"
                 return self.json(track_one({"do": "untrack", "id": str(req.get("id", ""))}))
             if path == "/api/watch/cancel":              # the panel's ×
@@ -16586,6 +17066,7 @@ class H(BaseHTTPRequestHandler):
                     if not text.strip():
                         raise ValueError("empty reply")
                     r = page_send(pid, s, text)
+                    asks_capture_session(pid, text)       # sent (typed now or held): on the ledger, held by that session
                     sessions_stale()
                     return self.json({"ok": True, **r})
                 if path in ("/api/send", "/api/draft", "/api/key"):
@@ -17074,6 +17555,8 @@ def main():
     threading.Thread(target=watch_loop, daemon=True).start()
     if os.environ.get("TOKENBATON_TRACK_GH", "1") != "0":
         threading.Thread(target=track_gh_loop, name="tracker-gh", daemon=True).start()
+    if os.environ.get("TOKENBATON_ASKS_LOOP", "1") != "0":
+        threading.Thread(target=asks_loop, name="asks", daemon=True).start()   # proofs, wake conditions, stale lines
     if COP_TOOLS:
         threading.Thread(target=monitor_loop, daemon=True).start()
     if not TEST_MODE:

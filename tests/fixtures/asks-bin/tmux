@@ -1,0 +1,4 @@
+#!/bin/sh
+# tests/asks.sh: a tmux that says every pane it is asked about is alive
+while [ $# -gt 0 ]; do [ "$1" = "-t" ] && { echo "$2"; exit 0; }; shift; done
+exit 1
