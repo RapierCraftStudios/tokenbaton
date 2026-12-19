@@ -237,6 +237,9 @@ class Pane:
 
 bw.SEND_CONFIRM_S = 0.4
 bw.SEND_RECHECK_S = 0.6
+bw.SEND_RECHECK_MAX_S = 0.8
+bw.SEND_UNKNOWN_S = 2.0
+bw.transcript_mark = lambda pid: None         # no transcript unless a test gives one (never the real ones)
 board.runs_claude = lambda ppid, depth=4: ppid == "4242"     # the stand-in pane runs Claude unless a test says not
 bw.kick = lambda pid: None
 bw.clear_input = lambda pid, draft="": None
@@ -265,8 +268,8 @@ try:
     err = ""
 except ValueError as e:
     err = str(e)
-check("a busy session with the text still in its box is not 'sent', and gets no second Enter",
-      "not submitted" in err and p.enters == 1, (err, p.enters))
+check("a busy session with the text still in its box is not 'sent' (unconfirmed), and gets no second Enter",
+      "unconfirmed" in err and p.enters == 1, (err, p.enters))
 
 p = Pane([("", True)]); bw.board.tmux = p.tmux
 bw.type_text(busy(), "queue this", True)
@@ -280,8 +283,8 @@ try:
     err = ""
 except ValueError as e:
     err = str(e)
-check("Claude restarting under the send: not 'sent', and no second Enter into a screen with no box",
-      "not submitted" in err and p.enters == 1, (err, p.enters))
+check("Claude restarting under the send: not 'sent' (unconfirmed), and no second Enter into a screen with no box",
+      "unconfirmed" in err and "not submitted" not in err and p.enters == 1, (err, p.enters))
 board.runs_claude = lambda ppid, depth=4: False
 p = Pane([(None, False)]); bw.board.tmux = p.tmux
 bw.type_text(idle(), "/exit", True)
@@ -434,6 +437,109 @@ check("busy before, hooks show only after the first wait: no second Enter, submi
 check("still_in_box: wrapped start, paste, other text",
       bw.still_in_box(RESCOPE[:40] + "  ", RESCOPE) and bw.still_in_box("[Pasted text #2 +9 lines]", "a\nb")
       and not bw.still_in_box("something else", RESCOPE) and not bw.still_in_box("", RESCOPE))
+
+# ── live 2026-12-19 13:44 (c:d8a0ce4164, q201 to %271 'no-ms drain → develop'): the session was busy with 5 sub-agents and
+# 18 background tasks and drew no input box; the card failed 'nothing confirmed it and its input box isn't showing'
+# while the prompt had gone in. No box is unknown, not failed: look again for SEND_UNKNOWN_S, take the transcript as
+# proof, never press Enter again without a box, and say 'unconfirmed' if nothing settles it ──
+BUSY_NO_BOX = "\n".join(["● Running 5 agents…", "  ⎿  18 background tasks", "", "✢ Orchestrating… (2m 10s · esc to interrupt)",
+                         "", "  account 3 · Opus"])
+check("the busy, boxless screen reads as busy with no box", bw.look_screen(BUSY_NO_BOX.split("\n")) == (None, True),
+      bw.look_screen(BUSY_NO_BOX.split("\n")))
+
+
+class BusyNoBox(Pane):
+    """after Enter the screen shows Claude working and no input box; write(): what lands in the transcript (and when)"""
+    def __init__(self, write=None, after_s=0.0, scr=None):
+        super().__init__([(None, True)]); self.write, self.after_s, self.t, self.done = write, after_s, None, False
+        self.scr = scr or BUSY_NO_BOX
+
+    def tmux(self, *a):
+        if a[0] == "send-keys" and a[-1] == "Enter":
+            self.t = self.t or time.time()
+        r = super().tmux(*a)
+        if self.t and self.write and not self.done and time.time() - self.t >= self.after_s:
+            self.write(); self.done = True
+        if a[0] == "capture-pane" and self.t:
+            return self.scr
+        return r
+
+
+QUIET_NO_BOX = "\n".join(["● 5 agents finished · 18 background tasks", "  ⎿  Release CI fix round 3 on Legion", "",
+                          "  ↑/↓ to select · Enter to view"])
+TR = os.path.join(TMP, "transcript.jsonl")
+LIFT = "Lift all: remove forge:hold from the parked issues and queue them into develop"
+
+
+def tr_line(**d):
+    with open(TR, "a") as f:
+        f.write(json.dumps(d) + "\n")
+
+
+def tr_reset():
+    open(TR, "w").close()
+    tr_line(type="user", message={"role": "user", "content": LIFT}, timestamp="2026-12-19T08:00:00Z")   # an older send
+
+
+tr_reset()
+bw.transcript_mark = lambda pid: (TR, os.path.getsize(TR))
+p = BusyNoBox(lambda: tr_line(type="attachment", attachment={"type": "queued_command", "prompt": LIFT}), after_s=1.0)
+t0 = time.time(); err = send_err(p, LIFT, busy())
+check("busy, no box, then the transcript records the queued send: submitted, one Enter",
+      not err and p.enters == 1 and time.time() - t0 < bw.SEND_UNKNOWN_S, (err, p.enters))
+tr_reset()
+p = BusyNoBox(lambda: tr_line(type="queue-operation", operation="enqueue", content=f"<pasted_content id=\"1\">\n{LIFT}\n"
+                              "</pasted_content>"), after_s=0.5)
+err = send_err(p, LIFT, busy())
+check("busy, no box, Claude Code's queue-operation enqueue of the (pasted) text: submitted, one Enter",
+      not err and p.enters == 1, (err, p.enters))
+tr_reset()
+p = BusyNoBox(lambda: tr_line(type="user", message={"role": "user", "content": [{"type": "text", "text": LIFT}]}),
+              after_s=0.5, scr=QUIET_NO_BOX)
+err = send_err(p, LIFT, idle())
+check("idle before, no box (the live %271 case: its turn recorded at 13:44:31): submitted, one Enter",
+      not err and p.enters == 1, (err, p.enters))
+tr_reset()
+p = BusyNoBox()
+t0 = time.time(); err = send_err(p, LIFT, busy())
+check("busy, no box, no evidence: 'unconfirmed' after the window, never 'not submitted', no second Enter",
+      err.startswith("unconfirmed") and "not submitted" not in err and p.enters == 1
+      and time.time() - t0 >= bw.SEND_UNKNOWN_S, (err, p.enters))
+p = BusyNoBox(lambda: tr_line(type="user", isSidechain=True, message={"role": "user", "content": LIFT}))
+err = send_err(p, LIFT, busy())
+check("a sub-agent's turn with the same text does not confirm it", err.startswith("unconfirmed") and p.enters == 1,
+      (err, p.enters))
+tr_reset()
+p = BusyNoBox(scr=QUIET_NO_BOX)
+err = send_err(p, LIFT, idle())
+check("idle before, no box, not working, no evidence: 'unconfirmed', no second Enter",
+      err.startswith("unconfirmed") and p.enters == 1, (err, p.enters))
+tr_reset()
+check("an older turn before the mark does not confirm a new send",
+      not bw.sent_in_transcript((TR, os.path.getsize(TR)), LIFT) and bw.sent_in_transcript((TR, 0), LIFT))
+bw.transcript_mark = lambda pid: None
+
+
+class LateBox(Pane):
+    """busy with no box for a while, then an idle box still holding the text: the Enter was lost; one more is safe"""
+    def __init__(self):
+        super().__init__([(None, True), ("", True)]); self.t = None
+
+    def tmux(self, *a):
+        if a[0] == "send-keys" and a[-1] == "Enter":
+            self.t = self.t or time.time()
+            if self.enters >= 1:
+                self.enters += 1; self.box, self.busy = "", True; return ""
+        r = super().tmux(*a)
+        if a[0] == "capture-pane" and self.t and self.enters == 1:
+            return BUSY_NO_BOX if time.time() - self.t < 1.2 else screen_with(LIFT[:58], False)
+        return r
+
+
+p = LateBox()
+err = send_err(p, LIFT, busy())
+check("no box while busy, then an idle box with the text: Enter once more only then, submitted",
+      not err and p.enters == 2, (err, p.enters))
 
 print(f"\n{nchecks - fails}/{nchecks} passed")
 sys.exit(1 if fails else 0)

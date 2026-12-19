@@ -3532,35 +3532,50 @@ def _type_text(s, text, enter, hold):
         raise ValueError("not sent: the text never showed up in its input box (nothing was submitted)")
     if enter:
         was_busy = s.state == "busy"
+        mark = transcript_mark(s.id)       # where its transcript ends now: a user turn after it confirms the send
         # Codex reads an Enter that comes right after fast typing as part of a paste, a new line instead of a send
         # (seen live on 0.177.4): it gets a pause first
         time.sleep(CODEX_ENTER_S if codex else 0.05)
         board.tmux("send-keys", "-t", s.id, "Enter")
         ends = text.strip().split(" ")[0] in EXIT_CMDS
-        if not send_confirmed(s.id, was_busy, EXIT_CONFIRM_S if ends else None, ends, sent=text):
+        if not send_confirmed(s.id, was_busy, EXIT_CONFIRM_S if ends else None, ends, sent=text, mark=mark):
             # live 2026-12-14: a send card said 'sent' while its text sat in the box unsubmitted (the Enter was lost)
             if not claude_here(s.id):
                 # Claude exited between the look and now: what follows it in the pane (tokenbaton's "[Enter] continue
                 # on next account" prompt, a shell) must never get an Enter from us (live 15:17, the /exit card)
                 kick(s.id); return
             # a second Enter only into an idle box that still visibly holds the text sent: anything else in the box
-            # (or no box at all) would be submitted by it (live 2026-12-19 11:48, c:38aeb7e0d2)
-            try:
-                box, busy_now = send_look(s.id)
-            except Exception:          # noqa: BLE001  unreadable: never press Enter into it
-                box, busy_now = None, True
+            # (or no box at all) would be submitted by it (live 2026-12-19 11:48, c:38aeb7e0d2). No box, or a busy
+            # session, tells nothing either way (live 2026-12-19 13:44, c:d8a0ce4164 to %271, busy with 5 sub-agents
+            # and 18 background tasks: no box drawn, the card failed while the prompt had gone in): look again, with
+            # backoff, for up to SEND_UNKNOWN_S, and say 'unconfirmed' if nothing settles it
+            box, busy_now = _send_look_safe(s.id)
             if busy_now or not still_in_box(box, text):
-                why = ("it is working" if busy_now else "its input box isn't showing" if box is None
-                       else "its input box holds something else")
-                print(f"type: {s.id}: not confirmed yet and {why}: no second Enter; looking again", flush=True)
-                if send_confirmed(s.id, was_busy, SEND_RECHECK_S, ends, sent=text):
-                    kick(s.id); return
-                kick(s.id)
-                raise ValueError(f"typed into its input box, but not submitted: nothing confirmed it and {why}; "
-                                 "Enter was pressed once, not again (it could submit something else)")
+                why = _not_settled(box, busy_now)
+                print(f"type: {s.id}: not confirmed yet and {why}: no second Enter; looking again "
+                      f"(up to {SEND_UNKNOWN_S:g}s)", flush=True)
+                end = time.time() + SEND_UNKNOWN_S
+                step = SEND_RECHECK_S
+                while True:
+                    if send_confirmed(s.id, was_busy, min(step, max(0.0, end - time.time())), ends, sent=text, mark=mark):
+                        kick(s.id); return
+                    if not claude_here(s.id):
+                        kick(s.id); return
+                    box, busy_now = _send_look_safe(s.id)
+                    if box is not None and not busy_now and still_in_box(box, text):
+                        break              # an idle box still holding the text: the Enter was lost after all
+                    why = _not_settled(box, busy_now)
+                    if time.time() >= end:
+                        kick(s.id)
+                        raise ValueError(f"unconfirmed: typed and Enter pressed once, but in {SEND_UNKNOWN_S:g}s "
+                                         f"nothing showed it went in or that it didn't ({why}, and no new message in its "
+                                         "transcript); Enter was not pressed again (it could submit something else). "
+                                         "Look at the session before sending it again")
+                    step = min(step * 1.6, SEND_RECHECK_MAX_S)
             print(f"type: {s.id}: Enter didn't submit; pressing it once more", flush=True)
             board.tmux("send-keys", "-t", s.id, "Enter")
-            if not send_confirmed(s.id, was_busy, max(SEND_RECHECK_S, EXIT_CONFIRM_S if ends else 0), ends, sent=text):
+            if not send_confirmed(s.id, was_busy, max(SEND_RECHECK_S, EXIT_CONFIRM_S if ends else 0), ends, sent=text,
+                                  mark=mark):
                 kick(s.id)
                 raise ValueError("typed into its input box, but not submitted: Enter was pressed twice and the text is still there")
     kick(s.id)
@@ -3568,6 +3583,76 @@ def _type_text(s, text, enter, hold):
 
 SEND_CONFIRM_S = float(os.environ.get("TOKENBATON_SEND_CONFIRM_S") or 3)
 SEND_RECHECK_S = float(os.environ.get("TOKENBATON_SEND_RECHECK_S") or 5)   # the look again before a card fails
+SEND_RECHECK_MAX_S = float(os.environ.get("TOKENBATON_SEND_RECHECK_MAX_S") or 15)   # backoff cap of those looks
+# no input box, or a working session: the screen can't tell whether the send went in, so keep looking this long (screen
+# and transcript) before the card says 'unconfirmed' (never 'not submitted', and never a second Enter)
+SEND_UNKNOWN_S = float(os.environ.get("TOKENBATON_SEND_UNKNOWN_S") or 60)
+
+
+def _send_look_safe(pid):
+    try:
+        return send_look(pid)
+    except Exception:                  # noqa: BLE001  unreadable: never press Enter into it
+        return None, True
+
+
+def _not_settled(box, busy):
+    return ("its input box isn't showing" if box is None else "it is working" if busy
+            else "its input box holds something else")
+
+
+def transcript_mark(pid):
+    """(path, size) of the Claude transcript of the session in this pane, taken right before Enter; None when there is
+    none to read (not Claude, or not found). sent_in_transcript reads only what was written after it"""
+    try:
+        path = transcript_path(session_id_for(pid))
+        if not path or is_harness_path(path):
+            return None
+        return path, os.path.getsize(path)
+    except Exception:                  # noqa: BLE001  never let this break a send
+        return None
+
+
+def sent_in_transcript(mark, sent):
+    """does the transcript record, after the mark, a user turn, or Claude Code queueing the text (a send to a working
+    session: a queue-operation enqueue at once, a queued_command when it is injected), that carries the text sent? The screen can't always tell (no input box while it works); the transcript can"""
+    if not mark or not _norm(sent):
+        return False
+    path, off = mark
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(off)
+            data = fh.read(8 << 20)
+    except OSError:
+        return False
+    want = task_norm(sent)[:80]
+    for line in data.splitlines():
+        if b'"user"' not in line and b'queued_command' not in line and b'"queue-operation"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if d.get("isSidechain") or d.get("isMeta"):
+            continue
+        if d.get("type") == "queue-operation":         # Claude Code queued it (a send to a working session), at once
+            if d.get("operation") != "enqueue":
+                continue
+            cont = d.get("content")
+        elif d.get("type") == "attachment":
+            at = d.get("attachment") or {}
+            if at.get("type") != "queued_command":
+                continue
+            cont = at.get("prompt")
+        elif d.get("type") == "user":
+            cont = (d.get("message") or {}).get("content")
+        else:
+            continue
+        if isinstance(cont, list):
+            cont = " ".join(b.get("text", "") for b in cont if isinstance(b, dict) and b.get("type", "text") == "text")
+        if want and want in task_norm(cont):
+            return True
+    return False
 # Claude Code's working line while the prompt's UserPromptSubmit hooks run: the prompt was submitted, but the text stays
 # in the box until they finish (live 2026-12-19 11:48: '✶ Burrowing… (running UserPromptSubmit hooks… 0/3 · 0s)' with
 # slow AlterLab hooks; read as 'not submitted', Enter was pressed again and card c:38aeb7e0d2 failed)
@@ -3674,14 +3759,17 @@ def send_gone(pid):
     return not (ppid and (board.runs_claude(ppid) or board.agent_of(ppid)[0] is not None))
 
 
-def send_confirmed(pid, was_busy, wait=None, ends=False, sent=None):
+def send_confirmed(pid, was_busy, wait=None, ends=False, sent=None, mark=None):
     """after Enter: the text left the input box (empty, or something other than the text sent), or a session that was
     not working went to work, or Claude's UserPromptSubmit hooks are running (the text stays in the box until they
     finish), or Claude exited (the pane closed, its window went away). Polls for wait seconds. ends: the text was
     /exit, so Claude leaving confirms it at once; otherwise Claude must stay gone until the wait ends (a restart for an
-    account switch comes back)"""
+    account switch comes back). mark (transcript_mark before Enter): a user turn with the text in the transcript after
+    it confirms the send whatever the screen shows"""
     end = time.time() + (SEND_CONFIRM_S if wait is None else wait)
     while True:
+        if mark and sent is not None and sent_in_transcript(mark, sent):
+            return True
         try:
             if not claude_here(pid):
                 if ends or time.time() >= end:
@@ -3691,6 +3779,8 @@ def send_confirmed(pid, was_busy, wait=None, ends=False, sent=None):
             text, busy = send_look(pid)
             if text is None and not busy and not send_gone(pid):
                 text = "?"                 # Claude is (re)starting: nothing confirms it took the text
+            elif text is None and busy and was_busy:
+                text = "?"                 # working before and after, no box: the screen tells nothing (the transcript can)
             elif text and submit_hooks_running(board.tmux("capture-pane", "-p", "-e", "-t", pid).rstrip("\n").split("\n")):
                 return True
             elif text and sent is not None and not still_in_box(text, sent):
@@ -3725,7 +3815,8 @@ def type_soon(pid, text, enter, done=None, s=None, hold=False, expect=None):
         q.append((text, enter, done, s if not q else None, hold, exp))
 
 
-SEND_WAIT_S = float(os.environ.get("TOKENBATON_SEND_WAIT_S") or 60)
+# longer than a send can take to confirm (SEND_CONFIRM_S, then up to SEND_UNKNOWN_S of looks, then a second Enter)
+SEND_WAIT_S = float(os.environ.get("TOKENBATON_SEND_WAIT_S") or 120)
 
 
 def type_wait(pid, text, enter, s=None, hold=False, expect=None):
