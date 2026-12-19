@@ -22,7 +22,7 @@ State comes from tokenbaton-hook (Claude Code hooks that claude-go passes with
                          this itself in tmux; TOKENBATON_BOARD=0 turns that off)
   board --count          the status bar's count: "⏳3", or "⏳3 !1" when 1 needs you
 """
-import curses, json, os, re, subprocess, sys, time, unicodedata
+import curses, json, os, re, secrets, subprocess, sys, time, unicodedata
 import importlib.machinery, importlib.util
 _hl = importlib.machinery.SourceFileLoader("harness", os.path.join(os.path.dirname(os.path.realpath(__file__)), "tokenbaton-harness"))
 harness = importlib.util.module_from_spec(importlib.util.spec_from_loader("harness", _hl))
@@ -1050,12 +1050,25 @@ def send(s, text):
         tmux("send-keys", "-t", s.id, "End")
         tmux("send-keys", "-t", s.id, "-N", str(len(s.draft)), "BSpace")
     if "\n" in text:                   # paste, so newlines don't submit early
-        subprocess.run(["tmux", *TMUX_ARGS, "load-buffer", "-b", "tokenbaton-board", "-"], input=text, text=True)
-        tmux("paste-buffer", "-p", "-d", "-b", "tokenbaton-board", "-t", s.id)
+        paste(s.id, text)
         time.sleep(0.15)
     else:
         tmux("send-keys", "-t", s.id, *lit(text))
     tmux("send-keys", "-t", s.id, "Enter")
+
+
+def paste(pid, text):
+    """paste text into one pane (bracketed) through a tmux buffer of its own, deleted by the paste. Never a shared
+    buffer name: two sends at once once loaded into the same named buffer, so one pane got the other's text and the
+    other's paste found no buffer (live 2026-12-19 09:39). Raises if either step fails: nothing is pasted silently"""
+    buf = "tb-%d-%s" % (os.getpid(), secrets.token_hex(8))
+    r = subprocess.run(["tmux", *TMUX_ARGS, "load-buffer", "-b", buf, "-"], input=str(text), text=True, capture_output=True)
+    if r.returncode:
+        raise ValueError("couldn't hand the text to tmux: " + (r.stderr.strip() or "load-buffer failed")[:160])
+    r = subprocess.run(["tmux", *TMUX_ARGS, "paste-buffer", "-p", "-d", "-b", buf, "-t", pid], capture_output=True, text=True)
+    if r.returncode:
+        tmux("delete-buffer", "-b", buf)
+        raise ValueError(f"couldn't paste into {pid}: " + (r.stderr.strip() or "paste-buffer failed")[:160])
 
 
 # ── text helpers ─────────────────────────────────────────────────────────────
@@ -1406,7 +1419,11 @@ class Board:
         s = self.detail
         if not text.strip():
             return
-        send(s, text)
+        try:
+            send(s, text)
+        except ValueError as e:            # the paste didn't go in: say so, never a crash or a false 'sent'
+            self.say(f"✗ not sent to {s.loc}: {e}")
+            return
         rest = [x for x in self.items if x.id != s.id and x.state != "busy"]
         # the one just answered is working now; go on to the next one waiting
         s.state = "busy"

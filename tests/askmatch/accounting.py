@@ -38,7 +38,7 @@ sess = types.SimpleNamespace(id="%51", state="idle", since=None, draft="", title
 bw.sessions = lambda fresh=False: [sess]
 bw.find = lambda pid: sess if pid == "%51" else None
 typed = []
-bw.type_soon = lambda pid, text, enter, done=None, s=None: (typed.append((pid, text)), done and done(""))
+bw.type_soon = lambda pid, text, enter, done=None, s=None, **kw: (typed.append((pid, text)), done and done(""))
 bw.cop_task_add = lambda *a, **k: None
 r = bw.cop_actions("""```baton-action
 {"do": "ask", "id": "q89", "title": "Cut a release now, without the redesign?", "recommend": "Cut now, subs off",

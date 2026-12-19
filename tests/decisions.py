@@ -116,7 +116,7 @@ check("the copilot is told how to write options", '"desc"' in bw.COP_SYSTEM and 
 
 # ── a pick from the question's record (the page has no cards for it: after a reload, or an old turn) ──
 typed = []
-bw.type_soon = lambda pid, text, enter, done=None, s=None: (typed.append((pid, text, enter)), done and done(""))   # done: typed and confirmed
+bw.type_soon = lambda pid, text, enter, done=None, s=None, **kw: (typed.append((pid, text, enter)), done and done(""))   # done: typed and confirmed
 bw.cop_task_add = lambda *a, **k: None
 idle = types.SimpleNamespace(id="%51", state="idle", since=None, draft="", title="ep1", body=[])
 bw.sessions = lambda fresh=False: [sess, idle]

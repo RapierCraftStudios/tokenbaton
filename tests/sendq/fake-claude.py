@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """A stand-in Claude for tests/sendq.py: draws Claude Code's screen in one of three states, read from $FAKE_CTL
 ({"state": "idle"|"busy"|"ask", "draft": text, "v": n}; a new v puts draft in the box, as if typed by hand) and reads
-keys raw. Enter with text in the box: 'SUBMIT <text>' in $FAKE_OUT (while busy Claude Code queues it: the same, it is
+keys raw. A bracketed paste goes into the box whole (its newlines kept as ↵, never a submit). Enter with text in the box: 'SUBMIT <text>' in $FAKE_OUT (while busy Claude Code queues it: the same, it is
 delivered). Any key while a permission prompt is on screen: 'PROMPTKEY <key>' (a held send must never cause one)."""
 import json, os, select, sys, termios, tty
 open("/proc/self/comm", "w").write("claude")
 ctl, out = os.environ["FAKE_CTL"], os.environ["FAKE_OUT"]
-st, box, v, got, W = {"state": "idle"}, "", None, [], 100
+st, box, v, got, W, inpaste = {"state": "idle"}, "", None, [], 100, False
 
 
 def note(w):
@@ -30,6 +30,7 @@ def draw():
 
 
 fd = sys.stdin.fileno(); old = termios.tcgetattr(fd); tty.setraw(fd)
+sys.stdout.write("\x1b[?2004h")                    # bracketed paste on, as Claude Code asks for it
 try:
     draw()
     while True:
@@ -52,15 +53,18 @@ try:
         i = 0
         while i < len(data):
             ch = data[i]
-            if ch == "\x1b":                      # an escape sequence (bracketed paste marks): skipped
+            if ch == "\x1b":                      # an escape sequence (bracketed paste marks: in or out of a paste)
                 j = i + 1
                 if j < len(data) and data[j] == "[":
                     j += 1
                     while j < len(data) and not data[j].isalpha() and data[j] != "~":
                         j += 1
+                inpaste = {"[200~": True, "[201~": False}.get(data[i + 1:j + 1], inpaste)
                 i = j + 1
                 continue
-            if ch in "\r\n":
+            if inpaste and ch in "\r\n":
+                box += "↵"
+            elif ch in "\r\n":
                 if box:
                     note("SUBMIT " + box); got.append(box)
                 box = ""

@@ -2465,9 +2465,10 @@ def term_input(pid, keys):
         elif "paste" in item:
             if args:
                 board.tmux(*args[:-1]); args = []
-            subprocess.run(["tmux", *board.TMUX_ARGS, "load-buffer", "-b", "baton-paste", "-"],
-                           input=str(item["paste"]), text=True)
-            args += ["paste-buffer", "-p", "-d", "-b", "baton-paste", "-t", pid, ";"]
+            try:                           # a buffer of its own: never a shared name (board.paste)
+                board.paste(pid, str(item["paste"]))
+            except ValueError:
+                raise ValueError("that session is gone")
         elif KEY_RE.match(str(item.get("key", ""))):
             k = str(item["key"])
             if k in ("Escape", "M-Escape") or k.startswith("M-"):
@@ -3378,9 +3379,122 @@ def clear_input(pid, draft=""):
     time.sleep(0.12)
 
 
-def type_text(s, text, enter, hold=False):
+# ── delivering a send (2026-12-19, the 09:39 crossed sends): one at a time per pane, the whole step (clear the box,
+# type or paste, Enter, confirm) under that pane's lock, and the pane checked right before the first key: it must still
+# be the session the send was meant for. Sends to different panes run side by side and share nothing mutable: each
+# paste has a tmux buffer of its own (board.paste). Every send path ends here: cards (page, pick, auto, learned), the
+# page's reply box, held sends (sendq, Codex and pi included), goals, /exit.
+_pane_locks, _pane_locks_lock = {}, threading.Lock()
+PANE_FMT = "#{pane_id}\t#{pane_pid}\t#{window_id}\t#{window_name}\t#{pane_current_path}\t#{pane_dead}"
+IDENT_KEYS = (("sid", "session id"), ("ppid", "process"), ("win", "window"), ("name", "window name"),
+              ("cwd", "working directory"))
+CARD_IDENT = ("sid", "win", "cwd")     # what a card keeps from when it was proposed (a label or a restart may change the rest)
+
+
+def pane_lock(pid):
+    with _pane_locks_lock:
+        return _pane_locks.setdefault(pid, threading.RLock())
+
+
+def pane_ident(pid):
+    """who is in this pane right now: {ppid, win, name, cwd, sid}; None when there is no such pane"""
+    if not re.fullmatch(r"%\d+", str(pid or "")):
+        return None
+    r = subprocess.run(["tmux", *board.TMUX_ARGS, "display-message", "-p", "-t", pid, PANE_FMT],
+                       capture_output=True, text=True)
+    f = r.stdout.rstrip("\n").split("\t")
+    if r.returncode or len(f) != 6 or f[0] != pid or f[5] == "1":
+        return None
+    return {"ppid": f[1], "win": f[2], "name": f[3], "cwd": f[4], "sid": _pane_sid(pid, f[1])}
+
+
+def _pane_sid(pid, root):
+    """session_id_for, fast enough for every send: Claude's registry file of the process that lives in this pane (found
+    by walking /proc up to the pane's process, one file read), else the last scan's Codex/pi id, else baton's pane note"""
+    sdir = os.path.expanduser("~/.claude/sessions")
+    try:
+        names = [f[:-5] for f in os.listdir(sdir) if f.endswith(".json") and f[:-5].isdigit()]
+    except OSError:
+        names = []
+    best = None
+    for proc in names:
+        p = proc
+        for _ in range(8):
+            if p == root:
+                break
+            try:
+                p = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[1]
+            except (OSError, IndexError):
+                p = ""
+            if p in ("", "0", "1"):
+                break
+        if p != root:
+            continue
+        try:
+            d = json.load(open(f"{sdir}/{proc}.json"))
+        except (OSError, ValueError):
+            continue
+        if not best or d.get("updatedAt", 0) > best.get("updatedAt", 0):
+            best = d
+    if best and best.get("sessionId"):
+        return str(best["sessionId"])
+    s_ = session_peek(pid, 60)
+    if s_ is not None and getattr(s_, "harness", "claude") in ("codex", "pi") and getattr(s_, "sid", ""):
+        return str(s_.sid)
+    try:
+        parts = open(os.path.join(board.PANES, pid.lstrip("%"))).read().split()
+        return parts[2] if len(parts) > 2 and parts[2] != "-" else ""
+    except OSError:
+        return ""
+
+
+def card_ident(pid):
+    """the pane's identity as a card keeps it from when it was proposed"""
+    i = pane_ident(pid)
+    return {k: i[k] for k in CARD_IDENT if i.get(k)} if i else {}
+
+
+def clean_ident(x):
+    return {k: str(x[k])[:300] for k, _ in IDENT_KEYS if isinstance(x, dict) and x.get(k)} if isinstance(x, dict) else {}
+
+
+def pane_mismatch(pid, *expects, now=None):
+    """'' when the pane is still the session every expectation names; else why not (and nothing may be typed).
+    now: the pane's identity if the caller just looked (pane_ident)"""
+    now = pane_ident(pid) if now is None else now
+    if not now:
+        return f"pane {pid} is gone"
+    for ex in expects:
+        for k, what in IDENT_KEYS:
+            a, b = str((ex or {}).get(k) or ""), str(now.get(k) or "")
+            if a and b and a != b:
+                return f"pane {pid} is no longer the session this was meant for: its {what} was {a!r}, now {b!r}"
+    return ""
+
+
+class SendRefused(ValueError):
+    """the pane is not the session the send was meant for: nothing was typed"""
+
+
+def type_text(s, text, enter, hold=False, expect=(), confirmed=None):
     """replace whatever is in the session's input box with text; Enter to send it. hold: a page send (typed or
-    dictated) that must not go in now if the session can't take it (send_hold): raises SendHold instead"""
+    dictated) that must not go in now if the session can't take it (send_hold): raises SendHold instead.
+    expect: identities (pane_ident subsets) the pane must still match right before the first key, else SendRefused.
+    confirmed: a dict that gets the pane's identity once it passed the check (the queue checks the next send by it)"""
+    exps = [e for e in (clean_ident(x) for x in (expect if isinstance(expect, (list, tuple)) else [expect])) if e]
+    with pane_lock(s.id):
+        if exps or confirmed is not None:
+            now = pane_ident(s.id)
+            why = pane_mismatch(s.id, *exps, now=now) if exps else ""
+            if why:
+                print(f"type: refused {s.id}: {why}; dropped {str(text)[:60]!r}", flush=True)
+                raise SendRefused("not sent: " + why)
+            if confirmed is not None and now:
+                confirmed.clear(); confirmed.update(now)
+        return _type_text(s, text, enter, hold)
+
+
+def _type_text(s, text, enter, hold):
     if hold and (why := send_hold(s)):
         raise SendHold(why)
     hn = getattr(s, "harness", "claude")
@@ -3409,11 +3523,13 @@ def type_text(s, text, enter, hold=False):
         board.send(s, text); kick(s.id); return
     clear_input(s.id, s.draft or "x")
     if "\n" in text:                   # paste, so newlines don't submit early
-        subprocess.run(["tmux", *board.TMUX_ARGS, "load-buffer", "-b", "tokenbaton-board", "-"], input=text, text=True)
-        board.tmux("paste-buffer", "-p", "-d", "-b", "tokenbaton-board", "-t", s.id)
+        board.paste(s.id, text)        # its own buffer; raises if it didn't go in (it used to fail silently)
         time.sleep(0.15)
     else:
-        board.tmux("send-keys", "-t", s.id, *board.lit(text))
+        board.tmux("send-keys", "-t", s.id, *board.lit(text))      # no shared state; typed_in sees it didn't arrive
+    if enter and not typed_in(s.id):
+        # live 09:39: a paste that never arrived, then Enter on the empty box, still read as 'sent'
+        raise ValueError("not sent: the text never showed up in its input box (nothing was submitted)")
     if enter:
         was_busy = s.state == "busy"
         # Codex reads an Enter that comes right after fast typing as part of a paste, a new line instead of a send
@@ -3436,6 +3552,23 @@ def type_text(s, text, enter, hold=False):
 
 
 SEND_CONFIRM_S = float(os.environ.get("TOKENBATON_SEND_CONFIRM_S") or 3)
+TYPED_WAIT_S = float(os.environ.get("TOKENBATON_TYPED_WAIT_S") or 0.6)
+
+
+def typed_in(pid):
+    """before Enter: did the text reach the input box? False only when the box is on screen and stays empty (Claude's
+    dim suggestion counts as empty) for TYPED_WAIT_S; a screen that can't tell (no box drawn, unreadable) is not held up"""
+    end = time.time() + TYPED_WAIT_S
+    while True:
+        try:
+            text, _busy = send_look(pid)
+        except Exception:              # noqa: BLE001
+            return True
+        if text is None or text:
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(0.04)
 CODEX_ENTER_S = float(os.environ.get("TOKENBATON_CODEX_ENTER_S") or 0.4)
 EXIT_CONFIRM_S = float(os.environ.get("TOKENBATON_EXIT_CONFIRM_S") or 15)    # Claude's own shutdown (hooks) takes a while
 EXIT_CMDS = ("/exit", "/quit")
@@ -3525,26 +3658,31 @@ def send_confirmed(pid, was_busy, wait=None, ends=False):
 _type_q, _type_lock = {}, threading.Lock()
 
 
-def type_soon(pid, text, enter, done=None, s=None, hold=False):
+def type_soon(pid, text, enter, done=None, s=None, hold=False, expect=None):
     """queue typing for a pane (one thread per pane, in order); done(error or "") is called once it is typed (the
     SendHold itself when hold and the session can't take it now).
-    s: the session as the caller just saw it, used instead of a fresh look when nothing was queued before it"""
+    s: the session as the caller just saw it, used instead of a fresh look when nothing was queued before it.
+    expect: the pane's identity when the card was proposed (card_ident): right before its first key the pane must still
+    match it, and match what the send before it in this queue found, else the send is refused (pane_mismatch). No look
+    at the pane here: queuing returns at once"""
+    exp = clean_ident(expect)
     with _type_lock:
         q = _type_q.get(pid)
         if q is None:
             q = _type_q[pid] = []
             threading.Thread(target=_type_run, args=(pid,), daemon=True).start()
-        q.append((text, enter, done, s if not q else None, hold))
+        q.append((text, enter, done, s if not q else None, hold, exp))
 
 
 SEND_WAIT_S = float(os.environ.get("TOKENBATON_SEND_WAIT_S") or 60)
 
 
-def type_wait(pid, text, enter, s=None, hold=False):
+def type_wait(pid, text, enter, s=None, hold=False, expect=None):
     """type_soon, then wait until it is typed (and, with Enter, confirmed submitted); raises what went wrong. A card
     says 'sent' only after this: 'sent' used to mean only 'queued', and an Enter lost on the way still said 'sent'"""
     ev, res = threading.Event(), []
-    type_soon(pid, text, enter, done=lambda err: (res.append(err), ev.set()), s=s, **({"hold": True} if hold else {}))
+    type_soon(pid, text, enter, done=lambda err: (res.append(err), ev.set()), s=s, expect=expect,
+              **({"hold": True} if hold else {}))
     if not ev.wait(SEND_WAIT_S):
         return "queued behind earlier typing; not confirmed yet"
     if res and isinstance(res[0], SendHold):
@@ -3555,18 +3693,20 @@ def type_wait(pid, text, enter, s=None, hold=False):
 
 
 def _type_run(pid):
+    seen_ident = {}                        # the pane as the last send of this run found it: the next must find the same
     while True:
         with _type_lock:
             q = _type_q[pid]
             if not q:
                 del _type_q[pid]
                 return
-            text, enter, done, seen, hold = q.pop(0)
+            text, enter, done, seen, hold, exp = q.pop(0)
         err = ""
         try:
             s = seen or find(pid)           # as it is now: an earlier send in this queue may have changed it
             if s:
-                type_text(s, text, enter, **({"hold": True} if hold else {}))
+                type_text(s, text, enter, expect=(exp, dict(seen_ident)), confirmed=seen_ident,
+                          **({"hold": True} if hold else {}))
             else:
                 err = "that session is gone"
                 print(f"type: {pid} is gone, dropped {text[:60]!r}", flush=True)
@@ -4122,7 +4262,8 @@ def card_act(path, pid, s, req):
         if not text.strip():
             raise ValueError("empty reply")
         t0 = time.time()
-        done = type_wait(pid, text, True)          # raises if it never got submitted: the card fails, not 'sent'
+        # raises if it never got submitted, or the pane isn't the session the card was for: the card fails, not 'sent'
+        done = type_wait(pid, text, True, expect=req.get("ident"))
         if req.get("cop"):
             cop_task_add(pid, text, req["cop"], t0)
         else:
@@ -4134,7 +4275,7 @@ def card_act(path, pid, s, req):
     if path == "/api/draft":
         if s.state == "ask":
             raise ValueError("that session is showing a prompt; answer it first")
-        type_soon(pid, str(req.get("text", "")).strip("\n"), enter=False)
+        type_soon(pid, str(req.get("text", "")).strip("\n"), enter=False, expect=req.get("ident"))
         return "typed into its input box, not sent"
     auto_touch(pid)
     k = str(req.get("key", ""))
@@ -6623,6 +6764,8 @@ def cop_card(a, live):
     s = live.get(tgt)
     card.update(to=tgt, state=s.state if s else "", since=int(s.since.timestamp()) if s and s.since else None,
                 boxed=(s.draft or "") if s else "")
+    if s and do in ("send", "draft"):
+        card["ident"] = card_ident(tgt)    # the session it is for: a send refuses a pane that has become another
     if s and do in ("archive", "unarchive"):
         arch = bool(meta_load()["panes"].get(tgt, {}).get("archived"))
         if arch == (do == "archive"):
@@ -6889,13 +7032,13 @@ def cop_pick_run(c, qid, pick):
         if not text.strip():
             raise ValueError("empty reply")
         t0 = time.time()
-        done = type_wait(s.id, text, True)
+        done = type_wait(s.id, text, True, expect=c.get("ident"))
         cop_task_add(s.id, text, {"why": c.get("why", ""), "user": f"(your pick for {qid}: {pick})"}, t0)
         return done
     if do == "draft":
         if s.state == "ask":
             raise ValueError("that session is showing a prompt; answer it first")
-        type_soon(s.id, str(c.get("text", "")).strip("\n"), enter=False)
+        type_soon(s.id, str(c.get("text", "")).strip("\n"), enter=False, expect=c.get("ident"))
         return "typed into its input box, not sent"
     if do in ("key", "label", "archive", "unarchive", "new", "watch", "unwatch", "exit") or (goal_tag(c) and do in GOAL_ACTS):
         return aa_run_card(c)
@@ -10490,7 +10633,7 @@ def auto_run_card(c):
         raise ValueError("that session is gone")
     if c["do"] == "send":
         t0 = time.time()
-        type_text(s, c["text"], enter=True)
+        type_text(s, c["text"], enter=True, expect=c.get("ident"))
         cop_task_add(s.id, c["text"], {"why": c.get("why", ""), "user": "(automatic: standing approval)"}, t0)
         return "sent"
     if c["do"] == "label":
@@ -10619,7 +10762,7 @@ def aa_run_card(c):
         sessions(fresh=True)
         return "unarchived"
     if do == "draft":
-        type_text(s, str(c.get("text", "")).strip("\n"), enter=False)
+        type_text(s, str(c.get("text", "")).strip("\n"), enter=False, expect=c.get("ident"))
         return "typed into its input box, not sent"
     if do == "key":
         if getattr(s, "tb_prompt", None):
@@ -11249,7 +11392,7 @@ def aa_strings(x, out=None):
         out.append(x)
     elif isinstance(x, dict):
         for k, v in x.items():
-            if k not in ("aa", "auto", "why_not", "state", "since", "boxed", "due", "done", "shown"):
+            if k not in ("aa", "auto", "why_not", "state", "since", "boxed", "due", "done", "shown", "ident"):
                 aa_strings(v, out)
     elif isinstance(x, list):
         for v in x:
@@ -15509,7 +15652,9 @@ def goal_run(c, manual=False):
                                                "track": c.get("track"), "worktree": c.get("worktree")})
         s = find(tgt)
         t0 = time.time()
-        type_text(s, text, enter=True)
+        if not s:
+            raise ValueError("that session is gone")
+        type_text(s, text, enter=True, expect=c.get("ident"))
         cop_task_add(tgt, text, {"why": f"goal {gid}: {c.get('task')}", "user": f"goal: {g['title']}"}, t0)
 
         def m(d):
