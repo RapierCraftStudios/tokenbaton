@@ -8090,10 +8090,13 @@ addEventListener("pagehide", resumeSave);
 // ── voice dictation (bin/voice/voice.js): the page's side. Loaded on first use, or at start when it's on for this device ──
 let VOICE = null;
 // the hold-to-talk key's name: voice.js says once loaded (a key the user picked); before that, this platform's default
-// (keys.js: Right ⌘ on macOS / iPadOS, else Right Ctrl). [data-pttt] labels ({k} = the name) follow it: pttLabels()
+// (keys.js: Right ⌥ on iPadOS / iOS, Right ⌘ on macOS, else Right Ctrl). [data-pttt] labels ({k} = the name) follow it: pttLabels()
 function pttName() {               // (a declaration: the copilot's composer renders before this line runs)
-  return window.batonVoicePtt?.() || (/^(macOS|iOS|iPadOS)$/i.test(navigator.userAgentData?.platform || "")
-    || (!navigator.userAgentData?.platform && /^(Mac|iPhone|iPad|iPod)/.test(navigator.platform || "")) ? "Right ⌘" : "Right Ctrl");
+  if (window.batonVoicePtt) return window.batonVoicePtt();
+  const n = navigator, p = n.userAgentData?.platform;
+  if (p ? /^(iOS|iPadOS)$/i.test(p) : /^(iPhone|iPad|iPod)/.test(n.platform || "") || (n.platform === "MacIntel" && n.maxTouchPoints > 1)
+    || /\b(iPhone|iPad|iPod)\b/.test(n.userAgent || "")) return "Right ⌥";
+  return (p ? /^macOS$/i.test(p) : /^(Mac|iPhone|iPad|iPod)/.test(n.platform || "")) ? "Right ⌘" : "Right Ctrl";
 }
 const pttLabels = () => document.querySelectorAll("[data-pttt]").forEach(e => { const t = e.dataset.pttt.replace("{k}", pttName()); e.tagName === "SMALL" ? e.textContent = t : e.title = t; });
 pttLabels();
@@ -8132,7 +8135,7 @@ document.addEventListener("click", e => {
   const b = e.target.closest?.("[data-mic]"); if (!b) return;
   e.preventDefault(); voiceLoad().then(v => v.click(b, e)).catch(() => {});
 });
-if (!phone() || TABLET || LS("baton.voice", {}).enabled) voiceLoad().catch(() => {});   // a computer always: its keys (hold Right Ctrl / Right ⌘) must answer even when voice is off here, if only to say so. A phone has no such keys: at start only when voice is on for it (hold-to-talk, the mic chip), else on the first tap of the mic (mobile data)
+if (!phone() || TABLET || LS("baton.voice", {}).enabled) voiceLoad().catch(() => {});   // a computer always: its keys (hold Right Ctrl / Right ⌘ / Right ⌥) must answer even when voice is off here, if only to say so. A phone has no such keys: at start only when voice is on for it (hold-to-talk, the mic chip), else on the first tap of the mic (mobile data)
 </script>
 <script>
 // ── perf: baton's speed, live. The top bar's readout (/api/sessions over the last minute, load), amber over budget, red

@@ -1,9 +1,9 @@
 // keys.js: the platform's default hold-to-talk key, saved-key precedence, and the hold-to-talk key machine
-// (Right ⌘ swallowed, ⌘+key cancels talk and goes through, talk ends on keyup or lost focus).
+// (Right ⌘ / Right ⌥ swallowed, ⌘+key or ⌥+key cancels talk and goes through, talk ends on keyup or lost focus).
 //   node --test tests/voice/keys.test.mjs
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {isApple, defaultPtt, settings, stored, holdToTalk} from "../../bin/voice/keys.js";
+import {isApple, isIOS, defaultPtt, settings, stored, holdToTalk} from "../../bin/voice/keys.js";
 
 const MAC_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const WIN_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -23,9 +23,34 @@ test("platform detection", () => {
   assert.equal(isApple({platform: "Linux x86_64", userAgent: LINUX_UA}), false);
   assert.equal(isApple(undefined), false);
   assert.equal(defaultPtt({userAgentData: {platform: "macOS"}}).code, "MetaRight");
+  assert.equal(defaultPtt({platform: "MacIntel", userAgent: MAC_UA, maxTouchPoints: 0}).code, "MetaRight", "Safari on a Mac");
   assert.equal(defaultPtt({platform: "Win32", userAgent: WIN_UA}).code, "ControlRight");
   assert.equal(defaultPtt({platform: "Linux x86_64", userAgent: LINUX_UA}).code, "ControlRight");
 });
+
+test("iPadOS / iOS: Right ⌥ (holding ⌘ opens the system's shortcut overlay)", () => {
+  const IPAD = {platform: "MacIntel", userAgent: IPAD_UA, maxTouchPoints: 5};
+  assert.equal(isIOS(IPAD), true, "iPadOS Safari: MacIntel with touch");
+  assert.equal(isIOS({platform: "MacIntel", userAgent: MAC_UA, maxTouchPoints: 0}), false, "a Mac");
+  assert.equal(isIOS({platform: "iPad", userAgent: "Mozilla/5.0 (iPad; CPU OS 16_0 like Mac OS X)"}), true, "older iPadOS");
+  assert.equal(isIOS({platform: "iPhone", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"}), true, "iPhone");
+  assert.equal(isIOS({platform: "", userAgent: "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)"}), true, "the UA");
+  assert.equal(isIOS({userAgentData: {platform: "iOS"}}), true);
+  assert.equal(isIOS({userAgentData: {platform: "macOS"}, platform: "MacIntel", maxTouchPoints: 5}), false, "userAgentData wins");
+  assert.equal(isIOS({platform: "Win32", userAgent: WIN_UA, maxTouchPoints: 10}), false, "a Windows touch screen");
+  assert.equal(isIOS(undefined), false);
+  assert.equal(defaultPtt(IPAD).code, "AltRight");
+  assert.equal(defaultPtt({platform: "iPhone", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"}).code, "AltRight");
+  // the default follows the platform; a recorded key always wins
+  const D0 = {enabled: false};
+  assert.equal(settings(D0, null, IPAD).ptt.code, "AltRight");
+  assert.equal(settings(D0, {enabled: true, ptt: lone0("ControlRight")}, IPAD).ptt.code, "AltRight", "the old saved default gives way");
+  assert.equal(settings(D0, {ptt: lone0("MetaRight"), pttSet: true}, IPAD).ptt.code, "MetaRight", "recorded Right ⌘ stays");
+  assert.equal(settings(D0, {ptt: lone0("ControlRight"), pttSet: true}, IPAD).ptt.code, "ControlRight", "recorded Right Ctrl stays");
+  assert.equal("ptt" in stored(settings(D0, {}, IPAD)), false, "the iPad default is never written");
+  assert.equal(S_roundTrip(stored(settings(D0, {enabled: true}, IPAD)), {userAgentData: {platform: "macOS"}}).ptt.code, "MetaRight", "carried to a Mac: Right ⌘");
+});
+const lone0 = code => ({code, alt: false, shift: false, ctrl: false, meta: false});
 
 const MAC = {userAgentData: {platform: "macOS"}}, LIN = {platform: "Linux x86_64", userAgent: LINUX_UA};
 const D = {enabled: false, toggle: {code: "KeyV", alt: true, shift: true, ctrl: false, meta: false}};
@@ -66,7 +91,7 @@ function rig(code = "MetaRight") {
   const tick = ms => { now += ms; for (const t of timers.filter(t => t.at <= now)) { clear(t); t.f(); } };
   const m = holdToTalk({key: () => lone(code), mode: () => rec, set, clear,
     start: mode => { rec = mode; log.push("start"); }, stop: () => { rec = ""; log.push("stop"); }, cancel: () => { rec = ""; log.push("cancel"); }});
-  const ev = (c, o = {}) => ({code: c, key: o.key || c, metaKey: !!o.meta, ctrlKey: !!o.ctrl, repeat: !!o.repeat, eaten: false,
+  const ev = (c, o = {}) => ({code: c, key: o.key || c, metaKey: !!o.meta, ctrlKey: !!o.ctrl, altKey: !!o.alt, repeat: !!o.repeat, eaten: false,
     preventDefault() { this.eaten = true; }, stopImmediatePropagation() { this.stopped = true; }});
   return {m, log, tick, ev, rec: () => rec, setRec: r => { rec = r; }};
 }
@@ -129,6 +154,43 @@ test("⌘ while something else is recording (toggle): swallowed, does not stop i
   const d = r.ev("MetaRight", {meta: true}); r.m.keydown(d); r.tick(300);
   r.m.keyup(r.ev("MetaRight"));
   assert.ok(d.eaten); assert.deepEqual(r.log, []); assert.equal(r.rec(), "toggle");
+});
+
+test("Right ⌥ (iPad) held alone: talk after 200 ms, ends on its keyup; keydown, repeats and keyup swallowed", () => {
+  const r = rig("AltRight");
+  const d = r.ev("AltRight", {alt: true});
+  assert.equal(r.m.keydown(d), true); assert.ok(d.eaten && d.stopped, "keydown swallowed: no special character, no menu");
+  r.tick(199); assert.deepEqual(r.log, []);
+  r.tick(1); assert.deepEqual(r.log, ["start"]);
+  const rep = r.ev("AltRight", {alt: true, repeat: true}); r.m.keydown(rep); assert.ok(rep.eaten, "repeat swallowed");
+  const u = r.ev("AltRight"); assert.equal(r.m.keyup(u), true); assert.ok(u.eaten && u.stopped, "keyup swallowed");
+  assert.deepEqual(r.log, ["start", "stop"]); assert.equal(r.m.held, false);
+});
+
+test("Right ⌥ + another key: talk cancelled and the key goes through; before 200 ms no talk at all", () => {
+  const r = rig("AltRight");
+  r.m.keydown(r.ev("AltRight", {alt: true})); r.tick(300);
+  const a = r.ev("KeyA", {alt: true});
+  assert.equal(r.m.keydown(a), false); assert.equal(a.eaten, false, "⌥A goes through");
+  assert.deepEqual(r.log, ["start", "cancel"]);
+  r.m.keyup(r.ev("KeyA", {alt: true})); r.tick(1000); r.m.keyup(r.ev("AltRight"));
+  assert.deepEqual(r.log, ["start", "cancel"], "no stop, no restart");
+  // quick ⌥1 (a baton shortcut): never starts
+  r.m.keydown(r.ev("AltRight", {alt: true})); r.tick(50);
+  const one = r.ev("Digit1", {alt: true}); r.m.keydown(one); assert.equal(one.eaten, false);
+  r.tick(500); r.m.keyup(r.ev("AltRight"));
+  assert.deepEqual(r.log, ["start", "cancel"]); assert.equal(r.m.held, false);
+});
+
+test("Right ⌥: blur / hidden page (lost) and a missed keyup end talk", () => {
+  const r = rig("AltRight");
+  r.m.keydown(r.ev("AltRight", {alt: true})); r.tick(300); r.m.lost();
+  assert.equal(r.m.held, false, "lost() lets go (voice.js then stops talk as 'lost')");
+  r.setRec("");
+  r.m.keydown(r.ev("AltRight", {alt: true})); r.tick(300);
+  assert.deepEqual(r.log, ["start", "start"], "a new hold works");
+  const b = r.ev("KeyB"); assert.equal(r.m.keydown(b), false); assert.equal(b.eaten, false);
+  assert.deepEqual(r.log, ["start", "start", "stop"], "a key without altKey: ⌥ is up");
 });
 
 test("Right Ctrl (Windows / Linux) unchanged: not swallowed, Ctrl+W before 200 ms means no talk", () => {

@@ -10,7 +10,7 @@ const KEY = "baton.voice";
 const APP = /\bbaton-app\//.test(navigator.userAgent);  // the desktop app: built for voice (mic allowed), so on unless turned off
 const DEFAULTS = {
   enabled: APP,
-  // ptt (hold to talk): Right ⌘ on macOS / iPadOS, Right Ctrl elsewhere, until the user records one (keys.js settings())
+  // ptt (hold to talk): Right ⌘ on macOS, Right ⌥ on iPadOS / iOS, Right Ctrl elsewhere, until the user records one (keys.js settings())
   toggle: {code: "KeyV", alt: true, shift: true, ctrl: false, meta: false},
   mic: "default", model: "auto", twoPass: false, language: "auto", target: "auto",
   autoSend: false, vocab: ["ForgeDock", "Legion", "marcode2", "tokenbaton", "baton"], vocabAuto: true, replace: [], keepWarm: false, localGpu: true,
@@ -32,7 +32,7 @@ export function clash(k) {
 }
 const META = MAC ? "⌘" : "Meta";
 const keyName = k => [k.ctrl && "Ctrl", k.alt && "Alt", k.shift && "Shift", k.meta && META].filter(Boolean)
-  .concat(k.code.replace(/^Key|^Digit/, "").replace(/^(Control|Alt|Shift|Meta)(Left|Right)$/, "$2 $1").replace(/ Meta$/, " " + META).replace(/ Control$/, " Ctrl")).join("+");
+  .concat(k.code.replace(/^Key|^Digit/, "").replace(/^(Control|Alt|Shift|Meta)(Left|Right)$/, "$2 $1").replace(/ Meta$/, " " + META).replace(/ Alt$/, MAC ? " ⌥" : " Alt").replace(/ Control$/, " Ctrl")).join("+");
 const matches = (e, k) => e.code === k.code && e.altKey === !!k.alt && e.shiftKey === !!k.shift && (e.ctrlKey === !!k.ctrl || /^Control/.test(k.code)) && e.metaKey === !!k.meta;
 
 // ── why voice can't run here (secure page, a mic, a browser that can do it) ──

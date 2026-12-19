@@ -3,6 +3,7 @@
 //   (--bench live: the live engines only, streamed in real time: the GPU server when this machine has one, and in-browser)
 //   BATON_VOICE_GPU=0: force the in-browser live model (no GPU speech server), as on every device but Legion
 //   BATON_VOICE_MAC=1: a Mac's user agent (and userAgentData), so hold-to-talk is Right ⌘: swallowed, ⌘C cancels talk
+//   BATON_VOICE_IPAD=1: an iPad's (Safari's MacIntel + touch, no userAgentData), so hold-to-talk is Right ⌥: swallowed, ⌥A cancels talk
 //   BATON_VOICE_SHOT=<dir>: screenshots of the Voice settings there
 // A fresh headless Chromium profile whose fake microphone plays bin/voice/clips/jfk.wav, driven over the DevTools protocol.
 import {spawn} from "node:child_process";
@@ -34,8 +35,13 @@ async function until(expr, ms, every = 500) { const end = Date.now() + ms; while
 const key = (type, k) => cdp("Input.dispatchKeyEvent", {type, ...k});
 const RCTRL = {key: "Control", code: "ControlRight", windowsVirtualKeyCode: 17, location: 2};
 const RMETA = {key: "Meta", code: "MetaRight", windowsVirtualKeyCode: 92, location: 2, modifiers: 4};
-const MAC = process.env.BATON_VOICE_MAC === "1", shots = process.env.BATON_VOICE_SHOT || "";
-const PTT = MAC ? RMETA : RCTRL, PTT_UP = MAC ? {...RMETA, modifiers: 0} : RCTRL, PTT_NAME = MAC ? "Right ⌘" : "Right Ctrl";
+const RALT = {key: "Alt", code: "AltRight", windowsVirtualKeyCode: 18, location: 2, modifiers: 1};
+const IPAD = process.env.BATON_VOICE_IPAD === "1", MAC = !IPAD && process.env.BATON_VOICE_MAC === "1", shots = process.env.BATON_VOICE_SHOT || "";
+const APPLE = MAC || IPAD;                       // the swallowed key (⌘ / ⌥): combinations cancel talk and go through
+const RMOD = IPAD ? RALT : RMETA, RMOD_UP = {...RMOD, modifiers: 0}, MODS = IPAD ? 1 : 4, SYM = IPAD ? "⌥" : "⌘";
+const COMBO = IPAD ? {key: "å", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: MODS} : {key: "c", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: MODS};
+const PTT = APPLE ? RMOD : RCTRL, PTT_UP = APPLE ? RMOD_UP : RCTRL, PTT_NAME = IPAD ? "Right ⌥" : MAC ? "Right ⌘" : "Right Ctrl";
+const IPAD_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 const MAC_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const results = {};
 let ok = true;
@@ -56,6 +62,8 @@ try {
   await cdp("Target.setAutoAttach", {autoAttach: true, waitForDebuggerOnStart: false, flatten: true}).catch(() => {});
   if (MAC) await cdp("Emulation.setUserAgentOverride", {userAgent: MAC_UA, platform: "MacIntel", userAgentMetadata: {platform: "macOS", platformVersion: "14.5.0",
     architecture: "arm", model: "", mobile: false, brands: [{brand: "Chromium", version: "131"}]}});
+  if (IPAD) { await cdp("Emulation.setUserAgentOverride", {userAgent: IPAD_UA, platform: "MacIntel"});
+    await cdp("Emulation.setTouchEmulationEnabled", {enabled: true, maxTouchPoints: 5}); }
   const go = async url => { await cdp("Page.navigate", {url}); await sleep(1500); await until("document.readyState === 'complete'", 30000); };
 
   if (token) await go(`${base}/?t=${encodeURIComponent(token)}`);   // sets the test instance's sign-in cookie
@@ -110,7 +118,7 @@ try {
   const shown = await until("document.querySelector('.vkey[data-k=ptt]')?.textContent", 10000, 200);
   check(`settings show ${PTT_NAME} for hold to talk`, shown === PTT_NAME, shown);
   if (shots) { const {writeFileSync} = await import("node:fs"); const vw = await ev("innerWidth");
-    writeFileSync(join(shots, `voice-settings-${MAC ? "mac" : "linux"}-${vw}.png`), Buffer.from((await cdp("Page.captureScreenshot")).data, "base64")); }
+    writeFileSync(join(shots, `voice-settings-${IPAD ? "ipad" : MAC ? "mac" : "linux"}-${vw}.png`), Buffer.from((await cdp("Page.captureScreenshot")).data, "base64")); }
   check(`mic button titles name ${PTT_NAME}`, await ev(`[...document.querySelectorAll('[data-mic][title*="hold"], [data-pttt]')].every(b => (b.title + b.textContent).includes(${JSON.stringify(PTT_NAME)}))`));
   await ev("document.getElementById('vclose')?.click(); true");
   // what the page itself sees of the key (a listener after voice.js's: Right ⌘ must never reach it, ⌘C must)
@@ -128,7 +136,7 @@ try {
   check("live partial text appears", !!partial, partial.slice(0, 80));
   await sleep(4000);
   await key("keyUp", PTT_UP);
-  if (MAC) check("Right ⌘ never reaches the page (no stuck modifier, no shortcut)", !(await ev("__seen.some(s => /MetaRight/.test(s))")), await ev("__seen.join(' ')"));
+  if (APPLE) check(`${PTT_NAME} never reaches the page (no stuck modifier, no shortcut)`, !(await ev(`__seen.some(s => s.includes(${JSON.stringify(RMOD.code)}))`)), await ev("__seen.join(' ')"));
   // with a reply box in view the text goes there (edit before send); with none, into the floating editor
   const text = await until("[...document.querySelectorAll('.veditor textarea, .cmp textarea, #copin')].map(t => t.value).find(v => /country/i.test(v))", 90000, 300)
     .catch(async e => { console.log("  after release · toast:", await ev("document.getElementById('toast')?.textContent").catch(() => "?"),
@@ -138,29 +146,29 @@ try {
   check("nothing was sent (edit before send)", !(await ev("!!document.querySelector('.vpill')")));
   await ev("document.querySelector('.veditor [data-vx]')?.click(); document.querySelectorAll('.cmp textarea').forEach(t => { t.value = ''; t.dispatchEvent(new Event('input', {bubbles: true})); }); true");
 
-  if (MAC) {
-    // ⌘C while talking: talk is cancelled (nothing kept) and ⌘C reaches the page; macOS sends no keyup for C under ⌘
+  if (APPLE) {
+    // ⌘C / ⌥A while talking: talk is cancelled (nothing kept) and the key reaches the page; macOS sends no keyup for C under ⌘
     await ev("__seen = []; true");
-    await key("rawKeyDown", RMETA);
+    await key("rawKeyDown", RMOD);
     await until("document.getElementById('vstrip')", 15000, 200);
     await sleep(1500);
-    await key("rawKeyDown", {key: "c", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 4});
+    await key("rawKeyDown", COMBO);
     await sleep(800);
-    check("⌘C while holding Right ⌘ cancels talk", !(await ev("!!document.getElementById('vstrip')")));
-    check("⌘C goes through to the page", await ev("__seen.includes('keydown:KeyC')"), await ev("__seen.join(' ')"));
-    await key("keyUp", {...RMETA, modifiers: 0}); await sleep(1500);
-    check("⌘C: nothing inserted, no restart", !(await ev("!!document.getElementById('vstrip') || !!document.querySelector('.veditor') || [...document.querySelectorAll('.cmp textarea')].some(t => /country/i.test(t.value))")));
-    // ⌘ + a key before talk starts: never starts
-    await key("rawKeyDown", RMETA); await key("rawKeyDown", {key: "c", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 4});
-    await sleep(600); await key("keyUp", {...RMETA, modifiers: 0});
-    check("⌘C (quick) does not start dictation", !(await ev("!!document.getElementById('vstrip')")));
+    check(`${SYM}${COMBO.code.slice(3)} while holding ${PTT_NAME} cancels talk`, !(await ev("!!document.getElementById('vstrip')")));
+    check(`${SYM}${COMBO.code.slice(3)} goes through to the page`, await ev(`__seen.includes("keydown:${COMBO.code}")`), await ev("__seen.join(' ')"));
+    await key("keyUp", RMOD_UP); await sleep(1500);
+    check(`${SYM}${COMBO.code.slice(3)}: nothing inserted, no restart`, !(await ev("!!document.getElementById('vstrip') || !!document.querySelector('.veditor') || [...document.querySelectorAll('.cmp textarea')].some(t => /country/i.test(t.value))")));
+    // ⌘ / ⌥ + a key before talk starts: never starts
+    await key("rawKeyDown", RMOD); await key("rawKeyDown", COMBO);
+    await sleep(600); await key("keyUp", RMOD_UP);
+    check(`${SYM}${COMBO.code.slice(3)} (quick) does not start dictation`, !(await ev("!!document.getElementById('vstrip')")));
     // focus lost mid-hold: talk ends, the text is kept, never sent
-    await key("rawKeyDown", RMETA);
+    await key("rawKeyDown", RMOD);
     await until("document.getElementById('vstrip')", 15000, 200);
     await sleep(1000);
     await ev("dispatchEvent(new Event('blur')); true");
     await until("!document.getElementById('vstrip')", 30000, 200).then(() => check("blur ends talk", true)).catch(() => check("blur ends talk", false));
-    await key("keyUp", {...RMETA, modifiers: 0}); await sleep(500);
+    await key("keyUp", RMOD_UP); await sleep(500);
     await ev("document.querySelector('.veditor [data-vx]')?.click(); document.querySelectorAll('.cmp textarea').forEach(t => { t.value = ''; t.dispatchEvent(new Event('input', {bubbles: true})); }); true");
   } else {
     // a Ctrl combination must not start talking
