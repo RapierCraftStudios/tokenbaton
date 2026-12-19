@@ -146,6 +146,7 @@ while :; do
     read -r -t 30 -p "Enter: try again now (or wait 30 s) · q: stop " ans; [[ "$ans" == q ]] && exit 1; continue
   fi
   IFS=$'\t' read -r _ claude cont <<< "$out"
+  [[ $'\x1f'"$rest" =~ $'\x1f'(-c|--continue|-r|--resume|--session-id)($'\x1f'|=) ]] && cont=False   # it names its own
   push || echo "tokenbaton-remote: no account has room right now; Claude there will fail until one has" >&2
   ( while sleep 60; do push; done ) & pusher=$!
   log "start on $host in $dir (continue: $cont)"
