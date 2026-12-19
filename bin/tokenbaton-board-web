@@ -3200,7 +3200,11 @@ def _start_session(req, cop, t0, out, notes, res):
     k = str(req.get("track") or "").strip()
     if k:
         if not any(x["id"] == k for x in trackers()["trackers"]):
-            notes.append(f"no tracker {k} to link it to")
+            label = str(req.get("name") or "").strip() or pid
+            track_pend(k, {"sessions": [pid], "tasks": [tid] if tid else []}, f"started {label}")
+            notes.append(f"tracker {k} does not exist yet: this session is linked to it when a track block makes it "
+                         f"(within {TRACK_PEND // 3600} h)")
+            out["track_pending"] = k
         else:
             label = str(req.get("name") or "").strip() or pid
             track_one({"do": "track", "id": k, "links": {"sessions": [pid], "tasks": [tid] if tid else []},
@@ -4659,8 +4663,12 @@ def pcop_scope(acts, ctx=None, info=None):
     if not ctx:
         return acts
     info = panes_info() if info is None else info
+    pre = "p" + ctx["key"][-4:] + "-"
     for c in acts:
         c["proj"], c["pcop"] = ctx["rule"], ctx["key"]
+        tk = str(c.get("track") or "").strip()
+        if tk and not tk.startswith(pre):          # its trackers are stored as 'p1a2b-k1' (pcop_id): the card says 'k1'
+            c["track"] = (pre + tk)[:20]
         if c.get("invalid"):
             continue
         do = c.get("do")
@@ -5362,6 +5370,8 @@ tracker: a live row at the top of the panel that answers "where is X right now".
    watch for those. A PR may be "owner/repo#N", or "#N" when a linked session's folder is in that repo. Set "done" or "failed" when
    it ends (done ones fade from the strip after an hour); {"do": "untrack", "id": "k1"} drops one the user no longer
    wants. ACTIVE TRACKERS in the snapshot lists them: keep them current whenever you learn something, also in wake turns.
+   You may have 30 open trackers (done, failed and STALE ones, 7 days without an update, don't count). A block baton
+   refuses comes back as "FAILED: tracker k1 not created: <reason>" in your next snapshot: that tracker does not exist.
 
 Names: the user knows sessions by name. In your text always call a session by its name, never by its %id (ids are only
 for the JSON in action and read blocks).
@@ -8333,7 +8343,7 @@ def cop_log_tail(n=4000):
 
 def cop_act_public(rec, full=False, log_tail=None, feed=None):
     """the summary the page shows under a reply; full=True adds the read results the copilot received"""
-    pub = {k: rec.get(k) for k in ("id", "t", "snap_tok", "sections", "mem", "rounds", "wake", "pm", "copnotes", "msgs")}
+    pub = {k: rec.get(k) for k in ("id", "t", "snap_tok", "sections", "mem", "rounds", "wake", "pm", "copnotes", "msgs", "track")}
     pub["reads"] = [{k: r.get(k) for k in ("kind", "target", "chars", "tok", "ok")} | ({"text": r.get("text", "")} if full else {})
                     for r in rec.get("reads", [])]
     pub["cards"] = [{"do": c.get("do"), "to": c.get("to") or c.get("id") or "", "what": c.get("what", "")} for c in rec.get("cards", [])]
@@ -12757,7 +12767,11 @@ TRACK_ALIAS = {"ontrack": "on track", "on_track": "on track", "on-track": "on tr
                "success": "done", "fail": "failed", "failure": "failed", "error": "failed"}
 TRACK_CLOSED = ("done", "failed")
 TRACK_SHOW_ENDED = 1800     # s: a done or failed tracker stays in the snapshot this long after it ended
-TRACK_MAX = 30            # open trackers at once
+TRACK_MAX = 30            # open trackers at once, per copilot (each project copilot and the main one has its own 30)
+TRACK_STALE = 7 * 86400   # an open tracker with no update (by the copilot or baton) this long is stale: marked so in
+                          # the snapshot and not counted against TRACK_MAX; it is never deleted
+TRACK_PEND = 86400        # a new session's "track" naming a tracker not made yet: linked when it is made, within this
+TRACK_FAIL_KEEP = 86400   # a refused track block waits this long for the next snapshot to report it
 TRACK_HIST = 40           # history entries kept per tracker
 TRACK_KEEP = 7 * 86400    # closed trackers stay reachable under "done" this long
 TRACK_LINKS = ("sessions", "tasks", "watches", "prs", "runs", "urls")
@@ -12776,12 +12790,26 @@ def trackers(mut=None):
             now = time.time()
             d["trackers"] = [k for k in d["trackers"]
                              if k["status"] not in TRACK_CLOSED or now - k.get("ended", now) < TRACK_KEEP][-100:]
+            for x, age in (("pending", TRACK_PEND), ("failed", TRACK_FAIL_KEEP)):
+                if x in d:
+                    d[x] = [e for e in d[x] if now - e.get("t", 0) < age][-50:]
             os.makedirs(COP_DIR, exist_ok=True)
             with open(TRACK_F + ".tmp", "w") as f:
                 json.dump(d, f, indent=1)
             os.replace(TRACK_F + ".tmp", TRACK_F)
             return r
         return d
+
+
+def track_stale(k, now=None):
+    """an open tracker nobody (copilot or baton) has updated for TRACK_STALE"""
+    now = now or time.time()
+    return k["status"] not in TRACK_CLOSED and now - (k.get("upd") or k.get("since") or now) > TRACK_STALE
+
+
+def track_open_count(ks, cop="", now=None):
+    """what TRACK_MAX counts: this copilot's own trackers that are really open (not done, failed or stale)"""
+    return sum(1 for k in ks if (k.get("cop") or "") == (cop or "") and k["status"] not in TRACK_CLOSED and not track_stale(k, now))
 
 
 def track_status(s):
@@ -12887,8 +12915,55 @@ def track_apply(text, now=None):
         try:
             notes.append(track_one(a, now))
         except ValueError as ex:
-            notes.append({"op": "failed", "id": str(a.get("id", ""))[:20], "error": str(ex)[:160]})
+            notes.append(track_failed(a, str(ex)[:160], now))
     return notes
+
+
+def track_failed(a, err, now=None):
+    """a refused track / untrack block: the note the page shows in red under the reply, and a FAILED line kept for
+    the copilot's next snapshot (track_fail_lines), so it never assumes a tracker it was refused"""
+    now = now or time.time()
+    tid = str(a.get("id", "")).strip()
+    tid = (pcop_id(tid) if TRACK_ID_RE.fullmatch(tid) else tid)[:20]
+    what = "untracked" if a.get("do") == "untrack" else \
+        "updated" if any(k["id"] == tid for k in trackers()["trackers"]) else "created"
+    n = {"op": "failed", "id": tid, "what": what, "error": err}
+
+    def rec(d):
+        d.setdefault("failed", []).append({"t": now, "cop": cop_key(), "id": tid, "what": what, "error": err})
+    try:
+        trackers(rec)
+    except OSError as ex:
+        print("tracker failed note:", ex, file=sys.stderr, flush=True)
+    cop_log(ev="track_failed", id=tid, what=what, error=err)
+    return n
+
+
+def track_fail_lines(cop=None):
+    """FAILED lines for this copilot's refused track blocks it hasn't been told of yet; marks them told"""
+    cop = cop_key() if cop is None else cop
+    if not any((e.get("cop") or "") == cop and not e.get("told") for e in trackers().get("failed", [])):
+        return []
+    out = []
+
+    def told(d):
+        for e in d.get("failed", []):
+            if (e.get("cop") or "") == cop and not e.get("told"):
+                e["told"] = True
+                out.append(f"- FAILED: tracker {e['id']} not {e.get('what') or 'created'}: {e['error']} "
+                           f"({time.strftime('%H:%M', time.localtime(e['t']))}). It does NOT "
+                           f"{'exist' if e.get('what') == 'created' else 'have that change'}: fix it and send the block again, or tell the owner")
+    trackers(told)
+    return out
+
+
+def track_pend(tid, links, note, now=None):
+    """a new session's card named tracker tid before it exists: its links wait (TRACK_PEND) for the track block that makes it"""
+    now = now or time.time()
+
+    def add(d):
+        d.setdefault("pending", []).append({"t": now, "id": tid, "links": links, "note": note})
+    trackers(add)
 
 
 def track_one(a, now=None):
@@ -12940,12 +13015,19 @@ def track_one(a, now=None):
             title = _wclean(a.get("title"), 100)
             if not title:
                 raise ValueError("a new tracker needs a title")
-            if sum(1 for x in d["trackers"] if x["status"] not in TRACK_CLOSED) >= TRACK_MAX:
-                raise ValueError(f"at most {TRACK_MAX} open trackers; untrack one first")
+            n_open = track_open_count(d["trackers"], cop_key(), now)
+            if n_open >= TRACK_MAX:
+                raise ValueError(f"at most {TRACK_MAX} open trackers per copilot and you have {n_open}; "
+                                 "mark one done or untrack one first")
             k = {"id": tid, "title": title, "stages": [], "stage": "", "status": "on track", "eta": "", "note": "",
                  "links": {x: [] for x in TRACK_LINKS}, "since": now, "upd": now, "upd_by": "copilot", "hist": [],
                  **({"cop": cop_key()} if cop_key() else {})}
             d["trackers"].append(k)
+            for p in [p for p in d.get("pending", []) if p.get("id") == tid]:   # sessions a card already started for it
+                for x in TRACK_LINKS:
+                    k["links"][x] += [v for v in (p.get("links") or {}).get(x, []) if v not in k["links"][x]]
+                res.setdefault("linked", []).extend(p.get("links", {}).get("sessions", []))
+                d["pending"].remove(p)
         elif a.get("title"):
             k["title"] = _wclean(a["title"], 100) or k["title"]
         if stages is not None:
@@ -13001,6 +13083,8 @@ def track_one(a, now=None):
         note = _wclean(a.get("note"), 300) or ("tracking started" if new else "")
         if note or new or status:
             _track_hist(k, note or f"status: {k['status']}", "copilot", now)
+        if res.get("linked"):
+            _track_hist(k, "linked " + ", ".join(res["linked"]) + ", started for it before it existed", "baton", now)
         res.update(op="tracking" if new else "updated", id=tid, title=k["title"])
         if unlink is not None and not (note or status):
             _track_hist(k, "unlinked " + (", ".join(res["unlinked"]) or "nothing (none of those were linked)"), "copilot", now)
@@ -14385,8 +14469,12 @@ def trackers_section(now=None, only=None):
     ks = [k for k in trackers()["trackers"]       # or until the copilot's next turn has seen them end
           if (only is None or only(k)) and (k["status"] not in TRACK_CLOSED or now - (k.get("ended") or k.get("upd") or now) < TRACK_SHOW_ENDED
                                             or (k.get("ended") or 0) > seen_t)]
+    try:
+        fails = track_fail_lines()
+    except OSError:
+        fails = []
     if not ks:
-        return ""
+        return "\n".join(["ACTIVE TRACKERS: none", *fails]) if fails else ""
     lines = ["ACTIVE TRACKERS (things the user asked you to keep track of; the panel shows them live at the top; update one "
              "with {\"do\": \"track\", \"id\": ..., ...}, drop it with {\"do\": \"untrack\", \"id\": ...}; lines by baton come "
              "from linked watches, tasks and sessions, and from linked PRs and Actions runs, which baton polls on GitHub itself):"]
@@ -14400,9 +14488,11 @@ def trackers_section(now=None, only=None):
         lines.append(f"- {k['id']} \"{k['title']}\" · {k['status']}"
                      + (f" (baton: {k['auto_block']['why']})" if k.get("auto_block") else "") + sg
                      + (f" · ETA {k['eta']}" if k.get("eta") else "")
+                     + (f" · STALE (no update for {int((now - k['upd']) // 86400)} days; not counted against your {TRACK_MAX}: mark it done or untrack it)"
+                        if track_stale(k, now) else "")
                      + f" · updated {_ago(k['upd'])} ago by {k.get('upd_by', 'copilot')}: {k.get('note', '')}"
                      + (f" · links: {ln}" if ln else ""))
-    return "\n".join(lines)
+    return "\n".join(lines + fails)
 
 
 def trackers_public():

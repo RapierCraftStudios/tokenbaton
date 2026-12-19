@@ -1442,7 +1442,7 @@ del.dstale{color:var(--faint);text-decoration-color:var(--dim)}
 .clab:hover{border-color:var(--focus)}.clab:focus-visible{outline:2px solid var(--text2);outline-offset:1px}.clab.hl{border-color:var(--text2)}
 .clab.busy{color:var(--text2)}.clab.done{border-color:transparent;color:var(--faint)}.clab.done .cls{color:var(--faint)}.clab.cold{opacity:.55}
 .cnotes{margin-top:6px;font-size:var(--cs);color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.cmsg{margin-top:6px;font-size:var(--cs);color:var(--faint);overflow-wrap:anywhere}.cmsg.bad{color:var(--ask)}.cmsg.warn{color:var(--text2)}
+.cmsg{margin-top:6px;font-size:var(--cs);color:var(--faint);overflow-wrap:anywhere}.cmsg.bad{color:var(--ask)}.cnotes.bad{color:var(--ask)}.cmsg.warn{color:var(--text2)}
 .deci.labhl{outline:1px solid var(--text2);outline-offset:-1px}.deci:focus{outline:none}.deci.labhl:focus{outline:1px solid var(--text2)}
 .deci.local>.card,.deci.local>.dq{margin:0;border:0!important;padding:0!important;background:none!important}
 @media (max-width:699px),(pointer:coarse){.clab{height:44px;font-size:15px;padding:0 12px}.cnotes,.cmsg{font-size:13px}}
@@ -3682,10 +3682,15 @@ function msgsHTML(it) {
   const to = id => (notes.map(n => n.match(/^message (\w+) to (.+?) queued/)).find(m => m && m[1] === id) || [])[2];   // before its record arrives
   return ids.map(id => msgLine(id, to(id))).join("") + bad.map(n => `<div class="cmsg bad" role="status">✕ ${esc(n)}</div>`).join("");
 }
+// a refused track block: its own red line, like a failed card or message (a grey note was easy to miss: pa233-k67, 2026-12-19)
+function trkFailHTML(it) {
+  return (it.trk || it.activity?.track || []).filter(n => n.op === "failed")
+    .map(n => `<div class="cmsg bad" role="alert">✕ tracker ${esc(n.id || "?")} not ${esc(n.what || "updated")}: ${esc(n.error || "refused")}</div>`).join("");
+}
 function notesHTML(it) {
-  const M = msgsHTML(it);
+  const M = msgsHTML(it) + trkFailHTML(it);
   const N = [...(it.mem || []).map(n => n.op === "failed" ? `couldn't remember ${n.name}${n.error ? " (" + n.error + ")" : ""}` : `${n.op} ${n.name}`),
-    ...(it.trk || []).map(n => n.op === "failed" ? `couldn't update tracker ${named(n.title || n.id)}${n.error ? " (" + n.error + ")" : ""}` : `${n.op} tracker ${named(n.title || n.id)}`),
+    ...(it.trk || it.activity?.track || []).filter(n => n.op !== "failed").map(n => `${n.op} tracker ${named(n.title || n.id)}`),
     ...(it.ret || []).map(n => String(n).replace(/^retired \S+: /, "retired: "))];
   if (!N.length) return M;
   const t = N.join(" · ");
