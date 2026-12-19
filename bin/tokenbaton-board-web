@@ -15706,6 +15706,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply(MANIFEST, "application/manifest+json")
         if u.path == "/icon.svg":
             return self.reply(ICON, "image/svg+xml")
+        if u.path in HOME_ICONS:                  # home-screen icons (iOS takes PNG only); before sign-in, as the manifest is
+            return self.static(os.path.join(HERE, "icons", u.path[1:]), "image/png", cache="public, max-age=86400")
         if u.path.startswith("/r/"):              # reports: the key in the path is the permission (frames carry no cookie)
             return self.report(u.path)
         if not self.authed():
@@ -16625,10 +16627,16 @@ LOCKED = """<!doctype html><meta name=viewport content="width=device-width,initi
 <button style="padding:8px 14px;font:inherit">Sign in</button></form>
 <p style="color:#888">On the dev box: <code>tokenbaton-board-web --url</code></p></body>"""
 
+# Add to Home Screen (iPad, phone) and install (desktop Chrome): standalone, its own icon. iOS ignores SVG icons and uses
+# the apple-touch-icon PNG (bin/icons, rendered from ICON as a full square: iOS rounds the corners itself).
+HOME_ICONS = {"/icon-180.png", "/icon-192.png", "/icon-512.png"}
 MANIFEST = json.dumps({
-    "name": "baton · tokenbaton", "short_name": "baton", "start_url": "/", "display": "standalone",
+    "id": "/", "name": "baton · tokenbaton", "short_name": "baton", "start_url": "/", "scope": "/", "display": "standalone",
     "background_color": "#0a0a0a", "theme_color": "#0a0a0a",
-    "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}]})
+    "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"},
+              {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+              {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+              {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}]})
 
 ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0d1126"/><g transform="translate(10 16.6) scale(0.1016)"><path fill="#f4f6fb" d="M293,125 L236,125 L222,127 L201,135 L181,149 L166,164 L149,185 L122,227 L96,277 L95,291 L97,295 L106,301 L193,301 L203,298 L217,289 L229,273 L235,257 L286,144Z M0,103 L5,109 L10,111 L142,111 L151,93 L164,79 L174,72 L193,64 L203,62 L300,62 L314,58 L322,54 L330,48 L340,37 L358,1 L352,0 L141,0 L140,1 L103,0 L98,1 L95,0 L81,2 L71,5 L57,12 L47,19 L35,31 L28,41 L1,90Z"/><path fill="#3ef5b0" d="M430,7 L424,2 L415,0 L359,0 L347,28 L340,39 L327,52 L313,60 L302,63 L209,63 L200,64 L183,69 L166,79 L159,85 L151,95 L143,112 L99,268 L120,228 L149,183 L176,152 L192,139 L202,133 L217,127 L231,124 L352,124 L369,119 L384,110 L397,97 L405,84 L418,52 L431,25 L432,12Z"/></g></svg>"""
 

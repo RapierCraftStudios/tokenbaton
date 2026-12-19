@@ -42,6 +42,8 @@ export function blocker() {
   if (!window.AudioWorkletNode || !window.Worker) return "This browser can't run speech-to-text locally.";
   return "";
 }
+// said as a toast (the hold key, a mic tap): over http, with this baton's HTTPS address to switch to
+const blocked = why => H.toast(why + (!window.isSecureContext && H.httpsUrl?.() ? " Open " + H.httpsUrl() : ""), true);
 
 // ── the speech workers: live (streaming) and Whisper ──
 const workers = {};
@@ -177,7 +179,7 @@ function closeMic(force) {
 export async function start(mode) {
   if (rec) return;
   const why = blocker();
-  if (why) { H.toast(why, true); return; }
+  if (why) { blocked(why); return; }
   if (!S.enabled) { H.toast("Voice dictation is off on this device: turn it on here, then hold " + keyName(S.ptt) + " again", true); openDrawer(); return; }
   const target = pickTarget();                               // locked now: moving focus later can't redirect the text
   const id = ++clipN;
@@ -503,7 +505,7 @@ document.addEventListener("scroll", () => $("#vchip") && chip(), true);
 export function click(b, e) {                    // a mic button (top bar, a composer): click starts / stops, Shift+click is settings
   if (e?.shiftKey || !S.enabled) return openDrawer();
   const why = blocker();
-  if (why) { H.toast(why, true); return openDrawer(); }
+  if (why) { blocked(why); return openDrawer(); }
   if (performance.now() - pressedAt < 1500) return;                          // the press already did it
   if (rec) return rec.state === "listening" ? stop() : cancel();
   const p = b.closest(".panel, #cop");
