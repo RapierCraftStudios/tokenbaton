@@ -637,7 +637,8 @@ def line_text(x, now=None, full=True):
     pr = [p for p in x.get("proof", [])]
     s = (f"- {x['id']} [{st}] held by {h}{' “' + x['hname'] + '”' if x.get('hname') else ''} · "
          f"{time.strftime('%d %b %H:%M', time.localtime(x['t']))} in {_where_text(x.get('where'))}"
-         + ("" if x.get("by") == "owner" else f" (filed by {x.get('by')}, not the owner's words)") + ": "
+         + ("" if x.get("by") == "owner" else " (not the owner's words)" if (x.get("where") or {}).get("kind") == "filed"
+            else f" (filed by {x.get('by')}, not the owner's words)") + ": "
          + "“" + (x["words"] if full else _clean1(x["words"], 90)) + "”")
     if x.get("part"):
         s += f" → part: {x['part']}"
