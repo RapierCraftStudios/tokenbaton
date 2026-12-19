@@ -18,6 +18,7 @@ const src = [
   grab(/function newHome\([\s\S]*?\n}\n/),
 ].join("\n");
 const {newHome, artHome, artTab, inProj, tabMatch} = new Function(src + "\nreturn {newHome, artHome, artTab, inProj, tabMatch};")();
+const MAX_TILES_V = () => +grab(/const MAX_TILES = (\d+);/).match(/\d+/)[0];
 
 let fails = 0;
 const check = (name, cond, info) => { if (!cond) fails++; console.log(`${cond ? "PASS" : "FAIL"}  ${name}${!cond && info !== undefined ? "  · " + JSON.stringify(info) : ""}`); };
@@ -168,5 +169,74 @@ if (r) {
 }
 const prompt = readFileSync(join(ROOT, "bin/tokenbaton-board-web"), "utf8");
 check("the copilot's system prompt documents the remove op", /"op": "remove", "id": "%54", "tab": "review"\}\s+\(out of a manual tab; the session keeps running/.test(prompt));
+
+// 2026-12-19 (ledger a144): a session no tab took made one empty "Tab N" per tab there was (7 at 19:10:44, 8 at 11:31:16,
+// all in one millisecond, two sharing an id): placeNew ran addTab inside ws.tabs.find's callback, once per tab.
+{
+  const pn = grab(/function placeNew\([\s\S]*?\n}\n/), code = t => t.replace(/\/\/[^\n]*/g, "");
+  check("placeNew makes its one tab outside any callback", !/\.(find|filter|some|map|forEach)\([^)]*addTab\(/.test(code(pn)) && /tabById\(addTab\(/.test(pn), pn.slice(0, 400));
+  check("no addTab inside an array callback anywhere in the page", !/\.(find|filter|some|every|map|forEach)\(\s*\w+\s*=>[^\n;]*addTab\(/.test(code(html)));
+  // run it: the owner's 19:10 layout (project, group and artifact tabs only), a session in ~/Projects no tab takes
+  const env = new Function("MAX_TILES", "isPt", "tabMatch", "artTab", "newHome", grab(/function addTab\([\s\S]*?\n}\n/) + "\n" + grab(/const tabById = [^\n]+/) + "\n" + grab(/function freeTabName\(\) [^\n]+/) + "\n" + pn + `
+    let made = 0; const ws = {mode: "term", tabs: [], tab: ""}, s = {id: "%358", cwd: "~/Projects", group: "SSB"};
+    const byId = () => s, phone = () => false, PEEK = new Set(), saveWs = () => {}, render = () => {}, curTab = () => ws.tabs.find(t => t.id === ws.tab) || ws.tabs[0];
+    const tabByName = n => ws.tabs.find(t => t.name.toLowerCase() === String(n).toLowerCase());
+    const W = () => curTab(), placed = [];
+    function place(id) { const w = W(); w.slots.push({pin: id, cur: id}); placed.push(w.id); }
+    return {ws, run: () => placeNew("%358"), placed};`)(MAX_TILES_V(), id => typeof id === "string" && id[0] === "@", tabMatch, artTab, newHome);
+  env.ws.tabs = [tab("AlterLab", {kind: "project", rule: "~/Projects/AlterLab"}), tab("Alterlab Redesign manual pass", {art: 1, slots: sl("@web:signup", "%309")}),
+    tab("Release", {kind: "group", rule: "Release"}), tab("Website", {kind: "group", rule: "Website"}), tab("ForgeDock", {kind: "project", rule: "~/Projects/forgedock"}),
+    tab("RapierCraft", {kind: "project", rule: "~/Projects/RapierCraft"}), tab("tokenbaton", {kind: "project", rule: "~/Projects/tokenbaton"})];
+  env.ws.tab = "AlterLab";
+  let err = null; try { env.run(); } catch (e) { err = String(e); }
+  const made = env.ws.tabs.slice(7);
+  check("the 19:10 layout: exactly one new tab", made.length === 1 && !err, {made: made.map(t => t.name), err});
+  check("…with the session in it, and on screen", made[0]?.slots.some(sl => sl.pin === "%358") && env.ws.tab === made[0]?.id, made[0]);
+  check("…named Tab 8", made[0]?.name === "Tab 8", made[0]?.name);
+  env.ws.tabs.push(tab("Tab 9")); env.ws.tabs.splice(7, 1);
+  const ids = new Set(); for (let i = 0; i < 50; i++) { env.ws.tab = "AlterLab"; env.ws.tabs = env.ws.tabs.filter(t => t.kind !== "manual" || t.art); env.run(); ids.add(env.ws.tab); }
+  check("tab ids made in the same millisecond differ", ids.size === 50, ids.size);
+}
+// empty manual tabs go by themselves: tabGcPick
+{
+  const src2 = [grab(/const TAB_GRACE = \d+;/), grab(/const tabBorn = [^\n]+/), grab(/const tabEmpty = [^\n]+/), grab(/function tabGcPick\([\s\S]*?\n}\n/)].join("\n");
+  const {tabGcPick, tabBorn} = new Function(src2 + "\nreturn {tabGcPick, tabBorn};")();
+  const NOW = Date.parse("2026-12-19T19:30:00+05:30"), idAt = (ms, x = "") => "t" + ms.toString(36) + x;
+  const old = idAt(NOW - 10 * 60000), fresh = idAt(NOW - 5000, "ab");
+  check("tabBorn reads the time from a tab id (with or without the 2-letter tail)", tabBorn(old) === NOW - 10 * 60000 && tabBorn(fresh) === NOW - 5000 && tabBorn("t1") === 0);
+  const E = (id, o = {}) => ({id, name: id, kind: "manual", layout: "auto", slots: [], ...o});
+  const T = [E("tmxo96jg0", {kind: "project", rule: "~/Projects/AlterLab"}), E(idAt(NOW - 9e5, "a1")), E(idAt(NOW - 9e5, "a2"), {slots: sl("%5")}),
+    E(idAt(NOW - 9e5, "a3"), {slots: sl("@web:x")}), E(idAt(NOW - 9e5, "a4"), {extra: ["%7"]}), E(idAt(NOW - 9e5, "a5"), {board: 1}),
+    E(idAt(NOW - 9e5, "a6")), E(idAt(NOW - 9e5, "a7")), E(fresh), E("t1", {name: "Main"}), E(idAt(NOW - 9e5, "a8"), {layout: "2x2", slots: [{pin: null}, {pin: null}]}),
+    E(idAt(NOW - 9e5, "a9"), {kind: "group", rule: "Empty"})];
+  const pick = o => tabGcPick(T, {cur: "", shown: new Set(), now: NOW, ...o}).map(t => t.id);
+  let d = pick({cur: T[6].id, shown: new Set([T[7].id])});
+  check("an empty manual tab goes (and an old one with no time in its id, and an empty fixed layout)", d.includes(T[1].id) && d.includes("t1") && d.includes(T[10].id), d);
+  check("never one with a session, a panel tile or a session kept aside", ![T[2], T[3], T[4]].some(t => d.includes(t.id)), d);
+  check("never the Board, a project tab or a group tab, even empty", ![T[5], T[0], T[11]].some(t => d.includes(t.id)), d);
+  check("never the tab on screen here", !d.includes(T[6].id), d);
+  check("never one on screen in another window (popped out, another device)", !d.includes(T[7].id), d);
+  check("never one made in the last minute", !d.includes(fresh), d);
+  const only = [E(idAt(NOW - 9e5, "b1")), E(idAt(NOW - 9e5, "b2"))];
+  d = tabGcPick(only, {cur: "", shown: new Set(), now: NOW}).map(t => t.id);
+  check("never the last tab", d.length === 1 && d[0] === only[1].id, d);
+}
+// the server's on-screen report: X-Baton-On "<window> <tab>,<tab>" → tabson in /api/sessions
+{
+  const py2 = `
+import importlib.machinery as m, importlib.util as u, json, os, tempfile
+os.environ["TOKENBATON_HOME"] = tempfile.mkdtemp(prefix="baton-tabs-unit-")
+L = m.SourceFileLoader("bw", ${JSON.stringify(join(ROOT, "bin/tokenbaton-board-web"))}); b = u.module_from_spec(u.spec_from_loader("bw", L)); L.exec_module(b)
+r = [b.tabs_on_note("w1 tabc,tabd", 1000), b.tabs_on_note("W1 x", 1000), b.tabs_on_note("w2 ../x,ok", 1000), b.tabs_on_note("w3 ", 1000), b.tabs_on_note("", 1000),
+     b.tabs_on_note("w4 t1", 980)]
+print(json.dumps({"ok": r, "now": b.tabs_on_public(1010), "later": b.tabs_on_public(1040), "gone": b.tabs_on_public(1100)}))
+`;
+  let q = null; try { q = JSON.parse(execFileSync("python3", ["-c", py2], {encoding: "utf8"}).trim().split("\n").pop()); } catch (e) { check("tabs_on loads", false, String(e).slice(0, 300)); }
+  if (q) {
+    check("a window's report is kept; a malformed one is not", JSON.stringify(q.ok) === "[true,false,false,true,false,true]", q.ok);
+    check("tabson lists each window's tabs (none: left out)", JSON.stringify(q.now) === JSON.stringify({w1: ["tabc", "tabd"], w4: ["t1"]}), q.now);
+    check("a window quiet for 45 s no longer counts", JSON.stringify(q.later) === JSON.stringify({w1: ["tabc", "tabd"]}) && JSON.stringify(q.gone) === "{}", [q.later, q.gone]);
+  }
+}
 
 console.log(fails ? `\nplacement: ${fails} failed` : "\nplacement: all passed"); process.exit(fails ? 1 : 0);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# where new sessions land, and taking one out of a manual tab, end to end, on a test instance of its own
+# where new sessions land, taking one out of a manual tab, and the tab bar with many tabs (desktop and phone), end to end, on a test instance of its own
 # (unit tokenbaton-board-test-tabs, port 7487, tmux -L baton-test-tabs, state in ~/.cache/tokenbaton-board-test-tabs).
 # Stand-in sessions (tests/panels/fake-session.py through tests/panels/ctl.py) work in a scratch folder under ~/.cache,
 # removed at the end. The browser runs on Legion (legion-run, nice 19 there); LOCAL=1 runs it here at nice 19.
@@ -22,6 +22,11 @@ trap 'kill $CTLPID 2>/dev/null; bin/tokenbaton-board-test stop >/dev/null 2>&1; 
 for i in $(seq 1 30); do curl -sf -o /dev/null -H "Cookie: bt=$(cat "$H/board-web.token")" "$BASE/api/artifacts" && break; sleep 0.5; done
 fails=0
 E=(env PT_W="$W" PT_HOME_DIR="$HOME" PT_CTL="http://$HOST:$CP" PT_CTL_SECRET="$SECRET")
-if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 "${E[@]}" node tests/tabs/e2e.mjs "$URL" "$@" || fails=1
-else timeout 600 legion-run "${E[@]}" node tests/tabs/e2e.mjs "$URL" "$@" || fails=1; fi
+# e2e.mjs: where new sessions land; bar.mjs: the tab bar with many tabs at 1500 px and 390 px (ONLY=e2e|bar for one)
+for T in e2e bar; do
+  [[ -n "${ONLY:-}" && "$ONLY" != "$T" ]] && continue
+  echo "── tests/tabs/$T.mjs"
+  if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 "${E[@]}" node "tests/tabs/$T.mjs" "$URL" "$@" || fails=1
+  else timeout 600 legion-run "${E[@]}" node "tests/tabs/$T.mjs" "$URL" "$@" || fails=1; fi
+done
 echo; [[ $fails == 0 ]] && echo "tabs e2e: all passed" || { echo "tabs e2e: failed"; exit 1; }

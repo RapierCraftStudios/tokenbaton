@@ -1027,6 +1027,36 @@ def ws_stamp():
 
 
 ws_stamp.c = None
+# which tabs each open baton window shows (its X-Baton-On header on every /api/sessions poll: "<window> <tab>,<tab>"),
+# so a page drops an empty tab only if no other window has it on screen (2026-12-19). In memory; a window gone quiet
+# for TABS_ON_TTL s no longer counts. Not in the /api/sessions body (a window switching tabs would cost every page a
+# full reply instead of a 304): a page asks GET /api/tabson only when it has an empty tab to drop.
+TABS_ON_TTL = 45.0
+_tabs_on = {}
+_tabs_on_lock = threading.Lock()
+
+
+def tabs_on_note(hdr, now=None):
+    m = re.fullmatch(r"([a-z0-9]{1,16}) ?([\w,-]{0,900})", (hdr or "").strip())
+    if not m:
+        return False
+    ids = [x for x in m.group(2).split(",") if re.fullmatch(r"[\w-]{1,40}", x)][:20]
+    with _tabs_on_lock:
+        _tabs_on[m.group(1)] = (now or time.time(), ids)
+        if len(_tabs_on) > 200:
+            for k, _ in sorted(_tabs_on.items(), key=lambda kv: kv[1][0])[:len(_tabs_on) - 200]:
+                _tabs_on.pop(k, None)
+    return True
+
+
+def tabs_on_public(now=None):
+    """{window: [tab ids]} of the windows heard from lately (ids only, so the reply's ETag holds while nothing moves)"""
+    now = now or time.time()
+    with _tabs_on_lock:
+        for k in [k for k, (t, _) in _tabs_on.items() if now - t > TABS_ON_TTL]:
+            del _tabs_on[k]
+        return {k: ids for k, (t, ids) in sorted(_tabs_on.items()) if ids}
+
 _ct_lock = threading.Lock()
 
 
@@ -16794,6 +16824,7 @@ class H(BaseHTTPRequestHandler):
             return
         if u.path == "/api/sessions":
             _viewer_t[0] = time.time()
+            tabs_on_note(self.headers.get("X-Baton-On"))
             _ensure_builder()
             if _body["raw"] is None:                    # first start with nothing on disk: wait for the first build
                 _scan_kick.set()
@@ -16803,6 +16834,8 @@ class H(BaseHTTPRequestHandler):
             e = pcop_get((q.get("cop") or [""])[0])
             with cop_in(e):
                 return self.json({"memories": mem_list(), "dir": mem_dir(), **({"shared": mem_shared(e)} if e else {})})
+        if u.path == "/api/tabson":
+            return self.json({"tabson": tabs_on_public()})
         if u.path == "/api/ws":
             try:
                 with open(WS_F) as f:

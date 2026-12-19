@@ -802,7 +802,21 @@ svg.bars rect:hover{filter:brightness(1.25)}
 a.ul{color:inherit;text-decoration:underline;text-decoration-color:oklch(from currentColor l c h / .5);text-underline-offset:2px;cursor:pointer} a.ul:hover{text-decoration-color:currentColor;color:var(--hl)}
 pre.scr .g,pre.sbk .g{display:inline-block;width:1ch;height:1.22em;line-height:1.22em;vertical-align:top;text-align:center;overflow:visible} pre.scr .g2,pre.sbk .g2{width:2ch}
 .panel:not(.typing) pre.scr .cur{background:none;color:inherit;animation:none}
-#tabs{overflow-x:auto;scrollbar-width:none} #tabs::-webkit-scrollbar{display:none} #tabs .tadd{position:sticky;right:0;background:var(--bg);flex:none}
+#tabs{overflow:hidden} #tabs .tadd{flex:none}
+.tscroll{display:flex;align-items:stretch;min-width:0;flex:0 1 auto;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;position:relative;overscroll-behavior-x:contain;contain:layout paint}
+.tscroll::-webkit-scrollbar{display:none} .tscroll>.tab{flex:none}
+.tscroll.ofl{-webkit-mask-image:linear-gradient(90deg,transparent,#000 28px);mask-image:linear-gradient(90deg,transparent,#000 28px)}
+.tscroll.ofr{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent)}
+.tscroll.ofl.ofr{-webkit-mask-image:linear-gradient(90deg,transparent,#000 28px,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(90deg,transparent,#000 28px,#000 calc(100% - 28px),transparent)}
+.tall{flex:none;display:flex;align-items:center;gap:4px;padding:0 9px;color:var(--faint);font-size:14px;border-left:1px solid var(--line2);border-right:1px solid var(--line2)}
+.tall b{font-size:10.5px;font-weight:400} .tall.more{color:var(--text)} .tall:hover{color:var(--text);background:var(--hover)}
+.tlist{max-height:min(70vh,560px);overflow-y:auto} .tlist button .tlm{display:inline-block;width:16px;color:var(--hl)} .tlist button.on{color:var(--text);background:var(--hover)}
+.ptabs{display:none}
+@media (max-width:820px){
+  .ptabs{display:flex;align-items:stretch;height:40px;margin:0 10px 6px;border:1px solid var(--line2);background:var(--bg)} .ptabs.hidden{display:none}
+  .ptabs .tab{padding:0 12px;font-size:13.5px;border-right:1px solid var(--line2)} .ptabs .tall{min-width:44px;justify-content:center;border-right:0}
+}
+html.tablet .tall{min-width:44px;justify-content:center}
 
 /* ── work view: mission control ── */
 #ovw.mc{background-image:linear-gradient(oklch(from var(--line) l c h / .35) 1px,transparent 1px),linear-gradient(90deg,oklch(from var(--line) l c h / .35) 1px,transparent 1px);background-size:32px 32px;background-attachment:local}
@@ -1547,6 +1561,7 @@ body.popwin .talk{display:none!important}
       <div class="mtabs" id="mtabs">
         <button data-mode="inbox">Waiting</button><button data-mode="term">Terminals</button><button data-mode="overview">Overview</button><button data-mode="work">Work</button>
       </div>
+      <div class="ptabs hidden" id="ptabs"></div>
       <div class="rtabs" id="rtabs"></div>
       <div class="rsearch"><span style="color:var(--dim)">⌕</span><input id="q" placeholder="Filter" autocomplete="off"></div>
       <div class="rlist" id="rlist"></div>
@@ -1632,6 +1647,12 @@ const POP = (() => {                                  // this window's own view,
 const BC = "BroadcastChannel" in window ? new BroadcastChannel("baton") : null;
 const bcPost = m => { try { BC?.postMessage(m); } catch (e) {} };
 let POPS = POP ? {} : Object.fromEntries([...POPC.live(LS("baton.pops", {}), Date.now())].map(v => [v, Date.now()])), POPW = {}, POPLIVE = new Set(Object.keys(POPS));
+// the tab bar and the on-screen report (see renderTabs, tabGc): declared early, a first render can come before them
+const TB = {n: 0, ms: 0};                // tab bar redraws (elements replaced) and the time spent: tests/tabs/bar.mjs reads it
+let mTab = LS("baton.mtab", "");
+const WIN = Math.random().toString(36).slice(2, 10);   // this window, in the on-screen report
+let TABSON = {};                                         // window → the tabs it shows (GET /api/tabson, when tabGc needs it)
+const TABPEER = {};                                      // the other windows on this device (they may never poll themselves)
 
 let D = {sessions: [], clients: [], groups: [], tags: [], dirs: [], tmux: []}, now = Date.now() / 1000;
 const blank = layout => ({layout, cols: {}, slots: [], focus: 0, max: null});
@@ -5406,7 +5427,7 @@ async function poll1() {
   const ac = new AbortController(), to = setTimeout(() => ac.abort(), 20000);
   try {
     if (BC) localStorage.setItem("baton.pollT", Date.now());
-    const r = await fetch("/api/sessions", {cache: "no-cache", signal: ac.signal});
+    const r = await fetch("/api/sessions", {cache: "no-cache", signal: ac.signal, headers: {"X-Baton-On": WIN + " " + [...new Set([...tabsShown(), ...tabsPeers()])].slice(0, 20).join(",")}});
     if (r.status === 403) { location.reload(); throw new Error("locked"); }
     if (!r.ok) throw new Error("HTTP " + r.status);
     const txt = await r.text(), date = r.headers.get("Date") || "";
@@ -5424,6 +5445,7 @@ function took(txt, date) {                  // an /api/sessions answer: this win
     if (booted && sig === pollSig && Date.now() - pollDrawn < 15000) {     // nothing new: no parse, no render (ages redraw every 15 s)
       now = Math.max(now, +(txt.match(/^\{"now": ([\d.]+)/) || [])[1] || 0, hd ? Math.floor(hd / 1000) : 0);
       const arts = txt.match(/"arts": ([\d.]+)/); if (arts) artCheck(+arts[1]);
+      tabGc();                                    // cheap: it asks the server only when a tab here is empty and old
       return;
     }
     const j = JSON.parse(txt);
@@ -5438,11 +5460,14 @@ function took(txt, date) {                  // an /api/sessions answer: this win
     if (!lastEv) lastEv = now;
     if (!booted && !phone()) (window.requestIdleCallback || setTimeout)(() => { skfWarm(); skWarm(); }, {timeout: 4000});   // not on a phone: the drawing code is a big download on mobile data, so a sketch loads when opened   // the drawing code, ready before it's needed
     booted = true;
-    for (const id of pendingNew.filter(byId)) { pendingNew = pendingNew.filter(x => x !== id); placeNew(id); }
+    for (const id of pendingNew.filter(byId)) { pendingNew = pendingNew.filter(x => x !== id); try { placeNew(id); } catch (e) { console.warn("placeNew", id, e); } }
+    tabGc();
     render(); copTasks(); asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); dsCheck(j.dstore); skCheck(j.sketch); artCheck(j.arts); ghOpensCheck(j.ghts);
   } catch (e) { console.warn("sessions", e); }
 }
-const byId = id => (D.all || D.sessions).find(s => s.id === id);
+// one map per poll (D is replaced whole, never changed in place): the tab bar asks this for every tab on every render
+let byIdA = null, byIdM = new Map();
+const byId = id => { const a = D.all || D.sessions; if (a !== byIdA) { byIdA = a; byIdM = new Map(a.map(s => [s.id, s])); } return byIdM.get(id); };
 // ── archive: hidden everywhere (tiles, tabs, inbox, counts, notifications) but still running ──
 const PEEK = new Set();            // archived sessions you opened from the archive list, this page only
 function unTileArchived() {
@@ -5604,9 +5629,12 @@ function newHome(tabs, s, curId) {
 }
 function placeNew(id) {
   const s = byId(id); if (!s || phone()) return place(id, W().focus);
+  if (s.archived && !PEEK.has(id)) return;                            // archived at once (a quick task): no tile, no tab for it
   const h = newHome(ws.tabs, s, curTab().id);
   if (!h.smart && ws.mode === "inbox") return place(id, W().focus);   // the Waiting view takes it, as before
-  const t = h.tab || ws.tabs.find(x => x.id === addTab({name: "Tab " + (ws.tabs.length + 1)}));
+  // one new tab, by id (2026-12-19: this was ws.tabs.find(x => x.id === addTab(…)), which ran addTab once per tab there
+  // was, so a session no tab took made N empty "Tab N" tabs (7 and 8 at once) and was placed in none)
+  const t = h.tab || tabById(addTab({name: freeTabName()}));
   if (h.smart && t.hidden) t.hidden = t.hidden.filter(x => x !== id);
   if (ws.mode !== "term") ws.mode = "term";
   if (ws.tab !== t.id) { ws.tab = t.id; saveWs(); }
@@ -5627,19 +5655,95 @@ function tabIds(t) {
     : [...t.slots.map(sl => sl.pin), ...(t.extra || [])].filter(Boolean);
   return [...new Set(ids)].filter(id => isPt(id) ? !!ptSpec(id) : byId(id) && (!byId(id).archived || PEEK.has(id)));
 }
-function renderTabs() {
-  const el = $("#tabs"), show = ws.mode === "term" && !phone();
-  el.classList.toggle("hidden", !show); if (!show) return;
-  const html = ws.tabs.map((t, k) => {
-    const ids = tabIds(t), ss = ids.map(byId).filter(Boolean), ask = ss.filter(s => s.state === "ask").length, idle = ss.filter(s => s.state === "idle").length;
-    const out = POPLIVE.has("tab:" + t.id);
-    return `<div class="tab ${t.id === curTab().id ? "on" : ""} ${out ? "popd" : ""}" draggable="true" data-tab="${t.id}" title="${out ? "In its own window · " : ""}"${k < 9 ? "Alt+Shift+" + (k + 1) : ""}${t.kind !== "manual" ? " · fills itself: " + esc(t.kind) + " " + esc(t.rule) : ""}">
+// ── the tab bar ── one element per tab, patched by key: a poll that changes one tab's counts redraws that tab only, and
+// switching tabs moves a class (no rebuild), then scrolls the active tab into view if it is out of it. Past the width,
+// the tabs scroll sideways (wheel too) with faded edges, and ⋯ lists every tab, the active one marked (2026-12-19:
+// the owner switched to a new SSB tab and couldn't see it, past seven empty tabs). tests/tabs/bar.mjs measures it.
+function tabHtml(t, k) {
+  const ids = tabIds(t); let ask = 0, idle = 0;
+  for (const id of ids) { const st = byId(id)?.state; if (st === "ask") ask++; else if (st === "idle") idle++; }
+  const out = POPLIVE.has("tab:" + t.id);
+  return `<div class="tab ${out ? "popd" : ""}" draggable="true" data-tab="${t.id}" title="${out ? "In its own window · " : ""}${k < 9 ? "Alt+Shift+" + (k + 1) : ""}${t.kind !== "manual" ? " · fills itself: " + esc(t.kind) + " " + esc(t.rule) : ""}">
       ${t.kind === "project" ? projIcon(t.rule) || `<span class="tk">~</span>` : t.dir ? projIcon(t.dir) : t.kind !== "manual" ? `<span class="tk">#</span>` : ""}<span class="tn">${esc(t.name)}</span><span class="tc">${ids.length}</span>${tabUpd(t) ? `<b class="tupd" title="A page in this tab changed">●</b>` : ""}
       ${ask ? `<b class="tw ask">${ask}</b>` : ""}${idle ? `<b class="tw">${idle}</b>` : ""}
       <button class="tpop" data-tpop="${t.id}" title="${out ? "In its own window: bring it forward" : "Pop out into its own window (or drag the tab out of baton)"}">⧉</button>
       ${ws.tabs.length > 1 ? `<button class="tx" data-tx="${t.id}" title="Close tab (sessions keep running)">×</button>` : ""}</div>`;
-  }).join("") + `<button class="tadd" id="tadd" title="New tab (Alt+N)">+</button><span class="sp"></span><span class="thint">Alt+[ ] switch · drag a tile or session onto a tab · drag a tab, tile or session out of baton for its own window</span>`;
-  if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
+}
+function tabPatch(sc, items) {           // items: [[key, html]]; keeps every element whose html is the same, in order
+  const t0 = performance.now(), old = new Map(); let prev = null, n = 0;
+  for (const c of sc.children) old.set(c.dataset.tab, c);
+  for (const [key, html] of items) {
+    let c = old.get(key); old.delete(key);
+    if (!c || c._h !== html) {
+      const tp = document.createElement("template"); tp.innerHTML = html.trim();
+      const nc = tp.content.firstElementChild; nc._h = html; n++;
+      if (c) { if (c === sc._onEl) sc._onEl = null; c.replaceWith(nc); } c = nc;
+    }
+    if (c.previousElementSibling !== prev || c.parentNode !== sc) sc.insertBefore(c, prev ? prev.nextSibling : sc.firstChild);
+    prev = c;
+  }
+  for (const c of old.values()) { if (c === sc._onEl) sc._onEl = null; c.remove(); n++; }
+  if (n) { TB.n += n; TB.ms += performance.now() - t0; }
+  return n;
+}
+function tabMark(sc, id) {               // the active tab: one class moved; scrolled into view only when it changed
+  const el = sc.querySelector(`:scope > [data-tab="${CSS.escape(id)}"]`);
+  if (sc._onEl !== el) { if (sc._onEl) { sc._onEl.classList.remove("on"); sc._onEl.removeAttribute("aria-current"); } if (el) { el.classList.add("on"); el.setAttribute("aria-current", "page"); } sc._onEl = el; }
+  // scrolled into view in the next frame, not now: reading its position here would force a layout of the whole page,
+  // which the last render may have left dirty (measured: 5.8 ms a switch); in the frame that layout happens anyway
+  if (sc._on !== id && el) { sc._on = id; if (!sc._revT) sc._revT = requestAnimationFrame(() => { sc._revT = 0; const e = sc.querySelector(`:scope > [data-tab="${CSS.escape(sc._on)}"]`); if (e) tabReveal(sc, e); tabEdges(sc); }); }
+  else tabEdgesSoon(sc);
+}
+function tabReveal(sc, el) {             // the smallest scroll that shows all of it (a little of its neighbour too)
+  const l = el.offsetLeft, r = l + el.offsetWidth, w = sc.clientWidth, x = sc.scrollLeft;
+  if (l < x) sc.scrollLeft = Math.max(0, l - 24); else if (r > x + w) sc.scrollLeft = r - w + 24;
+}
+function tabEdges(sc) {                  // faded edges where tabs are cut off; ⋯ lights up while any are
+  const x = sc.scrollLeft, l = x > 1, r = x + sc.clientWidth < sc.scrollWidth - 1;
+  sc.classList.toggle("ofl", l); sc.classList.toggle("ofr", r);
+  sc.parentNode?.querySelector(".tall")?.classList.toggle("more", l || r);
+}
+function tabEdgesSoon(sc) { if (!sc._edgeT) sc._edgeT = requestAnimationFrame(() => { sc._edgeT = 0; tabEdges(sc); }); }
+function tabBarInit(el, cls) {           // the fixed parts, once: the scroller, ⋯ and (on a computer) + and the hint
+  if (el._sc) return el._sc;
+  el.innerHTML = `<div class="tscroll ${cls}" role="tablist"></div><button class="tall" data-tall="1" title="All tabs" aria-haspopup="menu">⋯<b></b></button>`
+    + (cls ? "" : `<button class="tadd" id="tadd" title="New tab (Alt+N)">+</button><span class="sp"></span><span class="thint">Alt+[ ] switch · drag a tile or session onto a tab · drag a tab, tile or session out of baton for its own window</span>`);
+  const sc = el._sc = el.firstElementChild;
+  sc.addEventListener("scroll", () => tabEdgesSoon(sc), {passive: true});
+  sc.addEventListener("wheel", e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && sc.scrollWidth > sc.clientWidth) { sc.scrollLeft += e.deltaY; e.preventDefault(); } }, {passive: false});
+  if (window.ResizeObserver) new ResizeObserver(() => tabEdgesSoon(sc)).observe(sc);
+  return sc;
+}
+function renderTabs() {
+  const el = $("#tabs"), show = ws.mode === "term" && !phone();
+  el.classList.toggle("hidden", !show); if (!show) return;
+  const sc = tabBarInit(el, "");
+  tabPatch(sc, ws.tabs.map((t, k) => [t.id, tabHtml(t, k)]));
+  setText(el.querySelector(".tall b"), String(ws.tabs.length));
+  tabMark(sc, curTab().id);
+}
+// a phone: the same tabs as chips over the session list, which then shows only that tab's sessions (All: every one)
+const mTabOn = () => (phone() && ws.mode === "term" && mTab && tabById(mTab)) || null;
+function mTabSet(id) { mTab = id || ""; localStorage.setItem("baton.mtab", JSON.stringify(mTab)); if (id && ws.tab !== id) { ws.tab = id; saveWs(); } if (id && railView !== "all") { railView = "all"; localStorage.setItem("baton.rail", JSON.stringify(railView)); } renderRail(); }
+function renderPTabs() {
+  const el = $("#ptabs"); if (!el) return;
+  const show = phone() && ws.mode === "term" && !POP && ws.tabs.length > 0;
+  el.classList.toggle("hidden", !show); if (!show) return;
+  const sc = tabBarInit(el, "mt"), on = mTabOn();
+  const chip = (id, name, n, ask) => `<div class="tab" data-tab="${esc(id)}"><span class="tn">${esc(name)}</span><span class="tc">${n}</span>${ask ? `<b class="tw ask">${ask}</b>` : ""}</div>`;
+  tabPatch(sc, [["", chip("", "All", D.sessions.length, 0)], ...ws.tabs.map(t => { const ids = tabIds(t); return [t.id, chip(t.id, t.name, ids.length, ids.filter(id => byId(id)?.state === "ask").length)]; })]);
+  setText(el.querySelector(".tall b"), String(ws.tabs.length));
+  tabMark(sc, on ? on.id : "");
+}
+function tabList(mobile) {               // ⋯: every tab in one list, the one on screen marked; a click goes there
+  const cur = mobile ? mTabOn()?.id || "" : curTab().id;
+  const row = (id, name, n, sub) => `<button data-tl="${esc(id)}" class="${id === cur ? "on" : ""}" ${id === cur ? `aria-current="page"` : ""}><span class="tlm">${id === cur ? "●" : ""}</span>${esc(name)} <small>${n} session${n === 1 ? "" : "s"}${sub ? " · " + esc(sub) : ""}${id === cur ? " · on screen" : ""}</small></button>`;
+  overlay(`<div class="form" style="padding-bottom:4px"><h2>Tabs · ${ws.tabs.length}</h2></div><div class="menu tlist">${mobile ? row("", "All sessions", D.sessions.length, "") : ""}${ws.tabs.map(t =>
+      row(t.id, t.name, tabIds(t).filter(id => !isPt(id)).length, t.kind && t.kind !== "manual" ? t.kind + " " + t.rule : "")).join("")}</div>`, "tabsdlg", e => {
+    const b = e.target.closest("[data-tl]"); if (!b) return; closeOv();
+    if (mobile) mTabSet(b.dataset.tl); else switchTab(b.dataset.tl, true);
+  });
+  $("#ov .tlist button.on")?.scrollIntoView({block: "nearest"});
 }
 function renderSub() {
   const el = $("#subtabs"), w = curTab(), show = ws.mode === "term" && !phone() && !isAuto();
@@ -5654,11 +5758,43 @@ function renderSub() {
 }
 function switchTab(id, soon) {      // soon (a click or key): the tab lights up in this frame, its tiles come in the next
   if (POP) return;
+  if (phone() && ws.tabs.some(t => t.id === id)) { mTabSet(id); return; }   // a phone: its list shows that tab
   if (!ws.tabs.some(t => t.id === id) || ws.tab === id) return; ws.tab = id; saveWs();
   if (soon) { renderTabs(); renderSoon(true); } else render(true);
 }
+const tabById = id => ws.tabs.find(t => t.id === id);
+// ── empty manual tabs go by themselves (2026-12-19) ── a manual tab with nothing in it (no tile, no session kept aside),
+// not the Board, older than a minute, and on screen nowhere: not this window's tab, not a popped-out tab, not the tab
+// any other open baton shows (TABSON: what every page's poll reports, from the server). Never a tab that holds anything,
+// never the last one. tabGcPick is pure: tests/tabs/placement.mjs runs it.
+const TAB_GRACE = 60000;
+const tabBorn = id => { const m = /^t([0-9a-z]{8})/.exec(id || ""); return m ? parseInt(m[1], 36) : 0; };
+const tabEmpty = t => (!t.kind || t.kind === "manual") && !t.board && !(t.slots || []).some(sl => sl.pin) && !(t.extra || []).length;
+function tabGcPick(tabs, o) {
+  const drop = tabs.filter(t => tabEmpty(t) && t.id !== o.cur && !o.shown.has(t.id) && o.now - tabBorn(t.id) >= (o.grace ?? TAB_GRACE));
+  return drop.length >= tabs.length ? drop.slice(1) : drop;
+}
+const tabsShown = () => POP ? (POP.kind === "tab" ? [POP.id] : []) : [ws.tab, ...[...POPLIVE].filter(v => v.startsWith("tab:")).map(v => v.slice(4))].filter(Boolean);
+const tabsPeers = () => Object.entries(TABPEER).flatMap(([w, p]) => Date.now() - p.t < 30000 ? p.ids : (delete TABPEER[w], []));
+let tabGcT = 0, tabGcBusy = false;
+async function tabGc() {                 // from each poll: a candidate here → ask the server what other windows show, then drop
+  if (POP || !ws.tabs || (WS_SYNC && !wsSynced) || drag || tabGcBusy || document.querySelector(".dragging, .selhold")) return 0;
+  const here = () => new Set([...tabsShown(), ...tabsPeers()]);
+  if (!tabGcPick(ws.tabs, {cur: ws.tab, shown: here(), now: Date.now()}).length || Date.now() - tabGcT < 15000) return 0;
+  tabGcBusy = true; tabGcT = Date.now();
+  try { TABSON = (await api("/api/tabson")).tabson || {}; } catch (e) { return 0; } finally { tabGcBusy = false; }
+  if (drag || document.querySelector(".dragging, .selhold")) return 0;
+  const shown = here();
+  for (const [w, ids] of Object.entries(TABSON)) if (w !== WIN && Array.isArray(ids)) ids.forEach(x => shown.add(x));
+  const drop = new Set(tabGcPick(ws.tabs, {cur: ws.tab, shown, now: Date.now()}));
+  if (!drop.size) return 0;
+  ws.tabs = ws.tabs.filter(t => !drop.has(t)); saveWs(); render(true); return drop.size;
+}
+// "Tab N": the first number from the count up that no tab is called yet
+function freeTabName() { let n = ws.tabs.length + 1; while (tabByName("Tab " + n)) n++; return "Tab " + n; }
 function addTab(t) {
-  const id = "t" + Date.now().toString(36);
+  addTab.n = ((addTab.n || Math.floor(Math.random() * 1296)) + 1) % 1296;           // two in one millisecond never share an id
+  const id = "t" + Date.now().toString(36) + addTab.n.toString(36).padStart(2, "0");
   ws.tabs.push(Object.assign({id, kind: "manual", layout: "auto", slots: [], focus: 0, max: null, cols: {}}, t, {id}));
   ws.tab = id; saveWs(); if (ws.mode !== "term") ws.mode = "term"; render(true); return id;
 }
@@ -5708,7 +5844,7 @@ function tabMenu() {
     </div>`, "", e => {
       const b = e.target.closest("[data-nt]"); if (!b || b.disabled) return; closeOv();
       const k = b.dataset.nt, r = b.dataset.r;
-      if (k === "empty") addTab({name: "Tab " + (ws.tabs.length + 1)});
+      if (k === "empty") addTab({name: freeTabName()});
       else if (k === "dectile") ptOpen("decisions", "tray");
       else if (k === "allgroups") { for (const g of groups) if (!have("group", g)) addTab({name: g, kind: "group", rule: g}); }
       else addTab({name: k === "group" ? r : r.split("/").pop(), kind: k, rule: r});
@@ -6102,7 +6238,9 @@ function renderRail() {
     if ($("#rlist").dataset.h !== html) { $("#rlist").innerHTML = html; $("#rlist").dataset.h = html; }
     return;
   }
+  renderPTabs();
   let L = railView === "wait" ? waiting() : railView === "busy" ? S.filter(s => s.state === "busy" || s.state === "job") : S;
+  const mt = mTabOn(); if (mt) { const ids = new Set(tabIds(mt)); L = L.filter(s => ids.has(s.id)); }
   if (query) { const q = query.toLowerCase(); L = L.filter(s => [s.label, s.title, s.group, s.dir, s.loc, ...s.tags].join(" ").toLowerCase().includes(q)); }
   let html = "";
   const R = railView === "wait" && !query ? unarchReqs() : [];
@@ -7694,8 +7832,13 @@ copInit();
 $("#tabs").addEventListener("click", e => {
   const x = e.target.closest("[data-tx]"); if (x) { e.stopPropagation(); closeTab(x.dataset.tx); return; }
   if (e.target.closest("#tadd")) { tabMenu(); return; }
+  if (e.target.closest("[data-tall]")) { tabList(false); return; }
   const tp = e.target.closest("[data-tpop]"); if (tp) { e.stopPropagation(); const v = "tab:" + tp.dataset.tpop; POPLIVE.has(v) ? popFocus(v) : popOut(v); return; }
   const t = e.target.closest(".tab"); if (t) switchTab(t.dataset.tab, true);
+});
+$("#ptabs").addEventListener("click", e => {
+  if (e.target.closest("[data-tall]")) { tabList(true); return; }
+  const t = e.target.closest(".tab"); if (t) mTabSet(t.dataset.tab);
 });
 $("#subtabs").addEventListener("click", e => { const b = e.target.closest("[data-sub]"); if (b) place(b.dataset.sub, W().focus); });
 $("#subtabs").addEventListener("dragstart", e => { const b = e.target.closest("[data-sub]"); if (b) drag = {id: b.dataset.sub}; });
@@ -8078,7 +8221,8 @@ const popHello = () => bcPost({t: "pop", view: POP.view, on: true, title: docume
 const popBye = () => bcPost({t: "pop", view: POP.view, on: false});
 if (BC) BC.onmessage = e => {
   const m = e.data || {};
-  if (m.t === "sessions") { pollTxt = m.txt; pollDate = m.date; took(m.txt, m.date); }
+  if (m.t === "sessions") { pollTxt = m.txt; pollDate = m.date; took(m.txt, m.date); bcPost({t: "on", win: WIN, ids: tabsShown()}); }
+  else if (m.t === "on" && typeof m.win === "string" && Array.isArray(m.ids)) TABPEER[m.win] = {ids: m.ids.slice(0, 20).map(String), t: Date.now()};
   else if (m.t === "need") { if (pollTxt) bcPost({t: "sessions", txt: pollTxt, date: pollDate}); }
   else if (m.t === "ws") wsFromWindow(m.ws);
   else if (m.t === "pop") { if (!POP && POPC.split(m.view)) { if (m.on) POPS[m.view] = Date.now(); else delete POPS[m.view]; popRefresh(); } }
