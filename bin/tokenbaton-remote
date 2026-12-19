@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Run Claude Code on another machine (a Windows PC over OpenSSH) in this tmux pane, on tokenbaton's accounts.
+#   tokenbaton-remote [--name NAME] [--priority Idle|BelowNormal|Normal] HOST 'C:\path\to\project' [claude args...]
+#
+# Claude runs there, in that folder, under the SSH user, with its own config folder
+# (%USERPROFILE%\.tokenbaton-remote\NAME\config): conversations stay on that machine, and a restart continues the
+# last one. No login is needed there and no refresh token leaves this machine: every minute this script asks
+# `tokenbaton --pick` for the best account with room and copies that profile's short-lived access token to the PC,
+# and Claude reads it through apiKeyHelper (again every 5 minutes, and at once on a 401). So the account follows
+# tokenbaton's ranking by itself, mid-conversation, with no restart. The status line says "account N · on HOST",
+# which is what baton shows.
+#
+# baton finds the pane like any Claude pane: its ssh carries TOKENBATON_REMOTE= (bin/tokenbaton-harness REMOTE),
+# and it reads the screen for state (there are no hooks on the other machine).
+#
+# Claude and everything it starts run at Idle priority there (Windows passes Idle and BelowNormal on to children),
+# so the PC stays responsive. Needs on the PC: Claude Code (claude.exe, found on PATH or under any user's npm
+# folder; set TOKENBATON_REMOTE_CLAUDE to choose) and node (the token and status line helpers).
+# The connection is one multiplexed ssh (logins there start several processes). If it drops, this reconnects;
+# when Claude exits, Enter starts it again.
+set -uo pipefail
+
+name="" prio="Idle"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --name) name="$2"; shift 2 ;;
+    --priority) prio="$2"; shift 2 ;;
+    *) break ;;
+  esac
+done
+if [[ $# -lt 2 ]]; then
+  sed -n '3p' "$0" | sed 's/^# *//' >&2
+  exit 2
+fi
+host="$1" dir="$2"; shift 2
+[[ "$prio" =~ ^(Idle|BelowNormal|Normal)$ ]] || { echo "tokenbaton-remote: --priority Idle, BelowNormal or Normal" >&2; exit 2; }
+[[ -n "$name" ]] || name="$(basename "${dir//\\//}")"
+name="$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '-')"
+TB="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/tokenbaton"
+ACC="${TOKENBATON_HOME:-$HOME/.tokenbaton}"
+RUN="${XDG_RUNTIME_DIR:-/tmp}"
+SSH=(ssh -o ControlMaster=auto -o "ControlPath=$RUN/tokenbaton-remote-%C" -o ControlPersist=10m
+     -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o LogLevel=ERROR)
+log() { echo "$(date '+%F %T') remote $name: $*" >> "$ACC/go.log"; }
+
+# a PowerShell script, its argument values set first ($dir, $name, ...), sent encoded: no quoting through ssh and cmd
+# psenc NAME=VALUE... -- SCRIPT
+psenc() {
+  local pre="" k v
+  while [[ "$1" != -- ]]; do
+    k="${1%%=*}" v="${1#*=}"; pre+="\$$k = '${v//\'/\'\'}'"$'\n'; shift
+  done
+  printf '%s' "$pre\$ProgressPreference = 'SilentlyContinue'"$'\n'"$2" | iconv -t UTF-16LE | base64 -w0
+}
+
+SETUP=$(cat <<'PS'
+$ErrorActionPreference = "Stop"
+$base = Join-Path $env:USERPROFILE ".tokenbaton-remote\$name"
+$cfg = Join-Path $base "config"
+New-Item -ItemType Directory -Force $cfg | Out-Null
+if (-not (Test-Path -LiteralPath $dir)) { "no such folder: $dir"; exit 3 }
+$claude = $env:TOKENBATON_REMOTE_CLAUDE
+if (-not $claude) { $claude = (Get-Command claude.exe -ErrorAction SilentlyContinue).Source }
+if (-not $claude) { $claude = Get-ChildItem C:\Users\*\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -Expand FullName }
+if (-not $claude) { "Claude Code (claude.exe) is not installed there"; exit 3 }
+if (-not (Get-Command node -ErrorAction SilentlyContinue)) { "node is not installed there"; exit 3 }
+$fw = $base -replace "\\", "/"
+[IO.File]::WriteAllText("$base\key.js", "process.stdout.write(require('fs').readFileSync(__dirname + '/token', 'utf8'))")
+[IO.File]::WriteAllText("$base\line.js", "let a = '?'; try { a = require('fs').readFileSync(__dirname + '/acct', 'utf8').trim() } catch (e) {}`nprocess.stdout.write('account ' + a + ' \u00b7 on $hostname')")
+$sp = Join-Path $cfg "settings.json"
+$s = if (Test-Path $sp) { Get-Content -Raw $sp | ConvertFrom-Json } else { [pscustomobject]@{} }
+$set = @{ apiKeyHelper = "node $fw/key.js"; statusLine = @{ type = "command"; command = "node $fw/line.js"; padding = 0 } }
+if (-not $s.model) { $set.model = $model }
+foreach ($k in $set.Keys) { $s | Add-Member -Force -NotePropertyName $k -NotePropertyValue $set[$k] }
+[IO.File]::WriteAllText($sp, ($s | ConvertTo-Json -Depth 8))
+$cj = Join-Path $cfg ".claude.json"
+if (-not (Test-Path $cj)) { [IO.File]::WriteAllText($cj, "{`"hasCompletedOnboarding`": true}") }
+$cont = [bool](Get-ChildItem (Join-Path $cfg "projects") -Recurse -Filter *.jsonl -ErrorAction SilentlyContinue | Select-Object -First 1)
+"ok`t$claude`t$cont"
+PS
+)
+
+RUNPS=$(cat <<'PS'
+(Get-Process -Id $PID).PriorityClass = $prio
+$base = Join-Path $env:USERPROFILE ".tokenbaton-remote\$name"
+$env:CLAUDE_CONFIG_DIR = Join-Path $base "config"
+$env:CLAUDE_CODE_API_KEY_HELPER_TTL_MS = "300000"
+$env:DISABLE_AUTOUPDATER = "1"
+$env:TERM = "xterm-256color"          # Claude draws its Unicode glyphs (the ❯ baton reads), not ASCII
+Set-Location -LiteralPath $dir
+$a = @(if ($cont -eq "True") { "--continue" }) + @($rest -split "\x1f" | Where-Object { $_ })
+& $claude @a
+exit $LASTEXITCODE
+PS
+)
+
+PUSH=$(cat <<'PS'
+$base = Join-Path $env:USERPROFILE ".tokenbaton-remote\$name"
+$t = [Console]::In.ReadToEnd().Trim()
+[IO.File]::WriteAllText((Join-Path $base "token.tmp"), $t)
+Move-Item -Force (Join-Path $base "token.tmp") (Join-Path $base "token")
+[IO.File]::WriteAllText((Join-Path $base "acct"), $acct)
+PS
+)
+
+# the best account with room whose access token is good for 15 more minutes: "N<TAB>token", or nothing
+pick() {
+  local skip=0 n
+  for _ in 1 2 3 4 5 6 7 8 9; do
+    n="$("$TB" --pick --not "$skip" 2>/dev/null)" || return 1
+    if python3 - "$HOME/.claude-$n/.credentials.json" "$n" <<'EOF'
+import json, sys, time
+try:
+    o = json.load(open(sys.argv[1]))["claudeAiOauth"]
+except (OSError, ValueError, KeyError):
+    sys.exit(1)
+if o.get("expiresAt", 0) / 1000 - time.time() < 900 or not o.get("accessToken"):
+    sys.exit(1)
+print(sys.argv[2] + "\t" + o["accessToken"])
+EOF
+    then return 0; fi
+    skip="$skip,$n"
+  done
+  return 1
+}
+
+pushed=""
+push() {
+  local got n tok
+  got="$(pick)" || { [[ "$pushed" != none ]] && log "no account with room and a fresh token"; pushed=none; return 1; }
+  n="${got%%$'\t'*}" tok="${got#*$'\t'}"
+  [[ "$n:${tok: -12}" == "$pushed" ]] && return 0
+  printf '%s' "$tok" | "${SSH[@]}" "$host" "powershell -NoProfile -NonInteractive -EncodedCommand $(psenc name="$name" acct="$n" -- "$PUSH")" \
+    && { [[ "$pushed" != "$n:"* ]] && log "on account $n"; pushed="$n:${tok: -12}"; }
+}
+
+model="${TOKENBATON_REMOTE_MODEL:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("model") or "")' "$HOME/.claude/settings.json" 2>/dev/null)}"
+rest="$(printf '%s\x1f' "$@")"
+(return 0 2>/dev/null) && return 0       # sourced (tests): the functions only
+trap 'kill "$pusher" 2>/dev/null; exit 0' INT TERM HUP
+pusher=""
+while :; do
+  out="$("${SSH[@]}" "$host" "powershell -NoProfile -NonInteractive -EncodedCommand $(psenc name="$name" dir="$dir" model="$model" hostname="$host" -- "$SETUP")" 2>&1 | tr -d '\r')"
+  if [[ "$out" != ok$'\t'* ]]; then
+    echo "tokenbaton-remote: can't set up on $host: ${out:-no answer}" >&2
+    read -r -t 30 -p "Enter: try again now (or wait 30 s) · q: stop " ans; [[ "$ans" == q ]] && exit 1; continue
+  fi
+  IFS=$'\t' read -r _ claude cont <<< "$out"
+  push || echo "tokenbaton-remote: no account has room right now; Claude there will fail until one has" >&2
+  ( while sleep 60; do push; done ) & pusher=$!
+  log "start on $host in $dir (continue: $cont)"
+  "${SSH[@]}" -t -o "SetEnv=TOKENBATON_REMOTE=$name" "$host" \
+    "powershell -NoProfile -EncodedCommand $(psenc name="$name" dir="$dir" prio="$prio" claude="$claude" cont="$cont" rest="$rest" -- "$RUNPS")"
+  rc=$?
+  kill "$pusher" 2>/dev/null; wait "$pusher" 2>/dev/null
+  log "ended (rc $rc)"
+  if [[ $rc == 255 ]]; then
+    echo "tokenbaton-remote: lost the connection to $host; reconnecting in 5 s (Ctrl-C stops)"
+    sleep 5; continue
+  fi
+  read -r -p "Claude on $host ended. Enter: start it again (continues the conversation) · q: stop " ans
+  [[ "$ans" == q ]] && exit 0
+done

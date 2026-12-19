@@ -282,6 +282,16 @@ Tests: `tests/panels.py` (server side) and `tests/panels/e2e.sh` (its own test i
 GitHub tiles: `tests/ghtiles/unit.sh` and `tests/ghtiles/e2e.sh`, from synthetic replies (`tests/ghtiles/make_fixtures.py`).
 Scrollback across reconnects: `tests/reconnect/unit.sh` (the `have` argument: missing, `undefined`, garbage, valid) and `tests/reconnect/e2e.sh` (a reply cut short, a network drop and a baton restart, desktop and 390 px).
 
+## Claude Code on another machine
+
+`tokenbaton-remote HOST 'C:\path\to\project'` runs Claude Code on a Windows PC over OpenSSH, in that folder,
+inside the current tmux pane, so baton lists it like any other session (it reads the screen; the ssh process carries
+`TOKENBATON_REMOTE=`). Nothing is logged in on the PC and no refresh token leaves this machine: every minute the
+best account with room (`tokenbaton --pick`) has its short-lived access token copied over, and Claude there reads it
+through `apiKeyHelper`, so the account follows tokenbaton's ranking without a restart. Claude and everything it
+starts run at Idle priority (`--priority BelowNormal|Normal` to change). If the connection drops it reconnects and
+continues the conversation; when Claude exits, Enter starts it again. Needs `claude.exe` and `node` on the PC.
+
 ## Main PC monitor
 
 `bin/pcmon/` watches a Windows PC for lag and for storms of short-lived terminals, without causing any. `pcmon.cs` runs there as

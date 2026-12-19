@@ -423,8 +423,9 @@ def hook_states():
 
 
 def runs_claude(pid, depth=4):
-    """is a `claude` process running in this pane's process tree? (independent of what's on screen)"""
-    return harness.find_proc(pid, depth, only="claude")[0] is not None
+    """is a `claude` process running in this pane's process tree, or Claude on another machine through
+    tokenbaton-remote's ssh? (independent of what's on screen)"""
+    return harness.find_proc(pid, depth, only="claude", extra=(harness.REMOTE,))[0] is not None
 
 
 def screen(plain):

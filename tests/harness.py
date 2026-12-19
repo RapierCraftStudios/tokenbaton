@@ -42,6 +42,11 @@ try:
     h, p = H.find_proc(cl.pid)
     check("a claude process in the tree is Claude", h is H.CLAUDE and p and p != str(cl.pid), (h, p))
     check("board.runs_claude agrees", bw.board.runs_claude(cl.pid) and not bw.board.runs_claude(sh.pid))
+    rs = stand_in("ssh", ["-o", "SetEnv=TOKENBATON_REMOTE=autodj", "host"]); procs.append(rs)
+    ps = stand_in("ssh", ["host", "uptime"]); procs.append(ps)
+    check("tokenbaton-remote's ssh counts as Claude for runs_claude",
+          bw.board.runs_claude(rs.pid) and not bw.board.runs_claude(ps.pid))
+    check("... but is no harness baton acts on", H.find_proc(rs.pid) == (None, None) and bw.claude_proc(rs.pid) == (None, 0))
     cp, start = bw.claude_proc(cl.pid)
     check("claude_proc gives its pid and a start time", cp == p and abs(start - time.time()) < 30, (cp, start))
     check("claude_proc of a shell is (None, 0)", bw.claude_proc(sh.pid) == (None, 0))

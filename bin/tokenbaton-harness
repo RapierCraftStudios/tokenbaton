@@ -75,6 +75,10 @@ CODEX = Harness("codex", "Codex", ["codex"], caps=("approvals", "restart", "limi
 # tokenbaton-pi.mjs in sessions tokenbaton starts; limit moves for pi are not built yet
 PI = Harness("pi", "pi", ["pi"], caps=("approvals", "restart", "limit_move"), binary="pi", exit_cmd="/quit", exe=("node", "bun"))
 HARNESSES = {"claude": CLAUDE, "codex": CODEX, "pi": PI}
+# Claude Code on another machine, run by bin/tokenbaton-remote: here the pane holds only its ssh, which carries
+# TOKENBATON_REMOTE= on its command line. Not a harness of its own (baton reads its screen like any Claude pane and
+# has no process of it to act on), so it is not in HARNESSES: only runs_claude counts it
+REMOTE = Harness("remote", "Claude Code on another machine", ["ssh"], cmdline="TOKENBATON_REMOTE=")
 DEFAULT = CLAUDE
 
 
@@ -88,10 +92,11 @@ def get(name):
     return HARNESSES.get(name or "claude") or DEFAULT
 
 
-def find_proc(ppid, depth=4, only=None):
+def find_proc(ppid, depth=4, only=None, extra=()):
     """(harness, pid) of the first agent process in this pane's process tree, breadth first, or (None, None).
-    only: a harness name to look for (the others are walked through, not matched). Reads /proc only: no forks."""
-    want = [HARNESSES[only]] if only else list(HARNESSES.values())
+    only: a harness name to look for (the others are walked through, not matched). extra: more adapters to match in the
+    same walk (REMOTE). Reads /proc only: no forks."""
+    want = ([HARNESSES[only]] if only else list(HARNESSES.values())) + list(extra)
     todo, seen = [str(ppid)], set()
     for _ in range(depth):
         nxt = []
