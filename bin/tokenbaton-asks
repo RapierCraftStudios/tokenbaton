@@ -9,8 +9,10 @@
   tokenbaton-asks wait aN COND [NOTE]       waiting until COND: time:09:15 | time:+2h | pr:owner/repo#N | run:URL |
                                             host:NAME | idle:%N | line:aN | free text (shown as needing a real condition)
   tokenbaton-asks needs aN WHY              the owner has to decide or do something
-  tokenbaton-asks done aN PROOF-URL         closes once baton has checked the proof (PR merged, run green, commit on the
-                                            default branch, issue exists, page answers 200); no proof, no close
+  tokenbaton-asks done aN PROOF             closes once baton has checked the proof (PR merged, run green, commit on the
+                                            default branch, issue exists, page answers 200); no proof, no close.
+                                            PROOF: a URL, owner/repo#N, owner/repo@SHA, or commit:SHA / SHA (this
+                                            session's repo, else tokenbaton)
   tokenbaton-asks note aN TEXT              a progress note (keeps the line fresh)
   tokenbaton-asks new TEXT [--take]         file a work line yourself (marked as filed by this session, not the owner)
 
@@ -60,7 +62,8 @@ def is_go_ahead(text):
 
 # ── links and conditions ──
 def gh_key(s):
-    """('pr'|'run'|'issue'|'commit', 'owner/repo#N' or 'owner/repo@sha') from a github.com URL or owner/repo#N"""
+    """('pr'|'run'|'issue'|'commit', 'owner/repo#N' or 'owner/repo@sha') from a github.com URL, owner/repo#N or
+    owner/repo@sha"""
     s = str(s or "").strip()
     m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)", s)
     if m:
@@ -77,7 +80,93 @@ def gh_key(s):
     m = re.fullmatch(r"([\w.-]+/[\w.-]+)#(\d+)", s)
     if m:
         return "pr", f"{m.group(1)}#{m.group(2)}"
+    m = re.fullmatch(r"([\w.-]+/[\w.-]+)@([0-9a-f]{7,40})", s)
+    if m:
+        return "commit", f"{m.group(1)}@{m.group(2)}"
     return None, None
+
+
+PROOF_FORMS = ("a PR, run, commit, issue or page URL; owner/repo#N (a PR); owner/repo@SHA; or commit:SHA / a bare SHA "
+               "(the holder's or project's repo, tokenbaton for baton's own lines)")
+UNTIL_FORMS = "time:09:15 | time:+2h | pr:owner/repo#N | run:URL | host:NAME | idle:%N | line:aN"
+
+
+def bare_sha(s):
+    """'commit:<sha>' or a bare '<sha>' (7-40 hex) → the sha, else None"""
+    m = re.fullmatch(r"(?:commit\s*:\s*)?([0-9a-f]{7,40})", str(s or "").strip(), re.I)
+    return m.group(1).lower() if m else None
+
+
+def remote_repo(url):
+    """'owner/repo' from a GitHub remote URL (https or ssh), else None"""
+    m = re.match(r"(?:https?://|ssh://)?(?:[\w.-]+@)?github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", str(url or "").strip())
+    return m.group(1) if m else None
+
+
+def git_repo(path):
+    """(owner/repo, top dir) of the git checkout holding path (its origin remote), else (None, None)"""
+    if not path or not os.path.isdir(path):
+        return None, None
+    try:
+        r = subprocess.run(["git", "-C", path, "remote", "get-url", "origin"], capture_output=True, text=True, timeout=5)
+        t = subprocess.run(["git", "-C", path, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None, None
+    repo = remote_repo(r.stdout) if r.returncode == 0 else None
+    return (repo, t.stdout.strip() or path) if repo else (None, None)
+
+
+def full_sha(top, sha):
+    """the full sha from a local checkout when it has the commit, else sha as given"""
+    try:
+        r = subprocess.run(["git", "-C", top, "rev-parse", "--verify", "--quiet", sha + "^{commit}"],
+                           capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else sha
+    except (OSError, subprocess.TimeoutExpired):
+        return sha
+
+
+def own_repo_dir():
+    """this script's own checkout (tokenbaton): the repo of baton's own lines"""
+    return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+def pane_cwd(pid):
+    sock = os.environ.get("TOKENBATON_TMUX_SOCKET", "").strip()
+    try:
+        r = subprocess.run(["tmux", *(["-L", sock] if sock else []), "display-message", "-p", "-t", pid, "#{pane_current_path}"],
+                           capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def default_repo_dirs(x, by):
+    """where a bare sha on line x (set by `by`) lives, most specific first: the holder session's folder, the
+    session setting it, then tokenbaton (baton's own lines)"""
+    out = []
+    for p in (x.get("holder"), by):
+        if re.fullmatch(r"%\d{1,6}", str(p or "")):
+            out.append(pane_cwd(p))
+    return out + [own_repo_dir()]
+
+
+def resolve_proof(proof, x, by, repo_dirs=None):
+    """a proof as written → its URL (raises ValueError with the accepted forms). A bare sha or commit:SHA is looked up
+    in the first of repo_dirs(x, by) that is a GitHub checkout"""
+    if re.match(r"https?://[^\s\"'<>]+$", proof):
+        return proof
+    k, key = gh_key(proof)
+    if k:
+        return gh_url(k, key)
+    sha = bare_sha(proof)
+    if not sha:
+        raise ValueError(f"proof {proof[:80]!r} is not one I can check; give {PROOF_FORMS}")
+    for d in (repo_dirs or default_repo_dirs)(x, by):
+        repo, top = git_repo(d)
+        if repo:
+            return gh_url("commit", f"{repo}@{full_sha(top, sha)}")
+    raise ValueError(f"proof {proof[:80]!r}: can't tell which repo that commit is in; write it as owner/repo@SHA")
 
 
 def gh_url(kind, key):
@@ -112,7 +201,7 @@ def parse_until(s, now=None):
     now = now or time.time()
     raw = _clean1(s, 200)
     if not raw:
-        raise ValueError("a wait needs a condition (time:09:15, pr:owner/repo#N, run:URL, host:NAME, idle:%N, line:aN)")
+        raise ValueError(f"a wait needs a condition ({UNTIL_FORMS})")
     m = re.fullmatch(r"(time|at|pr|run|host|idle|line|session)\s*:\s*(.+)", raw, re.I)
     kind, v = (m.group(1).lower(), m.group(2).strip()) if m else ("", raw)
     if not kind:                                   # bare forms: a time, a PR/run URL, %N, aN
@@ -281,7 +370,7 @@ def holder_live(h, alive):
     return not str(h or "").startswith("%") or alive(h)
 
 
-def apply(L, op, by, alive=lambda pid: True, now=None, home_cop=None):
+def apply(L, op, by, alive=lambda pid: True, now=None, home_cop=None, repo_dirs=None):
     """one change from a copilot ({"do": "ask", ...}), a session's CLI or the page. by: "copilot" | "copilot:KEY" |
     "%N" | "owner" | "baton". Returns a note {"op", "id", ...}; raises ValueError with a reason the caller shows.
       id + state/holder/until/proof/note     update one line
@@ -289,7 +378,9 @@ def apply(L, op, by, alive=lambda pid: True, now=None, home_cop=None):
       release: true                          back to the line's copilot
       split: aN, into: [texts]               children carry the parent's words; the parent says where they went
       merge: aN, into: aM                    aN points at aM
-      new: text                              a line filed by `by` (not the owner's words)"""
+      new: text                              a line filed by `by` (not the owner's words)
+    repo_dirs(x, by) → folders to resolve a bare-sha proof in (default_repo_dirs). The note carries the line's state,
+    its until text and the resolved proof URL"""
     now = now or time.time()
     res = {}
 
@@ -304,7 +395,7 @@ def apply(L, op, by, alive=lambda pid: True, now=None, home_cop=None):
             if op.get("parent"):
                 x["parent"] = op["parent"]
             _hist(x, by, "filed", now)
-            _set(d, x, op, by, now, alive, evs, res)
+            _set(d, x, op, by, now, alive, evs, res, repo_dirs)
             evs.append({"ev": "new", "id": x["id"], "words": text, "by": by, "holder": hold})
             res.update(op="filed", id=x["id"])
             return
@@ -355,9 +446,12 @@ def apply(L, op, by, alive=lambda pid: True, now=None, home_cop=None):
             x.pop("hname", None)
             _hist(x, by, f"released to {back}" + (f": {_clean1(op.get('note'), 200)}" if op.get("note") else ""), now)
             evs.append({"ev": "release", "id": x["id"], "by": by})
-        _set(d, x, op, by, now, alive, evs, res)
+        _set(d, x, op, by, now, alive, evs, res, repo_dirs)
         res.setdefault("op", "updated")
         res["id"] = x["id"]
+        res["state"] = x["state"]
+        if x["state"] == "waiting" and x.get("until"):
+            res["until"] = x["until"]["text"]
     L.mut(fn)
     return res
 
@@ -375,7 +469,7 @@ def _holder_arg(h):
     raise ValueError("holder must be %N, copilot or copilot:KEY")
 
 
-def _set(d, x, op, by, now, alive, evs, res):
+def _set(d, x, op, by, now, alive, evs, res, repo_dirs=None):
     ch = []
     if op.get("holder"):
         h = _holder_arg(op["holder"])
@@ -394,11 +488,9 @@ def _set(d, x, op, by, now, alive, evs, res):
     if st in ("split", "merged"):
         raise ValueError("use split or merge for that")
     proof = _clean1(op.get("proof"), 400) if op.get("proof") else ""
-    if proof and not re.match(r"https?://[^\s\"'<>]+$", proof):
-        k, key = gh_key(proof)
-        if not k:
-            raise ValueError("proof must be a link: a PR, an Actions run, a commit, an issue or a page URL")
-        proof = gh_url(k, key)
+    if proof:
+        proof = resolve_proof(proof, x, by, repo_dirs)
+        res["proof"] = proof
     if st == "done" and not proof:
         if not any(p.get("status") == "ok" for p in x.get("proof", [])):
             raise ValueError("done needs proof: a PR merged, a run green, a page live, an issue filed or a commit on main "
@@ -416,7 +508,7 @@ def _set(d, x, op, by, now, alive, evs, res):
         ch.append(f"proof {proof} (checking)")
     if st == "waiting" or op.get("until"):
         if not op.get("until") and not x.get("until"):
-            raise ValueError("waiting needs until: a condition (time:09:15, pr:owner/repo#N, run:URL, host:NAME, idle:%N, line:aN)")
+            raise ValueError(f"waiting needs until: a condition ({UNTIL_FORMS})")
         if op.get("until"):
             x["until"] = parse_until(op["until"], now)
         x["state"] = "waiting"
@@ -739,7 +831,8 @@ def main(argv):
             return 2
         r = apply(L, op(), me, _alive_pane)
         x = L.get(r["id"])
-        print(f"{r['id']}: {show_state(x['state'])}" + (" (proof is being checked; the line closes once it holds)" if cmd == "done" else ""))
+        print(f"{r['id']}: {show_state(x['state'])}" + (f" · proof {r['proof']}" if r.get("proof") else "")
+              + (" (proof is being checked; the line closes once it holds)" if cmd == "done" else ""))
         return 0
     except ValueError as ex:
         print(f"tokenbaton-asks: {ex}", file=sys.stderr)

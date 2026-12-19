@@ -5357,7 +5357,8 @@ tracker: a live row at the top of the panel that answers "where is X right now".
  "stage": "CI", "status": "on track", "eta": "22:30", "note": "CI running on the merge commit",
  "links": {"sessions": ["%38"], "tasks": ["t12"], "watches": ["w3"], "prs": ["owner/repo#44037"], "runs": ["https://github.com/owner/repo/actions/runs/123"]}}
 ```
-   Short ids (k1, k2…); same id = update: send only what changed, with a "note" (one line: what happened). status is
+   Short ids (k1, k2…); write an existing tracker's id exactly as ACTIVE TRACKERS lists it (a project copilot's own
+   carry its prefix, pa233-k1; another copilot's tracker linking your session keeps its own id); same id = update: send only what changed, with a "note" (one line: what happened). status is
    one of on track | waiting | blocked | done | failed; stage must be one of its stages; eta is free text, best as
    "HH:MM" or "+40m"; links add to the existing ones; "unlink": {"sessions": [...], "tasks": [...], "watches": [...],
    "prs": [...], "runs": [...]} removes those links (a session that is no longer doing the work, say). Link the sessions, tasks, watches and PR/run doing the work:
@@ -5382,6 +5383,9 @@ never drop a line; you keep each line true, applied at once, no card:
 ```baton-action
 {"do": "ask", "id": "a12", "state": "waiting", "until": "pr:owner/repo#44771", "holder": "%38", "note": "after the release PR merges"}
 ```
+   proof forms: a PR / run / commit / issue / page URL | owner/repo#N (a PR) | owner/repo@SHA | commit:SHA or a bare SHA (resolved in the holder's or project's repo, tokenbaton for baton's own lines; ACTIONS shows the commit URL it became)
+   until forms: time:09:15 | time:+2h | pr:owner/repo#N | run:URL | host:main-pc | idle:%N | line:aN (anything else is kept as text that needs a real condition)
+   An ask block with an aN id (or split / merge / new) only ever updates the ledger; its result, or the error that left the line unchanged, is its own "ask aN (ledger)" line in ACTIONS.
    state: doing | waiting (needs "until") | needs you (the user must decide or do something; say what in "note") |
    done (needs "proof": a PR URL (merged), an Actions run URL (green), a commit URL (on the default branch), an issue
    URL, or a page URL that answers 200; baton checks it: an open PR turns the line into "waiting until merged" and
@@ -6330,6 +6334,10 @@ def cop_actions_section():
                 continue
             for a in d.get("actions") or []:
                 cards.append((d["t"], a))
+        elif ev == "asks" and d.get("cop", "") == me:   # ledger blocks: their own line each, with what baton did
+            for n in d.get("notes") or []:
+                if isinstance(n, dict):
+                    cards.append((d.get("t") or 0, {"do": "ledger", "note": n}))
         elif ev in ("approve", "dismiss") and isinstance(d.get("card"), dict):
             outcome[_card_id(d["card"])] = (ev, d)
     if not cards:
@@ -6340,6 +6348,9 @@ def cop_actions_section():
     lines = ["ACTIONS (cards you proposed in this conversation, oldest first; what the user did and what happened):"]
     decisions_public()                                  # the tray's expiry checks reach the store first
     for i, (t, a) in enumerate(cards[-25:]):
+        if a.get("do") == "ledger":
+            lines.append(f"- {time.strftime('%H:%M', time.localtime(t))} {asks_note_line(a['note'])}")
+            continue
         cid = _card_id(a)
         tgt, what = _card_sum(a)
         later = [b for tb, b in cards if tb > t and b.get("do") == a.get("do") and (b.get("to") or b.get("id")) == (a.get("to") or a.get("id"))]
@@ -8002,7 +8013,8 @@ def cop_actions(text):
         if not isinstance(a, dict):
             continue
         if a.get("do") == "ask":
-            out += cop_ask(a, live)
+            if not asks_is_ledger(a):                  # a ledger line's update is asks_apply's, never a question
+                out += cop_ask(a, live)
             continue
         card = cop_card(a, live)
         if card:
@@ -12974,7 +12986,7 @@ def track_apply(text, now=None):
         try:
             notes.append(track_one(a, now))
         except ValueError as ex:
-            notes.append(track_failed(a, str(ex)[:160], now))
+            notes.append(track_failed(a, str(ex)[:300], now))
     return notes
 
 
@@ -12983,7 +12995,12 @@ def track_failed(a, err, now=None):
     the copilot's next snapshot (track_fail_lines), so it never assumes a tracker it was refused"""
     now = now or time.time()
     tid = str(a.get("id", "")).strip()
-    tid = (pcop_id(tid) if TRACK_ID_RE.fullmatch(tid) else tid)[:20]
+    if TRACK_ID_RE.fullmatch(tid):
+        try:
+            tid = track_resolve(tid, a, now=now)
+        except ValueError:                           # the id it matched and refused: keep it as written
+            pass
+    tid = tid[:20]
     what = "untracked" if a.get("do") == "untrack" else \
         "updated" if any(k["id"] == tid for k in trackers()["trackers"]) else "created"
     n = {"op": "failed", "id": tid, "what": what, "error": err}
@@ -13025,11 +13042,75 @@ def track_pend(tid, links, note, now=None):
     trackers(add)
 
 
+def track_listed(k, now=None, seen_t=None):
+    """in the copilot's snapshot: open, or ended recently (or since its last turn)"""
+    now = now or time.time()
+    seen_t = seen_t if seen_t is not None else (cop_last_turn() or now)
+    return k["status"] not in TRACK_CLOSED or now - (k.get("ended") or k.get("upd") or now) < TRACK_SHOW_ENDED \
+        or (k.get("ended") or 0) > seen_t
+
+
+def pcop_mine(ctx=None):
+    """the sessions this project copilot owns (in its folder, no more specific open copilot takes them)"""
+    ctx = cop_ctx() if ctx is None else ctx
+    if not ctx:
+        return set()
+    val = pcops()
+    return {pid for pid, i in panes_info().items() if (pcop_for_cwd(i.get("cwd", ""), val) or {}).get("key") == ctx["key"]}
+
+
+def track_may(k, key, mine):
+    """a project copilot may update a tracker it owns, or one linking a session of its project (it is in its snapshot)"""
+    return (k.get("cop") or "") == key or bool(set((k.get("links") or {}).get("sessions") or []) & set(mine))
+
+
+def track_whose(k):
+    c = k.get("cop") or ""
+    if not c:
+        return "the main copilot's"
+    e = next((e for e in pcops() if e["key"] == c), None)
+    return f"the {(e or {}).get('name') or c} project copilot's"
+
+
+def track_resolve(raw, a=None, d=None, now=None, mine=None):
+    """the tracker a copilot's id means. The main copilot: the id as written. A project copilot (whose own ids carry
+    its prefix, 'pa233-k1'): its prefix as written → its own; else its own prefixed tracker if that is in its snapshot;
+    else the tracker with exactly that id that its snapshot lists (the main copilot's k61 linking one of its sessions);
+    else its own prefixed one (closed, or a new one). An id that matches only a tracker it may not update fails, naming
+    that tracker, unless the block makes a new one (a title, and it never saw that tracker): then its own is made"""
+    raw = str(raw or "").strip()
+    ctx = cop_ctx()
+    if not ctx or not TRACK_ID_RE.fullmatch(raw):
+        return pcop_id(raw)
+    own = pcop_id(raw)
+    if own == raw:                                    # already its own prefix
+        return raw
+    ks = {k["id"]: k for k in (d if d is not None else trackers())["trackers"]}
+    o, f = ks.get(own), ks.get(raw)
+    if o is not None and track_listed(o, now):
+        return own
+    if f is not None:
+        mine = pcop_mine(ctx) if mine is None else mine
+        if track_may(f, ctx["key"], mine):
+            if (a or {}).get("do") == "untrack" and (f.get("cop") or "") != ctx["key"]:
+                raise ValueError(f"{raw} is tracker {raw} “{f.get('title', '')}”, {track_whose(f)}: you may update it "
+                                 "(it links one of your sessions) but only its own copilot can untrack it")
+            return raw
+    if o is not None or f is None:
+        return own
+    if (a or {}).get("do") == "track" and (a or {}).get("title"):
+        return own                                    # a new tracker of its own; it never saw the other one
+    raise ValueError(f"{raw} matched tracker {raw} “{f.get('title', '')}”, {track_whose(f)}, which links none of "
+                     f"your project's sessions, so you can't update it (and you have no tracker {own}); write ids "
+                     "exactly as ACTIVE TRACKERS lists them, or give a new id a title to make your own")
+
+
 def track_one(a, now=None):
     now = now or time.time()
-    tid = pcop_id(str(a.get("id", "")).strip())
-    if not TRACK_ID_RE.fullmatch(tid):
+    raw = str(a.get("id", "")).strip()
+    if not TRACK_ID_RE.fullmatch(raw):
         raise ValueError("a tracker needs a short id (letters, digits, - or _)")
+    tid = track_resolve(raw, a, now=now)
     if a["do"] == "untrack":
         def rm(d):
             n = len(d["trackers"])
@@ -14526,8 +14607,11 @@ def trackers_section(now=None, only=None):
     now = now or time.time()
     seen_t = cop_last_turn() or now                # done or failed ones only for TRACK_SHOW_ENDED after they ended,
     ks = [k for k in trackers()["trackers"]       # or until the copilot's next turn has seen them end
-          if (only is None or only(k)) and (k["status"] not in TRACK_CLOSED or now - (k.get("ended") or k.get("upd") or now) < TRACK_SHOW_ENDED
-                                            or (k.get("ended") or 0) > seen_t)]
+          if (only is None or only(k)) and track_listed(k, now, seen_t)]
+    ctx = cop_ctx()
+    shown = {k["id"] for k in ks}
+    shadow = lambda k: bool(ctx) and (k.get("cop") or "") != ctx["key"] and pcop_id(k["id"]) != k["id"] \
+        and pcop_id(k["id"]) in shown              # a bare id that means this copilot's own listed tracker
     try:
         fails = track_fail_lines()
     except OSError:
@@ -14535,7 +14619,8 @@ def trackers_section(now=None, only=None):
     if not ks:
         return "\n".join(["ACTIVE TRACKERS: none", *fails]) if fails else ""
     lines = ["ACTIVE TRACKERS (things the user asked you to keep track of; the panel shows them live at the top; update one "
-             "with {\"do\": \"track\", \"id\": ..., ...}, drop it with {\"do\": \"untrack\", \"id\": ...}; lines by baton come "
+             "with {\"do\": \"track\", \"id\": ..., ...} writing the id exactly as listed here, drop it with "
+             "{\"do\": \"untrack\", \"id\": ...}; lines by baton come "
              "from linked watches, tasks and sessions, and from linked PRs and Actions runs, which baton polls on GitHub itself):"]
     for k in ks:
         sg = ""
@@ -14545,6 +14630,9 @@ def trackers_section(now=None, only=None):
         L = k.get("links", {})
         ln = "; ".join(f"{x} {', '.join(L[x])}" for x in TRACK_LINKS if L.get(x))
         lines.append(f"- {k['id']} \"{k['title']}\" · {k['status']}"
+                     + (f" · {track_whose(k)}, linking your session; you may update it, not untrack it"
+                        if ctx and (k.get("cop") or "") != ctx["key"] and not shadow(k) else "")
+                     + (f" · {track_whose(k)}; read-only for you: {k['id']} means your own {pcop_id(k['id'])}" if shadow(k) else "")
                      + (f" (baton: {k['auto_block']['why']})" if k.get("auto_block") else "") + sg
                      + (f" · ETA {k['eta']}" if k.get("eta") else "")
                      + (f" · STALE (no update for {int((now - k['upd']) // 86400)} days; not counted against your {TRACK_MAX}: mark it done or untrack it)"
@@ -14677,18 +14765,54 @@ def asks_apply(text, now=None):
             a = json.loads(body)
         except ValueError:
             continue
-        if not isinstance(a, dict) or a.get("do") != "ask":
+        if not asks_is_ledger(a):                      # a decision question ("q3", a title) is cop_ask's
             continue
         try:
             if a.get("holder") in ("me", "self"):
                 a["holder"] = by
-            r = askstore.apply(ASKS, a, by, asks_alive, now, home_cop=cop_key() or "")
+            r = askstore.apply(ASKS, a, by, asks_alive, now, home_cop=cop_key() or "", repo_dirs=asks_repo_dirs)
             notes.append(r)
         except ValueError as ex:
             notes.append({"op": "failed", "id": str(a.get("id") or a.get("split") or a.get("merge") or "")[:20], "error": str(ex)[:200]})
     if notes:
         cop_log(ev="asks", notes=notes)
     return notes
+
+
+def asks_is_ledger(a):
+    """an ask block for the ledger: an aN id, or split / merge / new. Anything else is a decision question"""
+    return isinstance(a, dict) and a.get("do") == "ask" and (
+        bool(re.fullmatch(r"a\d{1,6}", str(a.get("id") or "").strip())) or any(a.get(k) for k in ("split", "merge", "new")))
+
+
+def asks_repo_dirs(x, by):
+    """where a bare-sha proof on line x lives, most specific first: its holder session's folder, the project
+    copilot's folder (the line's, or the one setting it), then tokenbaton (baton's own lines)"""
+    out = []
+    try:
+        info = panes_info()
+    except Exception:
+        info = {}
+    for p in (x.get("holder"), by):
+        if re.fullmatch(r"%\d{1,6}", str(p or "")) and info.get(p, {}).get("cwd"):
+            out.append(info[p]["cwd"])
+    keys = [str(h).split(":", 1)[1] for h in (x.get("holder"), by) if str(h or "").startswith("copilot:")] + [x.get("cop") or ""]
+    for k in keys:
+        e = next((e for e in pcops() if k and e["key"] == k), None)
+        if e:
+            out.append(pcop_full(e["rule"]))
+    return out + [os.path.dirname(HERE)]
+
+
+def asks_note_line(n):
+    """one ledger block's result, for ACTIONS: what it changed, or the error that left the line unchanged"""
+    i = n.get("id") or "?"
+    if n.get("op") == "failed":
+        return f"ask {i} (ledger): FAILED: {n.get('error', '')}; the line is unchanged: fix the block and send it again"
+    what = {"filed": "filed", "split": "split into " + ", ".join(n.get("into") or []),
+            "merged": f"merged into {', '.join(n['into']) if isinstance(n.get('into'), list) else n.get('into', '')}"}.get(n.get("op"), "updated")
+    return (f"ask {i} (ledger): {what}" + (f" · {askstore.show_state(n['state'])}" if n.get("state") else "")
+            + (f" {n['until']}" if n.get("until") else "") + (f" · proof {n['proof']} (being checked)" if n.get("proof") else ""))
 
 
 def asks_alive(pid):
@@ -14966,7 +15090,10 @@ def asks_bind_tracks(text):
             continue
         if not isinstance(a, dict) or a.get("do") != "track" or not re.fullmatch(r"a\d{1,6}", str(a.get("ask") or "")):
             continue
-        tid, lid = pcop_id(str(a.get("id", "")).strip()), a["ask"]
+        try:
+            tid, lid = track_resolve(str(a.get("id", "")).strip(), a), a["ask"]
+        except ValueError:
+            continue
         if not ASKS.get(lid) or not any(k["id"] == tid for k in trackers()["trackers"]):
             continue
         trackers(lambda d: [k.update(ask=lid) for k in d["trackers"] if k["id"] == tid])
