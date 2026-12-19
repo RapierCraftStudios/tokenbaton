@@ -10137,6 +10137,15 @@ AUTO_RISKY = _Intent(re.compile(r"deploy|\brelease|force[- ]?push|push\s+(-f|--f
                         r"\btokens?\b|api[ _-]?key|\.env\b|migrat|reset\s+--hard|rollback|kubectl|terraform|\bssh\b|"
                         r"\bwipe\b|\bpurge\b|billing|payment|refund", re.I),
                      strict=re.compile(r"force[- ]?push|push\s+(-f|--force)|\brm\s+-|truncate|reset\s+--hard|kubectl|terraform", re.I))
+def screen_risky(s, rx=None):
+    """a risky word in the last 40 lines of a session's screen (the match, or None). Never for a session the owner
+    marked not risky (its meta "notrisky": a project whose own folders are called release/ or prod/, like the Main PC's
+    autodj, owner 2026-12-19). What a card itself says, and tags flagged risky, still count"""
+    if meta_load()["panes"].get(s.id, {}).get("notrisky"):
+        return None
+    return (rx or AUTO_RISKY_SCREEN).search("\n".join(s.body[-40:]))
+
+
 AUTO_RISKY_SCREEN = re.compile(r"deploy|\brelease\b|force[- ]?push|production|\bprod\b|drop table|rm -rf|secret|"
                                r"merg\w* (in)?to (main|master)|migrat", re.I)
 _auto_lock = threading.Lock()
@@ -10608,7 +10617,7 @@ def auto_block(c, st):
     if c["do"] == "send":
         if s.state not in ("idle", "job"):
             return "session is mid-turn" if s.state == "busy" else "session is on a prompt"
-        m = AUTO_RISKY_SCREEN.search("\n".join(s.body[-40:]))
+        m = screen_risky(s)
         if m:
             return f"session is working on something risky (“{m.group(0)}”)"
         if cls == "status" and any(p == s.id and time.time() - t < auto_t("status_repeat", st) for t, p in _auto_acts):
@@ -11445,7 +11454,7 @@ def aa_hard(c, s=None, meta=None, pid=""):
     if any(AA_RISKY_TAGS.search(str(t)) for t in (meta.get("tags") or [])) or meta.get("risky"):
         return "flagged risky", "the session is tagged risky"
     if s:
-        m = AUTO_RISKY_SCREEN.search("\n".join(s.body[-40:]))
+        m = None if meta.get("notrisky") else AUTO_RISKY_SCREEN.search("\n".join(s.body[-40:]))
         if m:
             return "flagged risky", f"the session is working on something risky (“{m.group(0)}”)"
     return None
@@ -15537,7 +15546,7 @@ def goal_block(c, st, manual=False):
         if do in ("send", "retry") and s and s.state not in ("idle", "job") and not manual:
             return "session is mid-turn" if s.state == "busy" else "session is on a prompt"
         if do in ("send", "retry") and s and not manual:
-            m = GOAL_RISKY.search("\n".join(s.body[-40:]))
+            m = screen_risky(s, GOAL_RISKY)
             if m:
                 return f"session is working on something risky (“{m.group(0)}”)"
         if do == "answer":
@@ -17332,6 +17341,8 @@ class H(BaseHTTPRequestHandler):
                     kw["group"] = str(req["group"]).strip()[:24]
                 if "tags" in req:
                     kw["tags"] = [str(t).strip()[:24] for t in req["tags"] if str(t).strip()][:8]
+                if "notrisky" in req:                   # its screen's words never flag it risky (screen_risky)
+                    kw["notrisky"] = bool(req["notrisky"])
                 meta_update(pid, **kw)
             elif path == "/api/autolabel":
                 with _meta_lock:
