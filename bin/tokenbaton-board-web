@@ -7504,6 +7504,26 @@ def dec_key_sent(pid, key):
 DEC_TIMEOUT_S = (85, 120)       # Claude Code blocks an unchecked prompt by itself after ~90 s
 
 
+def dec_prompt_sig(q, opts, body=()):
+    """what a prompt says on screen: its question and options (with no question or options, the last lines above it)"""
+    tail = () if q or opts else tuple(l.strip() for l in body if l.strip())[-6:]
+    return hashlib.sha1(repr((q, [list(map(str, o)) for o in opts], tail)).encode()).hexdigest()[:12]
+
+
+def dec_prompt_sig_of(s):
+    return dec_prompt_sig(dec_question_text(s), options(s), getattr(s, "body", ()) or ())
+
+
+def dec_prompt_still_on(it, s):
+    """the prompt this item was raised for is still on its pane's screen, word for word (the pane itself, never
+    another pane on the same host, session or conversation)"""
+    if s is None or s.id != it["session"] or s.state != "ask":
+        return False
+    b = it["body"] if isinstance(it.get("body"), dict) else {}
+    sig = b.get("sig") or dec_prompt_sig(b.get("question", ""), b.get("options", []))
+    return sig == dec_prompt_sig_of(s)
+
+
 def dec_prompts_sync(ss, now=None):
     """session prompts on screen ⇄ prompt items: a new one is raised; one that left the screen is closed with how
     (the key baton sent: owner click, card, auto-approve; else typed in the terminal, a timeout, the session gone)"""
@@ -7518,13 +7538,25 @@ def dec_prompts_sync(ss, now=None):
             on[f"s:{s.id}:{since}"] = s
     pend = {it["id"]: it for it in S.pending(kind="prompt")}
     dec = {it["id"]: it for it in S.recent(now - 3600) if it["kind"] == "prompt" and it["status"] in ("approved", "auto")}
+    held = set()            # pending items whose prompt is still on screen, word for word, under another id
     for iid, s in on.items():
-        if iid not in pend and iid not in dec and not S.get(iid):
+        if iid not in pend and iid not in dec:
+            # the same prompt, unchanged on the same pane, is the same prompt whatever its since says (a since that
+            # moved, a restart that lost it): it stays the open item and its key cards stay live. Only text that
+            # changed or left the screen answers it (live 2026-12-19 11:15-11:30: %344's folder-trust prompt was a
+            # new item at every scan and three key cards expired at once as 'typed in the terminal')
+            same = next((it for i_, it in pend.items() if i_ not in on and i_ not in held and dec_prompt_still_on(it, s)), None)
+            if same:
+                held.add(same["id"])
+                continue
+            if S.get(iid):
+                continue
             q = dec_question_text(s)
             S.raise_item(iid, "prompt", ref=s.id, session=s.id, title=q or "a permission prompt or question is on screen",
-                         body={"options": [list(o) for o in options(s)], "question": q, "label": (meta.get(s.id, {}).get("label") or s.title)[:60]},
+                         body={"options": [list(o) for o in options(s)], "question": q, "sig": dec_prompt_sig_of(s),
+                               "label": (meta.get(s.id, {}).get("label") or s.title)[:60]},
                          t=s.since.timestamp() if s.since else now, by="session")
-    left = [(iid, it) for iid, it in list(pend.items()) + list(dec.items()) if iid not in on]
+    left = [(iid, it) for iid, it in list(pend.items()) + list(dec.items()) if iid not in on and iid not in held]
     gone = dec_panes_gone({it["session"] for _, it in left} - set(live))
     for iid, it in left:
         pid, k = it["session"], _dec_keys.get(it["session"])

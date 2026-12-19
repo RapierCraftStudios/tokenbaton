@@ -995,23 +995,31 @@ def scan(only=None):
             # A background sub-agent's permission prompt writes 'ask', and once it is answered nothing writes again
             # (the main turn is long over, so no Stop comes): the hook is stale, the session waits on its own job.
             hook = ("idle", hook[1])
-        if not pr:
+        # no hook: prompt words near the bottom say ask, unless the input box is showing (a prompt replaces it) and
+        # they are only quoted in the transcript above it
+        screen_ask = not input_box(plain) and bool(ASK_RE.search("\n".join(plain[-25:])))
+        if not pr and not screen_ask:
             _asked.pop(pid, None)
-        elif busy or (hook and hook[0] == "busy"):
+        if pr and (busy or (hook and hook[0] == "busy")):
             busy, hook = False, None                     # a prompt on screen (a sub-agent's, mid-turn) needs you now
         if busy or (hook and hook[0] == "busy"):        # the screen's working line wins over a stale hook
+            _asked.pop(pid, None)
             out.append(Sess(id=pid, loc=loc, title=title, acct=acct, state="busy",
                             since=None, body=[l for l in plain[:-6] if not CHROME_RE.search(l)] + [act],
                             draft="", suggest="", bg=bg, foot=foot, ppid=ppid))
             continue
-        # no hook: prompt words near the bottom say ask, unless the input box is showing (a prompt replaces it) and
-        # they are only quoted in the transcript above it
-        state = "ask" if not input_box(plain) and ASK_RE.search("\n".join(plain[-25:])) else "idle"
+        state = "ask" if screen_ask else "idle"
         since = None
         if hook:
             state, since = hook
         if pr and not (hook and hook[0] == "ask"):     # the hook says idle: a sub-agent's prompt it never heard of
             state, since = "ask", datetime.fromtimestamp(_asked.setdefault(pid, time.time()))
+        elif state == "ask" and since is None:
+            # a prompt only the screen shows (no hook: Claude Code on another machine through tokenbaton-remote, whose
+            # folder-trust prompt prompt_at doesn't read): needs you since it first showed, never 'now' at each scan.
+            # A prompt's identity is its pane and since: a fresh since every scan made it a new prompt every scan and
+            # every key card for it expired at once as 'typed in the terminal' (live 2026-12-19 11:15, %344)
+            since = datetime.fromtimestamp(_asked.setdefault(pid, time.time()))
         elif since is None and (m := [m for l in plain if (m := DONE_RE.search(l))]):
             t = datetime.strptime(m[-1].group(1), "%I:%M %p").time()
             since = datetime.combine(datetime.now().date(), t)
