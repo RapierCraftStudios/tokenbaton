@@ -205,8 +205,14 @@ win.kill()
 
 
 # ── a send is 'sent' only once submitted ─────────────────────────────────────
+HOOKS_LINE = "✶ Burrowing… (running UserPromptSubmit hooks… 0/3 · 0s)"     # live 2026-12-19 11:48, %271
+
+
 def screen_with(box, busy=False):
-    return "\n".join(["● done."] + (["✢ Thinking… (3s)"] if busy else []) + [RULE, "❯ " + box, RULE, "  account 3 · Opus"])
+    """busy: False, True (a working line) or 'hooks' (Claude's UserPromptSubmit hooks running: the text stays in the
+    box until they finish)"""
+    work = [HOOKS_LINE, ""] if busy == "hooks" else ["✢ Thinking… (3s)"] if busy else []
+    return "\n".join(["● done."] + work + [RULE, "❯ " + box, RULE, "  account 3 · Opus"])
 
 
 class Pane:
@@ -230,6 +236,7 @@ class Pane:
 
 
 bw.SEND_CONFIRM_S = 0.4
+bw.SEND_RECHECK_S = 0.6
 board.runs_claude = lambda ppid, depth=4: ppid == "4242"     # the stand-in pane runs Claude unless a test says not
 bw.kick = lambda pid: None
 bw.clear_input = lambda pid, draft="": None
@@ -258,7 +265,8 @@ try:
     err = ""
 except ValueError as e:
     err = str(e)
-check("a busy session with the text still in its box is not 'sent'", "not submitted" in err, err)
+check("a busy session with the text still in its box is not 'sent', and gets no second Enter",
+      "not submitted" in err and p.enters == 1, (err, p.enters))
 
 p = Pane([("", True)]); bw.board.tmux = p.tmux
 bw.type_text(busy(), "queue this", True)
@@ -272,7 +280,8 @@ try:
     err = ""
 except ValueError as e:
     err = str(e)
-check("Claude restarting under the send: not 'sent'", "not submitted" in err and p.enters == 2, (err, p.enters))
+check("Claude restarting under the send: not 'sent', and no second Enter into a screen with no box",
+      "not submitted" in err and p.enters == 1, (err, p.enters))
 board.runs_claude = lambda ppid, depth=4: False
 p = Pane([(None, False)]); bw.board.tmux = p.tmux
 bw.type_text(idle(), "/exit", True)
@@ -351,7 +360,7 @@ check("exit card: exit_session says 'sent /exit'", bw.exit_session("%9") == "sen
 # the card path: type_wait says 'sent' only when confirmed, and raises otherwise (the card then shows failed)
 bw.find = lambda pid: idle()
 bw.sessions_stale = lambda: None
-p = Pane([("x", False)]); bw.board.tmux = p.tmux
+p = Pane([("deploy it", False)]); bw.board.tmux = p.tmux
 try:
     res = bw.type_wait("%9", "deploy it", True)
 except ValueError as e:
@@ -359,12 +368,72 @@ except ValueError as e:
 check("card: an unsubmitted send fails instead of saying 'sent'", res.startswith("error:") and "not submitted" in res, res)
 p = Pane([("", True)]); bw.board.tmux = p.tmux
 check("card: a submitted send says 'sent'", bw.type_wait("%9", "deploy it", True) == "sent")
-p = Pane([("x", False)]); bw.board.tmux = p.tmux
+p = Pane([("deploy it", False)]); bw.board.tmux = p.tmux
 try:
     r = bw.card_act("/api/send", "%9", idle(), {"text": "deploy it", "cop": {"why": "t"}})
 except ValueError as e:
     r = "error: " + str(e)
 check("/api/send card path fails too", r.startswith("error:"), r)
+
+# ── live 2026-12-19 11:48 (c:38aeb7e0d2, q199 'Rescope' to %271): the prompt was submitted, but Claude Code keeps the text
+# in the box while its UserPromptSubmit hooks run ('hooks… 0/3'), and the session already counted as busy (its
+# sub-agents), so the check read 'not submitted', pressed Enter again and failed the card. A second Enter only ever goes
+# into an idle box that still shows the text sent ──
+RESCOPE = "Owner decision on #44609: rescope it. Split it into smaller steps, each one a builder can finish"
+for who, sess_ in (("idle", idle), ("busy", busy)):
+    p = Pane([(RESCOPE, "hooks"), ("", True)])
+    err = send_err(p, RESCOPE, sess_())
+    check(f"hooks running, the text still in the box ({who} before): submitted, one Enter",
+          not err and p.enters == 1, (err, p.enters))
+check("the live hooks screen reads as hooks running",
+      bw.submit_hooks_running(screen_with(RESCOPE[:60], "hooks").split("\n")))
+check("an old hooks line in the transcript, far above the box, does not",
+      not bw.submit_hooks_running(["● " + HOOKS_LINE] + ["● line"] * 12 + [RULE, "❯ x", RULE]))
+p = Pane([(RESCOPE[:58], True)])
+err = send_err(p, RESCOPE)
+check("idle before, working after with the (wrapped) text still in the box: submitted, one Enter",
+      not err and p.enters == 1, (err, p.enters))
+p = Pane([("", False)])
+err = send_err(p, RESCOPE)
+check("the box empty after Enter: submitted, one Enter", not err and p.enters == 1, (err, p.enters))
+p = Pane([("a note the user started typing", False)])
+err = send_err(p, RESCOPE)
+check("the box holds other text after Enter: the sent text left it; no Enter submits the other text",
+      not err and p.enters == 1, (err, p.enters))
+p = Pane([("[Pasted text #1 +4 lines]", False)])
+err = send_err(p, "a long text Claude shows folded")
+check("a paste still showing as '[Pasted text …]' is not submitted: Enter once more, then it fails",
+      "not submitted" in err and p.enters == 2, (err, p.enters))
+p = Pane([(RESCOPE[:58], False)])
+err = send_err(p, RESCOPE)
+check("really not submitted (the text still in an idle box): Enter once more, then it fails",
+      "not submitted" in err and p.enters == 2, (err, p.enters))
+p = Pane([(RESCOPE[:58], False), ("", True)])
+err = send_err(p, RESCOPE)
+check("a lost Enter on an idle box: the second Enter submits it", not err and p.enters == 2, (err, p.enters))
+
+
+class SlowHooks(Pane):
+    """the 11:48 timing: the hooks line shows up only after the first look window, the text still in the box"""
+    def __init__(self, after_s):
+        super().__init__([(RESCOPE[:58], True)]); self.after_s, self.t = after_s, None
+
+    def tmux(self, *a):
+        if a[0] == "send-keys" and a[-1] == "Enter":
+            self.t = self.t or time.time()
+        r = super().tmux(*a)
+        if a[0] == "capture-pane" and self.t and time.time() - self.t >= self.after_s:
+            return screen_with(self.box, "hooks")
+        return r
+
+
+p = SlowHooks(0.7)
+err = send_err(p, RESCOPE, busy())
+check("busy before, hooks show only after the first wait: no second Enter, submitted on the look again",
+      not err and p.enters == 1, (err, p.enters))
+check("still_in_box: wrapped start, paste, other text",
+      bw.still_in_box(RESCOPE[:40] + "  ", RESCOPE) and bw.still_in_box("[Pasted text #2 +9 lines]", "a\nb")
+      and not bw.still_in_box("something else", RESCOPE) and not bw.still_in_box("", RESCOPE))
 
 print(f"\n{nchecks - fails}/{nchecks} passed")
 sys.exit(1 if fails else 0)
