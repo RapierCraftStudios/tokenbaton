@@ -2879,13 +2879,37 @@ def harness_ready(hn, acct=""):
     return ""
 
 
+def tmux_ensure(target="0"):
+    """make sure tmux session TARGET exists, starting the tmux server if none runs (empty: it does now; else why not).
+    Only session '0', baton's default, is made; another name that isn't there is refused. The server is started by
+    bin/tokenbaton-tmux through tokenbaton-tmux.service (or a transient user scope), never as a child of this process:
+    in this unit's cgroup it would die with every baton restart, and in a desktop session's scope with every logout
+    (live 2026-12-20 08:04: the KDE session ended, took tmux and ~60 sessions with it, and 'new' cards then failed
+    with "no tmux session '0'" until tmux was started by hand)"""
+    if target != "0":
+        return f"no tmux session {target!r}"
+    try:
+        r = subprocess.run([os.path.join(HERE, "tokenbaton-tmux"), "ensure", "-s", target],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"no tmux session {target!r}, and starting tmux failed: {e}"
+    if r.stdout.strip():
+        print(f"tmux: {r.stdout.strip()}", flush=True)
+    if target in board.tmux("list-sessions", "-F", "#{session_name}").split():
+        return ""
+    why = (r.stderr.strip().splitlines() or ["tokenbaton-tmux ensure failed"])[-1]
+    return f"no tmux session {target!r}, and starting it failed: {why.removeprefix('tokenbaton-tmux: ')}"
+
+
 def new_session(req):
     d = os.path.realpath(os.path.expanduser(str(req.get("dir") or "~/Projects").strip()))
     if not (d == HOME or d.startswith(HOME + os.sep)) or not os.path.isdir(d):
         raise ValueError(f"no such folder in your home: {d}")
     target = str(req.get("tmux") or "0")
     if target not in board.tmux("list-sessions", "-F", "#{session_name}").split():
-        raise ValueError(f"no tmux session {target!r}")
+        err = tmux_ensure(target)
+        if err:
+            raise ValueError(err)
     name = str(req.get("name") or "").strip()[:48]
     # the command first: a bad or missing harness, account, login or model is refused before a window opens
     hx, err = new_harness(req)
@@ -15840,7 +15864,10 @@ def goal_spawn(g, item):
     acct = hx.get("account", "")
     tmux_t = board.tmux("list-sessions", "-F", "#{session_name}").split()
     if not tmux_t:
-        raise ValueError("no tmux session to start it in")
+        err = tmux_ensure("0")
+        if err:
+            raise ValueError(err)
+        tmux_t = ["0"]
     t0 = time.time()
     task = str(item.get("task") or "")
     prompt = str(item.get("prompt", ""))

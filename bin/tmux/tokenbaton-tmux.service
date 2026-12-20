@@ -1,0 +1,25 @@
+# tokenbaton-tmux.service: starts the tmux server that holds the agent sessions from the user manager, so that no
+# logout, desktop crash or ssh disconnect can end it (incident 2026-12-20 08:04 IST: the KDE session ended, the server
+# lived in its scope, ~60 sessions died). Needs lingering (loginctl enable-linger) so the user manager outlives every
+# login. Install: bin/tmux/install.sh. Starting it while a tmux server already runs on the socket does nothing.
+#
+# The server does not run in this unit: ExecStart starts it in a transient scope of its own,
+# tokenbaton-tmux-server.scope. tmux makes every pane's scope PartOf= the server's unit, so stopping the server's unit
+# would end every pane. This unit holds no process once started: stop, restart and daemon-reload of it touch nothing.
+# Only `systemctl --user stop tokenbaton-tmux-server.scope`, a reboot or the user manager's exit end the sessions.
+[Unit]
+Description=tokenbaton: tmux server for agent sessions, outside every login and desktop session
+After=basic.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+KillMode=process
+SendSIGKILL=no
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h
+# install.sh points this at its own checkout's bin/tokenbaton-tmux and adds the installer's TOKENBATON_HOME
+ExecStart=%h/.local/bin/tokenbaton-tmux start
+
+[Install]
+WantedBy=default.target

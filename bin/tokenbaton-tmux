@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# tokenbaton-tmux: keep the tmux server that holds the agent sessions outside every login and desktop session.
+#
+# Incident 2026-12-20 08:04 IST: the KDE session ended and took the tmux server with it (it had been started from a
+# terminal, so it lived in that login session's scope); every pane got SIGHUP, ~60 agent sessions died, and baton's
+# 'new' cards failed with "no tmux session '0'" until tmux was started again by hand.
+#
+# Why the panes die with it: tmux 3.4+ puts every pane in a tmux-spawn-*.scope with PartOf=<the server's own unit>
+# (then session-5.scope). Whatever stops the server's unit stops every pane, even if the server itself is spared.
+#
+# The fix: the user unit tokenbaton-tmux.service (systemd --user, kept alive by lingering) starts the server in a
+# transient scope of its own, tokenbaton-tmux-server.scope, under user@UID.service/app.slice: no logout, desktop crash
+# or ssh disconnect stops it, and neither does a stop, restart or daemon-reload of the service (the scope is not part
+# of it). Only `systemctl --user stop tokenbaton-tmux-server.scope`, a reboot, or the user manager's exit end it.
+#
+#   tokenbaton-tmux start            the unit's ExecStart: a server already on the socket -> leave it alone, do nothing
+#                                    (whatever started it); none -> start one with session '0'
+#   tokenbaton-tmux ensure [-s NAME] for baton: make sure the server and session NAME (default 0) exist. No server ->
+#                                    start it through the unit (restart: its stop is harmless), or, with no unit
+#                                    installed, under systemd-run --user --scope; never as a child of the caller
+#   tokenbaton-tmux status           which server runs, its pid and cgroup, and whether a logout can kill it
+#
+# It never kills, restarts or moves a running tmux server.
+# TOKENBATON_TMUX_SOCKET=NAME works on tmux -L NAME (tests); TOKENBATON_TMUX_UNIT names the unit (default
+# tokenbaton-tmux.service).
+set -u
+
+SOCK=${TOKENBATON_TMUX_SOCKET:-}
+UNIT=${TOKENBATON_TMUX_UNIT:-tokenbaton-tmux.service}
+T=(tmux)
+[ -n "$SOCK" ] && T=(tmux -L "$SOCK")
+
+log() { printf 'tokenbaton-tmux: %s\n' "$*" >&2; }
+
+server_pid() {                      # the running server's pid, or nothing (no server answers on the socket)
+    "${T[@]}" list-sessions -F x >/dev/null 2>&1 || return 1
+    "${T[@]}" display-message -p '#{pid}' 2>/dev/null
+}
+
+has_session() { "${T[@]}" has-session -t "=$1" 2>/dev/null; }
+
+cgroup_of() { sed -n 's/^0:://p' "/proc/$1/cgroup" 2>/dev/null; }
+
+where() {                           # what can end a server in cgroup $1: safe | exposed | the unit that holds it
+    case "$1" in
+        */tokenbaton-tmux-server*.scope) echo safe ;;
+        */session-*.scope|*/app-*.scope) echo exposed ;;         # a login session, or an app the desktop started
+        *) echo "${1##*/}" ;;
+    esac
+}
+
+new_server() {                      # session NAME in the running server (a client command: no new server process)
+    "${T[@]}" new-session -d -s "$1" -c "$HOME" 2>&1 | grep -v 'duplicate session' >&2
+    has_session "$1"
+}
+
+SCOPE=tokenbaton-tmux-server${SOCK:+-$SOCK}
+
+launch() {                          # start a server with session '0' in a transient scope of its own, never under the caller
+    command -v systemd-run >/dev/null || { log "no systemd-run: not starting a tmux server under the caller"; return 1; }
+    local u
+    for u in "$SCOPE" "$SCOPE-$(date +%s)-$$"; do      # the second name only if a dead scope still holds the first
+        systemd-run --user --scope --quiet --collect --unit "$u" \
+            --description "tokenbaton: tmux server for agent sessions (stopping this ends every pane)" \
+            -- "${T[@]}" new-session -d -s 0 -c "$HOME" 2>&1 | grep -v 'duplicate session' >&2
+        server_pid >/dev/null && return 0
+    done
+    log "systemd-run --user --scope could not start tmux"
+    return 1
+}
+
+cmd_start() {
+    local pid
+    if pid=$(server_pid); then
+        local cg; cg=$(cgroup_of "$pid")
+        log "a tmux server already runs on this socket (pid $pid, $cg): leaving it alone"
+        case $(where "$cg") in
+            safe) ;;
+            exposed) log "WARNING: that server is in a login/desktop session scope; a logout or desktop crash kills it and every pane. It moves to a scope of its own only when it is next started fresh (a reboot, or a planned restart)." ;;
+            *) log "WARNING: that server is in ${cg##*/}; stopping that unit ends every pane. It moves to a scope of its own only when it is next started fresh." ;;
+        esac
+        return 0
+    fi
+    if launch; then
+        pid=$(server_pid) && log "started a tmux server with session '0' (pid $pid, $(cgroup_of "$pid"))"
+        return 0
+    fi
+    log "could not start a tmux server"
+    return 1
+}
+
+unit_installed() {
+    [ "$(systemctl --user show -p LoadState --value "$UNIT" 2>/dev/null)" = loaded ]
+}
+
+cmd_ensure() {
+    local name=0
+    [ "${1:-}" = -s ] && name=${2:-0}
+    if server_pid >/dev/null; then
+        has_session "$name" && { echo "ok"; return 0; }
+        # a session in the running server: a client command; its pane goes to a tmux-spawn scope like every pane
+        new_server "$name" && { echo "created session '$name'"; return 0; }
+        log "could not create session '$name'"; return 1
+    fi
+    if unit_installed; then
+        # restart, not start: an 'active (exited)' unit whose server died would make start a no-op. The server is in
+        # its own scope, not in the unit, so a restart never touches one; its start does nothing if one runs by then
+        systemctl --user restart "$UNIT" || log "systemctl --user restart $UNIT failed"
+    fi
+    if ! server_pid >/dev/null; then
+        unit_installed || log "no $UNIT: starting tmux in a transient user scope directly"
+        launch || true
+    fi
+    if ! server_pid >/dev/null; then
+        log "could not start a tmux server (not starting one under the caller)"
+        return 1
+    fi
+    has_session "$name" || new_server "$name" || { log "could not create session '$name'"; return 1; }
+    echo "started the tmux server (pid $(server_pid))"
+}
+
+cmd_status() {
+    local pid cg
+    if ! pid=$(server_pid); then echo "no tmux server${SOCK:+ on -L $SOCK}"; return 1; fi
+    cg=$(cgroup_of "$pid")
+    echo "tmux server pid $pid, sessions: $("${T[@]}" list-sessions -F '#{session_name}' | tr '\n' ' ')"
+    echo "cgroup: $cg"
+    case $(where "$cg") in
+        safe) echo "safe: in a scope of its own, outside every login and desktop session" ;;
+        exposed) echo "EXPOSED: a logout or desktop crash ends this server and every pane"; return 2 ;;
+        *) echo "EXPOSED: stopping ${cg##*/} ends this server and every pane"; return 2 ;;
+    esac
+}
+
+case "${1:-}" in
+    start) cmd_start ;;
+    ensure) shift; cmd_ensure "$@" ;;
+    status) cmd_status ;;
+    *) echo "usage: tokenbaton-tmux start | ensure [-s NAME] | status" >&2; exit 2 ;;
+esac

@@ -385,7 +385,7 @@ _sock_path = None
 def socket_path():
     """the socket of the tmux server this process works with"""
     global _sock_path
-    if _sock_path is None:
+    if not _sock_path:                    # not cached while empty: no server yet (baton may start it later)
         _sock_path = tmux("display-message", "-p", "#{socket_path}").strip() or \
             (os.environ.get("TMUX", "").split(",")[0] if not TMUX_SOCKET else "")
     return _sock_path

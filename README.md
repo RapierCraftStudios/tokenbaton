@@ -162,6 +162,22 @@ tokenbaton prime --uninstall
 
 Each prime costs one very small Haiku request on that account.
 
+## Keep the sessions alive across logouts
+
+A tmux server started from a terminal lives in that login's (or the desktop's) session scope, and tmux makes every
+pane's scope `PartOf=` the server's unit: when that session ends, every pane goes with it. Run the server from the
+systemd user manager instead:
+
+```sh
+bin/tmux/install.sh              # installs + enables tokenbaton-tmux.service; checks lingering and KillUserProcesses
+bin/tokenbaton-tmux status       # where the running server lives, and whether a logout can end it
+```
+
+The unit starts the server (session `0`) in a scope of its own, `tokenbaton-tmux-server.scope`, so stopping or
+restarting the unit never touches it. If a tmux server already runs it does nothing; that server moves into the scope
+only when it is next started fresh. baton's "new" cards start tmux the same way when it isn't running. Lingering
+(`loginctl enable-linger $USER`, root) keeps the user manager, and so the server, alive with nobody logged in.
+
 ## Headless runs
 
 Background tools that start `claude` themselves (`claude -p` scripts, CI helpers,
