@@ -1,0 +1,30 @@
+# /etc/sudoers.d/dev-agents: what agent sessions (all running as dev) may do as root without a password.
+# Owner decision 2026-12-20: replaces dev's '(ALL) NOPASSWD: ALL'. Source, README and test plan: tokenbaton ops/sudoers/.
+# Install: ops/sudoers/README.md. Mode 0440 root:root. sudo uses the LAST matching rule, so the password rule comes first.
+#
+# Every passwordless command is an exact path with exact arguments: no wildcards, no shells, no editors, no pagers,
+# nothing in a dev-writable directory, nothing that installs packages or edits files under /etc.
+
+# A password typed for sudo is never reused by another sudo: agents share this user and its panes.
+Defaults:dev timestamp_timeout=0
+
+# Everything else: dev can still become root, with dev's password, at a console the owner is at.
+dev ALL=(ALL:ALL) ALL
+
+# Tailnet-only HTTPS front doors (tailscale serve, never funnel) used by agents:
+#   tokenbaton-board-test start --https (7464 -> 7472) and its stop; SpectraCut's preview (7420 -> 7420).
+#   The live baton's door (7465 -> 7471, bin/tokenbaton-live-https) is the owner's and stays behind the password.
+Cmnd_Alias AGENT_SERVE = /usr/bin/tailscale serve status, \
+                         /usr/bin/tailscale serve --bg --https\=7464 http\://127.0.0.1\:7472, \
+                         /usr/bin/tailscale serve --https\=7464 off, \
+                         /usr/bin/tailscale serve --bg --https\=7420 http\://127.0.0.1\:7420, \
+                         /usr/bin/tailscale serve --https\=7420 off
+
+# Start the Docker daemon after a reboot or crash (no stop/restart: those cut every running container).
+Cmnd_Alias AGENT_DOCKER = /usr/bin/systemctl start docker, \
+                          /usr/bin/systemctl start docker.service
+
+# Discard unused blocks on / (reported by tests that fill and free the disk).
+Cmnd_Alias AGENT_TRIM = /usr/bin/fstrim -v /
+
+dev ALL=(root) NOPASSWD: AGENT_SERVE, AGENT_DOCKER, AGENT_TRIM
