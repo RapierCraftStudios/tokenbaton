@@ -9292,11 +9292,20 @@ _mon_last, _mon_err = {}, {}
 LIMIT_HIT_RE = re.compile(r"hit your ([\w -]{0,24}?) ?limit\b(?:\s*·\s*resets\s+(.+?))?\s*$", re.I)
 LIMIT_OPT_RE = re.compile(r"Stop and wait for (?:the )?limit to reset|Wait here, then continue automatically|"
                           r"What do you want to do\?", re.I)
+# An account whose login ended stops a session the same way: "Login expired · Sign in again to continue" and, under it,
+# Claude Code's own /login dialog "Your login expired. … Select login method: 1. Claude account with subscription / 2.
+# Anthropic Console account / 3. 3rd-party platform" (live 2026-12-20 20:42: two sessions on account 4, whose login had
+# ended at 14:43, sat on it for hours: nothing here knew the screen). It is moved
+# exactly like a limit (kind 'login'); no option is ever chosen and no login is ever started.
+LOGIN_HIT_RE = re.compile(r"\b(?:your )?login (?:has )?expired\b|OAuth token has expired|session has expired", re.I)
+LOGIN_OPT_RE = re.compile(r"Select login method|Claude account with subscription|Anthropic Console account", re.I)
 LIMIT_GRACE_S = float(os.environ.get("TOKENBATON_LIMIT_GRACE_S") or 20)   # the window's watcher (5 s checks) goes first
 LIMIT_RETRY_S = float(os.environ.get("TOKENBATON_LIMIT_RETRY_S") or 60)   # a pane still on it is tried again
 LIMIT_LOG_F = os.path.join(ACC, "baton-limit-switch.jsonl")                 # baton's moves and 'no room' findings
 SWITCH_LOG_F = os.path.join(ACC, "switches.jsonl")                         # every tokenbaton window's own switches
 _limit_seen, _limit_tried, _limit_notice = {}, {}, {}
+_limit_cpid = {}                   # pane -> the Claude seen on the dialog: a new one (just resumed, the old dialog still
+                                   # on screen above it until it draws) gets its own grace period
 
 
 def limit_prompt(lines):
@@ -9304,6 +9313,9 @@ def limit_prompt(lines):
     Needs the 'hit your … limit' line and, after it, the dialog's own question or options, with no input box below
     them, so a transcript that only quotes the message is not taken for the dialog"""
     lines = [str(l).rstrip() for l in lines][-40:]
+    lg = login_prompt(lines)
+    if lg:
+        return lg
     hit = None
     for i, l in enumerate(lines):
         if "limit" in l and (m := LIMIT_HIT_RE.search(l)):
@@ -9318,6 +9330,24 @@ def limit_prompt(lines):
     kind = (m.group(1) or "").strip().lower() or "usage"
     kind = {"session": "5-hour", "5 hour": "5-hour", "five-hour": "5-hour"}.get(kind, kind)
     return {"kind": kind, "resets": (m.group(2) or "").strip()}
+
+
+def login_prompt(lines):
+    """Claude Code's login dialog after its login was refused, at the bottom of a screen: {"kind": "login", "resets": ""}
+    or None. Needs the dialog ('Select login method' or its options) with a 'login expired' line at most 15 lines above
+    it, and no input box below it (a reply that only quotes the words is not the dialog; a /login typed by hand, with no
+    expiry on screen, is the owner's own)"""
+    lines = [str(l).rstrip() for l in lines][-40:]
+    opt = [j for j, l in enumerate(lines) if "login" in l.lower() and LOGIN_OPT_RE.search(l)
+           or "Claude account with subscription" in l]
+    if not opt:
+        return None
+    j = opt[0]
+    if not any("xpired" in l and LOGIN_HIT_RE.search(l) for l in lines[max(0, j - 15):j + 1]):
+        return None
+    if any(l.lstrip().startswith("❯") and board._boxed(lines, k) for k, l in enumerate(lines) if k > j):
+        return None                                # the input box is back below it: the dialog was closed
+    return {"kind": "login", "resets": ""}
 
 
 def _proc_env(pid):
@@ -9428,6 +9458,69 @@ def limit_pick(acc, avoid=(), wenv=None):
     return n if n.isdigit() and n not in avoid else ""
 
 
+def login_refused(acc, n):
+    """account n refused a session's login: logged out for every window and pick (bin/tokenbaton's login-dead.N) until
+    its credentials are written again (`tokenbaton login N`)"""
+    try:
+        with open(os.path.join(acc, f"login-dead.{int(n)}"), "w") as f:
+            f.write(f"{int(time.time())}\n")
+    except (OSError, ValueError) as e:
+        print("limit: can't mark the login refused:", e, file=sys.stderr, flush=True)
+
+
+# A window started on older code resumes a conversation moved off an ended login with no prompt (only a usage-limit
+# error got 'continue'), so the turn the login refused would sit unanswered. baton sends 'continue' once, through the
+# send queue (typed only into an empty input box), when the pane's new Claude runs that conversation, is idle, and the
+# transcript's last reply is still the refusal. Windows on the current code pass 'continue' themselves.
+LOGIN_NUDGE_S = float(os.environ.get("TOKENBATON_LOGIN_NUDGE_S") or 20)    # the new Claude idle this long first
+LOGIN_NUDGE_MAX_S = 900                                                       # then it is left alone
+_login_nudge = {}                  # pane -> {"sid", "cpid" (the Claude stopped), "t"}
+
+
+def login_nudge_add(pid, sid, cpid, now=None):
+    _login_nudge[pid] = {"sid": sid, "cpid": str(cpid), "t": now or time.time()}
+
+
+def _last_assistant_error(path):
+    """the error of the transcript's last assistant entry ('' when it had none)"""
+    for r in reversed(_jsonl_tail(path, 0)):
+        if r.get("type") == "assistant":
+            return str(r.get("error") or "")
+    return ""
+
+
+def login_nudge_tick(ss, now=None):
+    now = now or time.time()
+    by_id = {x.id: x for x in ss}
+    for pid, n in list(_login_nudge.items()):
+        if now - n["t"] > LOGIN_NUDGE_MAX_S:
+            _login_nudge.pop(pid, None)
+            continue
+        s = by_id.get(pid)
+        if not s or getattr(s, "state", "") != "idle":
+            continue
+        cpid, t0 = claude_proc(getattr(s, "ppid", "") or "")
+        if not cpid or str(cpid) == n["cpid"] or now - t0 < LOGIN_NUDGE_S:
+            continue
+        home = _proc_env(cpid).get("HOME") or HOME     # the session's own home: its registry and transcripts
+        try:
+            rec = json.load(open(os.path.join(home, ".claude", "sessions", f"{cpid}.json")))
+        except (OSError, ValueError):
+            continue
+        if rec.get("sessionId") != n["sid"]:
+            _login_nudge.pop(pid, None)            # another conversation runs there now: not ours to continue
+            continue
+        if (rec.get("status") or "idle") != "idle":
+            continue
+        _login_nudge.pop(pid, None)
+        tx = sorted(glob.glob(os.path.join(home, ".claude", "projects", "*", n["sid"] + ".jsonl")), key=os.path.getmtime)
+        if not tx or _last_assistant_error(tx[-1]) != "authentication_failed":
+            continue                               # it carried on already (the window said 'continue', or the owner)
+        sendq_add(pid, "continue", "its account's login ended; baton moved it to another account", s)
+        limit_log({"t": round(now), "pane": pid, "sid": n["sid"], "kind": "login", "nudge": True, "quiet": True,
+                   "how": "sent 'continue' after the move"})
+
+
 def limit_log(rec):
     try:
         with open(LIMIT_LOG_F, "a") as f:
@@ -9457,13 +9550,24 @@ def limit_move(s, lp, limited=(), now=None):
     if not cur.isdigit():
         cur = (re.findall(r"\d+", getattr(s, "acct", "") or "") or [""])[0]
     try:
-        sid = json.load(open(os.path.join(HOME, ".claude", "sessions", f"{cpid}.json"))).get("sessionId", "")
+        crec = json.load(open(os.path.join(env.get("HOME") or HOME, ".claude", "sessions", f"{cpid}.json")))
     except (OSError, ValueError):
-        sid = ""
+        crec = {}
+    sid = crec.get("sessionId", "") if isinstance(crec, dict) else ""
+    if lp["kind"] == "login" and isinstance(crec, dict) and crec.get("status") not in (None, "waiting"):
+        # Claude Code says it is not on a dialog: the words on screen are an older Claude's (just moved), not this one's
+        return {**rec, "ok": False, "why": f"its Claude is {crec.get('status')}, not on the dialog", "quiet": True}
     wpid, wacc = limit_wrapper(cpid)
     acc = wacc or env.get("TOKENBATON_HOME") or ACC
+    if not sid and wpid:                           # the window's own note of its conversation
+        try:
+            sid = open(os.path.join(acc, f"go.{wpid}.session")).read().strip()
+        except OSError:
+            pass
     rec.update({"from": cur, "sid": sid})
-    to = limit_pick(acc, {a for a in (cur, *limited) if a})
+    if lp["kind"] == "login" and cur:
+        login_refused(acc, cur)                    # logged out until `tokenbaton login N`: no window or pick uses it
+    to = limit_pick(acc, {a for a in (cur, *limited) if a}, wenv=env)   # its HOME and TOKENBATON_* are the window's
     if not to:
         rec = {**rec, "ok": False, "why": "no account has room"}
         limit_log(rec)
@@ -9478,7 +9582,7 @@ def limit_move(s, lp, limited=(), now=None):
         # conversation on its best account with 'continue' (its ranking is the one --pick just used)
         try:
             with open(os.path.join(acc, f"go.{wpid}.auto"), "w") as f:
-                f.write(f"{cur} 100 waiting\n")
+                f.write(f"{cur} {'login' if lp['kind'] == 'login' else 100} waiting\n")
         except OSError as e:
             print("limit: can't write the window's auto file:", e, file=sys.stderr, flush=True)
         try:
@@ -9488,6 +9592,9 @@ def limit_move(s, lp, limited=(), now=None):
             pass
         limit_stop(cpid)
         rec.update(ok=True, how="tokenbaton window resumes it on the best account")
+        if lp["kind"] == "login" and sid:
+            login_nudge_add(s.id, sid, cpid, now)  # a window on older code resumes it without 'continue'
+
     else:
         if not sid:
             rec = {**rec, "ok": False, "why": "plain claude pane without a session id"}
@@ -9526,7 +9633,8 @@ def limit_notice(stuck):
     if _limit_notice.get("open"):
         return False
     _limit_notice["open"] = time.time()
-    names = "; ".join(f"{pid} “{_limit_name(s)}” ({lp['kind']} limit{', resets ' + lp['resets'] if lp['resets'] else ''})"
+    names = "; ".join(f"{pid} “{_limit_name(s)}” (" + ("login ended" if lp["kind"] == "login" else
+                      f"{lp['kind']} limit{', resets ' + lp['resets'] if lp['resets'] else ''}") + ")"
                       for pid, (s, lp) in stuck.items())
     st = limit_status_text()
     text = (f"**Usage limit: {len(stuck)} session{'s' if len(stuck) != 1 else ''} stopped, and no account has room.** "
@@ -9563,6 +9671,8 @@ def limit_tick(ss=None, now=None):
         if pid not in stuck:
             _limit_seen.pop(pid, None)
             _limit_tried.pop(pid, None)
+            _limit_cpid.pop(pid, None)
+    login_nudge_tick(ss, now)                      # moved off an ended login by a window on older code: 'continue'
     out_tb = tb_limit_tick(ss, now)                # windows on older code, left on tokenbaton's prompt after a limit
     cx = codex_limit_tick(ss, now)                 # Codex sessions: their own signal (the rollout) and their own move
     cx += pi_limit_tick(ss, now)                   # pi sessions: baton's extension saw the provider's limit
@@ -9583,7 +9693,11 @@ def limit_tick(ss=None, now=None):
             limited.add(a)
     out = []
     for pid, (s, lp) in stuck.items():
-        t0 = _limit_seen.setdefault(pid, now)
+        cp = claude_proc(getattr(s, "ppid", "") or "")[0]
+        if _limit_cpid.get(pid) != cp:
+            _limit_cpid[pid] = cp
+            _limit_seen[pid] = now
+        t0 = _limit_seen[pid]
         if now - t0 < LIMIT_GRACE_S or now - _limit_tried.get(pid, 0) < LIMIT_RETRY_S:
             continue
         _limit_tried[pid] = now
@@ -9900,7 +10014,7 @@ def limit_section(now=None, hours=6):
     since = now - hours * 3600
     lines = []
     for pid, t0 in _limit_seen.items():
-        lines.append(f"- {pid} STOPPED on its usage-limit dialog for {_ago(t0)}"
+        lines.append(f"- {pid} STOPPED on its usage-limit (or login-expired) dialog for {_ago(t0)}"
                      + ("; no account has room (notice raised)" if _limit_notice.get("open") else "; baton is moving it"))
     for r in _limit_log_rows(since):
         lines.append(r)
@@ -9916,14 +10030,16 @@ def _limit_log_rows(since):
             continue
         hm = time.strftime("%H:%M", time.localtime(float(r["t"])))
         if r.get("ok"):
-            rows.append((r["t"], f"- {hm} baton moved {r.get('pane')} “{r.get('name', '')}” off its {r.get('kind', '')} limit: "
+            rows.append((r["t"], f"- {hm} baton moved {r.get('pane')} “{r.get('name', '')}” off its "
+                                 f"{'ended login' if r.get('kind') == 'login' else str(r.get('kind', '')) + ' limit'}: "
                                  f"account {r.get('from') or '?'} → {r.get('to')} ({r.get('how', '')})"))
         else:
             rows.append((r["t"], f"- {hm} {r.get('pane')} “{r.get('name', '')}” on its {r.get('kind', '')} limit, not moved: {r.get('why', '')}"))
     for r in _jsonl_tail(SWITCH_LOG_F, since):
         hm = time.strftime("%H:%M", time.localtime(float(r["t"])))
         rows.append((r["t"], f"- {hm} tokenbaton window switched conversation {str(r.get('sid', ''))[:8]} from account "
-                             f"{r.get('from') or '?'} to {r.get('to')}" + (" (automatic, usage limit)" if r.get("auto") else " (by hand)")))
+                             f"{r.get('from') or '?'} to {r.get('to')}" + ((" (automatic, login ended)" if r.get("why") == "login"
+                                                                       else " (automatic, usage limit)") if r.get("auto") else " (by hand)")))
     rows.sort()
     return [x for _, x in rows[-12:]]
 
@@ -9971,8 +10087,15 @@ def login_rows(now=None):
             continue                                # a profile never set up
         r = o.get("refreshTokenExpiresAt")
         ends = r / 1000 if isinstance(r, (int, float)) and r > 0 else None
+        try:                                        # a session was refused for its login since it was written
+            refused = os.stat(os.path.join(ACC, f"login-dead.{n}")).st_mtime >= \
+                os.stat(os.path.join(d, ".credentials.json")).st_mtime
+        except OSError:
+            refused = False
         if ends is not None and ends <= now:
             st = "dead"
+        elif refused and o.get("refreshToken"):
+            st, ends = "dead", ends if ends and ends <= now else None
         elif not o.get("refreshToken"):
             st = "none"
         elif ends is not None and ends - now < LOGIN_WARN_S:
@@ -9986,7 +10109,8 @@ def login_rows(now=None):
 
 def _login_line(r, now):
     if r["state"] == "dead":
-        return (f"account {r['n']} ({r['email']}): login ENDED {_span(now - r['ends'])} ago; windows skip it until "
+        return (f"account {r['n']} ({r['email']}): login ENDED "
+                f"{_span(now - r['ends']) + ' ago' if r['ends'] else '(a session was refused: Login expired)'}; windows skip it until "
                 f"`tokenbaton login {r['n']}` is run on the Arch box")
     if r["state"] == "ending":
         return (f"account {r['n']} ({r['email']}): login ends in {_span(r['ends'] - now)} "

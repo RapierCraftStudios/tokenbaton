@@ -70,6 +70,13 @@ tokenbaton 2 --resume ID   # any other arguments go straight to claude
   A turn that is still running is never interrupted. Background tasks Claude started
   (e.g. `claude -p` workers) are stopped, and the conversation is asked to restart
   the ones it still needs.
+- **Login ended:** an account whose login has ended is treated like a full one. A
+  conversation on it moves at its next idle point, before a turn hits Claude Code's
+  "Login expired · Select login method" screen. One that is already on that screen (or
+  refused with a 401) moves within seconds and is told to continue. tokenbaton never
+  chooses a login method or starts a login. From then on the account counts as logged
+  out for every window, switch and new session (`$TOKENBATON_HOME/login-dead.N`), until
+  `tokenbaton login N` succeeds.
 - **Session owner:** Claude Code 2.1.339+ records which account each conversation runs on
   and, on an interactive resume under another account, stops at "This session belongs to
   another account". Before resuming a conversation on a profile, tokenbaton records that
@@ -89,8 +96,9 @@ tokenbaton 2 --resume ID   # any other arguments go straight to claude
 - **Every account full:** tokenbaton stays where it is and offers the manual prompt.
 - **Switch log:** every switch (automatic or by hand) is appended to `$TOKENBATON_HOME/switches.jsonl`
   (time, conversation, from, to). baton shows these in its copilot snapshot, and it also backs up the windows:
-  a pane left on Claude Code's usage-limit dialog for 20 s (a window whose watcher is gone, or a plain `claude`)
-  is moved to the best account with room. If no account has room, baton leaves the session alone and raises
+  a pane left on Claude Code's usage-limit dialog or its login-expired dialog for 20 s (a window whose watcher is
+  gone or runs older code, or a plain `claude`) is moved to the best account with room. A window on older code
+  resumes a login move without a prompt, so baton then sends it `continue` once. If no account has room, baton leaves the session alone and raises
   one notice that names the sessions and shows `tokenbaton status`.
 
 ## Account health

@@ -7,6 +7,10 @@
 # Auto-switch: once the account's session (5-hour) usage reaches
 # TOKENBATON_SWITCH_AT percent (default 99) and Claude is idle, it is closed and
 # the conversation resumes on the next account with room, without prompting.
+# The same happens when the account's login has ended (its refresh token expired or
+# was wiped, or Claude Code stopped on "Login expired · Select login method"): the
+# account counts as logged out until `tokenbaton login N`, and nothing is ever chosen
+# on that screen.
 # Set TOKENBATON_SWITCH_AT=0 to turn this off. Manual switch: /exit, Enter.
 #   tokenbaton [N] [claude args...]   (N = starting profile; default: last used)
 #   tokenbaton --pick                  print the account with the most room right now
@@ -50,7 +54,7 @@ SINCE_F="$ACC/go.$WPID.since"       # mtime marker for resolve_session's search 
 WATCHER_F="$ACC/go.$WPID.watcher"   # pid of the window's current watcher (a fork-free one; see watch)
 T0=${EPOCHSECONDS:-$(date +%s)}               # no transcript this window wrote can be older than this
 TASKS_MSG="tokenbaton moved this conversation to another account because the last one \
-reached its usage limit. Background tasks that were still running were stopped. \
+reached its usage limit or its login ended. Background tasks that were still running were stopped. \
 Check how far they got, restart the ones still needed, and continue."
 mkdir -p "$ACC"
 
@@ -93,17 +97,53 @@ put() {
   mkdir -p "$ACC" 2>/dev/null && { echo "$2" > "$1"; } 2>/dev/null
 }
 
-# A profile is usable if it has a refresh token that hasn't expired. Read the
+# A profile is usable if it has a refresh token that hasn't expired, and no session on it has
+# been refused for its login since its credentials were last written ($ACC/login-dead.N, see
+# login_failed: a 401 / "Login expired" with credentials that still look fine). Read the
 # file directly: `claude auth status` grabs the refresh lock on an expired
 # access token and exits without releasing it, which then blocks every real
 # session's auto-refresh ("another Claude Code process is refreshing it").
 logged_in() {
-  python3 -I - "$HOME/.claude-$1/.credentials.json" <<'PY' 2>/dev/null
-import json, sys, time
+  python3 -I - "$HOME/.claude-$1/.credentials.json" "$ACC/login-dead.$1" <<'PY' 2>/dev/null
+import json, os, sys, time
 o = json.load(open(sys.argv[1])).get("claudeAiOauth") or {}
 exp = o.get("refreshTokenExpiresAt")
+try:
+    if os.stat(sys.argv[2]).st_mtime >= os.stat(sys.argv[1]).st_mtime:
+        sys.exit(1)                     # refused since its last login or refresh
+except OSError:
+    pass
 sys.exit(0 if o.get("refreshToken") and (not exp or exp / 1000 > time.time()) else 1)
 PY
+}
+
+# Profile $1's login has ended, read without forking (the watcher's 5 s check): no refresh token,
+# a refresh token past its end, or refused since its credentials were written (login-dead.N).
+# The parsed file is cached by its mtime in $ld_key/$ld_dead/$ld_exp.
+login_dead() {
+  local cf="$HOME/.claude-$1/.credentials.json" key rec="" mf=""
+  [[ -e "$cf" ]] || return 0
+  mtime_of "$cf"; key="$1 ${MT:-?}"
+  [[ -n "$MT" ]] || key="$1 $SECONDS"            # no cheap mtime: read it every time
+  if [[ "$key" != "$ld_key" ]]; then
+    ld_key="$key" ld_dead="" ld_exp=0
+    slurp "$cf" || { ld_dead=1; }
+    if [[ -z "$ld_dead" ]]; then
+      [[ "$rec" =~ \"refreshToken\":\"([^\"]+)\" ]] || ld_dead=1
+      [[ "$rec" =~ \"refreshTokenExpiresAt\":([0-9]+) ]] && ld_exp=$(( BASH_REMATCH[1] / 1000 ))
+    fi
+  fi
+  [[ -n "$ld_dead" ]] && return 0
+  now_s; (( ld_exp > 0 && ld_exp <= now )) && return 0
+  mf="$MT"; mtime_of "$ACC/login-dead.$1"
+  [[ -n "$MT" && -n "$mf" ]] && (( MT >= mf )) && return 0
+  return 1
+}
+
+# A session on profile $1 was refused for its login: mark the profile logged out until its
+# credentials are written again (`tokenbaton login N`, or a refresh that worked after all).
+login_failed() {
+  { echo "${EPOCHSECONDS:-$(date +%s)}" > "$ACC/login-dead.$1"; } 2>/dev/null
 }
 
 # Print a profile's usage percent from the usage endpoint, cached for $POLL
@@ -391,14 +431,15 @@ resolve_session() {
   f="${f##*/}"; echo "${f%.jsonl}"
 }
 
-# True if Claude's last reply in the conversation was a usage-limit error.
+# True if Claude's last reply in the conversation was a usage-limit error, or a login
+# refusal ("Login expired"): the turn never ran, so the resume asks it to continue.
 # Look at assistant entries only: background-task notifications can queue up
 # as user entries after the error, and they're still unanswered.
 hit_limit() {
   local f
   f="$(ls -t "$HOME"/.claude/projects/*/"$1".jsonl 2>/dev/null | head -1)"
   [[ -n "$f" ]] && tail -n 300 "$f" | grep -a '"type":"assistant"' | tail -1 \
-    | grep -q '"error":"rate_limit"'
+    | grep -qE '"error":"(rate_limit|authentication_failed)"'
 }
 
 # True if conversation $1 was refused for a usage limit by the Claude process
@@ -511,13 +552,14 @@ snapshot_scan() {
 
 # Conversation $1's transcript and whether its last reply was a usage-limit error, re-read only
 # when the file changed (mtime and size), so an idle window's 5 s check doesn't fork: sets $tx_id
-# (the resolved conversation), $tx_path and $tx_lim (1 or empty). False if there is no transcript.
+# (the resolved conversation), $tx_path, $tx_lim (1 or empty) and $tx_auth (the epoch ms of a last
+# reply that was a login refusal, or empty). False if there is no transcript.
 # resolve_session's search of the whole projects tree runs at most once a minute.
 tx_check() {
   local f best=""
   if [[ "$1" != "$tx_sid" || -z "$tx_path" || ! -e "$tx_path" ]]; then
     [[ "$1" == "$tx_sid" && -z "$tx_path" ]] && (( SECONDS - tx_try < 60 )) && return 1
-    tx_sid="$1" tx_path="" tx_key="" tx_lim="" tx_id="$1" tx_try=$SECONDS
+    tx_sid="$1" tx_path="" tx_key="" tx_lim="" tx_auth="" tx_id="$1" tx_try=$SECONDS
     for f in "$HOME"/.claude/projects/*/"$1".jsonl; do
       [[ -e "$f" ]] || continue
       mtime_of "$f"; [[ -z "$tx_path" || "${MT:-0}" -gt "$best" ]] && tx_path="$f" best="${MT:-0}"
@@ -538,8 +580,13 @@ tx_check() {
     k="$(date +%s%N)"   # no cheap stat: read it every time, as before
   fi
   if [[ "$k" != "$tx_key" ]]; then
-    tx_key="$k" tx_lim=""
-    tail -n 300 "$tx_path" | grep -a '"type":"assistant"' | tail -1 | grep -q '"error":"rate_limit"' && tx_lim=1
+    local last
+    tx_key="$k" tx_lim="" tx_auth=""
+    last="$(tail -n 300 "$tx_path" | grep -a '"type":"assistant"' | tail -1)"
+    [[ "$last" == *'"error":"rate_limit"'* ]] && tx_lim=1
+    if [[ "$last" == *'"error":"authentication_failed"'* && "$last" =~ \"timestamp\":\"([^\"]+)\" ]]; then
+      tx_auth="$(date -d "${BASH_REMATCH[1]}" +%s%3N 2>/dev/null)"; [[ "$tx_auth" =~ ^[0-9]+$ ]] || tx_auth=1
+    fi
   fi
   return 0
 }
@@ -559,15 +606,34 @@ tx_check() {
 # $CUR / $TRACK are gone, and the main window is told by signal (USR1 idle,
 # USR2 shell) as well as through $AUTO, so a failed write still switches.
 maybe_switch() {
-  local p="" u sid=""
+  local p="" u sid="" login=""
   (( SWITCH_AT > 0 )) && [[ -n "$child" && ! -e "$AUTO" ]] || return 0
   [[ "$status" == waiting || "$status" == idle || "$status" == shell ]] || return 0
   read -r sid 2>/dev/null < "$TRACK"; sid="${sid:-$last_sid}"
+  p="$child_profile"; [[ -n "$p" ]] || read -r p 2>/dev/null < "$CUR"
+  [[ "$p" =~ ^[0-9]+$ ]] || return 0
+  # Login refused ("Login expired · Select login method", a 401) by this Claude, since it started: the account is
+  # logged out until `tokenbaton login N`. Never answered on screen: the conversation moves like a full account's.
+  # Only a refusal written after this Claude started: a conversation just moved here still ends with the old one until
+  # it answers, and that must not mark this account too.
+  if [[ -n "$sid" && "$started" =~ ^[0-9]+$ ]] && tx_check "$sid" && [[ -n "$tx_auth" ]] && (( tx_auth > started )); then
+    login_failed "$p"; ld_key=""; login=1
+  elif [[ "$status" == idle ]] && login_dead "$p"; then
+    login=1   # its login ended: moved at this idle point, before a turn hits the screen ("shell": its background tasks
+              # may need no API; it moves once they end, or when a turn is refused)
+  fi
+  if [[ -n "$login" ]]; then
+    next_profile "$p" > /dev/null || return 0
+    local c="$child" s="$status"; snapshot
+    [[ "$child" == "$c" && "$status" == "$s" ]] || return 0
+    put "$AUTO" "$p login $status" || echo "tokenbaton: could not write $AUTO; signalling instead" >&2
+    if [[ "$status" == shell ]]; then kill -USR2 "$WPID"; else kill -USR1 "$WPID"; fi
+    stop_tree "$child"
+    return 0
+  fi
   if [[ "$status" == waiting ]]; then
     [[ -n "$sid" ]] && tx_check "$sid" && [[ -n "$tx_lim" ]] || return 0
   fi
-  p="$child_profile"; [[ -n "$p" ]] || read -r p 2>/dev/null < "$CUR"
-  [[ "$p" =~ ^[0-9]+$ ]] || return 0
   usage_v "$p"; u="$USAGE"
   # Getting close: refresh the other accounts' figures in the background, so
   # the switch itself finds them cached and doesn't wait on the endpoint.
@@ -620,7 +686,8 @@ stop_tree() {
 # --watch-for (no wake pipe: a window started before this code) looks every 10 s instead.
 watch() {
   local last_sid="" last_started="" child_profile="" warmed=-100000 pp_pid="" pp_val=""
-  local next=0 kids=0 expect=0 slow=0 seen="" line rc tx_sid="" tx_path="" tx_key="" tx_lim="" tx_id="" tx_try=-100000
+  local next=0 kids=0 expect=0 slow=0 seen="" line rc tx_sid="" tx_path="" tx_key="" tx_lim="" tx_auth="" tx_id="" tx_try=-100000
+  local ld_key="" ld_dead="" ld_exp=0
   enable -f /usr/lib/bash/stat stat 2>/dev/null && HAVE_STAT=1
   put "$WATCHER_F" "$BASHPID"
   while kill -0 "$WPID" 2>/dev/null; do
@@ -744,6 +811,11 @@ elif [[ "${TOKENBATON_START:-best}" != last ]] && best="$(ranked | head -1)" && 
   profile="$best"
 fi
 [[ "$profile" =~ ^[0-9]+$ ]] && (( profile >= 1 && profile <= COUNT )) || profile=1
+# Never start on an account whose login has ended (asked for by number, or the last one used): the best one instead.
+if ! logged_in "$profile" && best="$(ranked "$profile" | head -1)" && [[ -n "$best" ]]; then
+  echo "tokenbaton: account $profile's login has ended (tokenbaton login $profile); starting on account $best" >&2
+  profile="$best"
+fi
 
 # Start pinned to a fresh ID unless the caller already chose a session.
 case " $* " in
@@ -829,8 +901,12 @@ while true; do
   if [[ -e "$AUTO" || -n "$signalled" ]]; then
     auto=1; read -r p u was 2>/dev/null < "$AUTO"; rm -f "$AUTO"
     was="${was:-$signalled}"; signalled=""
-    if [[ -n "$u" ]]; then u="${u}% usage"; else u="its usage limit"; fi
-    echo "tokenbaton: account ${p:-$profile} is at $u; switching ${session:0:8} automatically" >&2
+    if [[ "$u" == login ]]; then
+      echo "tokenbaton: account ${p:-$profile}'s login has ended (tokenbaton login ${p:-$profile}); switching ${session:0:8} automatically" >&2
+    else
+      if [[ -n "$u" ]]; then u="${u}% usage"; else u="its usage limit"; fi
+      echo "tokenbaton: account ${p:-$profile} is at $u; switching ${session:0:8} automatically" >&2
+    fi
   else
     read -r -p "tokenbaton: [Enter] continue ${session:0:8} on next account, q to quit: " ans || break
     [[ "$ans" == q* ]] && break
@@ -846,8 +922,9 @@ while true; do
     wait_room || break
   fi
   # every switch is logged, so baton's snapshot can say which conversation moved where and why
-  printf '{"t":%s,"sid":"%s","from":"%s","to":"%s","auto":%s,"was":"%s","window":%s,"waited":%s}\n' \
-    "${EPOCHSECONDS:-$(date +%s)}" "$session" "$profile" "$next" "$([[ -n "$auto" ]] && echo true || echo false)" "$was" "$$" "$waited" >> "$ACC/switches.jsonl" 2>/dev/null
+  printf '{"t":%s,"sid":"%s","from":"%s","to":"%s","auto":%s,"was":"%s","window":%s,"waited":%s%s}\n' \
+    "${EPOCHSECONDS:-$(date +%s)}" "$session" "$profile" "$next" "$([[ -n "$auto" ]] && echo true || echo false)" "$was" "$$" "$waited" \
+    "$([[ "$u" == login ]] && echo ',"why":"login"')" >> "$ACC/switches.jsonl" 2>/dev/null
   profile="$next"
   [[ -n "$session" ]] && known="$session"
   if [[ -n "$session" && "$was" == shell ]]; then

@@ -126,6 +126,16 @@ def usable(o, now):
     return bool(o.get("refreshToken")) and (rexp is None or rexp > now)
 
 
+def refused(n):
+    """a session on profile n was refused for its login (Login expired, a 401) since its credentials were last written:
+    bin/tokenbaton's login-dead.N marker; it counts as logged out until `tokenbaton login N`"""
+    try:
+        return os.stat(os.path.join(ACC, "login-dead.%d" % n)).st_mtime >= \
+            os.stat(os.path.join(pdir(n), ".credentials.json")).st_mtime
+    except OSError:
+        return False
+
+
 def rel(t, now):
     """'in 3h12m' / '5h ago' / 'never'."""
     if t is None:
@@ -181,6 +191,8 @@ def cmd_status(args):
         c5, c7 = live(n, now)
         if not o.get("refreshToken") and not (rexp and rexp <= now):
             ok = "no (not logged in: tokenbaton login %d)" % n
+        elif usable(o, now) and refused(n):
+            ok = "no (login refused, Login expired: tokenbaton login %d)" % n
         elif usable(o, now):
             d = duplicate_of(n, lower_only=True)
             ok = "yes" if d is None else \
@@ -672,6 +684,10 @@ def cmd_login(args):
         print("tokenbaton: login for profile %d did not complete (claude exit %d)" % (n, rc),
               file=sys.stderr)
         return 1
+    try:
+        os.unlink(os.path.join(ACC, "login-dead.%d" % n))   # logged in again: sessions may use it
+    except OSError:
+        pass
     dup = duplicate_of(n)
     if dup is not None:
         who = email(n)
