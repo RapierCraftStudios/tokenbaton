@@ -17,19 +17,19 @@ docs, heredocs). The rest ran here:
 | Calls | What | Verdict |
 |---:|---|---|
 | 19 | `sudo -n true` / `sudo -ln` probes ("do I have root?") | refused now; the probe then gives the right answer |
-| 9 | AlterLab repo scripts as root: `backup-relay-fixture/run.sh`, `infra/ci-runner/entrypoint.sh`, `netcup-pitr…`, `provision-cutover-key.sh` | **password**: a repo script any session can edit, run as root, is root for everyone. Tests belong on Legion anyway |
+| 9 | another project's own scripts run as root (a test fixture, a CI entrypoint, backup/provisioning scripts) | **password**: a repo script any session can edit, run as root, is root for everyone. Tests belong on Legion anyway |
 | 7 | `tailscale serve` on/off/status: baton test door 7464→7472, live door 7465→7471, SpectraCut 7420 | **passwordless** for status, 7464 and 7420, exact arguments; the live door 7465 stays the owner's |
 | 6 | `~/.local/bin/py-spy dump --pid <baton>` | **password**: binary in a dev-writable path, and it reads any process's memory |
 | 5 | sshd hardening (`tee /etc/ssh/sshd_config.d/…`, `sshd -t/-T`, `systemctl reload sshd`) | **password** (admin change) |
 | 5 | packet capture: `tcpdump -ni tailscale0`, python sniffers from scratch dirs | **password** |
 | 4 | `systemctl start docker` / `service docker start` | **passwordless** (start only) |
-| 3 | `rm -rf` of root-owned leftovers (lean worktrees, `/tmp/relay-fixture-*`) | **password** |
+| 3 | `rm -rf` of root-owned leftovers (worktrees, test fixtures in /tmp) | **password** |
 | 3 | `journalctl -u earlyoom/sshd`, `journalctl _PID=…` | **password** (journalctl runs a pager, i.e. a shell). Optional instead: add dev to `systemd-journal`, below |
 | 3 | `chown nobody` / `sudo -u nobody sh -c` test fixtures | **password** |
 | 3 | `fstrim -v /` | **passwordless**, exact |
 | 2 | `dmesg` | password; `journalctl -k` with the optional group |
 | 2 | `iptables -I DOCKER-USER/INPUT` | **password** |
-| 1 each | `renice 19 -p`, `nice -n -15 … python`, `ls /opt/alterlab/backups` | **password** |
+| 1 each | `renice 19 -p`, `nice -n -15 … python`, `ls` of a root-only backup dir | **password** |
 
 ## What stays passwordless (`dev-agents`)
 
