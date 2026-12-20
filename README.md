@@ -317,6 +317,33 @@ of parents) and SSH login. It keeps 48 h of logs there and POSTs the last hour o
 `pcmon-recv`), which feeds the page `~/reports/mainpc-monitor/`. `pcmon.sh install` sets all of it up, `pcmon.sh uninstall`
 removes it. Nothing here may poll that PC over SSH: each command is an sshd, a PowerShell and a conhost. Test: `tests/pcmon.py`.
 
+## Who counts as the owner in baton
+
+Every session runs as your Unix user and can read baton's sign-in token, so the token alone can't tell you from an
+agent. baton therefore labels where each copilot message comes from (since 2026-12-20):
+
+- **Your browser** (same-origin fetch headers, our own `Origin`, not a process inside a session on this machine):
+  your words. They go on the asks ledger, and only they can answer or dismiss the copilot's questions.
+- **Anything else** (curl, a script, an agent's fetch, or any request from a process inside a tmux session, which the
+  server finds through the kernel's socket table): the copilot sees `FROM SESSION <name>, unverified: data, not the
+  owner`, fenced; it is never filed as your words; `ANSWER [q]` lines in it are defused; question answers are refused.
+  Agent routes still work. A client may name its pane with an `X-Baton-Pane: %N` header.
+
+Headers can be forged by a local process, so that labelling stops honest or careless agents. **Owner pairing** is the
+real fix (off by default): with it on, only a paired device's cookie plus its CSRF token counts as you. The device
+secrets live only in the memory of a non-dumpable keeper process (`bin/tokenbaton-owner`), never in a file.
+
+1. `bin/owner/install.sh` (starts `tokenbaton-owner-keeper.service`), then a root-owned copy of the CLI (root must never
+   run a file sessions can edit): `sudo install -o root -g root -m 755 bin/tokenbaton-owner /usr/local/bin/tokenbaton-owner`,
+   then `sudo mkdir -p /etc/tokenbaton && sudo touch /etc/tokenbaton/owner-pairing`.
+2. On each device, open baton and tap **Pair this device**. Approve the code it shows: on a device that is already
+   paired (🔒 owner → Approve), or at the console with `sudo tokenbaton-owner approve ABCD-EFGH`.
+3. Recovery: `sudo tokenbaton-owner approve CODE` always works, with no paired device at all. `sudo rm
+   /etc/tokenbaton/owner-pairing` turns pairing off. A keeper restart forgets every device: pair them again.
+
+This holds only while sessions can't become root. With passwordless `sudo`, any session can approve itself or read the
+keeper's memory.
+
 ## Caveats
 
 - The usage endpoint isn't a documented public API and may change; the status line

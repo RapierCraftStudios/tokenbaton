@@ -9,7 +9,8 @@ if any(f":{p}" in base for p in (7461, 7462, 7464, 7465, 7467, 7468, 7471)):
     sys.exit("never the real baton")
 u = urllib.parse.urlparse(base)
 tok = open(os.path.join(home, "board-web.token")).read().strip()
-H = {"Cookie": f"bt={tok}", "X-Board": "1", "Content-Type": "application/json", "Origin": base}
+H = {"Cookie": f"bt={tok}", "X-Board": "1", "Content-Type": "application/json", "Origin": base,
+     "User-Agent": "Mozilla/5.0 (test: the owner's page)"}     # the owner's browser, as baton tells it from a session
 COP = os.path.join(home, "copilot")
 fails = []
 

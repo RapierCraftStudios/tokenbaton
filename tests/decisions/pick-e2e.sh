@@ -22,7 +22,7 @@ URL="$(TOKENBATON_COP_FAKE="$PWD/tests/stream/fake-claude.py" FAKE_DELAY=0.001 T
 trap 'bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$O"' EXIT
 fails=0
 ok() { if eval "$1"; then echo "PASS $2"; else echo "FAIL $2"; fails=$((fails+1)); fi; }
-api() { curl -s -H "Cookie: bt=$(cat "$H/board-web.token")" -H "X-Board: 1" -H "Content-Type: application/json" "$BASE$1" ${2:+--data-binary "$2"}; }
+api() { curl -s -H "Cookie: bt=$(cat "$H/board-web.token")" -H "X-Board: 1" -H "Origin: $BASE" -H "User-Agent: Mozilla/5.0 (test: the owner's page)" -H "Content-Type: application/json" "$BASE$1" ${2:+--data-binary "$2"}; }
 for i in $(seq 1 20); do api /api/copilot/questions >/dev/null 2>&1 && break; sleep 0.5; done
 T="$(tmux -L "$S" new-window -d -P -F '#{pane_id}' -t test -e FAKE_SID=11111111-2222-4333-8444-0000000000b1 -e "FAKE_OUT=$O/t" \
      "python3 $PWD/tests/decisions/fake-idle.py")"

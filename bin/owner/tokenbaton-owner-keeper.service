@@ -1,0 +1,12 @@
+[Unit]
+Description=baton owner keeper: paired owner devices, in memory only (bin/tokenbaton-owner)
+Documentation=file:%h/Projects/tokenbaton-live/bin/tokenbaton-owner
+
+[Service]
+ExecStart=%h/Projects/tokenbaton-live/bin/tokenbaton-owner keeper
+Restart=on-failure
+RestartSec=2
+# a restart forgets every paired device (that is the point: no secret on disk); re-pair with sudo tokenbaton-owner approve
+
+[Install]
+WantedBy=default.target

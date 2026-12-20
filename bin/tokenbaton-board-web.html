@@ -1523,6 +1523,12 @@ html.tablet .talk:active{transform:scale(.94)}
 body.vrec .talk{color:#fff;background:oklch(0.6 0.2 25);border-color:oklch(0.6 0.2 25);box-shadow:0 0 0 calc(4px + var(--vlevel,0) * 10px) oklch(0.6 0.2 25 / .35)}
 body.popwin .talk{display:none!important}
 @media (prefers-reduced-motion:reduce){.talk{transition:none}}
+#ownerbar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(10px + env(safe-area-inset-bottom));z-index:900;display:flex;gap:8px;align-items:center;
+  max-width:min(720px,calc(100vw - 16px));padding:8px 10px;border-radius:10px;background:var(--panel,#151a33);border:1px solid #c9a227;color:inherit;font-size:13px;box-shadow:0 4px 18px #0008}
+#ownerbar button{min-height:36px;background:none;border:0;color:inherit;cursor:pointer}#ownerbar .btn{white-space:nowrap}
+#ownerbar.paired,#ownerbar.min{left:10px;transform:none;padding:2px 6px;border-color:#3ef5b055}#ownerbar.min{border-color:#c9a227}
+#ownerbar .ownercode{font-family:ui-monospace,monospace;letter-spacing:1px}#ownerbar code{font-size:12px}
+.cm.you.fromsess{border-style:dashed;opacity:.85}
 </style></head>
 <body>
 <div id="app">
@@ -3349,7 +3355,7 @@ async function migAct(op) {
 // a message to a copilot the panel isn't showing (an answer from the tray): sent in the background, read in its chat
 async function copSendTo(cop, msg) {
   try {
-    const r = await fetch("/api/copilot", {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify(Object.assign({msg}, cop ? {cop} : {}))});
+    const r = await fetch("/api/copilot", {method: "POST", headers: BH(), body: JSON.stringify(Object.assign({msg}, cop ? {cop} : {}))});
     if (!r.ok) throw new Error("HTTP " + r.status);
     toast(`Answer sent to the ${copName(cop)} copilot`);
     const rd = r.body.getReader(); for (;;) { const {done} = await rd.read(); if (done) break; }
@@ -3614,7 +3620,7 @@ function copDraw(live) {
 }
 function copItemHTML(it, mi, live) {
   return it.k === "dec" ? `<div class="hidden"></div>`          // a tray approval's card with no chat copy: it runs through copApprove from here
-      : it.k === "you" ? `<div class="cm you${it.corr ? " corr" : ""}">${it.corr ? `<span class="ctag">correction</span>` : ""}${esc(it.t)}</div>`
+      : it.k === "you" ? `<div class="cm you${it.corr ? " corr" : ""}${it.origin || /^FROM SESSION /.test(it.t) ? " fromsess" : ""}">${it.corr ? `<span class="ctag">correction</span>` : ""}${it.origin || /^FROM SESSION /.test(it.t) ? `<span class="ctag" title="Sent through baton's API by a session or script, not typed by you in your browser">from a session · unverified</span>` : ""}${esc(it.t)}</div>`
       : it.k === "wake" ? `<div class="cm wake"><b>${it.kind === "tempclean" ? "safe temp cleanup" : it.kind === "learned" ? "learned approval" : "automatic update"}</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, "")).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
       : `<div class="cm ai">${aiBody(it, mi, live)}${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
           ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${it.activity ? actLine(it) : ""}${notesHTML(it)}${labsHTML(it, mi)}</div>`;
@@ -3893,7 +3899,7 @@ function copSteer() {                     // stop now, restart with the original
   if (!COP.busy || !COP.queue.length || !COP.ctrl) return;
   COP.steer = COP.queue.splice(0); copQueueDraw();
   const run = COP.runA?.run;               // the turn runs on the server, not on this request: end it there
-  if (run) fetch("/api/copilot/stop", {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({run, ...(COP.cur ? {cop: COP.cur} : {})})}).catch(() => {});
+  if (run) fetch("/api/copilot/stop", {method: "POST", headers: BH(), body: JSON.stringify({run, ...(COP.cur ? {cop: COP.cur} : {})})}).catch(() => {});
   COP.ctrl.abort();
 }
 async function copSend(msg, opt = {}) {
@@ -3909,7 +3915,7 @@ async function copSend(msg, opt = {}) {
   COP.stick = true; $("#coplatest").hidden = true; copAppend(2);
   const body = JSON.stringify({msg, run, focus, tiles, images, ...(COP.cur ? {cop: COP.cur} : {}),
     tabs: ws.tabs.map(t => ({name: t.name, kind: t.kind, rule: t.rule || "", on: t.id === curTab().id, ids: tabIds(t).filter(id => !isPt(id)), panels: ptOf(t), art: !!t.art}))});
-  await copFollow(a, sig => fetch("/api/copilot", {method: "POST", signal: sig, headers: {"Content-Type": "application/json", "X-Board": "1"}, body}));
+  await copFollow(a, sig => fetch("/api/copilot", {method: "POST", signal: sig, headers: BH(), body}));
 }
 // the events of one turn into its reply item (the page's own turn: POST /api/copilot, or its catch-up: GET /api/copilot/run)
 function copTurnEvent(a, ev) {
@@ -4052,7 +4058,7 @@ async function copApproveAll(mi, allBtn) {
     redraw();
   };
   try {
-    const res = await fetch("/api/copilot/batch", {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({cards: batch})});
+    const res = await fetch("/api/copilot/batch", {method: "POST", headers: BH(), body: JSON.stringify({cards: batch})});
     if (!res.ok) throw new Error("HTTP " + res.status);
     const rd = res.body.getReader(), dec = new TextDecoder(); let buf = "";
     for (;;) { const {value, done} = await rd.read(); if (done) break;
@@ -4360,7 +4366,7 @@ async function decApproveBatch(its) {         // one /api/copilot/batch request 
     if (!r.dup && c.do === "new" && r.id) pendingNew.push(r.id);
   };
   try {
-    const res = await fetch("/api/copilot/batch", {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"}, body: JSON.stringify({cards: batch})});
+    const res = await fetch("/api/copilot/batch", {method: "POST", headers: BH(), body: JSON.stringify({cards: batch})});
     if (!res.ok) throw new Error("HTTP " + res.status);
     const rd = res.body.getReader(), dec = new TextDecoder(); let buf = "";
     for (;;) { const {value, done} = await rd.read(); if (done) break;
@@ -5367,10 +5373,13 @@ document.addEventListener("mousemove", e => {
 // ── data ──
 // a GET gives up after 25 s: one stuck on a dead socket (a phone that changed network) would hold one of the browser's
 // six connections to baton until TCP gives up, minutes later, and enough of them stall every request, the copilot's too
+// a POST's headers: X-Board (no other site can send it without a preflight) and, with owner pairing on, this device's CSRF token
+const OWNER = {flag: false, paired: false, csrf: "", pair: null};
+const BH = (ct = "application/json") => Object.assign({"Content-Type": ct, "X-Board": "1"}, OWNER.csrf ? {"X-Baton-CSRF": OWNER.csrf} : {});
 async function api(path, body) {
   const ac = body ? null : new AbortController(), to = ac && setTimeout(() => ac.abort(), 25000);
   try {
-    const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json", "X-Board": "1"},
+    const r = await fetch(path, body ? {method: "POST", headers: BH(),
       body: JSON.stringify(body)} : {cache: "no-store", signal: ac.signal});
     if (r.status === 403 && !body) { location.reload(); throw new Error("locked"); }
     let j = {}; try { j = await r.json(); } catch (e) {}
@@ -7248,7 +7257,7 @@ async function attach(box, files) {
     if (!box.term) { (ATTS[box.key] ??= []).push(c); attDraw(box.key); }
     try {
       const r = await fetch(`/api/upload?for=${encodeURIComponent(box.key)}&name=${encodeURIComponent(c.name)}`,
-        {method: "POST", headers: {"X-Board": "1", "Content-Type": "application/octet-stream"}, body: f});
+        {method: "POST", headers: BH("application/octet-stream"), body: f});
       let j = {}; try { j = await r.json(); } catch (e) {}
       if (!r.ok || !j.ok) throw new Error(`${c.name}: ${j.error || "upload failed (HTTP " + r.status + ")"}`);
       Object.assign(c, j, {busy: false, tag: attTag(j)});
@@ -8367,6 +8376,56 @@ document.addEventListener("click", e => {
   e.preventDefault(); voiceLoad().then(v => v.click(b, e)).catch(() => {});
 });
 if (!phone() || TABLET || LS("baton.voice", {}).enabled) voiceLoad().catch(() => {});   // a computer always: its keys (hold Right Ctrl / Right ⌘ / Right ⌥) must answer even when voice is off here, if only to say so. A phone has no such keys: at start only when voice is on for it (hold-to-talk, the mic chip), else on the first tap of the mic (mobile data)
+// ── owner pairing ((B) of the 2026-12-20 security fix; off unless root created /etc/tokenbaton/owner-pairing). With it
+// on, only a paired device counts as the owner: the server keeps the secret in an HttpOnly cookie and this page sends
+// its CSRF token (OWNER.csrf) on every POST (BH()). An unpaired device gets a banner: Pair → a code to approve from a
+// paired device (the 🔒 chip → Approve) or at the Arch console: sudo tokenbaton-owner approve CODE. ──
+async function ownerLoad() {
+  let j; try { j = await api("/api/owner"); } catch (e) { return; }
+  Object.assign(OWNER, {flag: !!j.flag, paired: !!j.paired, csrf: j.csrf || "", devices: j.devices || [], dev: j.dev || ""});
+  ownerDraw();
+}
+function ownerDraw() {
+  let el = document.getElementById("ownerbar");
+  if (!OWNER.flag) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement("div"); el.id = "ownerbar"; document.body.appendChild(el);
+    el.addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return;
+      if (b.dataset.op === "pair") ownerPair(); else if (b.dataset.op === "devices") ownerDevices(); else if (b.dataset.op === "hide") { OWNER.hidden = true; ownerDraw(); } }); }
+  const p = OWNER.pair;
+  el.className = OWNER.paired ? "paired" : OWNER.hidden && !p ? "min" : "";
+  el.innerHTML = OWNER.paired ? `<button data-op="devices" title="This device is paired as the owner. Approve another device, or unpair one">🔒 owner</button>`
+    : OWNER.hidden && !p ? `<button data-op="pair" title="Not paired as the owner: what you send here counts as a session's">🔓 not paired</button>`
+    : p ? `<span>Pairing code <b class="ownercode">${esc(p.code)}</b> · approve it on a paired device (🔒 owner → Approve), or at the Arch console: <code>sudo tokenbaton-owner approve ${esc(p.code)}</code></span><button data-op="hide" aria-label="Hide">✕</button>`
+    : `<span>This device isn't paired as the owner: your copilot messages count as a session's (unverified), and you can't answer the copilot's questions here.</span><button class="btn pri" data-op="pair">Pair this device</button><button data-op="hide" aria-label="Hide">✕</button>`;
+}
+async function ownerPair() {
+  OWNER.hidden = false;
+  let j; try { j = await api("/api/owner/pair/start", {}); } catch (e) { return toast(e.message, true); }
+  OWNER.pair = {id: j.id, claim: j.claim, code: j.code, until: Date.now() + (j.ttl || 600) * 1000}; ownerDraw();
+  while (OWNER.pair && OWNER.pair.id === j.id && Date.now() < OWNER.pair.until) {
+    await new Promise(r => setTimeout(r, 2000));
+    let r; try { r = await api("/api/owner/pair/poll", {id: j.id, claim: j.claim}); } catch (e) { continue; }
+    if (r.state === "approved") { OWNER.pair = null; OWNER.paired = true; OWNER.csrf = r.csrf; toast("This device is paired: it counts as the owner now"); await ownerLoad(); return; }
+    if (r.state === "gone") break;
+  }
+  if (OWNER.pair && OWNER.pair.id === j.id) { OWNER.pair = null; toast("That pairing code expired: pair again", true); ownerDraw(); }
+}
+function ownerDevices() {
+  const ds = OWNER.devices || [], when = t => t ? new Date(t * 1000).toLocaleString() : "never";
+  overlay(`<div class="form"><h2>Owner devices</h2><p class="hint2">Only these devices count as you. To add one, open baton there, tap <b>Pair this device</b> and type the code it shows here.</p>
+    <div class="fld"><label>Code shown on the new device</label><input id="owcode" placeholder="ABCD-EFGH" autocomplete="off" autocapitalize="characters"></div>
+    <div class="acts"><button class="btn pri" id="owok">Approve</button></div></div>
+    <div class="menu"><hr>${ds.map(d => `<button data-rev="${esc(d.id)}" title="Unpair it">✕ ${d.id === OWNER.dev ? "<b>this device</b> · " : ""}${esc(d.ip)} · ${esc((d.ua || "").slice(0, 60))} <small>paired ${esc(when(d.t))} by ${esc(d.by)}</small></button>`).join("")}</div>`, "", async e => {
+    const b = e.target.closest("button"); if (!b) return;
+    try {
+      if (b.id === "owok") { const r = await api("/api/owner/approve", {code: $("#owcode").value}); closeOv(); toast(`Paired ${r.ip || "the device"}`); ownerLoad(); }
+      else if (b.dataset.rev) { if (b.dataset.armed !== "1") { b.dataset.armed = "1"; b.firstChild.textContent = "✕ Click again to unpair "; return; }
+        await api("/api/owner/revoke", {dev: b.dataset.rev}); closeOv(); toast("Unpaired"); ownerLoad(); }
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#owcode").focus();
+}
+ownerLoad(); setInterval(ownerLoad, 120000);
 </script>
 <script>
 // ── perf: baton's speed, live. The top bar's readout (/api/sessions over the last minute, load), amber over budget, red

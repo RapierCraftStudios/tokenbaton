@@ -7,7 +7,8 @@ import seed
 base, home, sock, out = sys.argv[1:5]
 u = urllib.parse.urlparse(base)
 tok = open(os.path.join(home, "board-web.token")).read().strip()
-H = {"Cookie": f"bt={tok}", "X-Board": "1", "Content-Type": "application/json", "Origin": base}
+H = {"Cookie": f"bt={tok}", "X-Board": "1", "Content-Type": "application/json", "Origin": base,
+     "User-Agent": "Mozilla/5.0 (test: the owner's page)"}     # the owner's browser, as baton tells it from a session
 fails = []
 def ok(c, msg):
     print(("PASS " if c else "FAIL ") + msg, flush=True)

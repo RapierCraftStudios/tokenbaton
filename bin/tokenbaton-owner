@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""tokenbaton-owner: who counts as the owner in baton (owner pairing, (B) of the 2026-12-20 security fix).
+
+Every agent session runs as this Unix user and can read baton's sign-in token, so the token can't tell the owner from a
+session. With owner pairing on, only a paired device's cookie (plus its CSRF token) counts as the owner. The secrets
+live only in this keeper's memory: never in a file, and the keeper is non-dumpable, so another process of this user
+can't read its memory, environment or fds through /proc. baton relays to the keeper; it never stores a secret.
+
+  tokenbaton-owner keeper                 the daemon (tokenbaton-owner-keeper.service runs it)
+  sudo tokenbaton-owner approve CODE      pair the device showing CODE (recovery: works with no paired device at all)
+  sudo tokenbaton-owner list              paired devices and pending requests
+  sudo tokenbaton-owner revoke ID|all     unpair one device, or every device
+  tokenbaton-owner status                 is the keeper up, is the flag on (anyone may ask)
+
+Install a root-owned copy for that (root must never run a file sessions can edit):
+  sudo install -o root -g root -m 755 bin/tokenbaton-owner /usr/local/bin/tokenbaton-owner
+approve/list/revoke from the console need root (sudo): the keeper checks the caller's uid with SO_PEERCRED, so a
+session of this user can't approve itself. A paired browser approves through baton instead (its own secret is the
+proof). This holds only while sessions can't become root: with passwordless sudo, any session can run `sudo` too.
+Turn pairing on/off: sudo touch /etc/tokenbaton/owner-pairing / sudo rm it (root-owned, so sessions can't flip it).
+A keeper restart forgets every device: pair again (the approve command above always works).
+"""
+import ctypes, hashlib, hmac, json, os, secrets, socket, struct, sys, threading, time
+
+PAIR_TTL = 600          # s: a pairing request is good this long
+PENDING_MAX = 20
+CODE_ABC = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"     # no 0/O/1/I/L: read off one screen, typed on another
+FLAG_F = "/etc/tokenbaton/owner-pairing"
+
+
+def sock_path():
+    if os.environ.get("TOKENBATON_OWNER_SOCK"):
+        return os.environ["TOKENBATON_OWNER_SOCK"]
+    uid = os.environ.get("SUDO_UID") if os.getuid() == 0 else None
+    return f"/run/user/{uid or os.getuid()}/tokenbaton-owner.sock"
+
+
+def flag_on():
+    """the flag counts only if root owns it and its folder, and nobody else may write either"""
+    try:
+        f, d = os.stat(FLAG_F), os.stat(os.path.dirname(FLAG_F))
+    except OSError:
+        return False
+    return f.st_uid == 0 and d.st_uid == 0 and not (f.st_mode & 0o022) and not (d.st_mode & 0o022)
+
+
+def h(secret):
+    return hashlib.sha256(str(secret).encode()).hexdigest()
+
+
+class Keeper:
+    def __init__(self, root_uids=(0,)):
+        self.lock = threading.Lock()
+        self.devices = {}        # id -> {"h", "ua", "ip", "t", "by", "seen"}
+        self.pending = {}        # id -> {"code", "claim", "ua", "ip", "t", "state", "secret"}
+        self.root_uids = set(root_uids)
+
+    def _dev_of(self, secret):
+        if not secret:
+            return None
+        hs = h(secret)
+        for i, d in self.devices.items():
+            if hmac.compare_digest(d["h"], hs):
+                return i
+        return None
+
+    def _gc(self):
+        now = time.time()
+        for i in [i for i, p in self.pending.items() if now - p["t"] > PAIR_TTL]:
+            del self.pending[i]
+
+    def handle(self, req, uid):
+        op = str(req.get("op") or "")
+        root = uid in self.root_uids
+        with self.lock:
+            self._gc()
+            if op == "ping":
+                return {"ok": True, "devices": len(self.devices), "pending": len(self.pending)}
+            if op == "verify":
+                i = self._dev_of(req.get("secret"))
+                if i:
+                    self.devices[i]["seen"] = time.time()
+                return {"ok": bool(i), "dev": i or ""}
+            if op == "start":                          # a device asks to be paired: a code to show, a claim to poll with
+                if len(self.pending) >= PENDING_MAX:
+                    return {"error": "too many pairing requests waiting; try again in a few minutes"}
+                pid, claim = secrets.token_hex(8), secrets.token_urlsafe(24)
+                code = "".join(secrets.choice(CODE_ABC) for _ in range(8))
+                self.pending[pid] = {"code": code, "claim": h(claim), "ua": str(req.get("ua") or "")[:200],
+                                     "ip": str(req.get("ip") or "")[:60], "t": time.time(), "state": "pending"}
+                return {"ok": True, "id": pid, "code": code[:4] + "-" + code[4:], "claim": claim, "ttl": PAIR_TTL}
+            if op == "poll":                           # the device's own poll: its secret, once, after approval
+                p = self.pending.get(str(req.get("id") or ""))
+                if not p or not hmac.compare_digest(p["claim"], h(req.get("claim") or "")):
+                    return {"ok": True, "state": "gone"}
+                if p["state"] != "approved":
+                    return {"ok": True, "state": p["state"]}
+                del self.pending[str(req["id"])]
+                return {"ok": True, "state": "approved", "secret": p["secret"], "dev": p["dev"]}
+            by = self._dev_of(req.get("by"))           # the approver: a paired device's secret, or root on the console
+            if op in ("approve", "list", "revoke") and not (root or by):
+                return {"error": "only a paired owner device or root (sudo tokenbaton-owner …) may do that"}
+            if op == "approve":
+                code = str(req.get("code") or "").upper().replace("-", "").replace(" ", "")
+                p = next((p for p in self.pending.values() if p["state"] == "pending" and hmac.compare_digest(p["code"], code)), None)
+                if not p:
+                    return {"error": "no pairing request with that code (expired? codes last 10 minutes)"}
+                dev, secret = secrets.token_hex(6), secrets.token_urlsafe(32)
+                self.devices[dev] = {"h": h(secret), "ua": p["ua"], "ip": p["ip"], "t": time.time(),
+                                     "by": "root" if root and not by else f"device {by}", "seen": 0}
+                p.update(state="approved", secret=secret, dev=dev)
+                return {"ok": True, "dev": dev, "ua": p["ua"], "ip": p["ip"]}
+            if op == "list":
+                return {"ok": True, "me": by or "",
+                        "devices": [{"id": i, **{k: d[k] for k in ("ua", "ip", "t", "by", "seen")}} for i, d in self.devices.items()],
+                        "pending": [{"code": p["code"][:4] + "-" + p["code"][4:], "ua": p["ua"], "ip": p["ip"], "t": p["t"]}
+                                    for p in self.pending.values() if p["state"] == "pending"] if root else []}
+            if op == "revoke":
+                which = str(req.get("dev") or "")
+                if which == "all":
+                    if not root:
+                        return {"error": "unpairing every device needs root (sudo tokenbaton-owner revoke all)"}
+                    n = len(self.devices); self.devices.clear()
+                    return {"ok": True, "revoked": n}
+                return {"ok": True, "revoked": int(self.devices.pop(which, None) is not None)}
+        return {"error": f"unknown op {op!r}"}
+
+
+def peer_uid(conn):
+    return struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
+
+
+def serve(path, root_uids=(0,)):
+    try:                                               # non-dumpable: /proc/<pid>/{mem,environ,fd} need root now
+        ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0)       # PR_SET_DUMPABLE, 0
+    except (OSError, AttributeError):
+        print("keeper: could not make itself non-dumpable", file=sys.stderr, flush=True)
+    k = Keeper(root_uids)
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    old = os.umask(0o177)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(path)
+    os.umask(old)
+    s.listen(16)
+    print(f"keeper: listening on {path}; flag {'ON' if flag_on() else 'off'} ({FLAG_F})", file=sys.stderr, flush=True)
+
+    def one(c):
+        try:
+            c.settimeout(5)
+            uid = peer_uid(c)
+            buf = b""
+            while not buf.endswith(b"\n") and len(buf) < 8192:
+                b = c.recv(4096)
+                if not b:
+                    break
+                buf += b
+            try:
+                req = json.loads(buf or b"{}")
+                out = k.handle(req if isinstance(req, dict) else {}, uid)
+            except ValueError:
+                out = {"error": "bad request"}
+            c.sendall((json.dumps(out) + "\n").encode())
+        except OSError:
+            pass
+        finally:
+            c.close()
+    while True:
+        c, _ = s.accept()
+        threading.Thread(target=one, args=(c,), daemon=True).start()
+
+
+def call(req, path=None, timeout=3):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(path or sock_path())
+        s.sendall((json.dumps(req) + "\n").encode())
+        buf = b""
+        while not buf.endswith(b"\n"):
+            b = s.recv(65536)
+            if not b:
+                break
+            buf += b
+        return json.loads(buf or b"{}")
+    except (OSError, ValueError) as e:
+        return {"error": f"owner keeper not reachable ({e.__class__.__name__}): systemctl --user status tokenbaton-owner-keeper"}
+    finally:
+        s.close()
+
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__.strip()); return 0
+    if a[0] == "keeper":
+        roots = [0]
+        if "--test-root-uid" in a:                    # tests only: a scratch socket whose caller counts as root
+            if not os.environ.get("TOKENBATON_OWNER_SOCK"):
+                sys.exit("--test-root-uid needs a scratch TOKENBATON_OWNER_SOCK")
+            roots.append(int(a[a.index("--test-root-uid") + 1]))
+        serve(sock_path(), roots); return 0
+    if a[0] == "status":
+        r = call({"op": "ping"})
+        print(f"flag: {'ON' if flag_on() else 'off'} ({FLAG_F})")
+        print(f"keeper: {'up, %d paired, %d waiting' % (r['devices'], r['pending']) if r.get('ok') else r.get('error')}")
+        return 0 if r.get("ok") else 1
+    if a[0] == "approve" and len(a) > 1:
+        r = call({"op": "approve", "code": a[1]})
+    elif a[0] == "list":
+        r = call({"op": "list"})
+        if r.get("ok"):
+            for d in r["devices"]:
+                print(f"paired  {d['id']}  {time.strftime('%Y-%m-%d %H:%M', time.localtime(d['t']))}  {d['ip']}  {d['ua'][:70]}  (by {d['by']})")
+            for p in r["pending"]:
+                print(f"waiting {p['code']}  {p['ip']}  {p['ua'][:70]}")
+            return 0
+    elif a[0] == "revoke" and len(a) > 1:
+        r = call({"op": "revoke", "dev": a[1]})
+    else:
+        print(__doc__.strip(), file=sys.stderr); return 2
+    print(json.dumps(r))
+    return 0 if r.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
