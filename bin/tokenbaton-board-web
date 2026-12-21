@@ -431,6 +431,32 @@ def meta_pop(pid, *keys):
             meta_save(m)
 
 
+def meta_server_check():
+    """tmux numbers panes from %0 again in every new server, so after a restart of it (a reboot, a planned restart) the
+    entries here are other panes' (live 2026-12-20: the new %0, a bare shell, came up named and archived as a dead
+    session). When the server isn't the one they were made under they are dropped, kept once in board-web.prev.json,
+    and the starts new_dup remembers go too. No server, or the first look ever: nothing is dropped"""
+    srv = board.tmux("display-message", "-p", "#{start_time}:#{pid}").strip()
+    if not re.fullmatch(r"\d+:\d+", srv):
+        return False
+    with _meta_lock:
+        m = meta_load()
+        old = m.get("server")
+        if old == srv:
+            return False
+        if old:
+            with open(re.sub(r"\.json$", "", META_F) + ".prev.json", "w") as f:
+                json.dump(m, f, ensure_ascii=False, indent=1)
+            print(f"tmux: a new server ({srv}, was {old}): {len(m['panes'])} names, groups and flags of its panes dropped", flush=True)
+            m["panes"] = {}
+        m["server"] = srv
+        meta_save(m)
+    if old:
+        with _new_started_lock:
+            _new_started[:] = [e for e in _new_started if e["pid"] is None]
+    return bool(old)
+
+
 def meta_prune(live):
     with _meta_lock:
         m = meta_load()
@@ -1681,6 +1707,7 @@ def monitor():
     """every few seconds: record each pane's state changes as events"""
     while True:
         try:
+            meta_server_check()
             ss, meta = sessions(), meta_load()["panes"]
             live = set()
             new = []
@@ -3132,6 +3159,7 @@ def new_session(req):
     board.tmux("send-keys", "-t", pid, *board.lit(cmd))
     board.tmux("send-keys", "-t", pid, "Enter")
     tags = [t.strip() for t in str(req.get("tags") or "").split(",") if t.strip()][:8]
+    meta_server_check()                             # a new tmux server: what its pane ids meant before goes first
     meta_update(pid, label=name or None, auto=False if name else None,
                 group=str(req.get("group") or "").strip()[:24] or None, tags=tags or None)
     return pid
