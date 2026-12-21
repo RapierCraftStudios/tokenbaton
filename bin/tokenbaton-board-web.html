@@ -1840,7 +1840,11 @@ addEventListener("resize", () => AC.close()); addEventListener("blur", () => AC.
 
 
 // ── copilot: side panel. It reads your sessions; anything it wants done becomes a card you approve ──
-const COP = {open: !POP && (matchMedia("(max-width:699px)").matches || LS("baton.cop", false)), busy: false, items: null, w: LS("baton.copw", 420), exp: new Set(), v: 0,
+// a phone opens into the chat, unless it is coming back (a discarded tab reloaded, within 2 hours) to a view where the
+// owner had closed it (a session, the list): then that view comes back, not the chat over it (owner 2026-12-21)
+const COP_BACK = (() => { try { const r = JSON.parse(sessionStorage.getItem("baton.resume") || "null") || JSON.parse(localStorage.getItem("baton.resume") || "null");
+  return r && Date.now() - r.t < 2 * 3600e3 && typeof r.cop === "boolean" ? r.cop : null; } catch (e) { return null; } })();
+const COP = {open: !POP && (matchMedia("(max-width:699px)").matches ? COP_BACK ?? true : LS("baton.cop", false)), busy: false, items: null, w: LS("baton.copw", 420), exp: new Set(), v: 0,
   cur: LS("baton.copcur", "")};     // which copilot the panel shows: "" the main one, else a project copilot's key
 // per-project copilots: every copilot call names the one the panel shows
 const copQ = (pre = "?") => COP.cur ? `${pre}cop=${encodeURIComponent(COP.cur)}` : "";
@@ -1930,13 +1934,13 @@ function copToggle(on = !COP.open) {
   COP.open = on; localStorage.setItem("baton.cop", JSON.stringify(on));
   $("#bodyel").classList.toggle("copon", on); $("#copbtn").classList.toggle("on", on);
   document.documentElement.style.setProperty("--copw", COP.w + "px");
-  if (on) { if (!COP.items) copLoad(); syncDraft(); decDraw(); if (!phone()) setTimeout(() => $("#copin")?.focus(), 30); }   // a phone: no keyboard over the panel until asked for
+  if (on) { if (!COP.items) copLoad(); else if (COP.stale) copLoad(true); syncDraft(); decDraw(); if (!phone()) setTimeout(() => $("#copin")?.focus(), 30); }   // a phone: no keyboard over the panel until asked for
   vvSync();
   copLiveSync();
   setTimeout(() => { render(true); redrawAll(); syncStream(); }, 60);
 }
-async function copLoad() {
-  COP.items = []; COP.loading = true; const k0 = COP.cur;
+async function copLoad(keep) {      // keep: what's on screen stays until the server's answer replaces it (and stays if none comes)
+  if (!keep || !COP.items) COP.items = []; COP.loading = true; COP.stale = false; const k0 = COP.cur;
   try { const h = await api("/api/copilot/history" + copQ()); if (COP.cur !== k0) return;   // switched meanwhile: that load wins
     COP.items = h.items.map(it => ({k: it.k, t: it.t, id: it.id, lines: it.k === "wake" ? wakeLines(it.t) : undefined, acts: [], activity: it.activity, at: it.at, corr: it.corr}));
     COP.items.forEach((it, i) => { if (it.k === "ai" && COP.items[i + 1]?.corr) it.corrected = true; }); var run = h.run; } catch (e) {}
@@ -1987,6 +1991,21 @@ function copLiveWake(e) {
   if (LIVE.es.readyState === 2 || Date.now() - (LIVE.last || 0) > (e ? 20000 : 40000)) { LIVE.es.close(); LIVE.es = null; LIVE.opened = false; copLiveSync(); copAutoSync(true); }
 }
 document.addEventListener("visibilitychange", copLiveWake); addEventListener("online", copLiveWake);
+// back in view after the page was away (a phone's app switch or locked screen, a frozen page, a bfcache restore): the
+// conversation again from the server, so the turns that happened meanwhile (from the computer, a wake) show. What's on
+// screen stays until the answer is in; a closed panel is only marked, and loads when it opens. Events only: no polling
+let copAway = 0;
+function copBack(e) {
+  if (document.hidden) { copAway = copAway || Date.now(); return; }
+  if (!copAway && !e?.persisted && e?.type !== "resume") return;
+  copAway = 0;
+  if (!COP.items) return;
+  if (!COP.open || COP.busy || COP.loading) { COP.stale = true; return; }
+  copLoad(true);
+}
+const copGone = () => { copAway = copAway || Date.now(); };
+document.addEventListener("visibilitychange", copBack); document.addEventListener("freeze", copGone); document.addEventListener("resume", copBack);
+addEventListener("pagehide", copGone); addEventListener("pageshow", e => { if (e.persisted) copBack(e); });
 setInterval(copLiveWake, 10000);          // in view too: a stream that died without a word (two missed pings) is replaced
 function copWakeEvent(ev) {
   if (!COP.items) return;
@@ -8287,7 +8306,7 @@ const resumeScrollers = () => [["rail", $(".rlist")], ["ovw", $("#ovw:not(.hidde
   ...$$(".panel[data-key]").flatMap(p => [["pb:" + p.dataset.key, $(".pb", p)], ["term:" + p.dataset.key, $(".scrwrap", p)]])].filter(x => x[1]);
 function resumeSave() {
   if (POP) return;
-  const r = {t: Date.now(), mob: phone() ? mobId : null, mode: ws.mode, scroll: {}, focus: null};
+  const r = {t: Date.now(), mob: phone() ? mobId : null, mode: ws.mode, cop: COP.open, scroll: {}, focus: null};
   for (const [k, el] of resumeScrollers()) if (el.scrollHeight > el.clientHeight + 8 && el.scrollTop + el.clientHeight < el.scrollHeight - 8) r.scroll[k] = Math.round(el.scrollTop);
   const a = document.activeElement;
   if (a && /^(TEXTAREA|INPUT)$/.test(a.tagName) && a.type !== "checkbox") {

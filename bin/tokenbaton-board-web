@@ -10563,6 +10563,9 @@ def cop_history():
     """the visible copilot conversation from its transcript, for a page reload"""
     sid = cop_state().get("sid")
     path = transcript_path(sid) if sid else None
+    if TEST_MODE and sid:                    # a stand-in copilot may keep its transcript in the test home
+        f = os.path.join(ACC, "test-transcripts", sid + ".jsonl")
+        path = f if os.path.exists(f) else path
     if not path:
         return []
     out, acts, ai_ = [], cop_acts_load(cop=cop_key()), 0
