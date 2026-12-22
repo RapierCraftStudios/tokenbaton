@@ -1083,7 +1083,7 @@ def recent_dirs(info):
         d = i["cwd"]
         if d not in seen and d.startswith(HOME):
             seen.add(d); out.append(d)
-    proj = os.path.join(HOME, "Projects")
+    proj = projects_dir()
     try:
         ds = [os.path.join(proj, n) for n in os.listdir(proj)]
         ds = [d for d in ds if os.path.isdir(d) and not os.path.basename(d).startswith(".")]

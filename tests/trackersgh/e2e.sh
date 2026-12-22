@@ -16,6 +16,11 @@ PORT="${TRACKERSGH_PORT:-7497}" H="$TOKENBATON_TEST_HOME"
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
 G="$(mktemp -d)"; mkdir -p "$G/bin"
 cp tests/trackersgh/gh "$G/bin/gh"; G="$G/bin"
+# what /api/sessions shows of this machine, held still: accounts with fixed usage meters (the real ones move all day),
+# one project folder (the list is ordered by when each last changed), no reports
+A="$(dirname "$G")"; mkdir -p "$A/acc" "$A/projects/app" "$A/reports"
+for n in 1 2; do echo "$((n * 20)) $(( $(date +%s) + 86400 )) 40 $(( $(date +%s) + 5 * 86400 )) $(date +%s)" > "$A/acc/live.$n"; done
+export TOKENBATON_TEST_PROJECTS="$A/projects" TOKENBATON_REPORTS="$A/reports"
 export PATH="$G:$PATH"                       # the instance inherits it: the fake gh first
 export TOKENBATON_TRACK_GH_MIN=1 TOKENBATON_TRACK_GH_MAX=3 TOKENBATON_TRACK_GH_TICK=0.5
 N="nice -n19 ionice -c3"
@@ -26,7 +31,7 @@ start() {   # start [TRACK_GH value]: a fresh instance, a fresh fake gh log
   for i in $(seq 1 60); do ss -ltn "sport = :$PORT" | grep -q LISTEN || break; sleep 0.5; done   # the old one let go of the port
   export TOKENBATON_TRACK_GH="$1"
   for try in 1 2 3; do
-    URL="$(bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
+    URL="$(TOKENBATON_HOME="$A/acc" bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
     for i in $(seq 1 40); do curl -sf -o /dev/null -H "Cookie: bt=$(cat "$H/board-web.token")" "$BASE/api/sessions" && return 0; sleep 0.5; done
     echo "instance did not come up (try $try); retrying" >&2; stop; sleep 5     # a busy machine: the old one may still hold the port
   done

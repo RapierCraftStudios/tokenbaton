@@ -114,8 +114,14 @@ if mode == "scenario":
     tj = os.path.join(home, "copilot", "trackers.json")
     mt = os.stat(tj).st_mtime_ns
     etags, bodies = set(), 0
+    B0 = sessions()[2]
+    ok([(a["p5"], a["p7"]) for a in B0["harnesses"][0]["accounts"]] == [(20, 40), (40, 40)] and any(d.endswith("/projects/app") for d in B0["dirs"])
+       and not any(d.startswith("~/Projects/") for d in B0["dirs"]), "the instance shows the test's own accounts and projects, not this machine's")
     for i in range(10):
         st, et, j = sessions(); etags.add(et); bodies += 1
+        moved = [q for q in j if q != "now" and j[q] != B0.get(q)]
+        if moved:
+            print("   changed since the hold began:", moved)
         time.sleep(1.2)
     ok(len(etags) == 1 and None not in etags, f"/api/sessions ETag unchanged over {bodies} polls / 12 s with no GitHub change ({len(etags)} distinct)")
     st, et2, _ = sessions(extra={"If-None-Match": next(iter(etags))})
@@ -129,6 +135,7 @@ if mode == "scenario":
     # merged -> done polling
     state(pr_state("MERGED", "SUCCESS"))
     until(lambda: note("k1", "was merged") and note("k2", "was merged"), "merged note on both")
+    ok(sessions()[1] != et2, "the control: a tracker's change does change the ETag")
     T = trackers()
     ok(T["k1"]["note"] == "PR Acme/app#7 was merged" and T["k1"]["status"] == "on track", f"merged note ({T['k1']['note']!r}, status {T['k1']['status']})")
     time.sleep(1.5)
