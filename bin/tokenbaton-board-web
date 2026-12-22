@@ -1911,15 +1911,47 @@ REPORT_GH_JS = (b'<script>/* baton: a GitHub link opens baton\'s own view of it,
                 b'e.preventDefault();parent.postMessage({src:"baton-report",t:"gh",url:a.href},"*")})})();</script>')
 
 
-def report_inject(body):
-    """a report page with REPORT_GH_JS: right after <head> (or <html>, or at the very start)"""
+# A report that frames pages of its own (an email gallery: <iframe sandbox="" src="messages/1.html">). Report pages are
+# framable by baton only (frame-ancestors 'self'), but the browser checks every page above a frame, and the report itself
+# has an opaque origin: no frame-ancestors value matches that, not baton's address, not even '*' (Chromium and WebKit,
+# 2026-12-22), so nested pages were white boxes. Nothing in the request tells them from another site's frame either (no
+# Referer from an opaque page in Chromium, no Sec-Fetch-* over plain HTTP). So the report's own script points its frames,
+# and links into them, at /r/<key>-<nested key>/...: the same files, as sandboxed as ever, without frame-ancestors. The
+# nested key is per device and only handed out inside a report page, which no other site can read; what a nested page
+# refers to by a relative address stays under it, so its files, links and own frames work too, scripts or not.
+REPORT_FRAMES_JS = (b'<script>/* baton: this report\'s own pages may be shown in its frames */(function(){var K="%s",'
+                    rb'm=/^(https?:\/\/[^\/]+\/r\/[0-9a-f]{20})\//.exec(location.href);if(!m)return;var P=m[1]+"/",N=m[1]+"-"+K+"/";'
+                    b'function to(u){try{var x=new URL(u,document.baseURI).href;return x.indexOf(P)===0?N+x.slice(P.length):u}catch(e){return u}}'
+                    # a frame made by script: its address is set right before the first request; the observer has the rest
+                    b'var I=HTMLIFrameElement.prototype,d=Object.getOwnPropertyDescriptor(I,"src"),sa=I.setAttribute;'
+                    b'Object.defineProperty(I,"src",{configurable:true,enumerable:true,get:d.get,set:function(v){d.set.call(this,to(v))}});'
+                    b'I.setAttribute=function(k,v){return sa.call(this,k,/^src$/i.test(k)?to(v):v)};'
+                    b'function fix(f){var u=f.src;if(u&&u.indexOf(P)===0)f.src=N+u.slice(P.length)}'
+                    b'new MutationObserver(function(l){l.forEach(function(r){if(r.type==="attributes")return fix(r.target);'
+                    b'r.addedNodes.forEach(function(n){if(n.nodeType!==1)return;if(n.matches("iframe,frame"))fix(n);'
+                    b'else if(n.firstElementChild)n.querySelectorAll("iframe,frame").forEach(fix)})})})'
+                    b'.observe(document,{childList:true,subtree:true,attributes:true,attributeFilter:["src"]});'
+                    b'addEventListener("click",function(e){var a=e.target&&e.target.closest&&e.target.closest("a[href][target]");'
+                    b'if(a&&a.target&&a.target[0]!=="_"&&a.href.indexOf(P)===0)a.href=N+a.href.slice(P.length)},true)})();</script>')
+
+
+def report_inject(body, nkey=""):
+    """a report page with baton's scripts: right after <head> (or <html>, or at the very start). nkey: the key its own
+    frames get; without one (a page inside such a frame) nothing is added: its parent is the report, not baton"""
+    if not nkey:
+        return body
     m = re.search(rb"<head\b[^>]*>", body[:20000], re.I) or re.search(rb"<html\b[^>]*>", body[:20000], re.I)
     i = m.end() if m else 0
-    return body[:i] + REPORT_GH_JS + body[i:]
+    return body[:i] + REPORT_FRAMES_JS % nkey.encode() + REPORT_GH_JS + body[i:]
 
 
 def rkey():
     return hmac.new(token().encode(), b"baton-reports", hashlib.sha256).hexdigest()[:20]
+
+
+def rkey_nested(peer):
+    """the key a report's own frames get on this device (see REPORT_FRAMES_JS)"""
+    return hmac.new(token().encode(), b"baton-reports-nested|" + str(peer).encode(), hashlib.sha256).hexdigest()[:20]
 
 
 def web_target(s, cwd=""):
@@ -17083,11 +17115,13 @@ class H(BaseHTTPRequestHandler):
 
     def report(self, path):
         """a file under ~/reports for a web tile: /r/<key>/<path>. Sandboxed (opaque origin, scripts allowed) and
-        framable by baton only; a folder serves its index.html"""
-        m = re.match(r"^/r/([0-9a-f]{20})(/.*)?$", path)
-        if not m or not hmac.compare_digest(m.group(1), rkey()):
+        framable by baton only; a folder serves its index.html. /r/<key>-<nested key>/<path>: the same file inside one
+        of a report's own frames (REPORT_FRAMES_JS), as sandboxed"""
+        m = re.match(r"^/r/([0-9a-f]{20})(?:-([0-9a-f]{20}))?(/.*)?$", path)
+        nkey, nested = rkey_nested(self.peer()), bool(m and m.group(2))
+        if not m or not hmac.compare_digest(m.group(1), rkey()) or nested and not hmac.compare_digest(m.group(2), nkey):
             return self.reply("not here", "text/plain", 404)
-        rel = unquote(m.group(2) or "/")
+        rel = unquote(m.group(3) or "/")
         f = os.path.realpath(os.path.join(REPORTS, rel.lstrip("/")))
         if f != REPORTS and not f.startswith(REPORTS + os.sep):
             return self.reply("not here", "text/plain", 404)
@@ -17103,12 +17137,12 @@ class H(BaseHTTPRequestHandler):
             ctype += "; charset=utf-8"
         body = open(f, "rb").read()
         if ctype.startswith("text/html"):
-            body = report_inject(body)
+            body = report_inject(body, "" if nested else nkey)
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox "
-                         "allow-modals allow-downloads; frame-ancestors 'self'")
+                         "allow-modals allow-downloads" + ("" if nested else "; frame-ancestors 'self'"))
         self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
         self.send_header("Cross-Origin-Embedder-Policy", "credentialless")
         self.send_header("X-Content-Type-Options", "nosniff")

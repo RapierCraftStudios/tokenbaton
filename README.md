@@ -266,7 +266,10 @@ Kinds come from a small registry (`batonPanels.register(name, def)` in the page)
   redrawn in place when a new version with the same id arrives (e.g. a `live-board`). The tile has the version picker,
   Edit, PNG, ⧉ (move it into a tab of its own, "Board") and ▤ (the old Sketch panel, which phones still use).
 - **web**: a page under `~/reports` (the report server on :7460), served by baton itself at `/r/<key>/...` so it works
-  over HTTPS too, sandboxed (an opaque origin with no way into baton's API). ⟳ reloads it, ↗ opens it full size.
+  over HTTPS too, sandboxed (an opaque origin with no way into baton's API) and framable by baton only. ⟳ reloads it, ↗
+  opens it full size. A report may frame pages of its own (`<iframe sandbox="" src="messages/1.html">`): baton's script
+  in the report points those frames at `/r/<key>-<nested key>/...`, the same files, still sandboxed, because no
+  `frame-ancestors` value matches the sandboxed report above them. Test: `tests/webtile/e2e.sh`.
 - **gh**: baton's own read-only view of a GitHub Actions run (`owner/repo#run/<id>`: job graph by `needs`, each
   job's steps and durations, failing jobs with their annotations and failing tests up top, the selected job's log
   tail) or a pull request (`owner/repo#pr/<n>`: Conversation with the description as GitHub renders it, sanitised
