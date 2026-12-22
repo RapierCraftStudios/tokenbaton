@@ -6,7 +6,7 @@
 # SHOT=<dir> keeps its screenshots.   tests/projcop/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-I=projcop
+I="${PROJCOP_INSTANCE:-projcop}"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="projcop e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_COP_FAKE="$PWD/tests/tray/fake-cop.py" TOKENBATON_BOARD_AUTOLABEL=0
