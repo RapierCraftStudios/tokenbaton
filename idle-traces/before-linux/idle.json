@@ -1,0 +1,269 @@
+{
+ "desktop working tiles": {
+  "frames": 15.027,
+  "begin": 0.124,
+  "paint": 0,
+  "raster": 0,
+  "submit": 0,
+  "swap": 30.055,
+  "impl": 61.103,
+  "gpuMBs": 0,
+  "rcpu": 6.864,
+  "gcpu": 168.351,
+  "anims": {
+   "breathe on span.d.busy running xInfinity": [
+    4,
+    0
+   ]
+  },
+  "only": {
+   "(none)": {
+    "frames": 0,
+    "begin": 0,
+    "paint": 0,
+    "raster": 0,
+    "submit": 0,
+    "swap": 0,
+    "impl": 0,
+    "gpuMBs": 0,
+    "rcpu": 0.331,
+    "gcpu": 2.65
+   },
+   "breathe": {
+    "frames": 58.209,
+    "begin": 0.166,
+    "paint": 0.332,
+    "raster": 0.166,
+    "submit": 0,
+    "swap": 116.418,
+    "impl": 59.867,
+    "gpuMBs": 0,
+    "rcpu": 4.646,
+    "gcpu": 182.512
+   }
+  }
+ },
+ "desktop terminals": {
+  "frames": 0.249,
+  "begin": 0.249,
+  "paint": 0.497,
+  "raster": 0.249,
+  "submit": 0,
+  "swap": 0.497,
+  "impl": 1.119,
+  "gpuMBs": 0,
+  "rcpu": 0.747,
+  "gcpu": 8.966,
+  "anims": {},
+  "only": {
+   "(none)": {
+    "frames": 0.166,
+    "begin": 0.166,
+    "paint": 0.332,
+    "raster": 0.166,
+    "submit": 0,
+    "swap": 0.332,
+    "impl": 0.498,
+    "gpuMBs": 0,
+    "rcpu": 1.825,
+    "gcpu": 17.09
+   }
+  }
+ },
+ "desktop typing in a tile": {
+  "frames": 3.733,
+  "begin": 2.115,
+  "paint": 0,
+  "raster": 0,
+  "submit": 0,
+  "swap": 7.465,
+  "impl": 60.221,
+  "gpuMBs": 0,
+  "rcpu": 3.978,
+  "gcpu": 17.031,
+  "anims": {
+   "blink on span.cur running xInfinity": [
+    1,
+    0
+   ]
+  },
+  "only": {
+   "(none)": {
+    "frames": 0,
+    "begin": 2.323,
+    "paint": 0,
+    "raster": 0,
+    "submit": 0,
+    "swap": 0,
+    "impl": 4.646,
+    "gpuMBs": 0,
+    "rcpu": 3.317,
+    "gcpu": 7.131
+   },
+   "blink": {
+    "frames": 3.484,
+    "begin": 2.323,
+    "paint": 0.332,
+    "raster": 0.664,
+    "submit": 0,
+    "swap": 6.969,
+    "impl": 60.063,
+    "gpuMBs": 0,
+    "rcpu": 3.82,
+    "gcpu": 24.082
+   }
+  }
+ },
+ "desktop More menu": {
+  "frames": 55.666,
+  "begin": 0.497,
+  "paint": 0.746,
+  "raster": 0.87,
+  "submit": 0,
+  "swap": 56.039,
+  "impl": 60.139,
+  "gpuMBs": 0,
+  "rcpu": 5.348,
+  "gcpu": 11.692,
+  "anims": {
+   "breathe on span.d.busy running xInfinity": [
+    1,
+    0
+   ]
+  },
+  "only": {
+   "(none)": {
+    "frames": 0.166,
+    "begin": 0.166,
+    "paint": 0.332,
+    "raster": 0.166,
+    "submit": 0,
+    "swap": 0.332,
+    "impl": 0.497,
+    "gpuMBs": 0,
+    "rcpu": 0.995,
+    "gcpu": 12.436
+   },
+   "breathe": {
+    "frames": 59.068,
+    "begin": 0.332,
+    "paint": 0.664,
+    "raster": 0.332,
+    "submit": 0,
+    "swap": 59.399,
+    "impl": 60.063,
+    "gpuMBs": 0,
+    "rcpu": 6.135,
+    "gcpu": 10.778
+   }
+  }
+ },
+ "desktop inbox": {
+  "frames": 0.124,
+  "begin": 0.373,
+  "paint": 0.249,
+  "raster": 0.124,
+  "submit": 0,
+  "swap": 0.249,
+  "impl": 0.747,
+  "gpuMBs": 0,
+  "rcpu": 1.244,
+  "gcpu": 13.433,
+  "anims": {},
+  "only": {
+   "(none)": {
+    "frames": 0,
+    "begin": 0.166,
+    "paint": 0,
+    "raster": 0,
+    "submit": 0,
+    "swap": 0,
+    "impl": 0.498,
+    "gpuMBs": 0,
+    "rcpu": 0.332,
+    "gcpu": 0
+   }
+  }
+ },
+ "desktop copilot open": {
+  "frames": 2.115,
+  "begin": 2.24,
+  "paint": 0.249,
+  "raster": 0.498,
+  "submit": 0,
+  "swap": 2.24,
+  "impl": 4.479,
+  "gpuMBs": 0,
+  "rcpu": 2.114,
+  "gcpu": 26.741,
+  "anims": {},
+  "only": {
+   "(none)": {
+    "frames": 2.157,
+    "begin": 2.322,
+    "paint": 0,
+    "raster": 0,
+    "submit": 0,
+    "swap": 2.157,
+    "impl": 5.474,
+    "gpuMBs": 0,
+    "rcpu": 0.829,
+    "gcpu": 0.332
+   }
+  }
+ },
+ "phone": {
+  "frames": 0,
+  "begin": 0.249,
+  "paint": 0,
+  "raster": 0,
+  "submit": 0,
+  "swap": 0,
+  "impl": 0.498,
+  "gpuMBs": 0,
+  "rcpu": 0.373,
+  "gcpu": 0.249,
+  "anims": {},
+  "only": {
+   "(none)": {
+    "frames": 0,
+    "begin": 0.166,
+    "paint": 0,
+    "raster": 0,
+    "submit": 0,
+    "swap": 0,
+    "impl": 0.332,
+    "gpuMBs": 0,
+    "rcpu": 0.166,
+    "gcpu": 0
+   }
+  }
+ },
+ "phone copilot": {
+  "frames": 0,
+  "begin": 0.124,
+  "paint": 0,
+  "raster": 0,
+  "submit": 0,
+  "swap": 0,
+  "impl": 0.248,
+  "gpuMBs": 0,
+  "rcpu": 0.498,
+  "gcpu": 0.124,
+  "anims": {},
+  "only": {
+   "(none)": {
+    "frames": 0,
+    "begin": 0.332,
+    "paint": 0,
+    "raster": 0,
+    "submit": 0,
+    "swap": 0,
+    "impl": 0.664,
+    "gpuMBs": 0,
+    "rcpu": 0.497,
+    "gcpu": 0
+   }
+  }
+ }
+}

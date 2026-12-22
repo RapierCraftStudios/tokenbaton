@@ -1,0 +1,11 @@
+desktop working tiles             frames 60.305 · begin 0 · paint 0 · raster 0 · submit 0 · swap 60.305 · impl 60.305 · gpuMBs 1.826 · rcpu 6.137 · gcpu 12.273
+     breathe on span.d.busy running xInfinity: 4 on screen, 0 off
+desktop terminals                 frames 0 · begin 0.125 · paint 0 · raster 0 · submit 0 · swap 0 · impl 0.25 · gpuMBs 0.008 · rcpu 0.669 · gcpu 0.268
+desktop typing in a tile          frames 3.371 · begin 2.372 · paint 0.25 · raster 1.998 · submit 0 · swap 3.371 · impl 60.05 · gpuMBs 0.145 · rcpu 1.87 · gcpu 2.446
+     blink on span.cur running xInfinity: 1 on screen, 0 off
+desktop More menu                 frames 60.125 · begin 0.5 · paint 0.75 · raster 2.875 · submit 0 · swap 60.125 · impl 60.125 · gpuMBs 2.332 · rcpu 5.182 · gcpu 3.599
+     breathe on span.d.busy running xInfinity: 1 on screen, 0 off
+desktop inbox                     frames 0.5 · begin 0.5 · paint 1 · raster 1 · submit 0 · swap 0.5 · impl 1.375 · gpuMBs 0.015 · rcpu 1.008 · gcpu 0
+desktop copilot open              frames 60.315 · begin 2.248 · paint 0 · raster 0 · submit 0 · swap 60.315 · impl 60.315 · gpuMBs 3.289 · rcpu 9.512 · gcpu 5.561
+phone                             frames 0 · begin 0.125 · paint 0 · raster 0 · submit 0 · swap 0 · impl 0.25 · gpuMBs 0.001 · rcpu 0.581 · gcpu 0
+phone copilot                     frames 0.125 · begin 0.25 · paint 0.25 · raster 1 · submit 0 · swap 0.125 · impl 0.75 · gpuMBs 0.005 · rcpu 0.988 · gcpu 0.282
