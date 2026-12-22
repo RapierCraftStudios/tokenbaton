@@ -5467,7 +5467,7 @@ function fdPanel(r) {
 
 function renderWork() {
   const el = $("#ovw");
-  if (!WK) { el.innerHTML = `<div class="wkload">acquiring telemetry…</div>`; loadWork(); return; }
+  if (!WK) { setHtml(el, `<div class="wkload">acquiring telemetry…</div>`); loadWork(); return; }
   const R = WK.repos, nowS = WK.now, day = 86400, sess = id => byId(id);
   const allPR = R.flatMap((r, i) => (r.gh?.prs || []).map(p => ({...p, repo: r, ri: i})));
   const human = allPR.filter(p => !p.bot);
@@ -5547,7 +5547,7 @@ function renderWork() {
       ` : ""}
     </section>`;
   });
-  const st = el.scrollTop; el.innerHTML = h; el.scrollTop = st; tickClock();
+  const st = el.scrollTop; setHtml(el, h); el.scrollTop = st; tickClock();
 }
 function tickClock() { const c = document.getElementById("mclk"); if (c) { const d = new Date(); c.textContent = `${d.toLocaleTimeString([], {hour12: false})} · UTC ${d.toISOString().slice(11, 19)}`; } }
 setInterval(() => { if (ws.mode === "work" && !document.hidden) tickClock(); }, 1000);
@@ -5556,7 +5556,7 @@ const mctip = document.createElement("div"); mctip.id = "mctip"; document.body.a
 document.addEventListener("mousemove", e => {
   const t = e.target.closest?.("#ovw [data-tip]");
   if (!t || !t.dataset.tip) { mctip.style.display = "none"; return; }
-  if (mctip._for !== t) { mctip.textContent = t.dataset.tip; mctip._for = t; }
+  if (mctip._for !== t || mctip.textContent !== t.dataset.tip) { mctip.textContent = t.dataset.tip; mctip._for = t; }
   mctip.style.display = "block";
   const w = mctip.offsetWidth, hh = mctip.offsetHeight;
   mctip.style.left = Math.min(innerWidth - w - 8, e.clientX + 14) + "px"; mctip.style.top = (e.clientY + hh + 20 > innerHeight ? e.clientY - hh - 10 : e.clientY + 16) + "px";
@@ -6470,7 +6470,7 @@ function renderKeybar() {
   const w = waiting().length, html = `<span class="mode-l ${["NAV", "VIEW", "TILE", "LIST"].includes(label) ? "nav" : ""}">${label}</span>`
     + keys.map(k => `<span class="k" data-kb="${k}"><b>${KB[k][0]}</b>${KB[k][1]}</span>`).join("")
     + `<span class="sp"></span><span class="r">${w} waiting · ${D.sessions.length} sessions</span><span class="r ${$("#live").classList.contains("off") ? "" : "on"}">${$("#live").classList.contains("off") ? "○ offline" : "● live"}</span><span class="r">${HHMM.format(new Date())}</span>`;
-  const kb = $("#keybar"); if (kb.dataset.h !== html) { kb.innerHTML = html; kb.dataset.h = html; }
+  setHtml($("#keybar"), html);
 }
 const QORD = {ask: 0, idle: 1, busy: 2, job: 3, gone: 4};
 // the header's counts, in one pass over the sessions a poll gave (archived ones never count; closed ones neither)
@@ -6541,15 +6541,40 @@ $("#hmenu").addEventListener("click", e => {
   else if (k === "voiceset") voiceLoad().then(v => v.openDrawer()).catch(() => {});
   else if (k === "voice") { if (prev?.isConnected && prev !== document.body && !prev.closest("header.top, #hmenu")) prev.focus(); voiceLoad().then(v => v.click($("#micbtn"), {})).catch(() => {}); }
 });
+// el's HTML becomes `html` by changing only what differs. Every node replaced is several events on the desktop app's main thread
+// while Voice Access or a screen reader runs (tests/freeze/redraws.sh counts them), and a list redrawn for one new number was
+// thousands. Rows are matched by their id, everything else by place; what a listener put on a kept element stays on it.
+function setHtml(el, html) {
+  if (el._html === html && el.firstChild) return;
+  const t = document.createElement("template"); t.innerHTML = html; morphKids(el, t.content); el._html = html;
+}
+const morphKey = n => n.nodeType === 1 ? n.id || n.getAttribute("data-id") || n.getAttribute("data-wt") || n.getAttribute("data-g") || "" : "";
+const morphSame = (a, b) => a.nodeType === b.nodeType && a.nodeName === b.nodeName && morphKey(a) === morphKey(b);
+const morphIn = (from, n) => { while (from && !morphSame(from, n)) from = from.nextSibling; return from; };       // n's match, from here on
+function morphKids(a, b) {
+  let c = a.firstChild;
+  for (let n = b.firstChild, nx; n; n = nx) {
+    nx = n.nextSibling;
+    while (c && !morphSame(c, n) && !morphIn(nx, c)) { const x = c.nextSibling; c.remove(); c = x; }     // gone from the new list
+    const m = morphIn(c, n);
+    if (!m) { a.insertBefore(n, c); continue; }
+    if (m === c) c = c.nextSibling; else a.insertBefore(m, c);
+    if (m.nodeType !== 1) { if (m.data !== n.data) m.data = n.data; continue; }
+    for (const {name, value} of n.attributes) if (m.getAttribute(name) !== value) m.setAttribute(name, value);
+    if (m.attributes.length > n.attributes.length) for (const {name} of [...m.attributes]) if (!n.hasAttribute(name)) m.removeAttribute(name);
+    morphKids(m, n);
+  }
+  while (c) { const x = c.nextSibling; c.remove(); c = x; }
+}
 function renderRail() {
   const S = D.sessions, w = waiting().length + unarchReqs().length, b = S.filter(s => s.state === "busy" || s.state === "job").length;
-  $("#rtabs").innerHTML = [["wait", "Waiting", w], ["all", "All", S.length], ["busy", "Working", b], ...(D.archived?.length || railView === "arch" ? [["arch", "Archived", D.archived?.length || 0]] : [])].map(([k, l, c]) =>
-    `<button class="rtab ${railView === k ? "on" : ""}" data-rv="${k}">${l}<b>${c}</b></button>`).join("");
+  setHtml($("#rtabs"), [["wait", "Waiting", w], ["all", "All", S.length], ["busy", "Working", b], ...(D.archived?.length || railView === "arch" ? [["arch", "Archived", D.archived?.length || 0]] : [])].map(([k, l, c]) =>
+    `<button class="rtab ${railView === k ? "on" : ""}" data-rv="${k}">${l}<b>${c}</b></button>`).join(""));
   if (railView === "arch") {
     const A = (D.archived || []).filter(s => !query || (nm(s) + " " + s.cwd + " " + s.group).toLowerCase().includes(query.toLowerCase()));
     const html = `<div class="archhd">Archived sessions keep running in tmux. They stay out of tiles, tabs, the inbox, counts and notifications.</div>`
       + (A.map(archRow).join("") || `<div class="empty" style="padding:40px 10px">Nothing archived.</div>`);
-    if ($("#rlist").dataset.h !== html) { $("#rlist").innerHTML = html; $("#rlist").dataset.h = html; }
+    setHtml($("#rlist"), html);
     return;
   }
   renderPTabs();
@@ -6568,7 +6593,7 @@ function renderRail() {
       if (!shut[g]) html += by[g].map(row).join("");
     }
   }
-  if (renderRail.last !== html) { $("#rlist").innerHTML = html; renderRail.last = html; }
+  setHtml($("#rlist"), html);
 }
 function row(s) {
   const i = phone() ? -1 : slotOf(s.id);
@@ -7795,7 +7820,7 @@ document.addEventListener("toggle", e => {
   const d = e.target.closest?.("details[data-uk]"); if (!d || d.open === UOPEN.has(d.dataset.uk)) return;   // a re-render, not a click
   d.open ? UOPEN.add(d.dataset.uk) : UOPEN.delete(d.dataset.uk);
   localStorage.setItem("baton.usage.open", JSON.stringify([...UOPEN]));
-  renderOverview.last = null;
+  $("#ovw")._html = null;
 }, true);
 function usageHtml(S) {
   const U = USAGE, sm = U && U.summary, L = (U && U.limits) || ACCTS;
@@ -7918,7 +7943,7 @@ function renderOverview() {
     ${rows.map(r => `<tr class="click" data-id="${esc(r.s.id)}"><td class="lbl"><i class="d ${r.s.state}" style="margin-right:8px"></i>${esc(nm(r.s))}</td><td>${esc(r.s.group)}</td>
       <td><span class="st ${r.s.state}">${TAG[r.s.state]}</span></td><td class="n">${r.s.state !== "busy" ? age(r.s.since) : "–"}</td><td class="n">${r.n}</td>
       <td class="n">${r.med !== null ? dur(r.med) : "–"}</td><td class="n">${dur(r.tot)}</td><td>${esc(r.s.acct)}</td></tr>`).join("")}</table>`;
-  if (renderOverview.last !== h) { el.innerHTML = h; renderOverview.last = h; }
+  setHtml(el, h);
 }
 
 // ── dialogs ──
