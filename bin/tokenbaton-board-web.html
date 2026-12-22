@@ -6883,6 +6883,10 @@ function flushScreens() {
   drawMany(list);
   dirtyScr.clear(); keep.forEach(id => dirtyScr.add(id));
 }
+// the terminals' text is aria-hidden: assistive tech (Voice Access, a screen reader) makes the browser mirror every node of the
+// page in its main process, and terminals replace hundreds a second (the desktop app hung for up to 14 s at a time, 2026-12-22).
+// The browser ignores aria-hidden while something inside has the focus, so a link clicked in there doesn't keep it.
+document.addEventListener("focusin", e => { if (e.target.closest?.("pre.scr, pre.sbk")) e.target.blur(); });
 document.addEventListener("mousedown", e => { if (e.button === 0 && e.target.closest?.("#ws pre.scr, #ws pre.sbk")) selHold = e.target.closest(".panel"); });
 addEventListener("mouseup", () => { if (!selHold) return; selHold = null; setTimeout(() => { if (dirtyScr.size && !drawRaf) drawRaf = requestAnimationFrame(flushScreens); }, 30); });
 function syncStream() {
@@ -6937,7 +6941,7 @@ function ttySend(id, keys) {
 function patchTile(p, sl, i) {
   p.classList.add("tile"); p.classList.remove("ptile");
   const s = common(p, sl, i, (s, i) => headHTML(i, "chat") +
-    `<div class="tb"><div class="scrwrap"><pre class="sbk"></pre><pre class="scr"></pre></div><div class="stale">connecting…</div>
+    `<div class="tb"><div class="scrwrap"><pre class="sbk" aria-hidden="true"></pre><pre class="scr" aria-hidden="true"></pre></div><div class="stale">connecting…</div>
        <textarea class="kin" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type into the terminal"></textarea>
        </div>
      <div class="tkeys ${phone() ? "" : "hidden"}"><button class="tk attk" data-attach title="Attach a screenshot, photo or file">${ICON.clip}</button>${tkeys()}</div>`);
