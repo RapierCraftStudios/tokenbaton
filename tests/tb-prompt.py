@@ -366,6 +366,11 @@ OLDW.update(w="")
 board.tmux = board_tmux
 
 # (8) cost: the check is a substring test on the last lines for every other pane
+def first_look():                          # a pane whose text is new: an unchanged one costs next to nothing
+    board._caps.clear(), board.chrome.cache_clear(), board._unsgr.cache_clear()
+    board.scan()
+
+
 for name, text in (("no prompt", p148), ("prompt", tbp)):
     SCREENS.clear(); HOOKS.clear(); SCREENS["%1"] = text; HOOKS["%1"] = ("idle", datetime.datetime.now())
     scr = [l.rstrip() for l in board.unlink(text.split("\n"))]
@@ -374,7 +379,7 @@ for name, text in (("no prompt", p148), ("prompt", tbp)):
     gate = lambda: scr and "q to quit:" in scr[-1] or len(scr) > 1 and "q to quit:" in scr[-2] + scr[-1]
     n, best = 200, {}
     for _ in range(5):
-        for k, f in (("gate", gate), ("tb_prompt", lambda: board.tb_prompt(scr)), ("scan", lambda: board.scan())):
+        for k, f in (("gate", gate), ("tb_prompt", lambda: board.tb_prompt(scr)), ("scan", first_look)):
             t = time.perf_counter()
             for _ in range(n):
                 f()
