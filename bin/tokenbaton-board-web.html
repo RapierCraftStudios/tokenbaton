@@ -4954,7 +4954,7 @@ function trackDraw() {
     const eta = k.eta && !tkClosed(k) ? `<small class="${late ? "late" : ""}" title="${k.eta_t ? "ETA " + new Date(k.eta_t * 1000).toLocaleString() : "ETA"}">ETA ${esc(k.eta)}${late ? " · late" : ""}</small>` : "";
     const fade = tkClosed(k) ? ` fade" style="--fade:${(1 - 0.5 * Math.min(1, (now - (k.ended || now)) / 3600)).toFixed(2)}` : "";
     const body = !open ? "" : `<div class="tkb">
-        ${Object.values(L).some(v => v && v.length) ? `<div class="tkl">${(L.sessions || []).map(p => byId(p) ? `<button data-cto="${esc(p)}" title="Open the session">↗ ${esc(pidName(p))} · ${esc(TAG[byId(p).state] || byId(p).state)}</button>` : `<span>${esc(p.split("@")[0])} · gone</span>`).join("")}
+        ${Object.values(L).some(v => v && v.length) ? `<div class="tkl">${(L.sessions || []).map(p => byId(p) ? `<button data-cto="${esc(p)}" title="Open the session">↗ ${esc(pidName(p))} · ${esc(TAG[byId(p).state] || byId(p).state)}${(k.unsure || []).includes(p) ? " · unsure" : ""}</button>` : `<span>${esc(p.split("@")[0])} · gone</span>`).join("")}
           ${(L.prs || []).concat(L.runs || [], L.urls || []).map(u => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="${esc(u)}">↗ ${esc(tkLink(u))}</a>`).join("")}
           ${(L.tasks || []).map(t => { const x = tasks.find(y => y.id === t); return `<span title="${esc(x ? x.q : "")}">task ${esc(t)} · ${esc(x ? (x.state === "asked" ? "open" : "answered") : "closed")}</span>`; }).join("")}
           ${(L.watches || []).map(w => { const x = ws_.find(y => y.id === w); return `<span title="${esc(x ? x.status || "" : "")}">watch ${esc(w)} · ${esc(x ? (x.state === "active" ? "watching" : x.outcome || x.state) : "ended")}</span>`; }).join("")}</div>` : ""}

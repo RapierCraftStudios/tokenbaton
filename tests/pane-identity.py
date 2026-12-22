@@ -232,6 +232,75 @@ m.meta_server_check()
 ok(rd(m.TRACK_F)["trackers"][0]["links"]["sessions"] == ["%6", "%7"] and rd(m.SENDQ_F) and m.ds().get(f"c:{int(t2)}")["status"] == "pending",
    "migration: with no restart since anything was made, nothing is retired")
 
+# 3) the go-live of 2026-12-22 19:50: links made after the restart, whose proof the log had cut off, and a card whose
+#    session runs in another pane now
+os.environ["HOME"] = T + "/user"                                   # transcripts, Claude's session registry: none of the real ones
+proj = T + "/user/.claude/projects/" + m.re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(m.COP_DIR))
+os.makedirs(proj)
+SID = lambda n: f"{n:08d}-0000-4000-8000-000000000000"
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t))
+blk = lambda *bs: "\n".join("```baton-action\n" + json.dumps({"do": "track", **b}) + "\n```" for b in bs)
+with open(proj + "/a.jsonl", "w") as f:                            # one turn before the restart, one after it, whole
+    for t, x in ((t0, blk({"id": "p-k1", "links": {"sessions": ["%3"]}}, {"id": "p-k2", "links": {"sessions": ["%4", "%9"]}})),
+                 (t2, blk({"id": "p-k1", "links": {"sessions": ["%9"]}}, {"id": "k3", "links": {"sessions": ["%19"]}}) + "x" * 9000)):
+        f.write(json.dumps({"type": "assistant", "timestamp": iso(t), "message": {"content": [{"type": "text", "text": x}]}}, separators=(",", ":")) + "\n")
+with open(m.COP_LOG, "w") as f:                                    # the log: the first answer's end, and that they were applied
+    for i in ("p-k1", "p-k3", "p-k6"):
+        f.write(json.dumps({"t": t2 + 1, "ev": "track", "id": i, "a": {}}) + "\n")
+    f.write(json.dumps({"t": t2 + 2, "ev": "turn", "answer": "x" * 4000}) + "\n")
+trk = lambda i, *ps, **kw: {"id": i, "title": i, "stages": [], "stage": "", "status": "on track", "eta": "", "note": "", "since": t0 - 900, "upd": t0,
+                            "links": {"sessions": list(ps)}, "hist": [], **kw}
+w8(m.TRACK_F, {"trackers": [trk("p-k1", "%3", "%9"), trk("p-k2", "%4", "%9"), trk("p-k3", "%19"), trk("q-k3", "%19"), trk("k4", "%20", "%77"),
+                            trk("k5", "%30", linked={"%30": {"t": t0, "sid": SID(5)}}, auto_block={"prev": "waiting", "why": "session %30"}), trk("p-k6", "%9", linked={"%9": {"t": t0, "sid": ""}})]})
+now_in = {"%3": SID(3), "%4": SID(4), "%9": SID(9), "%19": SID(19), "%20": SID(20), "%22": SID(7), "%23": SID(5), "%40": SID(40), "%41": SID(40)}
+m.panes_sids, m.pane_ident = lambda: dict(now_in), lambda p: {"ppid": "1", "win": "@" + p[1:], "name": "n", "cwd": "/w", "sid": now_in[p]} if p in now_in else None
+card = lambda i, to, sid, **kw: m.ds().raise_item(f"c:x{i}", "card", session=to, copilot="p", body={"do": "send", "to": to, "text": "go", "ident": {"sid": sid, "win": "@1", "cwd": "/w"}, **kw}, t=t0)
+for a in ((1, "%52", SID(7)), (2, "%9", SID(8)), (3, "%53", SID(40)), (4, "%22", SID(7))):
+    card(*a)
+card(5, "%52", SID(7), do="key", key="1")
+card(6, "%52", SID(7), q="q9", **{"for": "a"})
+w8(m.COP_Q_F, [{"id": "q9", "t": t0, "state": "answered", "title": "?", "to": "%52", "cards": []}])
+os.remove(m.SRV_F)
+m._auto_q.clear()
+m._srv[0] = ""
+m.meta_server_check()
+K_ = {k["id"]: k for k in rd(m.TRACK_F)["trackers"]}
+S_ = lambda i: K_[i]["links"]["sessions"]
+ok(S_("p-k1") == ["%3" + OLD, "%9"] and not m.track_unsure(K_["p-k1"]), "a link in the part of the answer the log cut off is dated by the transcript, and kept", K_["p-k1"])
+ok(S_("p-k2") == ["%4" + OLD, "%9" + OLD], "links last made before the restart are gone, though live panes have their numbers", K_["p-k2"])
+ok(S_("p-k3") == ["%19"] and not m.track_unsure(K_["p-k3"]), "a block with a short id counts for the tracker it reached")
+ok(S_("q-k3") == ["%19"] and m.track_unsure(K_["q-k3"]) == ["%19"], "... and dates no other copilot's: that one is unsure", K_["q-k3"])
+ok(S_("k4") == ["%20", "%77" + OLD] and m.track_unsure(K_["k4"]) == ["%20"], "a link nobody can date: unsure while a live pane has its id, else gone", K_["k4"])
+ok(S_("k5") == ["%23"] and K_["k5"]["auto_block"]["why"] == "session %23", "a link whose Claude session runs in another pane follows it, a block it set too", K_["k5"])
+ok(S_("p-k6") == ["%9"] and m.track_unsure(K_["p-k6"]) == ["%9"], "updated since by a block nobody can find: its old date proves nothing", K_["p-k6"])
+c1, c2, c3, c4, c5 = (m.ds().get(f"c:x{i}") for i in range(1, 6))
+ok(c1["status"] == "pending" and c1["session"] == c1["body"]["to"] == "%22" and c1["body"]["ident"]["win"] == "@22", "a card whose session runs in another pane is pointed there", c1)
+ok(m.dec_guard_card("c:x1") == "" and not m.pane_mismatch("%22", c1["body"]["ident"]), "... and may run", m.dec_guard_card("c:x1"))
+ok(c2["status"] == "expired", "a card whose session is gone expires, though a live pane has its number")
+ok(c3["status"] == "expired", "... also when its session is open in two panes")
+ok(c4["status"] == "pending" and c4["body"]["to"] == "%22", "a session back under the same number keeps its card")
+ok(c5["status"] == "expired", "a card that presses a key never moves: its prompt was on the old pane")
+e = [e for e in m._auto_q if e["kind"] == "restart"]
+ok(m.ds().get("c:x6")["body"]["to"] == "%22" and not any("c:x6" in x["text"] for x in e), "an answered question's card follows too, but isn't said to wait")
+ok(e and all(x["tidy"] and "did NOT restart again" in x["text"] and f"tmux restart at {time.strftime('%H:%M', time.localtime(P.start(S2)))}" in x["text"] for x in e),
+   "the wake says it is a cleanup, not a restart", e)
+ok(any("Unsure, kept: " in x["text"] and "k4 (%20)" in x["text"] and "c:x1" in x["text"] for x in e), "... with what is unsure and which cards moved", e)
+ok("unsure: %20" in m.trackers_section(), "the copilot's list marks it")
+m.session_id_for = lambda p: now_in.get(p, "")
+m.track_one({"do": "track", "id": "k4", "links": {"sessions": ["%20", "%22"]}})
+k = {k["id"]: k for k in rd(m.TRACK_F)["trackers"]}["k4"]
+ok(not m.track_unsure(k) and k["linked"]["%22"]["sid"] == SID(7) and now - 60 < k["linked"]["%20"]["t"], "linking it again settles it; a link has its time and Claude session id", k)
+l = [json.loads(x) for x in open(m.COP_LOG)][-1]
+ok(l["ev"] == "track" and l["links"] == ["%20", "%22"], "and the log says what was linked", l)
+m.track_one({"do": "track", "id": "k4", "unlink": {"sessions": ["%22"]}})
+k = {k["id"]: k for k in rd(m.TRACK_F)["trackers"]}["k4"]
+ok("%22" not in k["linked"] and [json.loads(x) for x in open(m.COP_LOG)][-1]["unlinked"] == ["%22"], "an unlink forgets both, and is logged", k)
+now_in["%50"] = ""
+m.track_one({"do": "track", "id": "k4", "links": {"sessions": ["%50"]}})
+now_in["%50"] = SID(50)
+m.track_on_session({"id": "%50", "to": "busy", "from": "idle", "label": "new"})
+ok({k["id"]: k for k in rd(m.TRACK_F)["trackers"]}["k4"]["linked"]["%50"]["sid"] == SID(50), "a session linked as it started gets its Claude session id later")
+
 shutil.rmtree(T)
 print(f"\n{len(fails)} failure(s)")
 sys.exit(bool(fails))

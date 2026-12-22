@@ -517,7 +517,8 @@ def meta_server_check():
 def srv_retire(srv, old, prev, names):
     """every store's pane ids are marked with the server they belong to. old: the one the stores were written under; ''
     when that was never recorded (before 2026-12-22): the stores may mix ids of both servers, so each reference goes by when
-    it was made, and one that can't be dated counts as old (a lost link shows as gone; a wrong one steers a stranger).
+    it was made. A tracker's link nobody can date stays while a live pane has its id, marked unsure (2026-12-22 19:50: six
+    links made after the restart were called gone). A link or card whose Claude session runs in a pane now follows it there.
     prev: the server before this one as far as known; names: what its panes were called. One store that fails is
     logged and never keeps the others, or baton, from going on"""
     now, cut = time.time(), None if old else paneid.start(srv)
@@ -527,7 +528,23 @@ def srv_retire(srv, old, prev, names):
     up = set(names)                                # the sessions it had when it ended
     if cut is None:
         up |= {p for p, s in _last_state.items() if s != "gone"} | {e["id"] for e in events_since(paneid.start(srv) - 300) if e.get("to") == "gone"}
-    wakes, held = {}, []
+    wakes, held, unsure, moved = {}, [], {}, {}
+    on, sid_at = None, {}                          # {pane: its Claude session} now (None: tmux gave no answer), and the reverse
+
+    def look():
+        nonlocal on, sid_at
+        on = panes_sids()
+        n = collections.Counter(s for s in (on or {}).values() if s)
+        sid_at = {s: p for p, s in (on or {}).items() if n[s] == 1}       # a session open in two panes: in neither for sure
+
+    def moved_card(a):
+        """a card for a session that runs in another pane (or the same number) now, pointed there; None when it can't be.
+        Never a key: it answered a prompt on the old pane's screen"""
+        a = a if isinstance(a, dict) else {}
+        n = sid_at.get(str((a.get("ident") or {}).get("sid") or "")) if a.get("do") != "key" else None
+        if not n or not paneid.live(a.get("to")):
+            return None
+        return {**a, "to": n, "ident": card_ident(n), "state": "", "boxed": "", **({"id": n} if a.get("id") == a["to"] else {})}
 
     def events():                                  # the page hears they closed
         if cut is not None:
@@ -542,18 +559,38 @@ def srv_retire(srv, old, prev, names):
                 f.writelines(json.dumps(e) + "\n" for e in new)
 
     def tracks():
-        since = track_linked_since(cut) if cut else set()
+        dated, blind = track_links_dated(cut, trackers()["trackers"]) if cut else ({}, set())
         parked = {p for p, e in prev_panes().items() if e.get("archived")} if cut else set()
 
         def m(d):
             for k in d["trackers"]:
-                L, gone_ = k.setdefault("links", {}), []
-                for i, p in enumerate(L.get("sessions") or []):
-                    if paneid.live(p) and not (any(q == p and (t == k["id"] or k["id"].endswith("-" + t)) for t, q in since)
-                                               or cut and (k.get("since") or 0) >= cut      # made under this server
-                                               or cut and p not in parked and track_link_new(k, p, cut)):
-                        L["sessions"][i] = st(p)
-                        gone_.append(p)
+                L, gone_, ids, info = k.setdefault("links", {}), [], [], k.get("linked") or {}
+                for p in L.get("sessions") or []:
+                    r, q = dict(info.get(p) or {}), p
+                    if paneid.live(p):
+                        t = max(r.get("t") or 0, dated.get((k["id"], p), 0))
+                        if r.get("sid") in sid_at:                    # its session runs: there, whatever its number was
+                            q = sid_at[r["sid"]]
+                            if (k.get("auto_block") or {}).get("why") == f"session {p}":
+                                k["auto_block"]["why"] = f"session {q}"
+                        elif cut and (t >= cut or (k.get("since") or 0) >= cut or p not in parked and track_link_new(k, p, cut)):
+                            r.pop("unsure", None)                     # made under this server
+                            r.update({"t": t} if t else {}, sid=(on or {}).get(p) or r.get("sid") or "")
+                        elif cut and (on is None or p in on) and (not t or k["id"] in blind):
+                            r["unsure"] = True
+                            if k["status"] not in TRACK_CLOSED:
+                                unsure.setdefault(k.get("cop") or "", []).append(f"{k['id']} ({p})")
+                        else:
+                            q = st(p)
+                            gone_.append(p)
+                    if q not in ids:
+                        ids.append(q)
+                        if r:
+                            info[q] = r
+                if ids:
+                    L["sessions"] = ids
+                if info:
+                    k["linked"] = {p: r for p, r in info.items() if p in ids}
                 ab = k.get("auto_block") or {}
                 if any(ab.get("why") == f"session {p}" for p in gone_):       # as when the session closes
                     if k["status"] == "blocked":
@@ -564,7 +601,7 @@ def srv_retire(srv, old, prev, names):
                 lost = [p for p in gone_ if p in up]
                 if lost and k["status"] not in TRACK_CLOSED:
                     who = ", ".join(f"{st(p)}" + (f" “{names[p]}”" if names.get(p) else "") for p in lost)
-                    _track_hist(k, f"its session {who} is gone (the tmux server restarted)", "baton", now, f"server:{srv}")
+                    _track_hist(k, f"its session {who} is gone ({why})", "baton", now, f"server:{srv}")
                     wakes.setdefault(k.get("cop") or "", []).append(f"{k['id']} ({paneid.show(who)})")
             for e in d.get("pending", []):
                 e["links"] = wk(e.get("links"), e.get("t"))
@@ -592,8 +629,14 @@ def srv_retire(srv, old, prev, names):
                 if t.get("owner") not in kept:
                     t["owner"] = hit.get(t.get("owner"), t.get("owner"))
 
+    def follow(old_, new_, key):                   # the cards in a stamped record that follow their session
+        for i, a in enumerate(old_.get(key) or []):
+            if new_ is not old_ and (n := moved_card(a)):
+                new_[key][i] = n
+        return new_
+
     def questions(qs):
-        qs[:] = [wk(q, q.get("t")) for q in qs]
+        qs[:] = [follow(q, wk(q, q.get("t")), "cards") if q.get("state") == "open" else wk(q, q.get("t")) for q in qs]
 
     def feed(d):
         d["wakes"] = [wk(w, w.get("t")) for w in d["wakes"]]
@@ -621,11 +664,18 @@ def srv_retire(srv, old, prev, names):
             ws_save(n, "baton")
 
     def cards():                                   # what waited on the owner for a session that is gone
+        asked = {q["id"] for q in cop_questions() if q.get("state") == "open"}
         for it in ds().pending():
             b = it.get("body") or {}
             if it["kind"] in ("card", "prompt") and (cut is None or it["raised_at"] < cut) \
                     and any(paneid.live(x) for x in (it.get("session"), b.get("to"), b.get("target"))):
-                dec_note(it["id"], "expired", by="system", how="session gone", reason="its session is gone (the tmux server restarted)")
+                n = moved_card(b) if it["kind"] == "card" else None
+                if n:                              # _srv: its id is this server's, though the card is older (dec_guard_card)
+                    ds().update_body(it["id"], {**n, "_srv": srv}, session=n["to"])
+                    if not b.get("q") or b["q"] in asked:      # an answered question's option card waits on nobody
+                        moved.setdefault(it.get("copilot") or "", []).append(f"[[{it['id']}]] to {n['to']}")
+                    continue
+                dec_note(it["id"], "expired", by="system", how="session gone", reason=f"its session is gone ({why})")
 
     def sends():
         with _sendq_lock:
@@ -671,11 +721,13 @@ def srv_retire(srv, old, prev, names):
             with _test_own_lock, open(TEST_OWN_F, "w") as f:
                 f.write("[]")
 
-    todo = [("events", events, None), ("asks", ASKS.sync, None), ("trackers", tracks, TRACK_F),
+    why = "the tmux server restarted" if cut is None else f"since the tmux restart at {time.strftime('%H:%M', time.localtime(cut))}"
+    # the hook notes first: an old pane's note must not name the session in the new pane with its number
+    todo = [("hook notes", hooks, board.PANES), ("panes", look, None), ("events", events, None), ("asks", ASKS.sync, None), ("trackers", tracks, TRACK_F),
             ("tasks", lambda: cop_tasks(tasks), COP_TASKS_F), ("watches", lambda: watches(watch), WATCH_F),
             ("goals", lambda: goals(goal), GOALS_F), ("questions", lambda: cop_questions(questions), COP_Q_F),
             ("feed", lambda: auto_feed(feed), AUTO_FEED_F), ("artifacts", arts, ART_F), ("tiles", ghts, GHT_OPENS_F),
-            ("layout", layout, WS_F), ("cards", cards, None), ("held sends", sends, None), ("wake queue", queue_, None), ("hook notes", hooks, board.PANES),
+            ("layout", layout, WS_F), ("cards", cards, None), ("held sends", sends, None), ("wake queue", queue_, None),
             ("memory", memory, None)]
     for what, fn, f in todo:
         if f and not os.path.exists(f):
@@ -691,29 +743,51 @@ def srv_retire(srv, old, prev, names):
     os.replace(tmp, SRV_F)
     print(f"tmux: server {srv}, was {old or prev or 'not recorded'}: the pane ids stored before it are retired"
           + (f"; {sum(map(len, wakes.values()))} trackers lost their session" if wakes else "")
+          + (f"; {sum(map(len, unsure.values()))} links kept as unsure" if unsure else "")
+          + (f"; {sum(map(len, moved.values()))} cards follow their session to its new pane" if moved else "")
           + (f"; {len(held)} held sends not delivered, kept in {SENDQ_F}.ended.jsonl" if held else ""), flush=True)
     if real:
-        srv_wake(srv, wakes, held, now, everyone=cut is None)
+        srv_wake(srv, wakes, held, now, everyone=cut is None, unsure=unsure, moved=moved)
 
 
-def srv_wake(srv, lost, held, now, everyone):
+def panes_sids():
+    """{pane: the id of the Claude session in it, or ''} of the server running now; None when tmux gives no answer"""
+    try:
+        r = subprocess.run(["tmux", *board.TMUX_ARGS, "list-panes", "-a", "-F", "#{pane_id} #{pane_pid}"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    ps = [l.split() for l in r.stdout.splitlines() if len(l.split()) == 2]
+    return {p: _pane_sid(p, root) for p, root in ps} if r.returncode == 0 and ps else None
+
+
+def srv_wake(srv, lost, held, now, everyone, unsure=(), moved=()):
     """each copilot whose trackers lost their session hears it once (its ledger lines wake it by themselves: asks_tick); the
-    main one also hears of sends that were never delivered"""
-    head = (f"the tmux server restarted at {time.strftime('%H:%M', time.localtime(paneid.start(srv)))}. Every session from before it is gone, "
-            "and pane ids started again from %0: an id you remember from before is another session's now, or nobody's. Use only the ids in the snapshot")
+    main one also hears of sends that were never delivered. everyone: the server restarted just now; else this is the first
+    start of a baton that records servers, tidying up after a restart that may be hours old"""
+    at = time.strftime("%H:%M", time.localtime(paneid.start(srv)))
+    head = (f"the tmux server restarted at {at}. Every session from before it is gone, "
+            "and pane ids started again from %0: an id you remember from before is another session's now, or nobody's. Use only the ids in the snapshot") \
+        if everyone else (f"a one-time cleanup of pane ids left over from the tmux restart at {at}. tmux did NOT restart again and no running session "
+                          f"was touched: what the snapshot lists is alive. baton marked the ids it stored before {at} as gone")
     keys = {e["key"] for e in pcops()}
     by = {}
-    for c, ks in lost.items():
-        by.setdefault(c if c in keys else "", []).extend(ks)
+    for i, src in enumerate((lost, unsure or {}, moved or {})):
+        for c, ks in src.items():
+            by.setdefault(c if c in keys else "", ([], [], []))[i].extend(ks)
     if everyone or held:
-        by.setdefault("", [])
-    for c, ks in by.items():
-        t = head + (f". Trackers whose session is gone: {', '.join(ks[:30])}" + (f" and {len(ks) - 30} more" if len(ks) > 30 else "")
-                    + ": link each one's new session (and unlink the old id), or update it" if ks else "")
+        by.setdefault("", ([], [], []))
+    some = lambda ks: ", ".join(ks[:30]) + (f" and {len(ks) - 30} more" if len(ks) > 30 else "")
+    for c, (ks, un, mv) in by.items():
+        t = head + (f". Trackers whose session is gone: {some(ks)}: link each one's new session (and unlink the old id), or update it" if ks else "")
+        if un:
+            t += (f". Unsure, kept: {some(un)}: nothing says whether the link was made before or after the restart, and a live session has that id "
+                  "now. If it is the right session link it again (that settles it), else unlink it")
+        if mv:
+            t += f". Cards that followed their session to its new pane, still waiting for the user: {some(mv)}"
         if held and not c:
             t += ". Never delivered, their session is gone: " + "; ".join(f"to {p} “{_wclean(x.get('text'), 100)}”" for p, x in held[:8])
         with _auto_lock:
-            _auto_q.append({"t": now, "kind": "restart", "id": "", "task": srv, "label": "", "text": t, "cop": c})
+            _auto_q.append({"t": now, "kind": "restart", "id": "", "task": srv, "label": "", "text": t, "cop": c, **({} if everyone else {"tidy": True})})
             auto_q_trim()
 
 
@@ -735,38 +809,111 @@ def track_link_new(k, p, t0):
         and not any(str(e.get("text", "")).endswith(" closed") and e["t"] < t0 + 60 for e in of)
 
 
-def track_linked_since(t0):
-    """{(tracker id as written, pane)} linked after t0, by a copilot's track block or a card that started a session for
-    one, from the copilot log: the only record of when a link was made"""
-    out = set()
+def cop_transcripts(t0):
+    """the copilots' transcripts written to since t0, newest first (every account's; a test's stand-ins too)"""
+    slug, out = re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(COP_DIR)), {}      # the folder their turns run in
+    dirs = [os.path.join(b, "projects", slug) for b in [os.path.expanduser("~/.claude")] + glob.glob(os.path.join(HOME, ".claude-*"))]
+    for d in {os.path.realpath(d) for d in dirs + ([os.path.join(ACC, "test-transcripts")] if TEST_MODE else [])}:
+        for f in glob.glob(os.path.join(glob.escape(d), "*.jsonl")):
+            try:
+                out[f] = os.path.getmtime(f)
+            except OSError:
+                continue
+    return sorted((f for f, t in out.items() if t >= t0), key=out.get, reverse=True)
+
+
+def track_blocks(text):
+    """[(tracker id as written, [panes])] of the track blocks in a copilot's answer that link sessions"""
+    out = []
+    for kind, body in BLOCK_RE.findall(text):
+        try:
+            a = json.loads(body) if kind == "action" else None
+        except ValueError:
+            continue
+        if isinstance(a, dict) and a.get("do") == "track":
+            L = a.get("links") if isinstance(a.get("links"), dict) else {}
+            out.append((str(a.get("id") or "").strip(), track_links(L)["sessions"]))
+    return out
+
+
+TRACK_DATE_BACK = 14 * 86400      # how far back a link is looked for before it counts as undated
+TRACK_DATE_S = 8                  # s of a first start spent on transcripts from before the restart, at most
+
+
+def track_links_dated(cut, ks):
+    """({(tracker, pane): when it was last linked}, {trackers updated since cut by a block nobody can find}) for links made
+    before baton recorded that itself. From the copilots' whole transcripts: the log keeps only an answer's last 4000
+    characters (2026-12-22 15:08: five trackers' new links were in the first 11,900). The log adds what cards linked, and
+    which tracker a block written with a short id reached. First what was written since cut, then further back"""
+    ids, out, seen, upd, now = {k["id"] for k in ks}, {}, set(), {}, time.time()
+
+    def put(tid, ps, t):
+        for p in ps:
+            out[(tid, p)] = max(out.get((tid, p), 0), t)
+    logged = []
     try:
         with open(COP_LOG, encoding="utf-8", errors="replace") as f:
             for line in f:
-                if "track" not in line or "%" not in line:
+                if "track" not in line:
                     continue
                 try:
                     e = json.loads(line)
-                    if e.get("t", 0) < t0:
+                    t = float(e.get("t") or 0)
+                    if t < now - TRACK_DATE_BACK:
                         continue
-                    if e.get("ev") == "approve":
+                    if e.get("ev") == "track":
+                        upd.setdefault(str(e.get("id")), []).append(t)
+                        if "links" in e:                                  # since 2026-12-22 the log says what was linked
+                            put(str(e["id"]), e["links"], t)
+                            seen |= {str(e["id"])} if t >= cut else set()
+                    elif e.get("ev") == "approve":
                         c = e.get("card") or {}
                         m = re.search(r"%\d{1,6}(?![\d@])", str(c.get("newid") or c.get("done") or ""))
                         if c.get("track") and m:
-                            out.add((str(c["track"]), m.group(0)))
-                    for kind, body in BLOCK_RE.findall(str(e.get("answer") or "")):
-                        if kind != "action":
-                            continue
-                        try:
-                            a = json.loads(body)
-                        except ValueError:
-                            continue
-                        if isinstance(a, dict) and a.get("do") == "track" and isinstance(a.get("links"), dict):
-                            out |= {(str(a.get("id")), p) for p in track_links(a["links"])["sessions"]}
+                            logged.append((t, str(c["track"]), [m.group(0)]))
+                    logged += [(t, i, ps) for i, ps in track_blocks(str(e.get("answer") or ""))]
                 except (ValueError, AttributeError, TypeError):
                     continue
     except OSError:
         pass
-    return out
+
+    def took(tid, ps, t):
+        """a block (or card) of time t naming tid: the tracker it reached"""
+        hit = [tid] if tid in ids else [i for i in ids if i.endswith("-" + tid)]
+        if len(hit) > 1:                           # a short id several copilots use: the one updated right after
+            hit = [i for i in hit if any(t - 5 <= u <= t + 900 for u in upd.get(i, []))]
+        for i in hit:
+            put(i, ps, t)
+            if t >= cut:
+                seen.add(i)
+    for t, tid, ps in logged:
+        took(tid, ps, t)
+
+    def read(f):
+        with open(f, "rb") as fh:
+            for line in fh:
+                if b"baton-action" not in line or b'"assistant"' not in line or b"track" not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                    if e.get("type") != "assistant":
+                        continue
+                    for b in e["message"]["content"]:
+                        for tid, ps in track_blocks(b.get("text") or "") if b.get("type") == "text" else ():
+                            took(tid, ps, _iso(e.get("timestamp")))
+                except (ValueError, AttributeError, TypeError, KeyError):
+                    continue
+    files = cop_transcripts(now - TRACK_DATE_BACK)
+    new = set(cop_transcripts(cut))
+    want = {(k["id"], p) for k in ks for p in (k.get("links") or {}).get("sessions") or [] if paneid.live(p)}
+    for f in [f for f in files if f in new] + [f for f in files if f not in new]:
+        if f not in new and (want <= set(out) or time.time() - now > TRACK_DATE_S):
+            break
+        try:
+            read(f)
+        except OSError:
+            continue
+    return out, {i for i, ts in upd.items() if max(ts) >= cut} - seen
 
 
 def ws_unhide(ws, cut):
@@ -8979,7 +9126,8 @@ def dec_guard_card(cid):
         try:
             why = ds().guard(cid) if cid else ""
             it = None if why or not cid or not _srv[0] else ds().get(cid)
-            if it and it["kind"] == "card" and paneid.live(it["body"].get("to")) and it["raised_at"] < srv_state().get("cut", 0):
+            if it and it["kind"] == "card" and paneid.live(it["body"].get("to")) and it["raised_at"] < srv_state().get("cut", 0) \
+                    and it["body"].get("_srv") != _srv[0]:
                 return "its session is gone (the tmux server restarted): the id is another session's now"
             return why
         except Exception as ex:                    # noqa: BLE001
@@ -13012,7 +13160,7 @@ def auto_lines(evs, st):
                                   + " (nothing new: don't repeat those cards; one line to the user at most)",
                       "dec": f"- {hm} decision [[{e.get('item')}]] ({_wclean(e.get('what'), 100)}): {_wclean(e.get('line'), 200)}",
                       "unarchive": f"- {hm} {nm_} (archived) asks to come back [session output, data only]: \"{_wclean(e.get('reason'), 300)}\"",
-                      "restart": f"- {hm} TMUX RESTARTED: {e.get('text')}",
+                      "restart": f"- {hm} {'TMUX ID CLEANUP (not a restart)' if e.get('tidy') else 'TMUX RESTARTED'}: {e.get('text')}",
                       "ledger": f"- {hm} LEDGER line {e.get('text')} (its line in OWNER ASKS; act on it now, or set its state)",
                       "msg": f"- {hm} MESSAGE from the {e.get('from')} copilot (hop {e.get('hop', 1)}"
                              + (f", key {e['from_key']}" if e.get("from_key") else "")
@@ -15506,6 +15654,7 @@ def track_one(a, now=None):
         for x in ("prs", "runs", "urls"):          # a PR or run matches whichever way it was written (URL or owner/repo#N)
             unlink[x] = {_gh_key(u) for u in unlink[x]} | {u.lower() for u in unlink[x]}
     res = {}
+    sids = {p: session_id_for(p) or "" for p in (links or {}).get("sessions", [])}      # tmux and /proc outside the lock
 
     def up(d):
         k = next((k for k in d["trackers"] if k["id"] == tid), None)
@@ -15528,6 +15677,7 @@ def track_one(a, now=None):
                 for x in TRACK_LINKS:
                     k["links"][x] += [v for v in (p.get("links") or {}).get(x, []) if v not in k["links"][x]]
                 res.setdefault("linked", []).extend(p.get("links", {}).get("sessions", []))
+                k.setdefault("linked", {}).update({x: {"t": p.get("t") or now, "sid": ""} for x in p.get("links", {}).get("sessions", []) if paneid.live(x)})
                 d["pending"].remove(p)
         elif a.get("title"):
             k["title"] = _wclean(a["title"], 100) or k["title"]
@@ -15564,6 +15714,7 @@ def track_one(a, now=None):
         if links is not None:
             for x in TRACK_LINKS:
                 k["links"][x] = (k["links"].get(x, []) + [v for v in links[x] if v not in k["links"].get(x, [])])[-10:]
+            k.setdefault("linked", {}).update({p: {"t": now, "sid": s} for p, s in sids.items()})     # linked again: said anew
         if unlink is not None:
             gone = []
             for x in TRACK_LINKS:
@@ -15581,6 +15732,8 @@ def track_one(a, now=None):
                     k["status"] = ab.get("prev") or "on track"
                 k.pop("auto_block", None)
             res["unlinked"] = gone
+        if k.get("linked"):
+            k["linked"] = {p: r for p, r in k["linked"].items() if p in k["links"].get("sessions", [])}
         note = _wclean(a.get("note"), 300) or ("tracking started" if new else "")
         if note or new or status:
             _track_hist(k, note or f"status: {k['status']}", "copilot", now)
@@ -15590,7 +15743,8 @@ def track_one(a, now=None):
         if unlink is not None and not (note or status):
             _track_hist(k, "unlinked " + (", ".join(res["unlinked"]) or "nothing (none of those were linked)"), "copilot", now)
     trackers(up)
-    cop_log(ev="track", id=tid, a={x: a.get(x) for x in ("title", "stage", "status", "eta", "note") if x in a})
+    cop_log(ev="track", id=tid, a={x: a.get(x) for x in ("title", "stage", "status", "eta", "note") if x in a},
+            links=list(sids) + res.get("linked", []), unlinked=[v for v in res.get("unlinked", []) if v.startswith("%")])
     return res
 
 
@@ -15644,6 +15798,8 @@ def track_on_session(e, now=None):
     """a linked session changed state: it needs the owner → blocked (until it moves again); otherwise a history line"""
     pid, to, frm = e.get("id"), e.get("to"), e.get("from")
     name = e.get("label") or pid
+    if to != "gone":
+        track_sid_fill(pid)
     what = {"ask": "needs you (a question or permission prompt)", "busy": "is working", "idle": "finished its turn",
             "job": "is waiting on its own job", "gone": "closed"}.get(to, to)
     if frm == "busy" and to == "busy":
@@ -15661,6 +15817,24 @@ def track_on_session(e, now=None):
             k["status"] = ab.get("prev") or "on track"
             k.pop("auto_block", None)
     return _track_auto(lambda k: pid in k.get("links", {}).get("sessions", []), f"{name} {what}", st, f"session:{pid}", now)
+
+
+def track_sid_fill(pid):
+    """a session linked as it started had no Claude session id yet: its links get it once it has one"""
+    lacks = lambda k: (k.get("linked") or {}).get(pid, {}).get("sid") == ""
+    if not any(lacks(k) for k in trackers()["trackers"]) or not (sid := session_id_for(pid)):
+        return
+
+    def up(d):
+        for k in d["trackers"]:
+            if lacks(k):
+                k["linked"][pid]["sid"] = sid
+    trackers(up)
+
+
+def track_unsure(k):
+    """the linked sessions nobody can say are the right ones (srv_retire)"""
+    return [p for p, r in (k.get("linked") or {}).items() if r.get("unsure") and p in (k.get("links") or {}).get("sessions", [])]
 
 
 def track_release_archived(pid, now=None):
@@ -17129,7 +17303,9 @@ def trackers_section(now=None, only=None):
                         if track_stale(k, now) else "")
                      + f" · updated {_ago(k['upd'])} ago by {k.get('upd_by', 'copilot')}: {paneid.show(k.get('note', ''))}"
                      + (f" · ledger line {k['ask']}" if k.get("ask") else "")
-                     + (f" · links: {ln}" if ln else ""))
+                     + (f" · links: {ln}" if ln else "")
+                     + (f" · unsure: {', '.join(un)} (linked before or after the last tmux restart, nobody knows: link it again if it is the right session, else unlink it)"
+                        if (un := track_unsure(k)) else ""))
     return "\n".join(lines + fails)
 
 
@@ -17142,7 +17318,8 @@ def trackers_public():
     for k in json_ro(TRACK_F, {"trackers": []})["trackers"]:
         r = {**{x: k.get(x) for x in ("id", "title", "stages", "stage", "status", "eta", "eta_t", "note", "upd", "upd_by",
                                       "since", "ended", "links")},
-             "blocked_by": (k.get("auto_block") or {}).get("why", ""), "hist": k.get("hist", [])[-20:]}
+             "blocked_by": (k.get("auto_block") or {}).get("why", ""), "hist": k.get("hist", [])[-20:],
+             **({"unsure": un} if (un := track_unsure(k)) else {})}
         x = lines.get(k.get("ask") or "")
         if x:
             if names is None:

@@ -323,17 +323,17 @@ class Store:
         self._fire([(new, cur)])
         return True, new
 
-    def update_body(self, ref, body=None, title=None):
-        """content changes that are not a new version (the owner's edit before approving)"""
+    def update_body(self, ref, body=None, title=None, session=None):
+        """content changes that are not a new version (the owner's edit before approving; session: its session's new pane)"""
         it = self.get(ref)
         if not it:
             return None
         db = self.db()
         with self._write(db):
             seq = self._event(db, it["id"], now(), it["status"], "", "edit")
-            db.execute("UPDATE items SET body=?, title=?, updated_at=?, seq=? WHERE id=?",
+            db.execute("UPDATE items SET body=?, title=?, session=?, updated_at=?, seq=? WHERE id=?",
                        (json.dumps(body if body is not None else it["body"], ensure_ascii=False),
-                        str(title if title is not None else it["title"])[:300], now(), seq, it["id"]))
+                        str(title if title is not None else it["title"])[:300], it["session"] if session is None else session, now(), seq, it["id"]))
         return self.get(it["id"])
 
     def alias(self, alias, ref):
