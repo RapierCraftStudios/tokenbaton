@@ -22,8 +22,9 @@ trap 'kill $CTLPID 2>/dev/null; bin/tokenbaton-board-test stop >/dev/null 2>&1; 
 for i in $(seq 1 30); do curl -sf -o /dev/null -H "Cookie: bt=$(cat "$H/board-web.token")" "$BASE/api/artifacts" && break; sleep 0.5; done
 fails=0
 E=(env PT_W="$W" PT_HOME_DIR="$HOME" PT_CTL="http://$HOST:$CP" PT_CTL_SECRET="$SECRET")
-# e2e.mjs: where new sessions land; bar.mjs: the tab bar with many tabs at 1500 px and 390 px (ONLY=e2e|bar for one)
-for T in e2e bar; do
+# e2e.mjs: where new sessions land; bar.mjs: the tab bar with many tabs at 1500 px and 390 px full.mjs: a card opening something
+# in a full tab, at both widths (ONLY=e2e|bar|full for one)
+for T in e2e bar full; do
   [[ -n "${ONLY:-}" && "$ONLY" != "$T" ]] && continue
   echo "── tests/tabs/$T.mjs"
   if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 "${E[@]}" node "tests/tabs/$T.mjs" "$URL" "$@" || fails=1

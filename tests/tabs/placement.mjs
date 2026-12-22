@@ -14,10 +14,12 @@ const src = [
   grab(/const inProj = [^\n]+/),
   grab(/const tabMatch = [^\n]+\n[^\n]+/),
   grab(/const artTab = [^\n]+/),
+  grab(/const tabFits = [^\n]+/),
+  grab(/function roomTab\([\s\S]*?\n}\n/),
   grab(/function artHome\([\s\S]*?\n}\n/),
   grab(/function newHome\([\s\S]*?\n}\n/),
 ].join("\n");
-const {newHome, artHome, artTab, inProj, tabMatch} = new Function(src + "\nreturn {newHome, artHome, artTab, inProj, tabMatch};")();
+const {newHome, roomTab, artHome, artTab, inProj, tabMatch} = new Function(src + "\nreturn {newHome, roomTab, artHome, artTab, inProj, tabMatch};")();
 const MAX_TILES_V = () => +grab(/const MAX_TILES = (\d+);/).match(/\d+/)[0];
 
 let fails = 0;
@@ -33,6 +35,24 @@ const infra = tab("infra", {kind: "group", rule: "Infra"});
 const main = tab("main", {slots: sl("%2")});
 const onlyPanels = tab("pages", {slots: sl("@sketch:a")});
 const board = tab("board", {board: 1, slots: sl("@sketch:b", "%3")});
+
+// a card that opens something in a full tab: a new tab next to it, used again until it is full too (2026-12-22, audit #13)
+{
+  const fill = (n, p = "%") => sl(...Array.from({length: n}, (_, i) => p + (100 + i)));
+  const N = MAX_TILES_V(), A = tab("AlterLab", {kind: "project", rule: "~/a", slots: fill(N)}), B = tab("B", {slots: fill(N - 1)}), T = [B, A, tab("Z")];
+  const mk = (name, x) => { const t = tab("t" + T.length, {name, ...x}); T.push(t); return t; }, names = () => T.map(t => t.name).join();
+  check("a tab with room takes it", roomTab(T, B, "@web:n", mk) === B && T.length === 3);
+  check("a full one that holds it already keeps it", roomTab(T, A, "%100", mk) === A && T.length === 3);
+  const o = roomTab(T, A, "@web:n", mk);
+  check("a full tab: a new manual tab, right after it", o.name === "AlterLab 2" && o.kind === "manual" && names() === "B,AlterLab,AlterLab 2,Z", names());
+  o.slots = sl("@web:n");
+  check("the next one goes to that tab, no third", roomTab(T, A, "@web:m", mk) === o && roomTab(T, A, "@web:n", mk) === o && T.length === 4, names());
+  o.slots = [...sl("@web:n"), ...fill(N - 1)]; T[0].name = "alterlab 3";
+  const o2 = roomTab(T, A, "@web:m", mk);
+  check("that one full too: another after it, never a name in use", o2.name === "AlterLab 4" && names() === "alterlab 3,AlterLab,AlterLab 2,AlterLab 4,Z", names());
+  check("…and what the first already shows stays there", roomTab(T, A, "@web:n", mk) === o);
+  check("a tab in a fixed layout replaces a tile, as before", (t => roomTab(T, t, "%1", mk) === t)(tab("G", {layout: "2x2", slots: fill(N)})));
+}
 
 // the owner's case: a manual artifact tab on screen, a project tab whose rule takes the session
 let h = newHome([review, tb, main], S("~/Projects/tokenbaton"), "review");
