@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Put what is on origin/main live: move the live checkout and restart baton only when its server code changed.
+
+  tokenbaton-deploy                go live with origin/main
+  tokenbaton-deploy --wait         ... and when a restart isn't allowed yet, wait for it (whatever main is by then goes out,
+                                   so several sessions waiting share one restart)
+  tokenbaton-deploy --force        restart even within 10 minutes of the last restart
+  tokenbaton-deploy --to <ref>     another commit than origin/main (going back)
+  tokenbaton-deploy --dry-run      say what it would do
+  tokenbaton-deploy log [n]        the last n deploys (default 20)
+
+Only static files changed (the page, voice, sketch, icons, app, docs, tests, commands that start fresh each run): the
+checkout moves, nothing restarts, and open pages offer the new version by themselves. Anything else restarts the unit, at
+most once per 10 minutes counted from the server's last start, whoever started it. A refused deploy moves nothing: new
+pages never run against an old server. What changed is counted from the commit the running server started on (the live
+checkout's reflog), so a checkout moved by hand without a restart is caught up too.
+
+Exit: 0 live (or nothing to do), 3 too soon, 1 failed. Every run but a dry one is a line in $TOKENBATON_HOME/deploys.jsonl.
+Settings: TOKENBATON_LIVE (checkout), TOKENBATON_DEPLOY_UNIT, TOKENBATON_DEPLOY_GAP (seconds), TOKENBATON_DEPLOY_URL (checked after)."""
+import argparse, fcntl, json, os, re, subprocess, sys, time, urllib.error, urllib.request
+
+E = os.environ.get
+LIVE = E("TOKENBATON_LIVE") or os.path.expanduser("~/Projects/tokenbaton-live")
+UNIT = E("TOKENBATON_DEPLOY_UNIT") or "tokenbaton-board-web.service"
+GAP = float(E("TOKENBATON_DEPLOY_GAP") or 600)
+STATE = E("TOKENBATON_HOME") or os.path.expanduser("~/.tokenbaton")
+LOG = os.path.join(STATE, "deploys.jsonl")
+UP_S, TURN_S = float(E("TOKENBATON_DEPLOY_UP_S") or 90), float(E("TOKENBATON_DEPLOY_TURN_S") or 60)
+
+# What the running server doesn't hold in memory: files it reads again when they change, files it never reads, and commands
+# started fresh each run. Everything not listed restarts it. tests/deploy.py checks this against what the server loads.
+STATIC = re.compile(r"""(?x)^(?:
+    bin/tokenbaton-board-web\.html | bin/(?:voice|sketch|icons|pcmon|owner)/.* | (?:app|tests|ops)/.* | README\.md | LICENSE | \.git(?:ignore|attributes) |
+    bin/tokenbaton(?:-(?:hook|statusline|ctl|exec|remote|profile|agent|board-test|live-https|deploy))? )$""")
+
+
+def git(*a):
+    r = subprocess.run(["git", "-C", LIVE, *a], capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit(f"git {' '.join(a)}: {r.stderr.strip() or 'failed'}")
+    return r.stdout.strip()
+
+
+def unit():
+    """{active, start (epoch), pid, exec} of the server's unit"""
+    r = subprocess.run(["systemctl", "--user", "show", UNIT, "--timestamp=unix", "-p", "ActiveState,ActiveEnterTimestamp,MainPID,ExecStart,ControlGroup"],
+                       capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit(f"systemctl show {UNIT}: {r.stderr.strip()}")
+    d = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+    t = re.search(r"\d+", d.get("ActiveEnterTimestamp", ""))
+    return {"active": d.get("ActiveState") == "active", "start": int(t[0]) if t else 0, "pid": int(d.get("MainPID") or 0),
+            "exec": d.get("ExecStart", ""), "cg": d.get("ControlGroup", "")}
+
+
+def running(u):
+    """the commit the running server was started on: what the checkout was at that second"""
+    if not u["active"] or not u["start"]:
+        return None
+    at = None
+    for l in git("reflog", "show", "HEAD", "--date=unix", "--format=%H %gd").splitlines():      # newest first
+        sha, sel = l.split(" ", 1)
+        at = sha
+        if int(re.search(r"@\{(\d+)", sel)[1]) <= u["start"]:
+            return sha
+    return at
+
+
+def plan(target):
+    """what going to target takes: {head, run, files, server (files that need a restart), restart, wait (seconds)}"""
+    u = unit()
+    head, run = git("rev-parse", "HEAD"), running(u)
+    files = git("diff", "--name-only", "--no-renames", run or head, target).splitlines()
+    server = [f for f in files if not STATIC.match(f)]
+    restart = bool(server) or not u["active"]
+    left = u["start"] + GAP - time.time() if restart and u["active"] else 0
+    return {"u": u, "head": head, "run": run, "files": files, "server": server, "restart": restart, "wait": max(0, left)}
+
+
+def note(rec):
+    who = E("TMUX_PANE") or f"pid {os.getppid()}"
+    rec = {"t": int(time.time()), "at": time.strftime("%F %T"), "by": f"{who} in {os.path.basename(os.getcwd())}", **rec}
+    os.makedirs(STATE, exist_ok=True)
+    with open(LOG, "a") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def turns(u):
+    """copilot answers the server is running now: a restart would cut them short"""
+    n = 0
+    try:
+        for p in open(f"/sys/fs/cgroup{u['cg']}/cgroup.procs").read().split():
+            a = open(f"/proc/{p}/cmdline", "rb").read().split(b"\0")
+            n += os.path.basename(a[0]) == b"claude" and b"-p" in a
+    except OSError:
+        pass
+    return n
+
+
+def answers(u):
+    """does the server answer at all (any HTTP status counts: it asks for a sign-in)"""
+    url = E("TOKENBATON_DEPLOY_URL")
+    if not url:
+        b, p = re.search(r"--bind (\S+)", u["exec"]), re.search(r"--port (\d+)", u["exec"])
+        if not (b and p):
+            return u["active"]
+        url = f"http://{b[1]}:{p[1]}/icon.svg"
+    try:
+        urllib.request.urlopen(url, timeout=5).close()
+    except urllib.error.HTTPError:
+        pass
+    except OSError:
+        return False
+    return True
+
+
+def restart():
+    """'' when the server is up again, else what went wrong"""
+    u, end = unit(), time.time() + TURN_S
+    while turns(u) and time.time() < end:
+        time.sleep(1)
+    r = subprocess.run(["systemctl", "--user", "restart", UNIT], capture_output=True, text=True)
+    if r.returncode:
+        return r.stderr.strip() or "systemctl restart failed"
+    end = time.time() + UP_S
+    while time.time() < end:
+        n = unit()
+        if n["active"] and n["pid"] != u["pid"] and answers(n):
+            return ""
+        time.sleep(0.5)
+    return f"no answer {UP_S:.0f} s after the restart"
+
+
+def deploy(o):
+    """(exit code, seconds to wait when it's too soon)"""
+    git("fetch", "-q", "origin", "main")
+    target = git("rev-parse", "--verify", "-q", (o.to or "origin/main") + "^{commit}")
+    if git("status", "--porcelain", "--untracked-files=no"):
+        raise SystemExit(f"{LIVE} has local changes: not touching it")
+    p = plan(target)
+    s = lambda c: (c or "?")[:7]
+    if not o.to and subprocess.run(["git", "-C", LIVE, "merge-base", "--is-ancestor", p["head"], target]).returncode:
+        raise SystemExit(f"live is on {s(p['head'])}, which isn't in origin/main: push it first, or name the commit with --to")
+    if p["head"] == target and not p["restart"]:
+        print(f"already live: {s(target)}")
+        return 0, 0
+    what = f"{s(p['run'])} -> {s(target)}, {len(p['files'])} files"
+    why = ", ".join(p["server"][:4]) + (f" and {len(p['server']) - 4} more" if len(p["server"]) > 4 else "") if p["server"] else "it isn't running"
+    rec = {"from": p["head"], "running": p["run"], "to": target, "files": len(p["files"]), "server": p["server"][:20], "force": o.force}
+    soon = p["wait"] > 0 and not o.force
+    if o.dry_run:
+        print(f"{what}: " + (f"restart ({why})" + (f", allowed in {p['wait']:.0f} s" if soon else "") if p["restart"] else "no restart, static files only"))
+        return 0, 0
+    if soon:
+        if not o.waiting:
+            note({**rec, "did": "waiting" if o.wait else "refused", "left": round(p["wait"])})
+            print(f"{what} needs a restart ({why}), and baton last started {(GAP - p['wait']) / 60:.0f} min ago: "
+                  + ("waiting " if o.wait else "nothing moved. Allowed in ") + f"{p['wait']:.0f} s" + ("" if o.wait else " (--wait, or --force)"), flush=True)
+        return 3, p["wait"]
+    if p["head"] != target:
+        git("checkout", "-q", "--detach", target)
+    t0 = time.time()
+    err = restart() if p["restart"] else ""
+    took = round(time.time() - t0, 1)
+    note({**rec, "did": "failed" if err else "restart" if p["restart"] else "reload", "s": took, **({"err": err} if err else {})})
+    if err:
+        print(f"FAILED {what}: {err}\nback: tokenbaton-deploy --force --to {s(p['run'] or p['head'])}", file=sys.stderr)
+        return 1, 0
+    print(f"live: {what}, " + (f"restarted in {took} s ({why})" if p["restart"] else "no restart (static files only; open pages offer the new version)"))
+    return 0, 0
+
+
+def show(n):
+    try:
+        rows = [json.loads(l) for l in open(LOG).read().splitlines()[-n:]]
+    except OSError:
+        rows = []
+    for r in rows:
+        print(f"{r['at']}  {r['did']:8} {(r['running'] or r['from'])[:7]} -> {r['to'][:7]}  {r['files']:3} files  {r['by']}"
+              + ("  forced" if r["force"] else "") + (f"  {r['err']}" if r.get("err") else ""))
+    if not rows:
+        print("no deploys yet")
+
+
+def main():
+    if sys.argv[1:2] == ["log"]:
+        return show(int(sys.argv[2]) if len(sys.argv) > 2 else 20)
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for f in ("--force", "--wait", "--dry-run"):
+        a.add_argument(f, action="store_true")
+    a.add_argument("--to", metavar="REF")
+    o = a.parse_args()
+    o.waiting = False
+    os.makedirs(STATE, exist_ok=True)
+    while True:
+        with open(os.path.join(STATE, "deploy.lock"), "w") as lk:       # one at a time; not held while waiting
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            rc, left = deploy(o)
+        if rc != 3 or not o.wait:
+            sys.exit(rc)
+        o.waiting = True
+        time.sleep(min(left + 0.5, 30))
+
+
+if __name__ == "__main__":
+    main()

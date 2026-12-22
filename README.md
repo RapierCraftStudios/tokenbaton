@@ -170,6 +170,20 @@ tokenbaton prime --uninstall
 
 Each prime costs one very small Haiku request on that account.
 
+## Going live
+
+The live baton runs from its own checkout (`~/Projects/tokenbaton-live`). Push to main, then:
+
+```sh
+tokenbaton-deploy            # live moves to origin/main; baton restarts only if its server code changed
+tokenbaton-deploy --wait     # ... waiting for the next allowed restart; everyone waiting shares it
+tokenbaton-deploy log        # what went live when, and who did it
+```
+
+One restart per 10 minutes at most, counted from the server's last start (`--force` overrides). Page, voice and sketch files
+go live without one. Never move that checkout or restart `tokenbaton-board-web` by hand, and never restart it to measure
+something: `tests/perf/regress.sh` times a restart on a test instance. Test: `tests/deploy.py`.
+
 ## Keep the sessions alive across logouts
 
 A tmux server started from a terminal lives in that login's (or the desktop's) session scope, and tmux makes every
