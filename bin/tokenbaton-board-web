@@ -2413,8 +2413,17 @@ NOISE_RE = re.compile(r"^\s*<(system-reminder|local-command|command-message|task
 
 
 def pane_owns(pid, proc):
-    """is process proc running inside this pane (of our own tmux server)?"""
-    root = board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip()
+    """is process proc running inside this pane (of our own tmux server)? The pane's own process as the last scan saw it
+    is tried first: a live process below it settles it without a tmux call. Only a no asks tmux (a pane respawned since)"""
+    s_ = next((x for x in _cache or [] if x.id == pid), None)
+    root = str(getattr(s_, "ppid", "") or "")
+    if root and _below(proc, root):
+        return True
+    return _below(proc, board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip())
+
+
+def _below(proc, root):
+    """is proc the process root, or one started below it?"""
     p = str(proc)
     for _ in range(8):
         if not p or p in ("0", "1"):
@@ -2428,19 +2437,45 @@ def pane_owns(pid, proc):
     return False
 
 
+_sreg = {}                                # file name -> ((mtime, size, inode), what it says or None)
+
+
+def session_registry():
+    """[(claude pid, its entry)] from ~/.claude/sessions, each file parsed again only when it changed: session_id_for
+    runs per pane, and parsing all ~50 files for each was the snapshot's second cost (2026-12-22)"""
+    d, out, seen = os.path.expanduser("~/.claude/sessions"), [], set()
+    with os.scandir(d) as it:
+        for f in it:
+            if not f.name.endswith(".json"):
+                continue
+            try:
+                st = f.stat()
+                k = (st.st_mtime_ns, st.st_size, st.st_ino)
+                c = _sreg.get(f.name)
+                if not c or c[0] != k:
+                    try:
+                        with open(f.path) as fh:
+                            v = json.load(fh)
+                    except ValueError:                    # half written: looked at again once it changes
+                        v = None
+                    c = _sreg[f.name] = (k, v)
+            except OSError:
+                continue
+            seen.add(f.name)
+            if c[1] is not None:
+                out.append((f.name[:-5], c[1]))
+    for n in [n for n in list(_sreg) if n not in seen]:
+        _sreg.pop(n, None)
+    return out
+
+
 def session_id_for(pid):
     """the Claude session running in this pane: Claude's own registry, then our hook's note"""
     if not re.fullmatch(r"%\d+", str(pid or "")):
         return None
     best = None
-    for f in os.listdir(os.path.expanduser("~/.claude/sessions")):
-        if not f.endswith(".json"):
-            continue
-        try:
-            d = json.load(open(os.path.expanduser("~/.claude/sessions/" + f)))
-        except (OSError, ValueError):
-            continue
-        if str(d.get("tmux", "")).endswith("." + pid) and os.path.isdir("/proc/" + f[:-5]) and pane_owns(pid, f[:-5]):
+    for proc, d in session_registry():
+        if str(d.get("tmux", "")).endswith("." + pid) and os.path.isdir("/proc/" + proc) and pane_owns(pid, proc):
             if not best or d.get("updatedAt", 0) > best.get("updatedAt", 0):
                 best = d
     if best:
@@ -14312,9 +14347,9 @@ def _track_hook(fn, *a):
 
 # ── trackers keep themselves current from GitHub: the PRs and Actions runs a tracker links are polled in the background
 # (one GraphQL call for every linked PR, one REST call per run; a link shared by trackers is fetched once), every
-# TRACK_GH_MIN s, backing off to TRACK_GH_MAX while nothing changes. A merged or closed PR and a finished run
-# are not polled again once that state is recorded (a later rerun or reopen is not heard), except once when another
-# tracker links them; links only held by done, failed or stale trackers are not polled; a link GitHub says does not
+# TRACK_GH_MIN s, backing off to TRACK_GH_MAX while nothing changes. A merged or closed PR is not
+# polled again once that state is recorded (a later reopen is not heard), except once when another tracker links it; a
+# finished run is looked at every TRACK_GH_RERUN s, for a rerun (GitHub answers with a run's latest attempt); links only held by done, failed or stale trackers are not polled; a link GitHub says does not
 # exist (404; an issue linked as a PR) is asked for less and less often, down to once a day. A change of state writes a tracker note (PR open, checks green or red, merged or
 # closed; run finished with its conclusion); red blocking checks (track_gh_checks) or a failed run → blocked (the previous status back when green
 # again), a PR closed without merging → failed when it is all the tracker links. A tracker that links a PR or run
@@ -14323,6 +14358,7 @@ def _track_hook(fn, *a):
 TRACK_GH_F = os.path.join(COP_DIR, "tracker-gh.json")
 TRACK_GH_MIN = float(os.environ.get("TOKENBATON_TRACK_GH_MIN") or 120)
 TRACK_GH_MAX = float(os.environ.get("TOKENBATON_TRACK_GH_MAX") or 300)
+TRACK_GH_RERUN = float(os.environ.get("TOKENBATON_TRACK_GH_RERUN") or 1800)
 TRACK_GH_GONE = 86400          # the longest wait between two looks at a link GitHub says does not exist
 TRACK_GH_TICK = float(os.environ.get("TOKENBATON_TRACK_GH_TICK") or 20)
 TRACK_GH_BATCH = 40            # PRs per GraphQL call
@@ -14397,7 +14433,7 @@ def _tgh_active(k, now=None):
 
 
 def _tgh_final(kind, snap):
-    """nothing left to hear: a merged or closed PR, a finished run"""
+    """over: a merged or closed PR, a finished run (which may still be rerun)"""
     return bool(snap) and (snap.get("state") in ("MERGED", "CLOSED") if kind == "pr" else snap.get("status") == "completed")
 
 
@@ -14661,8 +14697,11 @@ def track_gh_tick(now=None):
 
         def is_due(x):
             e = st.get(f"{x[0]}:{x[1]}", {})
-            if _tgh_final(x[0], e.get("snap")):                 # over: asked once more only for a tracker new to it
-                return bool(linkers[x] - set(e.get("told", [])))
+            if _tgh_final(x[0], e.get("snap")):                 # over: asked at once for a tracker new to it, and a run
+                if linkers[x] - set(e.get("told", [])):         # slowly for good (a rerun)
+                    return True
+                if x[0] == "pr":
+                    return False
             return now >= e.get("next", 0)
         live = {f"{k}:{v}" for k, v in keys}
         dirty = False
@@ -14708,6 +14747,8 @@ def track_gh_tick(now=None):
                 told = set(linked)
             else:
                 gap = min(gap * 1.5, TRACK_GH_MAX)
+            if k == "run" and _tgh_final(k, new):
+                gap = max(gap, TRACK_GH_RERUN)
             e.update(next=now + gap, gap=gap, err=0, told=sorted(told))
         for x, (k, v) in keys.items():                         # a tracker newly linking a known PR or run: its state, once
             e = st.get(f"{x[0]}:{x[1]}")

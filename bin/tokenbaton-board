@@ -941,6 +941,28 @@ def scan_pi(pid, loc, cwd, ppid, pipid, cap, plain):
     s.limit_until = (st.get("limit") or {}).get("until", 0) if isinstance(st.get("limit"), dict) else 0
     return s
 
+CAP_BATCH = 12                            # panes per tmux call: few forks, and no call that keeps the tmux server busy for long
+
+
+def capture_panes(pids):
+    """{pane: its last 120 lines and screen, styled, as capture-pane prints them}, CAP_BATCH panes per tmux process. A
+    process per pane was the snapshot's biggest cost (45 forks a scan, seconds of waiting on a loaded box, 2026-12-22).
+    tmux stops at a pane that is gone: that one and any after it in its batch are left out"""
+    out, mark = {}, f"=baton-{os.urandom(8).hex()} "        # new each time, so no pane's text can hold it
+    for b in range(0, len(pids), CAP_BATCH):
+        args, want, cur = [], set(pids[b:b + CAP_BATCH]), None
+        for p in pids[b:b + CAP_BATCH]:
+            args += ["display-message", "-p", "-t", p, mark + "#{pane_id}", ";",
+                     "capture-pane", "-p", "-e", "-S", "-120", "-t", p, ";"]
+        for l in tmux(*args[:-1]).split("\n"):
+            if l.startswith(mark):
+                p = l[len(mark):]
+                cur = out.setdefault(p, []) if p in want else None
+            elif cur is not None:
+                cur.append(l)
+    return {p: "\n".join(ls) for p, ls in out.items() if ls}
+
+
 def scan(only=None):
     """every session; only: just that pane (one capture instead of one per pane)"""
     out, tb = [], set()
@@ -948,11 +970,14 @@ def scan(only=None):
     multi = len(tmux("list-sessions", "-F", "x").split()) > 1
     fmt = "#{pane_id}\t" + ("#{session_name}:" if multi else "") + \
           "#{window_index}.#{pane_index}\t#{b:pane_current_path}\t#{pane_pid}"
-    for row in tmux("list-panes", "-a", "-F", fmt).splitlines():
-        pid, loc, cwd, ppid = row.split("\t")
-        if pid == SELF or (only is not None and pid != only):
-            continue
-        cap = tmux("capture-pane", "-p", "-e", "-S", "-120", "-t", pid).rstrip("\n").split("\n")
+    rows = [r.split("\t") for r in tmux("list-panes", "-a", "-F", fmt).splitlines()]
+    rows = [r for r in rows if r[0] != SELF and (only is None or r[0] == only)]
+    caps = capture_panes([r[0] for r in rows]) if len(rows) > 1 else {}
+    for pid, loc, cwd, ppid in rows:
+        cap = caps.get(pid)
+        if cap is None:
+            cap = tmux("capture-pane", "-p", "-e", "-S", "-120", "-t", pid)
+        cap = cap.rstrip("\n").split("\n")
         styled_prompt = next((l for l in reversed(cap) if "❯" in l), "")
         plain = [l.rstrip() for l in unlink(cap)]
         while plain and not plain[-1]:

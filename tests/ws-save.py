@@ -3,6 +3,7 @@
 replaced layout is kept once in the history, no tmp file is left. No server.   python3 tests/ws-save.py"""
 import importlib.machinery, importlib.util, json, os, shutil, sys, tempfile, threading
 
+sys.path[:] = [p for p in sys.path if os.path.abspath(p or ".") != os.path.dirname(os.path.abspath(__file__))]   # tests/typing.py is not typing: a crash here would exit 0
 T = tempfile.mkdtemp(prefix="ws-save-")
 os.environ.update(TOKENBATON_HOME=T + "/home", TOKENBATON_COPILOT_HOME=T + "/copilot", TOKENBATON_BOARD_TEST="1",
                   TOKENBATON_TMUX_SOCKET="ws-save-none")

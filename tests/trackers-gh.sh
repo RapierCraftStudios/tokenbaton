@@ -112,14 +112,25 @@ ok("was merged" in K("k2")["note"] and K("k2")["status"] == "on track", "merged 
 calls.clear(); m.track_gh_tick(t + 600)
 ok("repos/RapierCraftStudios/AlterLab/actions/runs/555" not in calls, "a finished run is not polled at the usual pace")
 ok(calls == ["graphql"], "only the open PR 44038 still polled")
-calls.clear(); m.track_gh_tick(t + 19_000)
-ok(calls == ["graphql"], "hours later: the merged PR and the finished run are still not polled")
-RUN["RapierCraftStudios/AlterLab#555"].update(status="completed", conclusion="success", run_attempt=2)
+RUNCALL = "repos/RapierCraftStudios/AlterLab/actions/runs/555"
+calls.clear(); m.track_gh_tick(t + 2_099); ok(RUNCALL not in calls, "a finished run is left alone for 30 min")
+calls.clear(); m.track_gh_tick(t + 2_101); ok(calls == [RUNCALL], "then looked at once, for a rerun; the merged PR never")
+m.track_gh_tick(t + 3_000)
+RUN["RapierCraftStudios/AlterLab#555"].update(status="queued", conclusion=None, run_attempt=2)
+m.track_gh_tick(t + 3_950)
+ok(any("running again (attempt 2)" in x for x in notes("k1")) and K("k1")["status"] == "blocked", "a rerun is noticed")
+calls.clear(); m.track_gh_tick(t + 4_080); ok(RUNCALL in calls, "a running rerun is polled at the usual pace again")
+RUN["RapierCraftStudios/AlterLab#555"].update(status="completed", conclusion="success")
+m.track_gh_tick(t + 4_400)
+ok(any("finished: success (attempt 2)" in x for x in notes("k1")) and K("k1")["status"] == "on track", "rerun green → previous status back")
+ok(json.load(open(m.TRACK_GH_F))["run:rapiercraftstudios/alterlab#555"]["gap"] == 1800, "finished again: slow again")
+m.track_gh_tick(t + 18_900)
+RUN["RapierCraftStudios/AlterLab#555"].update(run_attempt=3)
 m.track_apply(blk({"do": "track", "id": "k8", "title": "Rerun", "links": {"runs": ["RapierCraftStudios/AlterLab#555"]}}))
 calls.clear(); m.track_gh_tick(t + 19_010)
-ok(calls == ["repos/RapierCraftStudios/AlterLab/actions/runs/555"] and "finished: success (attempt 2)" in K("k8")["note"]
+ok(calls == ["repos/RapierCraftStudios/AlterLab/actions/runs/555"] and "finished: success (attempt 3)" in K("k8")["note"]
    and K("k1")["status"] == "on track", "a tracker newly linking a finished run: asked once more, so it hears the state as it is now")
-calls.clear(); m.track_gh_tick(t + 19_020); ok(not calls, "and then never again")
+calls.clear(); m.track_gh_tick(t + 19_020); ok(not calls, "and not again at the next pass")
 m.track_apply(blk({"do": "untrack", "id": "k8"}))
 
 # restart: snapshots persist, nothing re-announced
