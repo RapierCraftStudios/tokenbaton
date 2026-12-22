@@ -2,15 +2,17 @@
 """Safe temp cleanup: may baton press 1 for the owner when Claude Code stops on a Bash command because it can't rule
 out a dangerous rm? The prompt is read by its structure (see parse_pane), never by one exact sentence: Claude Code
 rewords it ("This shell -c script runs rm and could not be checked", "Claude Code can't be sure it read this command
-the way the shell will, so it can't rule out a dangerous removal...").
+the way the shell will, so it can't rule out a dangerous removal...", "Dangerous rm operation on possibly-empty variable
+path: $S/$f.mjs in `rm -f $S/$f.mjs`...").
 
   tokenbaton-tempclean check '<command>' [--scratch DIR]   PASS or ASK, and why
   tokenbaton-tempclean pane FILE                           the prompt and the command a pane capture shows
 
 A command passes only when
   - every rm / rmdir / unlink target is a literal path under /tmp/ (in Claude's own /tmp/claude-<uid>/, only the
-    session's own scratchpad): no variables, command output, ~, .., ., braces, a .git part, a git checkout, a
-    symlink that leads out of /tmp, or a glob anywhere but inside a literal /tmp/<dir>/;
+    session's own scratchpad): no command output, ~, .., ., braces, a .git part, a git checkout, a
+    symlink that leads out of /tmp, or a glob anywhere but inside a literal /tmp/<dir>/. A variable passes only when
+    this same command surely gave it a literal value before (see "variables" below) and every path it can make passes;
   - every other command in it is one baton knows and reads as harmless: reading and searching, writes only under
     /tmp (or /dev/null), read-only git and gh, curl GET, cd, test scripts run by path, legion-run and
     ssh legion 'wsl.exe ... -- bash -lc "..."' (checked inside the same way). Never: git push/reset/clean/commit/...,
@@ -32,10 +34,11 @@ META = set(" \t\n;&|()<>")
 
 
 class Word:
-    __slots__ = ("text", "dyn", "glob", "brace", "tilde", "quoted", "subs", "raw")
+    __slots__ = ("text", "dyn", "glob", "brace", "tilde", "quoted", "subs", "raw", "vars")
 
     def __init__(self):
         self.text, self.dyn, self.glob, self.brace, self.tilde, self.quoted, self.subs, self.raw = "", False, False, False, False, False, [], ""
+        self.vars = []             # one per \x00 in text: a variable's name, ("sub", command), or None (unreadable)
 
     def __repr__(self):
         return f"W({self.raw!r})"
@@ -83,23 +86,24 @@ def _dollar(s, i, w):
             raise Ask("arithmetic expansion baton can't read")
         if "$(" in s[i + 3:j] or "`" in s[i + 3:j]:
             raise Ask("a command inside arithmetic expansion")
-        w.text += "\x00"; w.dyn = True
+        w.text += "\x00"; w.dyn = True; w.vars.append(None)
         return j + 2
     if nx == "(":
         j = _close(s, i + 2, "(", ")")
-        w.subs.append(s[i + 2:j]); w.text += "\x00"; w.dyn = True
+        w.subs.append(s[i + 2:j]); w.text += "\x00"; w.dyn = True; w.vars.append(("sub", s[i + 2:j]))
         return j + 1
     if nx == "{":
         j = _close(s, i + 2, "{", "}")
         if "$(" in s[i + 2:j] or "`" in s[i + 2:j]:
             raise Ask("a command inside ${...}")
-        w.text += "\x00"; w.dyn = True
+        v = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(:\?[^{}$]*)?", s[i + 2:j])     # ${S} and ${S:?...} only
+        w.text += "\x00"; w.dyn = True; w.vars.append(v.group(1) if v else None)
         return j + 1
     if nx == "'":
         raise Ask("$'...' quoting")
     m = re.match(r"[A-Za-z_][A-Za-z0-9_]*|[@*#?$!0-9-]", s[i + 1:])
     if m:
-        w.text += "\x00"; w.dyn = True
+        w.text += "\x00"; w.dyn = True; w.vars.append(m.group(0) if re.match(r"[A-Za-z_]", m.group(0)) else None)
         return i + 1 + m.end()
     w.text += "$"
     return i + 1
@@ -111,7 +115,7 @@ def _backtick(s, i, w):
         j += 2 if s[j] == "\\" else 1
     if j >= len(s):
         raise Ask("unbalanced backtick")
-    w.subs.append(re.sub(r"\\([`$\\])", r"\1", s[i + 1:j])); w.text += "\x00"; w.dyn = True
+    w.subs.append(re.sub(r"\\([`$\\])", r"\1", s[i + 1:j])); w.text += "\x00"; w.dyn = True; w.vars.append(None)
     return j + 1
 
 
@@ -241,14 +245,14 @@ def parse(toks):
 
 
 def _plist(toks, i, end):
-    """[(connector before it, node)] up to the end token; '&&' survives a following newline, anything else resets"""
+    """[(connector before it, node)] up to the end token; '&&' and '||' survive a following newline, anything else resets"""
     items, conn = [], None
     while i < len(toks):
         k, v = toks[i]
         if k == "op" and v == end:
             return items, i
         if k == "op" and v in CONNECT:
-            if not (conn == "&&" and v == "\n"):
+            if not (conn in ("&&", "||") and v == "\n"):
                 conn = v
             i += 1
             continue
@@ -383,10 +387,123 @@ def _has_git(d, budget=3000):
     return ""
 
 
+# ── variables: a value counts only when this same command surely set it, to a literal ──
+# Deny by default. A name is known only if it is assigned exactly once in the whole command, as a plain NAME=value (or
+# export NAME=value) statement that surely ran before the use, in the same shell and outside if/while/for; or it is the
+# variable of the one "for NAME in <literal words>", inside that loop. Everything else is unknown and asks: unset or set
+# outside the command, read from input or command output, assigned twice, in a subshell, a pipe, a branch or after "||",
+# assigned after the use, or a ${NAME...} form other than ${NAME} and ${NAME:?...}.
+VAL_OK = re.compile(r"[A-Za-z0-9_./@%+=:,-]+")   # never empty; nothing the shell would split, glob or expand again
+# bash (or zsh) gives these a value or a meaning of its own, whatever is assigned
+SPECIAL_VAR = re.compile(r"_|BASH\w*|COMP_\w+|EPOCH\w+|S?RANDOM|SECONDS|LINENO|HISTCMD|UID|EUID|PPID|GROUPS|DIRSTACK|FUNCNAME|"
+                         r"PWD|OLDPWD|REPLY|OPT\w+|MAPFILE|PIPESTATUS|COLUMNS|LINES|HOST\w*|MACHTYPE|OSTYPE|SHLVL|"
+                         r"path|cdpath|fpath|manpath|module_path|status|pipestatus|argv|USERNAME|GID|EGID")
+# forms that can set a variable without looking like an assignment: arithmetic, {NAME}>file, ${NAME:=...}, subscripts
+SNEAKY = re.compile(r"\(\(|\$\[|(?<!\$)\{[A-Za-z_]\w*(?:\[[^\]]*\])?\}[<>&]|\$\{(?![A-Za-z_]\w*(?::\?[^{}$`]*)?\})")
+MAX_PATHS = 200
+
+
+def _var(name, ctx):
+    """the literal values a variable can have here; raises Ask with why it isn't known"""
+    if name is None:
+        raise Ask("not a plain $NAME")
+    st, vals = ctx["st"], ctx["vars"].get(name)
+    if not vals:
+        raise Ask(f"${name} isn't surely set to a literal value earlier in this same command")
+    if len(re.findall(rf"(?<![\w$]){name}(?:\[[^\]]*\])?\+?=|\bfor\s+{name}\b", st["text"])) != 1:
+        raise Ask(f"${name} is set more than once")
+    m = SNEAKY.search(st["text"])
+    if m and re.search(rf"\$\{{?{name}\b|\bdone\b", st["text"][m.start():]):
+        raise Ask(f"${name} is used where {m.group(0)!r} may have changed it")
+    st["used"].add(name)
+    return vals
+
+
+def _dirname(sub, ctx):
+    """the values of $(dirname WORD), the one command output baton works out itself, and only for a write"""
+    toks = lex(sub)
+    if len(toks) != 2 or any(k != "w" for k, _ in toks) or toks[0][1].raw != "dirname" or toks[1][1].text.startswith("-"):
+        raise Ask("command output")
+    return tuple(dict.fromkeys(os.path.dirname(x.text.rstrip("/")) or ("/" if x.text.startswith("/") else ".")
+                               for x in resolve(toks[1][1], ctx)))
+
+
+def resolve(w, ctx, dirname=False):
+    """every literal word a word with variables can become; raises Ask when one of them isn't known"""
+    if not w.dyn:
+        out = [w.text]
+        if not VAL_OK.fullmatch(w.text) or w.glob or w.brace:
+            raise Ask("not a plain word")
+    else:
+        bits = w.text.split("\x00")
+        if w.tilde or len(bits) < 2 or len(bits) != len(w.vars) + 1:
+            raise Ask("~ or an expansion baton can't read")
+        out = [bits[0]]
+        for v, bit in zip(w.vars, bits[1:]):
+            if isinstance(v, tuple):
+                if not dirname:
+                    raise Ask("command output")
+                vals = _dirname(v[1], ctx)
+            else:
+                vals = _var(v, ctx)
+            out = [o + x + bit for o in out for x in vals]
+            if len(out) > MAX_PATHS:
+                raise Ask(f"more than {MAX_PATHS} possible paths")
+        if dirname:                                # dirname of a bare name is ".": /tmp/x/. is /tmp/x
+            out = [re.sub(r"(?<=[^/])/\.$", "", o) for o in out] if isinstance(w.vars[-1], tuple) else out
+    words = []
+    for o in dict.fromkeys(out):
+        if o.startswith("-") and w.dyn:
+            raise Ask("it could be read as an option")
+        n = Word(); n.text = o; n.raw = w.raw; n.glob = w.glob; n.brace = w.brace
+        words.append(n)
+    return words
+
+
+def _remember(w, ctx):
+    """NAME=value ran for sure: keep its literal value, or forget the name"""
+    m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)=", w.raw)
+    if not m:
+        return None
+    name = m.group(1)
+    ctx["vars"].pop(name, None)
+    if SPECIAL_VAR.fullmatch(name):
+        return None
+    try:
+        vals = tuple(x.text for x in resolve(_sub_word(w, w.text.split("=", 1)[1]), ctx))
+    except Ask:
+        return None
+    if all(VAL_OK.fullmatch(v) for v in vals):
+        ctx["vars"][name] = vals
+        return name
+    return None
+
+
+def _loop_var(words, ctx):
+    """"for NAME in words": NAME is known inside the loop when every word is; returns NAME"""
+    name = words[0].raw if words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", words[0].raw) else None
+    if not name:
+        return None
+    ctx["vars"].pop(name, None)
+    if len(words) > 2 and words[1].raw == "in" and not SPECIAL_VAR.fullmatch(name):
+        try:
+            vals = tuple(dict.fromkeys(x.text for w in words[2:] for x in resolve(w, ctx)))
+        except Ask:
+            return name
+        if len(vals) <= MAX_PATHS and all(VAL_OK.fullmatch(v) for v in vals):
+            ctx["vars"][name] = vals
+    return name
+
+
 def check_delete(w, cwd, ctx, rep):
     what = "rm target"
     if w.dyn:
-        raise Ask(f"{what} {w.raw} is built from a variable or command output")
+        try:
+            for r in resolve(w, ctx):
+                check_delete(r, cwd, ctx, rep)
+        except Ask as ex:
+            raise Ask(f"{what} {w.raw} is built from a variable or command output: {ex}")
+        return
     if w.brace:
         raise Ask(f"{what} {w.raw} uses brace expansion")
     p = w.text
@@ -419,8 +536,15 @@ def check_delete(w, cwd, ctx, rep):
 
 
 def check_write(w, cwd, ctx, what="write"):
-    if w.dyn or w.glob or w.brace:
+    if w.glob or w.brace:
         raise Ask(f"{what} to {w.raw}: built at run time")
+    if w.dyn:
+        try:
+            for r in resolve(w, ctx, dirname=True):
+                check_write(r, cwd, ctx, what)
+        except Ask as ex:
+            raise Ask(f"{what} to {w.raw}: built at run time: {ex}")
+        return
     p = w.text
     if p in ("/dev/null", "/dev/stdout", "/dev/stderr", "-") or re.fullmatch(r"/dev/fd/[0-2]", p):
         return
@@ -477,7 +601,10 @@ def check(cmd, scratch=None):
         m = RISKY_RAW.search(cmd)
         if m:
             raise Ask(f"mentions “{m.group(0)}”")
-        _script(cmd, {"remote": None, "scratch": (scratch or "").rstrip("/") or None, "depth": 0}, None, rep)
+        st = {"text": cmd.replace("\\\n", ""), "used": set(), "wary": ""}
+        _script(cmd, {"remote": None, "scratch": (scratch or "").rstrip("/") or None, "depth": 0, "vars": {}, "st": st}, None, rep)
+        if st["used"] and st["wary"]:
+            raise Ask(f"uses a variable (${', $'.join(sorted(st['used']))}) in a path, and {st['wary']}")
         if not rep["deletes"]:
             raise Ask("baton found no rm in it to check")
     except Ask as ex:
@@ -485,7 +612,8 @@ def check(cmd, scratch=None):
     except (RecursionError, IndexError, ValueError) as ex:
         return {"ok": False, "reason": f"couldn't read it ({type(ex).__name__})", **rep}
     where = sorted({d for d in rep["deletes"]})
-    r = "every rm target is a literal path under /tmp: " + ", ".join(where[:6]) + (f" (+{len(where) - 6})" if len(where) > 6 else "")
+    r = "every rm target is a literal path under /tmp" + (
+        f" (with ${', $'.join(sorted(st['used']))} filled in from this same command)" if st["used"] else "") + ": " + ", ".join(where[:6]) + (f" (+{len(where) - 6})" if len(where) > 6 else "")
     if rep["hops"]:
         r += "; runs on " + ", ".join(sorted(set(rep["hops"])))
     if rep["scripts"]:
@@ -498,12 +626,23 @@ def _script(text, ctx, cwd, rep):
     if ctx["depth"] > 6:
         raise Ask("nested too deeply")
     ctx = {**ctx, "depth": ctx["depth"] + 1}
-    _walk(parse(lex(text)), ctx, cwd, rep)
+    toks = lex(text)
+    if ("op", "&") in toks:
+        ctx["st"]["wary"] = "runs part of it in the background"
+    _walk(parse(toks), ctx, cwd, rep)
 
 
 def _walk(items, ctx, cwd, rep):
-    prev_after = cwd
+    # each list has its own copy: what a subshell, group or $(...) sets never counts outside it
+    ctx = {**ctx, "vars": dict(ctx["vars"]), "blocks": [], "sure": None}
+    prev_after, maybe_set = cwd, []
     for n, (conn, node) in enumerate(items):
+        if conn != "&&":                           # "A && S=x" counts only as far as the && chain it is in goes
+            for name in maybe_set:
+                ctx["vars"].pop(name, None)
+            maybe_set = []
+        # may an assignment in this item count, and where to note it when only for the rest of the chain
+        ctx["sure"] = None if conn == "||" or (node[0] == "pipe" and len(node[1]) > 1) else maybe_set if conn == "&&" else []
         here = cwd if n == 0 else (prev_after if conn == "&&" else None)
         kind = node[0]
         if kind == "pipe":
@@ -547,16 +686,40 @@ def _node(node, ctx, cwd, rep):
         kw = words[0].text
         barrier = True
         words = words[1:]
+        if kw in ("if", "while", "until"):
+            ctx["blocks"].append(None)
+        elif kw == "for":
+            ctx["blocks"].append(_loop_var(words, ctx))
+        elif kw in ("fi", "done"):
+            if not ctx["blocks"]:
+                raise Ask(f"a stray {kw}")
+            ctx["vars"].pop(ctx["blocks"].pop(), None)
         if kw == "for":
             return None                  # "for NAME in words": only data; the body comes as its own commands
     if words and not words[0].quoted and words[0].text in NEVER_KW:
         raise Ask(f"{words[0].text} isn't checked: write it as plain commands")
+    sets = []
     while words and _assign(words[0]):
+        sets.append(words[0])
         words = words[1:]
     if not words:
+        if not reds:
+            _set_vars(sets, ctx)
         return None if barrier else cwd
     r = _argv(words, ctx, None if barrier else cwd, rep)
+    if words[0].raw == "export" and not sets and not reds:
+        _set_vars(words[1:], ctx)
     return None if barrier else r
+
+
+def _set_vars(sets, ctx):
+    """plain assignments, left to right; they count only where they surely run, and never inside if/while/for"""
+    if ctx["sure"] is None or ctx["blocks"]:
+        return
+    for w in sets:
+        name = _remember(w, ctx)
+        if name:
+            ctx["sure"].append(name)
 
 
 def _assign(w):
@@ -652,6 +815,9 @@ def _argv(words, ctx, cwd, rep):
     if name in SAFE_READ:
         if name == "hostname" and args:
             raise Ask("hostname with arguments")
+        if name == "unset" or name in ("printf", "wait", "test", "[") and any(re.match(r"-[vp]", t) for t in T) or \
+                name in ("printf", "wait") and args and args[0].dyn:
+            ctx["st"]["wary"] = f"{name} can change variables"
         if name == "less" or name == "more":
             raise Ask(f"{name} waits for input")
         return cwd
@@ -822,7 +988,8 @@ def _argv(words, ctx, cwd, rep):
 
 
 def _sub_word(w, text):
-    n = Word(); n.text = n.raw = text; n.dyn = w.dyn; n.glob = w.glob; n.brace = w.brace
+    n = Word(); n.text = n.raw = text; n.dyn = w.dyn; n.glob = w.glob; n.brace = w.brace; n.tilde = w.tilde
+    n.vars = w.vars[len(w.vars) - text.count("\x00"):]      # text is always the end of w's
     return n
 
 
@@ -882,7 +1049,7 @@ def _shell(args, ctx, cwd, rep):
         return _run_script(args[k], args[k + 1:], ctx, cwd, rep, via="bash")
     if script.dyn:
         raise Ask("the script given to bash -c is built at run time (a variable or $(...) in it)")
-    _script(script.text, ctx, cwd, rep)
+    _script(script.text, {**ctx, "vars": {}}, cwd, rep)          # a new shell: it must set its own variables
     return cwd
 
 
@@ -1294,14 +1461,26 @@ def squash(s):
 def match_pending(shown, pending):
     """the one pending command the pane shows (whitespace and wrapping ignored), else None.
     shown: the pane's text; pending: [(tool id, command)]. A title or description line above or below the command
-    in the box may be dropped (at most 3 above, 2 below); the transcript's command is always the one checked."""
+    in the box may be dropped (at most 3 above, 2 below); the transcript's command is always the one checked.
+    A box redrawn while it grew leaves its first lines in the scrollback, straight above the whole one: they are
+    dropped too, when they are the start of the very command that follows in full."""
     L = shown.split("\n")
     for a in range(0, min(4, len(L))):
         for b in range(0, min(3, len(L) - a)):
             r = _match1("\n".join(L[a:len(L) - b]), pending)
             if r:
                 return r
-    return None
+    full, hits = squash(shown), {}
+    for tid, cmd in pending:
+        c = squash(cmd)
+        if 8 <= len(c) < len(full) and full.endswith(c) and c.startswith(full[:-len(c)]):
+            hits.setdefault(cmd, tid)
+    if len(hits) != 1:
+        return None
+    cmd, tid = next(iter(hits.items()))
+    if any(c != cmd and squash(cmd) in squash(c) for _, c in pending):
+        return None                                # a longer pending command could be the one shown
+    return tid, cmd
 
 
 def _match1(shown, pending):
