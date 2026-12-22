@@ -1225,7 +1225,7 @@ def _gz(raw):
     """raw, gzipped; pieces unchanged since the last build aren't compressed again (31 ms for 835 KB, most of it the same,
     2026-12-22). Cut between list items where the next item's first bytes say so: a change moves only the cuts beside it.
     One ordinary gzip member: each piece ends in a full flush, so none refers back to another"""
-    cuts = [0] + [m.start() for m in re.finditer(rb'\{"id": ', raw) if not hash(raw[m.start():m.start() + 32]) & 31] + [len(raw)]
+    cuts = [0] + [m.start() for m in re.finditer(rb'\{"id": ', raw) if not hashlib.sha1(raw[m.start():m.start() + 32]).digest()[0] & 31] + [len(raw)]
     now = {}
     out = [b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"]
     for a, b in zip(cuts, cuts[1:]):
