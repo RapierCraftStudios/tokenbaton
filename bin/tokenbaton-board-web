@@ -12388,6 +12388,16 @@ def _auto_wake(evs):
     return out.get("error", "")
 
 
+def auto_take_main():
+    """the main copilot's queued events, taken for its wake. Routed in the same breath: one queued since the loop last
+       routed is still unmarked, and a project session's would go to the main copilot"""
+    with _auto_lock:
+        pcop_tag_q()
+        evs = [e for e in _auto_q if not e.get("goal") and not e.get("cop")]
+        _auto_q[:] = [e for e in _auto_q if e.get("goal") or e.get("cop")]
+    return evs
+
+
 def auto_loop():
     global _auto_last
     last_stall = 0
@@ -12456,9 +12466,7 @@ def auto_loop():
             if q:
                 due, _why = auto_next(q, st, now)
                 if due is not None and now >= due and _cop_lock.acquire(blocking=False):
-                    with _auto_lock:
-                        evs = [e for e in _auto_q if not e.get("goal") and not e.get("cop")]
-                        _auto_q[:] = [e for e in _auto_q if e.get("goal") or e.get("cop")]
+                    evs = auto_take_main()
                     if not auto_new_turns(evs):            # only final messages already reported: no turn, no slot used
                         _cop_lock.release()
                         continue
