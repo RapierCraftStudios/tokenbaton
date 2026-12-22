@@ -7117,12 +7117,12 @@ def cop_actions_section():
     st = cop_state()
     since = st.get("since") or 0
     if not since:
-        for d in _jsonl(COP_LOG, 0):
+        for d in _card_log(0):
             if d.get("ev") == "reset" and d.get("cop", "") == cop_key():
                 since = d["t"]
     cards, outcome = [], {}
     me = cop_key()
-    for d in _jsonl(COP_LOG, since):
+    for d in _card_log(since):
         ev = d.get("ev")
         if ev == "turn":
             if d.get("cop", "") != me:
@@ -7208,10 +7208,11 @@ _cpl = {"key": None, "off": 0, "recs": []}
 _cpl_lock = threading.Lock()
 
 
-def _pattern_log(since):
-    """the copilot log's cards and what became of them, for cop_patterns: only new lines are parsed. Every copilot wake
-    parsed the whole log (22 MB, 0.5 s holding the GIL, 2026-12-22). The records are shared: read only"""
-    keep = ("t", "ev", "actions", "card", "auto", "auto_undo", "edited", "diff", "pick")
+def _card_log(since):
+    """the copilot log's cards, what became of them, ledger notes and resets since then, for cop_patterns and
+    cop_actions_section: only new lines are parsed. Every copilot wake parsed the whole log up to three times (22 MB,
+    0.5 s holding the GIL each, 2026-12-22). Without the turns' texts, most of the log. The records are shared: read only"""
+    keep = ("t", "ev", "cop", "actions", "notes", "card", "auto", "auto_undo", "edited", "diff", "pick")
     with _cpl_lock:
         try:
             with open(COP_LOG, "rb") as f:
@@ -7227,19 +7228,18 @@ def _pattern_log(since):
                         d = json.loads(line)
                     except ValueError:
                         continue
-                    if d.get("ev") in ("approve", "dismiss") or d.get("ev") == "turn" and d.get("actions"):
+                    if d.get("ev") in ("approve", "dismiss", "asks", "reset") or d.get("ev") == "turn" and d.get("actions"):
                         _cpl["recs"].append({k: d[k] for k in keep if k in d})
         except OSError:
             return []
-        _cpl["recs"] = [d for d in _cpl["recs"] if d.get("t", 0) >= since]
-        return _cpl["recs"]
+        return [d for d in _cpl["recs"] if d.get("t", 0) >= since]     # kept whole: a conversation may be older than 30 days
 
 
 def cop_patterns(days=30):
     since, panes = time.time() - days * 86400, meta_load()["panes"]
     stats, edits, turns = {}, [], []
     seen = set()
-    for d in _pattern_log(since):
+    for d in _card_log(since):
         ev = d.get("ev")
         if ev == "turn":
             for a in d.get("actions") or []:
