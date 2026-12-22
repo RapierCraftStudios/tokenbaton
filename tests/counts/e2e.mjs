@@ -52,9 +52,11 @@ try {
   check(`More matches this instance's /api/sessions (${real.length} sessions, archived left out)`, same(await ev(HEAD), want(real)), {head: await ev(HEAD), want: want(real)});
 
   // 2. polls answer the fixture: the real reply with its sessions swapped, so everything else on the page is as served
+  // (asked for whole, as an answer without versions; no socket, which would push the real sessions over the fixture)
+  await ev(`ttyOpen = () => {}, TTY.ws?.close(), 1`);
   await ev(`(() => { window.__fix = ${JSON.stringify(FIX)}; window.__req = []; const real = window.fetch;
     window.fetch = (u, o) => { const url = String(u?.url || u); window.__req.push(url);
-      if (url.startsWith("/api/sessions") && window.__fix) return real(u, o).then(async r => { const j = JSON.parse(await r.text()); j.sessions = window.__fix;
+      if (url.startsWith("/api/sessions") && window.__fix) return real("/api/sessions", o).then(async r => { const j = JSON.parse(await r.text()); j.sessions = window.__fix;
         return new Response(JSON.stringify(j), {status: 200, headers: {"Content-Type": "application/json", Date: r.headers.get("Date") || new Date().toUTCString()}}); });
       return real(u, o); }; return true; })()`);
   const W1 = {ask: 2, idle: 3, busy: 1, job: 4};
@@ -81,7 +83,7 @@ try {
   check("an archived session and a job that went back to work update on the next poll (1 · 3 · 2 · 3)", same(await ev(HEAD), W3), await ev(HEAD));
   await sleep(Math.max(0, 7500 - (Date.now() - t1)));
   const req = await ev(`window.__req`), polls = req.filter(u => u.startsWith("/api/sessions")).length, other = req.filter(u => !u.startsWith("/api/sessions") && !u.startsWith("/api/perf"));   // the perf readout polls on its own
-  check(`a 7.5 s window makes only the routine polls (${polls} /api/sessions, nothing else but the perf readout)`, polls >= 2 && polls <= 4 && !other.length, {polls, other});
+  check(`a 7.5 s window makes at most the routine polls (changes are pushed) (${polls} /api/sessions, nothing else but the perf readout)`, polls <= 4 && !other.length, {polls, other});
   const draw = await ev(`(() => { window.__req = []; const t = performance.now(); for (let i = 0; i < 50; i++) renderTop(); return {ms: (performance.now() - t) / 50, req: window.__req.length}; })()`);
   check(`drawing the header asks for nothing and costs ${draw.ms.toFixed(2)} ms (< 2 ms)`, draw.req === 0 && draw.ms < 2, draw);
 } catch (e) { ok = false; console.log("FAIL  " + e.message); }

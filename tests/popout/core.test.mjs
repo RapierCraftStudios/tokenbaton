@@ -63,21 +63,6 @@ test("covers", () => {
   assert.equal(P.covers(s, "session", "t2"), false, "kind matters");
   assert.equal(P.covers(new Set(), "tab", "t2"), false);
 });
-test("shouldFetch: routine ticks skip while another window's fetch is fresh", () => {
-  const now = 1e6;
-  assert.equal(P.shouldFetch(now - 100, now, true), false);
-  assert.equal(P.shouldFetch(now - 2000, now, true), false, "0.8 x every is still fresh");
-  assert.equal(P.shouldFetch(now - 2300, now, true), true, "stale: past 0.9 x 2500");
-  assert.equal(P.shouldFetch(now - 5000, now, true), true);
-  assert.equal(P.shouldFetch(0, now, true), true, "never fetched");
-  assert.equal(P.shouldFetch(now - 1000, now, true, 1000), true, "custom every");
-  assert.equal(P.shouldFetch(now - 500, now, true, 1000), false);
-  assert.equal(P.shouldFetch(now + 1000, now, true), false, "a claim from a clock slightly ahead is fresh");
-});
-test("shouldFetch: after an action it always fetches", () => {
-  const now = 1e6;
-  for (const last of [now, now - 1, now - 100, now - 2000, now - 9999, 0, now + 500]) assert.equal(P.shouldFetch(last, now, false), true, String(last));
-});
 test("outside: a point against the window's screen rect", () => {
   const b = {x: 100, y: 50, w: 800, h: 600};
   assert.equal(P.outside(500, 300, b), false);

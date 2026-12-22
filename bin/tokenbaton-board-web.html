@@ -1611,7 +1611,7 @@ const LS = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } 
 
 // ── pop-out windows: a tab, a tile or a session in a window of its own (another monitor). A view names the item:
 // tab:<tab id>, session:<pane id>, tile:<panel id>; /?view=<view> renders only that item. Every window on this device
-// shares one /api/sessions poll and one layout over a BroadcastChannel; the main window shows a popped item as a
+// shares one layout over a BroadcastChannel; the main window shows a popped item as a
 // placeholder, never twice. The pure part (no DOM, no page globals) is tested on its own: tests/popout/core.test.mjs
 /* pop:core */
 const POPC = {
@@ -1634,8 +1634,6 @@ const POPC = {
   fastUrl: (view, pv) => /^[0-9a-f]{1,16}$/.test(pv || "") ? "/?pv=" + pv + "#view=" + encodeURIComponent(view) : POPC.url(view),
   live(pops, now, ttl = 12000) { return new Set(Object.entries(pops || {}).filter(([v, t]) => now - t <= ttl && POPC.split(v)).map(([v]) => v)); },
   covers: (live, kind, id) => !!live && live.has(kind + ":" + id),
-  // a routine tick fetches only when no window has fetched lately; a poll after an action always does
-  shouldFetch: (lastShared, now, routine, every = 2500) => !routine || !(now - (+lastShared || 0) < every * 0.9),
   outside: (x, y, b) => !(x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h),
   features: (x, y, w, h) => `popup,left=${Math.round(x)},top=${Math.round(y)},width=${Math.round(w)},height=${Math.round(h)}`,
   adopt(ws, shared, localKeys) {
@@ -1645,6 +1643,91 @@ const POPC = {
   },
 };
 /* /pop:core */
+// ── the server's state with versions: baton sends what changed since the version this page has (bin/tokenbaton-delta says
+// how a message looks). Pure, tested on its own: tests/delta/core.test.mjs
+/* delta:core */
+const DLT = {
+  KEY: {sessions: "", trackers: "", asks: "lines", coptasks: "", decisions: "items"},    // the sections sent item by item, and where their list is
+  fresh: () => ({e: "", v: 0, now: 0, sec: {}, col: {}, hv: {}, got: {}}),       // hv: heavy group -> the version it is complete at; got: seen at least once
+  group: (k, id) => k === "sessions" ? "p:" + id : k,
+  // take one message in: "full" | "delta" (applied), "dup" | "stale" (nothing to do), "gap" (ask again: it doesn't follow
+  // what this page has). ch gets what changed; "paras" is a session's screen text alone. A gap changes nothing
+  apply(S, m, ch = new Set()) {
+    if (!m || !m.e || !(m.v > 0)) return "gap";
+    const w = Object.entries(m.w || {});
+    if (m.full) {
+      if (m.e === S.e && m.v < S.v) return "stale";
+      const {now, e, v, full, w: _w, h: heavy, events, t, ...rest} = m, old = S.col;
+      S.sec = {}; S.col = {}; if (e !== S.e) S.hv = {};
+      for (const [k, x] of Object.entries(rest)) {
+        ch.add(k);
+        const key = DLT.KEY[k], L = key === undefined ? null : key ? x?.[key] : x;
+        if (!Array.isArray(L) || L.some(i => typeof i?.id !== "string")) { S.sec[k] = x; continue; }
+        const c = S.col[k] = {o: L.map(i => i.id), r: {}, i: {}, h: {}, m: {}};
+        if (key) { c.r = {...x}; delete c.r[key]; }
+        for (const i of L) {               // a heavy part not asked for: the one shown last stays until a newer one comes
+          c.i[i.id] = i; const h = heavy?.[k]?.[i.id] || old[k]?.h[i.id]; if (h) c.h[i.id] = h;
+        }
+      }
+      S.e = e; S.v = v; S.now = now || S.now;
+      for (const [g] of w) { S.hv[g] = v; S.got[g] = 1; }
+      return "full";
+    }
+    if (m.e !== S.e || !(m.from <= S.v)) return "gap";
+    const news = w.some(([g]) => (S.hv[g] || 0) < m.v);
+    if (w.some(([g, from]) => from > (S.hv[g] || 0))) return "gap";
+    if (m.v < S.v) return news && w.length ? "gap" : "stale";
+    if (m.v === S.v && !news) return "dup";
+    for (const [k, d] of Object.entries(m.col || {})) {
+      const c = S.col[k], has = new Set([...(d.i || []).map(i => i.id), ...Object.keys(c?.i || {})]);
+      if (!c && !d.o || (d.o || c.o).some(id => !has.has(id))) return "gap";
+    }
+    for (const [k, x] of Object.entries(m.set || {})) { S.sec[k] = x; delete S.col[k]; ch.add(k); }
+    for (const [k, d] of Object.entries(m.col || {})) {
+      const c = S.col[k] ??= {o: [], r: {}, i: {}, h: {}, m: {}}; delete S.sec[k];
+      for (const i of d.i || []) { c.i[i.id] = i; delete c.m[i.id]; }
+      for (const [id, h] of Object.entries(d.h || {})) if (c.i[id]) { c.h[id] = h; delete c.m[id]; }
+      if (d.r) c.r = d.r;
+      if (d.o) { c.o = d.o; const on = new Set(d.o); for (const x of [c.i, c.h, c.m]) for (const id of Object.keys(x)) if (!on.has(id)) delete x[id]; }
+      ch.add(k === "sessions" && !d.i && !d.o && !d.r ? "paras" : k);
+    }
+    S.v = m.v; S.now = Math.max(S.now, m.now || 0);
+    for (const [g] of w) { S.hv[g] = m.v; S.got[g] = 1; }
+    return "delta";
+  },
+  // a section as the page reads it. An item keeps its identity until it changes; anew: new copies of all (the page
+  // changes some in place while the server catches up)
+  view(S, k, anew) {
+    const c = S.col[k]; if (!c) return S.sec[k];
+    const L = c.o.map(id => (!anew && c.m[id]) || (c.m[id] = {...c.h[id], ...c.i[id]}));
+    return DLT.KEY[k] ? {...c.r, [DLT.KEY[k]]: L} : L;
+  },
+  // what is kept on the device for the next first paint: everything small, and of the heavy part only what a first screen
+  // can show (the end of a waiting session's screen, open trackers, asks and tasks without their history)
+  trim(S) {
+    const col = {};
+    for (const [k, c] of Object.entries(S.col)) {
+      const h = {};
+      for (const id of c.o) {
+        const x = c.i[id], y = c.h[id]; if (!y) continue;
+        if (k === "sessions") { if (y.paras && !x.archived && (x.state === "ask" || x.state === "idle")) h[id] = {paras: y.paras.slice(-40)}; }
+        else if (!["done", "failed", "split", "merged", "noask", "reported"].includes(x.state || x.status)) { const {hist, ...z} = y; h[id] = z; }
+      }
+      col[k] = {o: c.o, r: c.r, i: c.i, h, m: {}};
+    }
+    return {e: S.e, v: S.v, now: S.now, sec: S.sec, col, hv: {}, got: S.got};
+  },
+};
+/* /delta:core */
+// this device's own small store (IndexedDB: unlike localStorage, a write never blocks the page)
+const IDB = {
+  p: null,
+  open: () => IDB.p ??= new Promise((ok, no) => { const q = indexedDB.open("baton", 1); q.onupgradeneeded = () => q.result.createObjectStore("kv"); q.onsuccess = () => ok(q.result); q.onerror = q.onblocked = () => no(q.error); }),
+  run: async (mode, f) => { const db = await IDB.open(); return new Promise((ok, no) => { const t = db.transaction("kv", mode), q = f(t.objectStore("kv")); t.oncomplete = () => ok(q.result); t.onerror = t.onabort = () => no(t.error); }); },
+  get: k => IDB.run("readonly", s => s.get(k)),
+  put: (k, v) => IDB.run("readwrite", s => s.put(v, k)),
+};
+const SNAP0 = IDB.get("snap").catch(() => null);      // asked for first thing, so it is here when the page is ready to draw
 const POP = (() => {                                  // this window's own view, if it is a pop-out
   const view = POPC.parse(location.search) || POPC.parse(location.hash.slice(1)); if (!view) return null;
   if (!location.search.includes("view=")) history.replaceState(null, "", POPC.url(view));   // a reload keeps the view
@@ -4665,6 +4748,7 @@ function copWaitSync() {       // desktop: the "waiting on you" bar and the stat
   const sb = $(".csbar", s); if (sb._h !== sh) { sb._h = sh; sb.innerHTML = sh; }
 }
 function copFoldSync() {       // phone: two targets over the input (waiting on you, status); an open sheet's title
+  sySub();
   copWaitSync();
   if (!narrow() || !COP.open) return;
   const bar = $("#copbar"); if (!bar) return;
@@ -4729,7 +4813,7 @@ function copTasks() {
   const ts_ = ctList(); foldSoon();
   const ans = ts_.filter(t => t.state === "answered"), asked = ts_.filter(t => t.state === "asked"), done = ts_.filter(t => t.state === "reported");
   const b = $("#copbtn"); if (b) { b.classList.toggle("ctnew", ans.length > 0); b.dataset.n = ans.length || ""; const t = "Copilot (Alt+C)" + (ans.length ? ` · ${ans.length} new task answer${ans.length === 1 ? "" : "s"}` : ""); if (b.title !== t) b.title = t; }
-  const el = $("#coptasks"); if (!el || !statOpen()) return;
+  const el = $("#coptasks"); if (!el || !statOpen() || !syHas("coptasks")) return;
   const CT_X = CT_XX || narrow();        // on a phone the block's own header folds it
   const line = t => t.state === "asked" ? (t.waiting ? esc(t.waiting) + " · " : "working on it · ") + esc(named(t.why || t.q).slice(0, 120)) : esc(named(gist(t.answer)));
   const who = t => esc(byId(t.to) ? nm(byId(t.to)) : t.label || "a session");
@@ -4782,6 +4866,7 @@ function akRow(x) {
 }
 function asksDraw() {
   const el = $("#copasks"); foldSoon(); if (!el || !statOpen()) { AK.view = null; return; }
+  if (!syHas("asks")) return;                 // just opened: the lines are on their way (foldSoon asked)
   const L = (D.asks?.lines || []).slice().reverse();
   if (!L.length) { if (el.innerHTML) el.innerHTML = ""; return; }
   if (AK.view === null) {                     // you are looking now: changes are marked against your last look, once
@@ -4813,7 +4898,7 @@ const ago2 = t => !t ? "" : now - t < 60 ? "just now" : dur(now - t) + " ago";
 const tkLink = u => { const m = /github\.com\/([\w.-]+\/[\w.-]+)\/(pull|actions\/runs)\/(\d+)/.exec(u);
   return m ? (m[2] === "pull" ? "PR " : "run ") + m[1].split("/")[1] + "#" + m[3] : u.replace(/^https?:\/\//, "").slice(0, 40); };
 function trackDraw() {
-  const el = $("#coptrack"); foldSoon(); if (!el || !statOpen()) return;
+  const el = $("#coptrack"); foldSoon(); if (!el || !statOpen() || !syHas("trackers")) return;
   const tko = TK.open || narrow();
   const ks = D.trackers || [], act = ks.filter(k => !tkClosed(k)), recent = ks.filter(k => tkClosed(k) && now - (k.ended || 0) < 3600),
     old = ks.filter(k => tkClosed(k) && now - (k.ended || 0) >= 3600);
@@ -5466,77 +5551,167 @@ function offerUpdate() {
   document.body.appendChild(d);
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden && updLater && !COP.busy) { saveWs(); $$(".panel").forEach(saveDraft); location.reload(); } });
-// one poll at a time: a slow answer never stacks up more requests behind it. A poll asked for while one is out
-// (after an action) runs once it is back; the routine 2.5 s tick just skips. One that takes over 20 s is dropped and
-// the last good data stays on screen. The server answers from a shared snapshot with an ETag (unchanged: a 304, which
-// the browser hands back as the same body), and "now" comes from the reply's Date header.
-let pollP = null, pollAgain = false, pollSig = "", pollDrawn = 0;
+// ── the state from the server: what changed is pushed on the terminal socket (TTY) while the page is in view; a small
+// request (GET /api/sessions?d=1 with the version this page has) every 15 s checks nothing was missed, and takes over
+// every 2.5 s whenever the socket isn't there. One request at a time: one asked for while another is out (after an
+// action) runs once it is back; the routine tick just skips. One that takes over 20 s is dropped and the last good
+// data stays on screen. A message that doesn't follow what this page has is asked for again, then whole.
+let pollP = null, pollAgain = false, pollSig = "", pollDrawn = 0, pollT = 0;
+let SY = DLT.fresh(), syOld = false;            // syOld: the answer had no versions (a baton that just restarted, an older one)
+const PUSH = {on: false, t: 0, sent: "", bytes: 0, n: 0}, PEER = {t: 0};     // the subscription; when another window in view was last heard
+const pushLive = () => TTY.up && PUSH.on && Date.now() - PUSH.t < 12000;
+const syHas = g => syOld || !!SY.got[g];
+const NOPARAS = [];                             // a session whose screen text isn't here (yet)
+// the heavy groups on screen now: trackers, asks and tasks while the status block is open, the screen text of the
+// sessions drawn as a chat, a waiting row or an archived row
+function syWants() {
+  const g = new Set();
+  if (statOpen()) ["trackers", "asks", "coptasks"].forEach(k => g.add(k));
+  if (wlOn()) for (const s of D.sessions) if (s.state === "ask" || s.state === "idle" || (s.state === "busy" && (WL.work || WL.q)) || WL.open.has(s.id)) g.add("p:" + s.id);
+  if (railView === "arch") for (const s of D.archived || []) g.add("p:" + s.id);
+  for (const s of unarchReqs()) g.add("p:" + s.id);
+  $$(".panel[data-key]").forEach(p => { if (byId(p.dataset.key) && $(".pin2", p)) g.add("p:" + p.dataset.key); });
+  return [...g].filter(x => x[0] !== "p" || /^p:%\d+$/.test(x)).slice(0, 200).sort();
+}
+const syAsk = w => w.map(g => g + ":" + (SY.hv[g] || 0)).join(",");
+const onHdr = () => WIN + " " + [...new Set([...tabsShown(), ...tabsPeers()])].slice(0, 20).join(",");
+// hidden, a page follows only while another baton window is in view (as before: that window's polls reached it)
+const syFollow = () => !document.hidden || Date.now() - PEER.t < 10000;
+// what is on screen changed: say so (the socket), or fetch what is missing
+function sySub(force) {
+  if (syOld || !SY.e) return;
+  const w = syWants(), on = onHdr(), key = syFollow() ? w.join(",") + "|" + on : "off";
+  if (!force && key === PUSH.sent) return;
+  if (key === "off" && !TTY.up) return;
+  if (TTY.up && TTY.ws?.readyState === 1) { PUSH.sent = key; TTY.ws.send(JSON.stringify(key === "off" ? {t: "sub", off: 1} : {t: "sub", e: SY.e, v: SY.v, w: syAsk(w), on})); }
+  else if (PUSH.asked !== key && w.some(g => !SY.hv[g])) { PUSH.asked = key; poll(); }      // no socket yet
+}
+function syPushed(m, bytes) {                   // {"t": "d"}: from the socket
+  PUSH.t = Date.now(); PUSH.n++; PUSH.bytes += bytes;
+  if (m.big) { PUSH.on = false; poll(); return; }        // too big for the socket: fetched, compressed; then subscribed again
+  PUSH.on = true; $("#live").classList.remove("off");
+  if (m.same) { syClock(m); return; }
+  if (syTake(m) === "gap") { PUSH.on = false; poll(); }
+}
+const syAt = {now: 0, t: 0};                    // the server's clock as last heard; between messages the page counts on
+const syClock = m => { if (m.now) { syAt.now = m.now; syAt.t = Date.now(); } };
+function syTake(m, anew) {
+  syClock(m);
+  const ch = new Set(), r = DLT.apply(SY, m, ch);
+  if (r === "gap") return r;
+  if (r === "full" || r === "delta" || anew) {
+    syOld = false;
+    const all = r === "full" || anew, j = {...D, now: SY.now, events: m.ev || m.events || []};
+    if (all) [...Object.keys(SY.sec), ...Object.keys(SY.col)].forEach(k => ch.add(k));
+    for (const k of ch) j[k === "paras" ? "sessions" : k] = DLT.view(SY, k === "paras" ? "sessions" : k, all);
+    adopt(j, all ? null : ch);
+  }
+  return r;
+}
 function poll(routine) {
   if (pollP) { if (routine !== true) pollAgain = true; return pollP; }
-  // every baton window on this device shares one poll: a routine tick fetches only when no window did lately
-  // (the claim is a timestamp in localStorage) and the answer goes to the others over the BroadcastChannel
-  if (routine === true && BC && !POPC.shouldFetch(LS("baton.pollT", 0), Date.now(), true)) return Promise.resolve();
-  pollP = (async () => { try { do { pollAgain = false; await poll1(); } while (pollAgain); } finally { pollP = null; } })();
+  pollP = (async () => { try { let act = routine !== true; do { pollAgain = false; await poll1(act); act = true; } while (pollAgain); } finally { pollP = null; } })();
   return pollP;
 }
-let pollTxt = "", pollDate = "";
-// the last answer, kept on this device: a fresh page shows it at once (marked offline) instead of a blank screen
-// until the first poll is back
-let snapT = 0, snapTxt = "";
-function snapSave(force) {
-  if (!snapTxt || (!force && Date.now() - snapT < 15000)) return;
-  snapT = Date.now(); try { localStorage.setItem("baton.snap", snapTxt); } catch (e) {}
-}
-addEventListener("pagehide", () => snapSave(true));
-function snapBoot() {
-  if (booted) return;
-  let j; try { j = JSON.parse(localStorage.getItem("baton.snap") || "null"); } catch (e) {}
-  if (!j?.sessions) return;
-  j.events = []; D = j; D.all = j.sessions; D.archived = j.sessions.filter(s => s.archived); D.sessions = j.sessions.filter(s => !s.archived);
-  now = j.now; $("#live").classList.add("off");      // not live until the first poll is back
-  render(); copTasks(); asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); decDraw();
-}
-async function poll1() {
+async function poll1(anew) {
   const ac = new AbortController(), to = setTimeout(() => ac.abort(), 20000);
+  pollT = Date.now();
   try {
-    if (BC) localStorage.setItem("baton.pollT", Date.now());
-    const r = await fetch("/api/sessions", {cache: "no-cache", signal: ac.signal, headers: {"X-Baton-On": WIN + " " + [...new Set([...tabsShown(), ...tabsPeers()])].slice(0, 20).join(",")}});
-    if (r.status === 403) { location.reload(); throw new Error("locked"); }
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    const txt = await r.text(), date = r.headers.get("Date") || "";
-    pollTxt = txt; pollDate = date; bcPost({t: "sessions", txt, date});
-    took(txt, date);
-  } catch (e) { $("#live").classList.add("off"); }
+    for (const whole of [false, true]) {
+      const q = "/api/sessions?d=1&e=" + encodeURIComponent(SY.e) + "&v=" + (whole ? 0 : SY.v) + "&w=" + encodeURIComponent(syAsk(syWants()));
+      const r = await fetch(q, {cache: "no-store", signal: ac.signal, headers: {"X-Baton-On": onHdr()}});
+      if (r.status === 403) { location.reload(); throw new Error("locked"); }
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const txt = await r.text();
+      if (!/^\{"now": [\d.]+, "e": "/.test(txt)) { syOld = true; took(txt, r.headers.get("Date") || ""); return; }
+      $("#live").classList.remove("off");
+      if (syTake(JSON.parse(txt), anew) !== "gap") { if (!PUSH.on) sySub(true); return; }
+    }
+  } catch (e) { $("#live").classList.add("off"); if (e.name !== "AbortError" && !/fetch|network|load failed|HTTP|locked/i.test(e.message)) console.warn("sessions", e); }
   finally { clearTimeout(to); }
 }
-function took(txt, date) {                  // an /api/sessions answer: this window's fetch, or another window's
+function took(txt, date) {                      // an answer without versions: the whole state
   try {
     // the build time and the artifacts stamp (its file is rewritten on every scan) aren't news; artCheck looks at the stamp
     const sig = txt.replace(/^\{"now": [\d.]+, /, "").replace(/"arts": [\d.]+/, ""), hd = Date.parse(date || "");
     $("#live").classList.remove("off");
-    if (COP.qsT && Date.now() - COP.qsT > 10000) copQsLoad(true);   // questions a wake turn raised while the page sat open
-    if (booted && sig === pollSig && Date.now() - pollDrawn < 15000) {     // nothing new: no parse, no render (ages redraw every 15 s)
+    if (booted && sig === pollSig && Date.now() - pollDrawn < 15000) {
       now = Math.max(now, +(txt.match(/^\{"now": ([\d.]+)/) || [])[1] || 0, hd ? Math.floor(hd / 1000) : 0);
       const arts = txt.match(/"arts": ([\d.]+)/); if (arts) artCheck(+arts[1]);
-      tabGc();                                    // cheap: it asks the server only when a tab here is empty and old
       return;
     }
     const j = JSON.parse(txt);
     if (hd) j.now = Math.max(j.now || 0, Math.floor(hd / 1000));
-    pollSig = sig; pollDrawn = Date.now(); snapTxt = txt; snapSave();
-    if (j.ver) { BOOT_VER ??= j.ver; if (j.ver !== BOOT_VER) offerUpdate(); else if (!POP && !phone()) popPrefetch(); }   // a phone has no pop-out windows: not 150 KB of mobile data for one
-    D = j; D.all = j.sessions; D.archived = j.sessions.filter(s => s.archived); D.sessions = j.sessions.filter(s => !s.archived);
-    unarchNotify();
-    now = j.now;
-    unTileArchived();
+    pollSig = sig; adopt(j, null);
+  } catch (e) { console.warn("sessions", e); }
+}
+// sections the main view doesn't draw: when only these changed it isn't redrawn
+const SY_LIGHT = new Set(["trackers", "asks", "coptasks", "goals", "watches", "copauto", "ws", "sketch", "arts", "ghts", "dstore", "events", "https", "ver", "clients", "dirs"]);
+const SY_STAMP = new Set(["ws", "sketch", "arts", "ghts", "dstore", "copauto", "events", "https", "ver", "clients", "dirs"]);    // nothing at all to draw: a check each
+const syMs = [];                                // how long taking a change in took, the last 200 (tests/delta reads it)
+function adopt(j, ch) {                         // the new state; ch: the sections that changed, null: all of them (and redraw)
+  const t0 = performance.now();
+  try {
+    if (j.ver && (!ch || ch.has("ver"))) { BOOT_VER ??= j.ver; if (j.ver !== BOOT_VER) offerUpdate(); else if (!POP && !phone()) popPrefetch(); }   // a phone has no pop-out windows: not 150 KB of mobile data for one
+    const S = !ch || ch.has("sessions") || ch.has("paras");
+    if (S) { j.sessions.forEach(s => { s.paras ??= NOPARAS; }); j.all = j.sessions; j.archived = j.all.filter(s => s.archived); j.sessions = j.all.filter(s => !s.archived); }
+    D = j;
+    if (S) unarchNotify();
+    now = Math.max(j.now, booted ? now : 0);
+    if (S) unTileArchived();
     for (const e of j.events || []) { if (e.t > lastEv) { lastEv = e.t; if (booted && !POP) onEvent(e); } }   // the main window notifies, once
     if (!lastEv) lastEv = now;
     if (!booted && !phone()) (window.requestIdleCallback || setTimeout)(() => { skfWarm(); skWarm(); }, {timeout: 4000});   // not on a phone: the drawing code is a big download on mobile data, so a sketch loads when opened   // the drawing code, ready before it's needed
     booted = true;
     for (const id of pendingNew.filter(byId)) { pendingNew = pendingNew.filter(x => x !== id); try { placeNew(id); } catch (e) { console.warn("placeNew", id, e); } }
-    tabGc();
-    render(); copTasks(); asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); wsCheck(j.ws); copAutoCheck(j.copauto); dsCheck(j.dstore); skCheck(j.sketch); artCheck(j.arts); ghOpensCheck(j.ghts);
+    if (S) tabGc();
+    if (!ch || [...ch].some(k => !SY_LIGHT.has(k))) { render(); if (!ch) pollDrawn = Date.now(); }
+    if (!ch || [...ch].some(k => !SY_STAMP.has(k))) { copTasks(); asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); }
+    wsCheck(j.ws); copAutoCheck(j.copauto); dsCheck(j.dstore); skCheck(j.sketch); artCheck(j.arts); ghOpensCheck(j.ghts);    // stamps: each does nothing unless its own moved
+    sySub(); snapSave();
   } catch (e) { console.warn("sessions", e); }
+  syMs.push(performance.now() - t0); if (syMs.length > 200) syMs.shift();
+}
+// every 2.5 s in view: the clock, a request when one is due, and what a poll with nothing new used to do
+function syTick() {
+  sySub();
+  if (document.hidden) return;
+  bcPost({t: "tick", win: WIN, ids: tabsShown()});
+  if (!pushLive() || Date.now() - pollT > 15000) poll(true);
+  if (!booted) return;
+  if (syAt.t && !$("#live").classList.contains("off")) now = Math.max(now, Math.floor(syAt.now + (Date.now() - syAt.t) / 1000));
+  if (COP.qsT && Date.now() - COP.qsT > 10000) copQsLoad(true);   // questions a wake turn raised while the page sat open
+  if (!$("#live").classList.contains("off")) tabGc();             // cheap: it asks the server only when a tab here is empty and old
+  if (Date.now() - pollDrawn >= 15000) {                          // ages, and anything changed here that the server never confirmed
+    if (!syOld && SY.e) adopt({...D, events: [], ...Object.fromEntries([...Object.keys(SY.sec), ...Object.keys(SY.col)].map(k => [k, DLT.view(SY, k, true)]))}, null);
+  } else if ((W().slots || []).some(sl => sl.miss)) render();     // a tile whose session is gone closes after 3 looks
+}
+// the state kept on this device: a fresh page shows it at once (marked offline) until the server's answer is in, which is
+// then only what changed since. A trimmed copy (DLT.trim), every 3 minutes at most and when the page is put away
+let snapT = 0, snapV = "";
+function snapSave(force) {
+  const v = SY.e + ":" + SY.v;
+  if (POP || !SY.e || syOld || v === snapV || Date.now() - snapT < (force ? 2000 : 180000)) return;
+  snapT = Date.now(); snapV = v;
+  const put = () => IDB.put("snap", DLT.trim(SY)).catch(() => {});
+  force || !window.requestIdleCallback ? put() : requestIdleCallback(put, {timeout: 5000});
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) snapSave(true); });
+addEventListener("pagehide", () => snapSave(true));
+async function snapBoot() {
+  let s = await Promise.race([SNAP0, new Promise(r => setTimeout(r, 150))]);
+  if (!booted && !SY.e && s?.e && s.col?.sessions) SY = s;
+  else {
+    let j = null; if (!booted && !s) try { j = JSON.parse(localStorage.getItem("baton.snap") || "null"); } catch (e) {}    // kept there until 2026-12-22
+    if (j?.sessions && !SY.e) DLT.apply(SY, {...j, e: "old", v: 1, full: 1});
+  }
+  localStorage.removeItem("baton.snap");
+  if (booted || !SY.e) return;
+  const j = Object.fromEntries([...Object.keys(SY.sec), ...Object.keys(SY.col)].map(k => [k, DLT.view(SY, k)]));
+  j.sessions.forEach(x => { x.paras ??= NOPARAS; });
+  D = {...D, ...j, now: SY.now, events: [], all: j.sessions, archived: j.sessions.filter(s => s.archived), sessions: j.sessions.filter(s => !s.archived)};
+  now = SY.now; $("#live").classList.add("off");      // not live until the first answer is in
+  render(); copTasks(); asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); decDraw();
 }
 // one map per poll (D is replaced whole, never changed in place): the tab bar asks this for every tab on every render
 let byIdA = null, byIdM = new Map();
@@ -6201,7 +6376,7 @@ function render0(full) {
   if (wlOn()) renderWaitList();
   else if (!POP && ws.mode === "term" && !phone() && POPLIVE.has("tab:" + curTab().id)) popHolder();
   else { $("#bodyel").classList.remove("wlm"); $("#ws").classList.remove("wl"); phone() ? renderMobile() : renderWs(full); }
-  syncStreamSoon();
+  syncStreamSoon(); sySub();
 }
 // after the frame is painted: what's on screen first, then the measuring and the new stream
 let streamSoon = 0;
@@ -6685,7 +6860,7 @@ function msgs(s) {
   return s.paras.map(([k, t]) => k === "you" ? `<div class="you">${esc(t)}</div>`
     : k === "blank" ? `<div class="p gap"></div>`
     : `<p class="p ${k === "meta" ? "meta" : ""} ${/^[-•*] |^\d+[.)] /.test(t) ? "bul" : ""} ${/^#{1,4} |^\*\*[^*]+\*\*:?$/.test(t) ? "head" : ""}">${linkHTML(esc(t))}</p>`).join("")
-    || `<p class="p meta">Nothing on screen yet.</p>`;
+    || (s.paras === NOPARAS ? "" : `<p class="p meta">Nothing on screen yet.</p>`);
 }
 
 // ── live terminals ──
@@ -6736,14 +6911,17 @@ function ttyOpen() {
   if (TTY.ws || typeof WebSocket !== "function" || localStorage.getItem("baton.tty") === "off") return;
   let w; try { w = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/tty"); } catch (e) { return; }
   TTY.ws = w;
-  w.onopen = () => { TTY.up = true; TTY.retry = 0; TTY.sent = null; syncStream(); if (!inflight) flushKeys(); };
+  w.onopen = () => { TTY.up = true; TTY.retry = 0; TTY.sent = null; PUSH.sent = ""; syncStream(); sySub(); if (!inflight) flushKeys(); };
   w.onmessage = m => {
     let d; try { d = JSON.parse(m.data); } catch (e) { return; }
+    PUSH.t = Date.now();
     if (d.t === "scr") gotScreens(d.s);
+    else if (d.t === "d") syPushed(d, m.data.length);
     else if (d.t === "ack" || d.t === "err") { const k = TTY.wait[d.n]; delete TTY.wait[d.n]; if (k) predAck(k.id); if (d.t === "err") toast(d.error, true); }
   };
   w.onclose = () => {
-    const was = TTY.up; TTY.ws = null; TTY.up = false; TTY.sent = null;
+    const was = TTY.up; TTY.ws = null; TTY.up = false; TTY.sent = null; PUSH.on = false; PUSH.sent = "";
+    if (was && !document.hidden) poll(true);        // baton restarted, or the network went: known at once
     for (const k of Object.values(TTY.wait)) predAck(k.id); TTY.wait = {};
     TTY.t = setTimeout(() => { TTY.t = null; ttyOpen(); }, Math.min(15000, 1000 * 2 ** TTY.retry++));
     if (was) { esIds = null; syncStream(); }
@@ -7237,7 +7415,7 @@ function renderWaitList() {
       } else if (!open && wx) wx.remove();
       if (open) {
         const b = wlBody(s), pp = $(".wpp", wx);
-        if (pp.dataset.h !== b) { const end = pp.scrollTop + pp.clientHeight >= pp.scrollHeight - 8; pp.innerHTML = b || `<div class="you">nothing on screen yet</div>`; pp.dataset.h = b; if (end) pp.scrollTop = pp.scrollHeight; }
+        if (pp.dataset.h !== b) { const end = pp.scrollTop + pp.clientHeight >= pp.scrollHeight - 8; pp.innerHTML = b || (s.paras === NOPARAS ? "" : `<div class="you">nothing on screen yet</div>`); pp.dataset.h = b; if (end) pp.scrollTop = pp.scrollHeight; }
       }
     }
     if (box.children[i] !== x) box.insertBefore(x, box.children[i] || null);
@@ -8167,7 +8345,7 @@ addEventListener("keydown", e => {
 wasPhone = phone();
 addEventListener("resize", () => { winRz = true; afterResize(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
-setInterval(() => { if (!document.hidden) poll(true); }, 2500);
+setInterval(syTick, 2500);
 setInterval(() => { if (ws.mode === "overview" && !document.hidden) loadStats(); }, 15000);
 setInterval(() => { if (ws.mode === "work" && !document.hidden) loadWork(); }, 10000);
 if (ws.mode === "work") loadWork();
@@ -8295,9 +8473,13 @@ const popHello = () => bcPost({t: "pop", view: POP.view, on: true, title: docume
 const popBye = () => bcPost({t: "pop", view: POP.view, on: false});
 if (BC) BC.onmessage = e => {
   const m = e.data || {};
-  if (m.t === "sessions") { pollTxt = m.txt; pollDate = m.date; took(m.txt, m.date); bcPost({t: "on", win: WIN, ids: tabsShown()}); }
+  if (m.t === "tick") {                       // a window in view: its tabs; a hidden one says its own back, and follows along
+    PEER.t = Date.now(); if (typeof m.win === "string" && Array.isArray(m.ids)) TABPEER[m.win] = {ids: m.ids.slice(0, 20).map(String), t: Date.now()};
+    if (document.hidden) { bcPost({t: "on", win: WIN, ids: tabsShown()}); if (PUSH.sent === "off" || !PUSH.sent) sySub(); }
+  }
   else if (m.t === "on" && typeof m.win === "string" && Array.isArray(m.ids)) TABPEER[m.win] = {ids: m.ids.slice(0, 20).map(String), t: Date.now()};
-  else if (m.t === "need") { if (pollTxt) bcPost({t: "sessions", txt: pollTxt, date: pollDate}); }
+  else if (m.t === "need") { if (SY.e && !syOld && booted) bcPost({t: "state", s: DLT.trim(SY)}); }
+  else if (m.t === "state") { if (!booted && !SY.e && m.s?.e) { SY = m.s; syTake({e: SY.e, v: SY.v, from: SY.v, w: {}}, true); poll(); } }
   else if (m.t === "ws") wsFromWindow(m.ws);
   else if (m.t === "pop") { if (!POP && POPC.split(m.view)) { if (m.on) POPS[m.view] = Date.now(); else delete POPS[m.view]; popRefresh(); } }
   else if (m.t === "who") { if (POP) popHello(); }
@@ -8339,8 +8521,9 @@ if (POP) {                                  // this window shows one item: no ra
     popRefresh(); bcPost({t: "who"}); };
   who(); setInterval(who, 4000);
 }
-try { snapBoot(); } catch (e) { console.warn("snapshot", e); }
-poll(POP && BC ? true : undefined);          // a pop-out takes the latest answer from the other windows when there is a fresh one
+// a pop-out takes the state from the other windows when one is open ("need", above); this is for when none answers
+if (POP && BC) setTimeout(() => { if (!booted) snapBoot().catch(() => {}).finally(() => { if (!booted) poll(); }); }, 120);
+else snapBoot().catch(e => console.warn("snapshot", e)).finally(() => poll());
 
 // ── coming back to baton (iPad, phone): iOS discards a background tab and reloads it when you return. The layout, tabs
 // and drafts are kept already; this keeps the rest: the session open on a phone-width screen, where each list, chat and
