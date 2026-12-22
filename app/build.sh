@@ -21,6 +21,8 @@ No sign-in needed on your own Tailscale devices.
 The server address is in %APPDATA%\\baton\\config.json.
 In this window Ctrl+W, Ctrl+T, Ctrl+R and friends go to your sessions.
 F5 reloads, F11 is fullscreen, Ctrl+plus and Ctrl+minus zoom.
+If it ever stops answering: %APPDATA%\\baton\\diag\\diag.jsonl says when and what was running; Ctrl+Shift+F10 records 20 seconds there.
+If Voice Access or a screen reader is on and baton stalls, add "accessibility": "off" to config.json (they then can't see baton's buttons).
 TXT
 ( cd dist && rm -f "baton-win32-$ARCH.zip" && nice -n19 python3 -c "import shutil,sys; shutil.make_archive(sys.argv[1], 'zip', '.', sys.argv[1])" "baton-win32-$ARCH" )
 ls -la "dist/baton-win32-$ARCH.zip"

@@ -24,10 +24,112 @@ app.commandLine.appendSwitch("unsafely-treat-insecure-origin-as-secure", httpOri
 // the *.ts.net name resolves to baton's tailnet IP here even where MagicDNS doesn't (the certificate needs the name)
 if (conf.httpsUrl && /\.ts\.net$/.test(new URL(conf.httpsUrl).hostname) && /^100\./.test(new URL(httpUrl).hostname))
   app.commandLine.appendSwitch("host-resolver-rules", `MAP ${new URL(conf.httpsUrl).hostname} ${new URL(httpUrl).hostname}`);
+// Windows assistive tech (Voice Access, a screen reader) makes Chromium mirror the page into an accessibility tree in this
+// process, node by node, each one a Windows event sent from this thread: about 1 ms each on the owner's PC (2026-12-22), where
+// that held it for seconds. The page keeps its terminals out of the tree (aria-hidden), which is ~98 % of the events; a big
+// change of view still sends hundreds. config.json "accessibility": "off" leaves the web content out altogether: no events, no
+// blocks, but Voice Access and screen readers then can't see baton's buttons. The default leaves it to Windows, as before.
+if (conf.accessibility === "off") app.commandLine.appendSwitch("disable-renderer-accessibility");
 app.setAppUserModelId("io.tokenbaton.baton");
 
 if (!app.requestSingleInstanceLock()) app.quit();
 let win, quitting = false;
+
+// ── watchdog: any block of this (the main) process over 200 ms goes to <userData>/diag/diag.jsonl with what was running ──
+// Windows calls the app "not responding" when this thread stops taking messages, so the log has to come from another
+// thread: this one stamps a shared clock every 50 ms, a worker reads it and writes the log (this thread never writes it).
+// Inline, not a file of its own: the self-update of installed apps carries main.js, package.json and icon.png only.
+//   {"e":"block"}  written while it is still going on (at 200 ms, then at 1, 3, 10 s): how long, which handler of ours, or native
+//   {"e":"end"}    its full length, and the state right after: accessibility modes, each process's CPU, memory, windows
+//   {"e":"stat"}   once a minute: memory, heap, blocks so far
+// Ctrl+Shift+F10, or a block of 1 s and more (twice per run at most), records the next 20 s: a Chromium trace, a CPU profile
+// of this process's JavaScript, and (key only: it stops this thread while it writes) a heap snapshot.
+// config.json: "diag": false turns all of it off.
+const DIAG_DIR = path.join(app.getPath("userData"), "diag");
+const BLOCK_MS = 200, BEAT_MS = 50;
+const WATCH_SRC = String.raw`
+const {workerData: d, parentPort} = require("worker_threads"), fs = require("fs"), path = require("path");
+const t = new Float64Array(d.sab, 0, 2), c = new Int32Array(d.sab, 16, 2), F = path.join(d.dir, "diag.jsonl");
+const now = () => performance.timeOrigin + performance.now();
+let out = [], busy = false;
+const log = o => { out.push(JSON.stringify({t: new Date().toISOString(), pid: process.pid, ...o}) + "\n"); flush(); };
+async function flush() {
+  if (busy || !out.length) return; busy = true;
+  try {
+    await fs.promises.mkdir(d.dir, {recursive: true});
+    const st = await fs.promises.stat(F).catch(() => null); if (st && st.size > 5e6) await fs.promises.rename(F, F + ".1").catch(() => {});
+    const b = out; out = []; await fs.promises.appendFile(F, b.join(""));
+  } catch (e) {} busy = false; if (out.length) setTimeout(flush, 200);
+}
+let at = 0, told = 0, n = 0, worst = 0, total = 0, last = now(), slept = 0; const STEPS = [d.block, 1000, 3000, 10000, 30000];
+setInterval(() => {
+  const n0 = now(), own = n0 - last; last = n0;
+  if (own > 1000) slept = n0;                    // this thread stood still too: the PC slept or had no CPU to give, not a block of ours
+  const beat = t[0], gap = n0 - beat;
+  if (at && beat > at) { const ms = Math.round(beat - at); at = 0; told = 0;
+    if (!slept || slept < beat - ms) { n++; total += ms; worst = Math.max(worst, ms); } }
+  if (gap > d.block && n0 - slept > 2000) { at ||= beat; const was = told; while (told < STEPS.length && gap >= STEPS[told]) told++;
+    if (told > was) log({e: "block", ms: Math.round(gap), in: d.names[c[0]] || "native", after: d.names[c[1]] || ""}); }
+}, 25);
+parentPort.on("message", m => log(m.e === "stat" ? {...m, blocks: n, worst, blocked: total} : m));
+`;
+const NAMES = ["", "timer", "app message", "console message", "key", "window opened", "navigation", "title", "load failed", "window state", "update check", "update", "pop-out", "startup", "capture", "permission"];
+const sab = new SharedArrayBuffer(24), beatT = new Float64Array(sab, 0, 2), beatC = new Int32Array(sab, 16, 2);
+const wall = () => performance.timeOrigin + performance.now();
+// tr(what, fn): fn, with "what" on record as the thing running while it runs
+const tr = (what, fn) => { const i = Math.max(0, NAMES.indexOf(what)); return (...a) => { const p = beatC[0]; beatC[0] = i; try { return fn(...a); } finally { beatC[0] = p; beatC[1] = i; } }; };
+let watcher = null, captures = 0, capturing = false;
+const say = o => { try { watcher?.postMessage(o); } catch (e) {} };
+function diagState() {
+  const o = {}, mb = kb => Math.round(kb / 1024);
+  try { o.ax = app.getAccessibilitySupportFeatures(); } catch (e) {}
+  try { o.procs = app.getAppMetrics().map(m => ({type: m.type, pid: m.pid, cpu: +m.cpu.percentCPUUsage.toFixed(1), priv: mb(m.memory.privateBytes || 0), ws: mb(m.memory.workingSetSize)})); } catch (e) {}
+  try { const m = process.memoryUsage(); o.rss = Math.round(m.rss / 1048576); o.heap = Math.round(m.heapUsed / 1048576); o.ext = Math.round(m.external / 1048576); } catch (e) {}
+  try { o.wins = BrowserWindow.getAllWindows().map(w => (w === win ? "main" : "pop") + (w.isFocused() ? "*" : "") + (w.isMinimized() ? "-" : "")).join(" "); } catch (e) {}
+  return o;
+}
+function watchdog() {
+  if (conf.diag === false || watcher) return;
+  const {Worker} = require("worker_threads");
+  beatT[0] = wall();
+  try { watcher = new Worker(WATCH_SRC, {eval: true, workerData: {sab, dir: DIAG_DIR, block: BLOCK_MS, names: NAMES}}); } catch (e) { watcher = null; return; }
+  watcher.on("error", () => { watcher = null; }); watcher.unref();
+  setInterval(() => {
+    const n = wall(), gap = n - beatT[0]; beatT[0] = n;
+    if (gap <= BLOCK_MS + BEAT_MS || gap > 600000) return;
+    say({e: "end", ms: Math.round(gap - BEAT_MS), ...diagState()});
+    if (gap > 1000 && captures < 2 && NAMES[beatC[1]] !== "capture") { captures++; capture(false); }
+  }, BEAT_MS);
+  const stat = () => say({e: "stat", up: Math.round(process.uptime()), ...diagState()});
+  say({e: "start", ver: app.getVersion(), electron: process.versions.electron, args: process.argv.slice(1)});
+  setTimeout(stat, 15000); setInterval(stat, 60000);
+  for (const m of String(process.env.BATON_DIAG_HEAP || "").split(",").filter(Boolean)) setTimeout(() => {     // tests: heap snapshots at these minutes
+    const f = path.join(DIAG_DIR, "heap-" + m + "min.heapsnapshot"); fs.mkdirSync(DIAG_DIR, {recursive: true});
+    tr("capture", () => require("v8").writeHeapSnapshot(f))(); say({e: "capture", files: [f]});
+  }, +m * 60000);
+  app.on("accessibility-support-changed", (e, on) => say({e: "accessibility", on, ...diagState()}));
+  app.on("child-process-gone", (e, d) => say({e: "gone", type: d.type, reason: d.reason, code: d.exitCode}));
+}
+async function capture(heap, secs = 20) {
+  if (capturing) return; capturing = true;
+  const id = new Date().toISOString().replace(/[:.]/g, "-"), f = x => path.join(DIAG_DIR, id + x), files = [];
+  try {
+    await fs.promises.mkdir(DIAG_DIR, {recursive: true});
+    const old = (await fs.promises.readdir(DIAG_DIR)).filter(n => /^\d{4}-.*\.(json|cpuprofile|heapsnapshot)$/.test(n)).sort();
+    for (const n of old.slice(0, -9)) await fs.promises.unlink(path.join(DIAG_DIR, n)).catch(() => {});    // the last few captures are enough
+    const {contentTracing} = require("electron"), ins = new (require("inspector").Session)(); ins.connect();
+    const post = (m, p) => new Promise((ok, no) => ins.post(m, p, (e, r) => (e ? no(e) : ok(r))));
+    await contentTracing.startRecording({recording_mode: "record-until-full", trace_buffer_size_in_kb: 60000, included_categories: ["toplevel", "accessibility", "ui", "views", "browser", "mojom", "IndexedDB", "gpu"], excluded_categories: ["*"]});
+    await post("Profiler.enable"); await post("Profiler.start");
+    await new Promise(r => setTimeout(r, secs * 1000));
+    const {profile} = await post("Profiler.stop"); ins.disconnect();
+    await fs.promises.writeFile(f(".cpuprofile"), JSON.stringify(profile)); files.push(f(".cpuprofile"));
+    files.push(await contentTracing.stopRecording(f(".json")));
+    if (heap) { tr("capture", () => require("v8").writeHeapSnapshot(f(".heapsnapshot")))(); files.push(f(".heapsnapshot")); }
+    say({e: "capture", files});
+  } catch (e) { say({e: "capture", error: String(e && e.message || e), files}); }
+  capturing = false;
+}
 const focusWin = w => { if (w && !w.isDestroyed()) { if (w.isMinimized()) w.restore(); w.show(); w.focus(); } };
 app.on("second-instance", () => focusWin(win));
 app.on("before-quit", () => { quitting = true; });
@@ -83,7 +185,9 @@ const popStore = read(POPS, {});
 const pops = new Map();                       // view -> BrowserWindow
 let popSaveT = null;
 const popFlush = () => { clearTimeout(popSaveT); popSaveT = null; try { fs.writeFileSync(POPS, JSON.stringify(popStore)); } catch (e) {} };
-const popSoon = () => { if (!popSaveT) popSaveT = setTimeout(popFlush, 500); };
+// while you move or resize one: written off this thread, whole or not at all; at close, popFlush writes it before the app goes
+const popSave = async () => { popSaveT = null; try { await fs.promises.writeFile(POPS + ".new", JSON.stringify(popStore)); if (!quitting) await fs.promises.rename(POPS + ".new", POPS); } catch (e) {} };
+const popSoon = () => { if (!popSaveT) popSaveT = setTimeout(popSave, 500); };
 function popRemember(view, w, open) {
   if (!w.isDestroyed() && !w.isMinimized()) {
     const max = w.isMaximized(), b = w.getNormalBounds ? w.getNormalBounds() : w.getBounds();
@@ -137,7 +241,7 @@ function wire(w, home) {
   const wc = w.webContents;
   wc.setUserAgent(wc.getUserAgent() + " baton-app/" + app.getVersion());
   // only app-level keys are taken here; everything else (Ctrl+W, Ctrl+T, Ctrl+R, …) reaches the page
-  wc.on("before-input-event", (e, i) => {
+  wc.on("before-input-event", tr("key", (e, i) => {
     if (i.type !== "keyDown") return;
     const c = i.control || i.meta, k = i.key.toLowerCase();
     if (k === "f5" || (c && i.shift && k === "r")) { wc.reloadIgnoringCache(); e.preventDefault(); }
@@ -146,26 +250,27 @@ function wire(w, home) {
     else if (c && (k === "=" || k === "+")) { wc.setZoomLevel(wc.getZoomLevel() + 0.5); e.preventDefault(); }
     else if (c && k === "-") { wc.setZoomLevel(wc.getZoomLevel() - 0.5); e.preventDefault(); }
     else if (c && k === "0") { wc.setZoomLevel(0); e.preventDefault(); }
-  });
+    else if (c && i.shift && k === "f10") { capture(true); e.preventDefault(); }      // what baton is doing, for 20 s, into diag/
+  }));
   // links to anywhere else (GitHub, docs) open in your normal browser; our own ?view= pages open as pop-outs
-  wc.setWindowOpenHandler(({url}) => {
+  wc.setWindowOpenHandler(tr("window opened", ({url}) => {
     const r = report(url);
     if (r) outside(r);
     else if (!ours(url)) outside(url);
     else { const v = viewOf(url); if (v) openPop(v, {}); }
     return {action: "deny"};
-  });
+  }));
   wc.on("will-navigate", (e, url) => {
     if (!ours(url)) { e.preventDefault(); outside(url); }
   });
-  wc.on("console-message", (e, ...a) => {        // the update popup's buttons and the pop-out commands talk back this way
+  wc.on("console-message", tr("console message", (e, ...a) => {        // the update popup's buttons and the pop-out commands talk back this way
     onAppMessage(typeof e.message === "string" ? e.message : a[1], w);
-  });
-  wc.on("page-title-updated", (e, t) => {          // "(3) baton" → taskbar flash when something needs you
+  }));
+  wc.on("page-title-updated", tr("title", (e, t) => {          // "(3) baton" → taskbar flash when something needs you
     const n = +((/^\((\d+)\)/.exec(t) || [])[1] || 0);
     if (n && !w.isFocused()) w.flashFrame(true);
     if (w === win && process.platform === "darwin") app.setBadgeCount(n);
-  });
+  }));
   w.on("focus", () => w.flashFrame(false));
   // can't reach the server (tailnet down, box asleep): say so and retry
   wc.on("did-fail-load", (e, code, desc, url, main) => {
@@ -257,7 +362,8 @@ async function fullUpdate(b) {     // a new Electron runtime: fetch the whole ap
 }
 
 Menu.setApplicationMenu(null);           // no menu, so no Ctrl+W "close window" accelerator
-app.whenReady().then(() => {
+app.whenReady().then(tr("startup", () => {
+  watchdog();
   const fromBaton = u => { try { return [origin, httpOrigin].includes(new URL(u).origin); } catch (e) { return false; } };
   session.defaultSession.setPermissionRequestHandler((wc, perm, cb, d) => {
     if (perm === "media")                  // voice dictation: the microphone only (never the camera), and only for baton
@@ -269,7 +375,7 @@ app.whenReady().then(() => {
   create();
   setTimeout(checkUpdate, 10 * 1000);
   setInterval(checkUpdate, 15 * 60 * 1000);
-});
+}));
 app.on("window-all-closed", () => app.quit());
 
-if (process.env.BATON_APP_TEST) module.exports = {placePop, isView, viewOf, popUrl, onAppMessage, openPop, popStore, pops};   // for tests only
+if (process.env.BATON_APP_TEST) module.exports = {watchdog, DIAG_DIR, placePop, isView, viewOf, popUrl, onAppMessage, openPop, popStore, pops};   // for tests only
