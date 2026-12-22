@@ -164,6 +164,22 @@ check("the same prompt with a moved since stays dismissed", not ids("session"))
 check("…and its key card stays", any(x["card"]["do"] == "key" for x in tray()["items"] if x["kind"] == "approval"))
 s40.body, s40.since = [ask_body[0].replace("app.py", "db.py")] + ask_body[1:], datetime.datetime.fromtimestamp(now - 4)
 check("the session's next prompt shows again", f"s:%40:{int(now - 4)}" in ids("session"))
+# only the question changes: the same since and options, within one minute bucket (the cache's key must have the text)
+shown = lambda t: [(x["id"], x["question"]) for x in tray(now=t)["items"] if x["kind"] == "session"]
+t0, base = (time.time() // 60) * 60 + 1, f"s:%40:{int(now - 4)}"
+ask = lambda f: s40.__dict__.update(body=[ask_body[0].replace("app.py", f)] + ask_body[1:])
+log(ev="turn", msg="k", actions=[{"do": "key", "to": "%40", "key": "3", "why": "about db.py"}])
+key3 = lambda: any(x["card"].get("key") == "3" for x in tray(now=t0 + 2)["items"] if x["kind"] == "approval")
+check("a prompt is shown with its question", shown(t0) == [(base, "Do you want to make this edit to db.py?")] and key3(), shown(t0))
+ask("web.py")
+check("only its question changed: the new text at once", shown(t0 + 2) == [(base + ".2", "Do you want to make this edit to web.py?")], shown(t0 + 2))
+check("…and a key card for the old question can't answer the new one", not key3())
+hit = bw._dec_cache["val"]
+check("…unchanged, the tray comes from the cache", tray(now=t0 + 3) is hit)
+ask("db.py")
+check("back to the first text: shown again", shown(t0 + 4) == [(base + ".3", "Do you want to make this edit to db.py?")], shown(t0 + 4))
+bw.decisions_act("dismiss", base + ".3")
+check("dismissed, it stays away", not shown(t0 + 5))
 s40.state = "busy"
 check("answered (no longer asking) → gone", not ids("session"))
 check("a key card for a prompt that is gone expires", not any(x["card"]["do"] == "key" for x in tray()["items"] if x["kind"] == "approval"))

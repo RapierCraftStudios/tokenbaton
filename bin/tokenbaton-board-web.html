@@ -2115,7 +2115,7 @@ const DS = {seq: -1, refs: new Map(), want: new Set(), tried: new Set(), busy: f
 const dsHex = r => Array.from(new TextEncoder().encode(r), b => b.toString(16).padStart(2, "0")).join("");
 const dsUnhex = h => { try { return new TextDecoder().decode(new Uint8Array((h.match(/../g) || []).map(x => parseInt(x, 16)))); } catch (e) { return ""; } };
 const DS_REF = /\[\[\s*([%\w.@:-]{1,70})\s*\]\]/g;
-const DS_PLAIN = /(^|[^\w:%-])(c:[0-9a-f]{10}|q:[A-Za-z][\w-]{0,19}|s:%\d+:\d+)(?![\w-])/g;   // ids written out without brackets
+const DS_PLAIN = /(^|[^\w:%-])(c:[0-9a-f]{10}|q:[A-Za-z][\w-]{0,19}|s:%\d+:\d+(?:\.\d+)?)(?![\w-])/g;   // ids written out without brackets
 const DS_STALE = /\b(still (?:on (?:the same|that|a|its) (?:prompt|question)|waiting(?: on you| for you)?|pending|open|in your tray|there)|(?:is|are) (?:still )?(?:pending|waiting(?: on you| for you)?)|(?:already|sits?|waiting|is) in your tray|waits? (?:on|for) you(?:r (?:click|approval|ok))?|needs? your (?:ok|approval|click|answer)|awaiting (?:your )?(?:approval|answer)|not (?:approved|answered) yet)\b/i;
 const dsTok = (ref, implicit) => "\uE012" + (implicit ? "i" : "") + dsHex(ref) + "\uE013";
 function dsProtect(t) {          // before named() and md(): references become tokens neither touches

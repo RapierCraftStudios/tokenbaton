@@ -8286,6 +8286,16 @@ def dec_prompt_still_on(it, s):
     return sig == dec_prompt_sig_of(s)
 
 
+def dec_prompt_id(base, s):
+    """the item id of the prompt on this session's screen: s:%pid:since, or that with .2, .3… when another prompt had it:
+    the text changed while its since (whole seconds) didn't. The old one is then answered, and its key cards expire"""
+    iid, n = base, 1
+    while (ex := ds().get(iid)) and (ex["status"] == "resolved" or not dec_prompt_still_on(ex, s)):
+        n += 1
+        iid = f"{base}.{n}"
+    return iid
+
+
 def dec_prompts_sync(ss, now=None):
     """session prompts on screen ⇄ prompt items: a new one is raised; one that left the screen is closed with how
     (the key baton sent: owner click, card, auto-approve; else typed in the terminal, a timeout, the session gone)"""
@@ -8297,7 +8307,7 @@ def dec_prompts_sync(ss, now=None):
     for s in ss:
         if s.state == "ask" and not meta.get(s.id, {}).get("archived"):
             since = int(s.since.timestamp()) if s.since else int(now)
-            on[f"s:{s.id}:{since}"] = s
+            on[dec_prompt_id(f"s:{s.id}:{since}", s)] = s
     pend = {it["id"]: it for it in S.pending(kind="prompt")}
     dec = {it["id"]: it for it in S.recent(now - 3600) if it["kind"] == "prompt" and it["status"] in ("approved", "auto")}
     held = set()            # pending items whose prompt is still on screen, word for word, under another id
@@ -8317,7 +8327,7 @@ def dec_prompts_sync(ss, now=None):
             S.raise_item(iid, "prompt", ref=s.id, session=s.id, title=q or "a permission prompt or question is on screen",
                          body={"options": [list(o) for o in options(s)], "question": q, "sig": dec_prompt_sig_of(s),
                                "label": (meta.get(s.id, {}).get("label") or s.title)[:60]},
-                         t=s.since.timestamp() if s.since else now, by="session")
+                         t=s.since.timestamp() if s.since and "." not in iid else now, by="session")
     left = [(iid, it) for iid, it in list(pend.items()) + list(dec.items()) if iid not in on and iid not in held]
     gone = dec_panes_gone({it["session"] for _, it in left} - set(live))
     for iid, it in left:
@@ -8596,7 +8606,7 @@ def _decisions_build(sessions_now, now):
     ss = sessions_now if sessions_now is not None else _cache
     meta = meta_load()["panes"]
     live = {s.id: s for s in ss}
-    asking = tuple((s.id, s.state, int(s.since.timestamp()) if s.since else 0, tuple(options(s)))
+    asking = tuple((s.id, s.state, int(s.since.timestamp()) if s.since else 0, tuple(options(s)), dec_prompt_sig_of(s))
                    for s in ss if s.state == "ask" and not meta.get(s.id, {}).get("archived"))
     alive = tuple(sorted(live))
     closed = goals_closed()
