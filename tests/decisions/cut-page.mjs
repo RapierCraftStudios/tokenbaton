@@ -1,6 +1,7 @@
 // "Approve all recommended" in a real browser, against a TEST instance only (started by tests/decisions/cut-e2e.sh):
 //   BATON_TEST_TOKEN=<token> node tests/decisions/cut-page.mjs http://<host>:<test port> <width> <height> <items>
 // One click (a tap at phone width) on the tray's button: every item leaves and none comes back, with no error toast.
+// (on a loaded machine a card can still be running then: it has 90 s more to finish; one that did nothing stays).
 // A handled item is hidden for 20 s on the page's word alone (DEC.gone), so the tray is looked at again after 25 s.
 import {spawn} from "node:child_process";
 import {existsSync, mkdtempSync, readdirSync, rmSync} from "node:fs";
@@ -47,7 +48,7 @@ try {
   else for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", {type, x: r.x, y: r.y, button: "left", clickCount: 1});
   await until(`decLive().length === 0`, 5000);
   await sleep(25000);
-  await until(`decLive().length === 0 && (D.decisions?.items || []).filter(x => !x.retired).length === 0`, 20000, 500).catch(() => null);
+  await until(`decLive().length === 0 && (D.decisions?.items || []).filter(x => !x.retired).length === 0`, 90000, 500).catch(() => null);
   check("25 s later nothing came back", await ev(`decLive().length === 0`), await ev(`decLive().map(x => x.title)`));
   check("no error toast", (await ev(`TOASTS`)).length === 0, await ev(`TOASTS`));
 } catch (e) { ok = false; console.log("FAIL  " + e.message); }

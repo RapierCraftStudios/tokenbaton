@@ -197,7 +197,7 @@ with open(tr, "w") as f:
 proj = tempfile.mkdtemp(prefix="cutproj-", dir=bw.HOME)
 os.rmdir(proj)
 os.makedirs(proj)
-keep_ = {k: getattr(bw, k) for k in ("session_id_for", "transcript_path", "panes_info", "meta_load", "pane_bare")}
+keep_ = {k: getattr(bw, k) for k in ("session_id_for", "transcript_path", "panes_info", "meta_load", "pane_bare", "decisions_build")}
 bw.session_id_for = lambda pid: {"%5": "sid"}.get(pid)
 bw.transcript_path = lambda sid: tr if sid == "sid" else None
 bw.panes_info = lambda: {"%71": {"cwd": proj + "-wt/cut-one", "window": "cut one"}, "%72": {"cwd": proj + "-wt/cut-bare", "window": "cut bare"},
@@ -236,6 +236,47 @@ out = together(5, lambda: bw.card_run_once("c.auto", lambda: time.sleep(0.2) or 
 check("…5 approvals of it at once: one runs", sum(1 for o in out if o[1] is False) == 1 and all(o[0]["done"] == "ran now" for o in out), out)
 n_, r, dup, st = tryit("c.unsettled")
 check("a card that ran just before the restart, its item still waiting: settled, not run", (n_, dup, st) == (0, True, "executed"), (n_, dup, st))
+# (7c) a card taken back never runs, cut short or not (2026-12-22: c:71677f8523, retracted at 13:04 and 13:25, each time
+# refused as "already ran", was still in the tray and ran on the 14:03 approve-all)
+bw.decisions_build = lambda *a, **k: {"items": [], "later": [], "n": 0}
+cut("r.cut", {"do": "send", "to": "%5", "text": "taken back"})
+cut("r.ran", {"do": "send", "to": "%5", "text": "the hotfix goes first"})
+cut("r.sup", {**new, "name": "cut nine"})
+reset()
+iid, err = bw.dec_retract("c:r.cut", "folded into another task")
+check("a cut-short card can be retracted", (iid, err, bw.ds().get("r.cut")["status"]) == ("c:r.cut", "", "retracted"), (iid, err))
+check("…it leaves the pending cards (what the tray shows)", "c:r.cut" not in [x["id"] for x in bw.ds().pending(kind="card")])
+iid, err = bw.dec_retract("c:r.ran", "never mind")
+check("…one whose text is in the transcript did run: refused, and settled as run", not iid and "already ran" in err and bw.ds().get("r.ran")["status"] == "executed", (iid, err))
+bw.dec_raise_turn(NOW, [{**new, "name": "cut nine", "prompt": "a newer brief", "cid": "r.sup2", "supersedes": "c:r.sup"}], "")
+check("a newer version supersedes a cut-short card", bw.ds().get("r.sup")["status"] == "superseded", bw.ds().get("r.sup")["status"])
+real_batch, ran_ = bw.batch_card, []
+bw.batch_card = lambda c, seen=None: ran_.append(c.get("text") or c.get("name")) or {"done": "ran"}
+for st_ in ("retracted", "superseded", "expired", "dismissed"):
+    for kind in ("cut", "plain"):
+        cid = f"r.{st_}.{kind}"
+        body = {"do": "send", "to": "%5", "text": cid}
+        if kind == "cut":
+            cut(cid, body)
+        else:
+            bw.ds().raise_item("c:" + cid, "card", title=cid, body={**body, "cid": cid}, t=NOW, aliases=[cid])
+        reset()
+        assert bw.ds().transition(cid, st_, by="copilot")[0]
+        out = []
+        bw.batch_run([{**body, "i": 0, "bid": "x", "card": {**body, "cid": cid}}], out.append)              # approve all, the tray
+        bw.batch_run([{**body, "i": 0, "bid": "y", "card": {**body, "item": "c:" + cid}}], out.append)      # …a copy without its run-once id
+        one = tryit(cid)                                                                                     # a single approve
+        auto = tryit(cid, "learned:send")
+        check(f"a {st_} card ({kind}) runs by no path, and each says why", not ran_ and len(out) == 2 and all("not run: it" in o.get("error", "") for o in out)
+              and one[0] == auto[0] == 0 and "not run: it" in one[1] and one[3] == st_, (ran_, out, one, auto))
+bw.batch_card = real_batch
+real_ds, bw.ds = bw.ds, lambda: (_ for _ in ()).throw(OSError("locked"))
+try:
+    bw.card_run_once("r.unread", lambda: ran_.append("x"))
+except ValueError as ex:
+    err = str(ex)
+bw.ds = real_ds
+check("the store can't be read: nothing runs, it says to try again", not ran_ and "try again" in err, (ran_, err))
 for k, v in keep_.items():
     setattr(bw, k, v)
 os.rmdir(proj)

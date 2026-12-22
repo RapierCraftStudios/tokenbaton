@@ -68,23 +68,27 @@ typed = os.path.join(home, "launched", A.lstrip("%") + ".typed")
 
 for w, h in ((int(width), 844 if width == "390" else 1000),):
     print(f"== {w} px")
-    d = {k: os.path.join(home, f"{k}{w}") for k in ("cut", "plain")}
+    d = {k: os.path.join(home, f"{k}{w}") for k in ("cut", "plain", "back")}
     for x in d.values():
         os.makedirs(x, exist_ok=True)
     ask = lambda q: {"do": "ask", "title": f"{q} {w}?", "options": ["Yes, do it", "No"], "recommend": "Yes, do it", "context": "e2e"}
     turn([{"do": "new", "dir": d["cut"], "name": f"Cut {w}", "prompt": "hello", "why": "cut new"},
           {"do": "send", "to": A, "text": f"CUT-E2E cut {w}", "why": "cut send"},
           {"do": "new", "dir": d["plain"], "name": f"Plain {w}", "prompt": "hello", "why": "plain new"},
-          {"do": "send", "to": A, "text": f"CUT-E2E plain {w}", "why": "plain send"}, ask("First"), ask("Second")])
+          {"do": "send", "to": A, "text": f"CUT-E2E plain {w}", "why": "plain send"}, ask("First"), ask("Second"),
+          {"do": "new", "dir": d["back"], "name": f"Back {w}", "prompt": "hello", "why": "cut, then taken back"}])
     items = lambda: [i for i in get("/api/decisions").get("items", []) if not i.get("retired")]
-    ok(bool(wait(lambda: len(items()) == 6)), f"the tray holds 4 approvals and 2 questions ({[i['title'] for i in items()]})")
+    ok(bool(wait(lambda: len(items()) == 7)), f"the tray holds 5 approvals and 2 questions ({[i['title'] for i in items()]})")
     cut = [i["card"]["cid"] for i in items() if (i.get("card") or {}).get("why", "").startswith("cut")]
-    ok(len(cut) == 2, f"two cards to cut short {cut}")
+    ok(len(cut) == 3, f"three cards to cut short {cut}")
     with open(os.path.join(home, "copilot", "card-claims.jsonl"), "a") as f:       # claimed, then the restart
         f.writelines(json.dumps({"cid": c, "t": time.time(), "st": "running"}) + "\n" for c in cut)
     subprocess.run(["systemctl", "--user", "restart", unit], check=True)
     wait(lambda: any(s["id"] == A for s in get("/api/sessions").get("sessions", [])), 90)
-    ok(len(items()) == 6, "after the restart all 6 still wait")
+    ok(len(items()) == 7, "after the restart all 7 still wait")
+    back = next((i["card"] for i in items() if (i.get("card") or {}).get("name") == f"Back {w}"), {})
+    turn([{"do": "retract", "item": back.get("item"), "reason": "folded into another task"}])      # the copilot takes one back
+    ok(bool(wait(lambda: len(items()) == 6, 20)) and f"Back {w}" not in [(i.get("card") or {}).get("name") for i in items()], "the copilot retracts a cut-short card: it no longer waits in the tray")
     cmd = ["node", "tests/decisions/cut-page.mjs", base, str(w), str(h), "6"]
     if os.environ.get("LOCAL") == "1":
         p = subprocess.run(["nice", "-n19", *cmd], env={**os.environ, "BATON_TEST_TOKEN": token()}, capture_output=True, text=True)
@@ -92,6 +96,12 @@ for w, h in ((int(width), 844 if width == "390" else 1000),):
         p = subprocess.run(["timeout", "300", "legion-run", "env", f"BATON_TEST_TOKEN={token()}", *cmd], capture_output=True, text=True)
     print("\n".join("   " + l for l in (p.stdout + p.stderr).strip().splitlines()[-12:]))
     ok(p.returncode == 0, "page checks")
+    r = [json.loads(l) for l in call("/api/copilot/batch", {"cards": [{**back, "i": 0, "bid": "old-page", "tmux": "test", "card": back}]}).splitlines()]
+    ok("retracted" in r[0].get("error", ""), f"an old page's approve all of it is refused ({r})")
+    r = json.loads(call("/api/new", {"dir": back["dir"], "prompt": "hello", "name": back["name"], "tmux": "test", "cid": back["cid"]}))
+    ok("retracted" in r.get("error", ""), f"…and its single approve ({r})")
+    time.sleep(1.5)
+    ok(launched(d["back"]) == 0, f"the retracted card started nothing ({launched(d['back'])})")
     lines = open(typed).read().splitlines() if os.path.exists(typed) else []
     for k in ("cut", "plain"):
         ok(launched(d[k]) == 1, f"the {k} 'new' card started one session ({launched(d[k])})")

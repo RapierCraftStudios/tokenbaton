@@ -1250,15 +1250,20 @@ TEST_MODE = os.environ.get("TOKENBATON_BOARD_TEST") == "1"
 TEST_OWN_F = os.path.join(ACC, "test-own-panes.json")
 
 
+_test_own_lock = threading.Lock()
+
+
 def test_own(add=None):
-    try:
-        own = set(json.load(open(TEST_OWN_F)))
-    except (OSError, ValueError):
-        own = set()
-    if add:
-        own.add(add)
-        with open(TEST_OWN_F, "w") as f:
-            json.dump(sorted(own), f)
+    with _test_own_lock:                           # an approve-all starts sessions while it sends to others
+        try:
+            own = set(json.load(open(TEST_OWN_F)))
+        except (OSError, ValueError):
+            own = set()
+        if add:
+            own.add(add)
+            with open(TEST_OWN_F + ".tmp", "w") as f:
+                json.dump(sorted(own), f)
+            os.replace(TEST_OWN_F + ".tmp", TEST_OWN_F)
     return own
 
 
@@ -4752,6 +4757,12 @@ def card_cid(c, wake=None, wi=None):
     return f"w{w}.{i}" if isinstance(w, int) and isinstance(i, int) and not isinstance(w, bool) else ""
 
 
+def card_item(c):
+    """a card's id in the decision store ('' when it carries none)"""
+    i = str(c.get("item") or "") if isinstance(c, dict) else ""
+    return i if re.fullmatch(r"c:[\w.:-]{1,64}", i) else ""
+
+
 def _claims_load():
     """once per process, under _claims_lock: what ran before (a restart never runs a card twice); a claim left
     'running' by a restart is "cut": nothing automatic runs it again, since nobody knows how far it got; the owner's
@@ -4819,18 +4830,37 @@ _card_gate = threading.RLock()
 
 
 def card_run_started(rec):
-    """has this store item's card been claimed to run (running now, or done)?"""
+    """has this store item's card been claimed to run (running now, or done)? One a restart cut short counts only when it
+    can be seen that it ran (then it is settled as run); else it still waits, and can be retracted or superseded
+    (2026-12-22: c:71677f8523 was retracted twice, refused as "already ran", and started a session an hour later)"""
     cid = str(((rec or {}).get("body") or {}).get("cid") or "")
     if not cid:
         return False
     with _claims_lock:
         _claims_load()
-        return cid in _claims
+        e = _claims.get(cid)
+    if e is None or not e.get("cut"):
+        return e is not None
+    try:
+        res = card_cut_look(rec["body"], rec.get("raised_at") or 0)
+    except Exception:                              # noqa: BLE001  nobody can tell: it hasn't been seen to run
+        res = None
+    if not res:
+        return False
+    with _claims_lock:
+        if _claims.get(cid) is e:
+            e.update(cut=False, res=res)
+            _claims_append({"cid": cid, "t": time.time(), "st": "done", "res": res})
+    _claim_settle(cid, e)
+    return True
 
 
-def card_run_once(cid, fn, wait=90.0):
+def card_run_once(cid, fn, wait=90.0, item=""):
     """(fn(), False) the first time this card id is claimed; (the first run's result, True) for every later or
-    concurrent claim. A run that raises gives the id back (its error goes to whoever waited on it). No id: just fn()"""
+    concurrent claim. A run that raises gives the id back (its error goes to whoever waited on it). No id: just fn().
+    item: the card's id in the decision store, for a card whose run-once id the store doesn't know"""
+    if item and (g := dec_guard_card(item)):
+        raise ValueError("not run: " + g)
     if not cid:
         return fn(), False
     held = getattr(_claims_local, "held", None)
@@ -5108,7 +5138,7 @@ def batch_run(cards, emit):
             cid = card_cid(c.get("card"), c.get("wake"), c.get("wi")) or card_cid(c) or (f"b{bid}" if re.fullmatch(r"[\w.-]+", bid) else "")
             after = None
             try:
-                out, dup = card_run_once(cid, lambda c=c: batch_card(c, seen))
+                out, dup = card_run_once(cid, lambda c=c: batch_card(c, seen), item=card_item(c.get("card")))
                 if dup:                                # already run (another page, tab, retry or auto): nothing again
                     r = {"i": c.get("i"), "dup": True, "done": claim_done(out),
                          **({"id": out["id"]} if isinstance(out, dict) and out.get("id") else {})}
@@ -7886,7 +7916,7 @@ def cop_question_answer(qid, text, server=False, pick="", words=None):
         c.pop("ran")
         try:
             with dec_as("owner", "answer"):
-                r, dup = card_run_once(card_cid(c), lambda c=c: cop_pick_run(c, qid, pick))
+                r, dup = card_run_once(card_cid(c), lambda c=c: cop_pick_run(c, qid, pick), item=card_item(c))
             r = claim_done(r)
             if not dup:
                 cop_log(ev="approve", card={**c, "done": r}, pick=pick)
@@ -8362,12 +8392,16 @@ def dec_ran(c, res=None, err=None, cid=None):
 
 
 def dec_guard_card(cid):
-    """'' when this card may run; else why not (superseded, retracted, dismissed, expired)"""
-    try:
-        return ds().guard(cid) if cid else ""
-    except Exception as ex:
-        print("decisions guard:", ex, file=sys.stderr, flush=True)
-        return ""
+    """'' when this card may run; else why not (superseded, retracted, dismissed, expired). When the store can't be read
+    (twice), it doesn't run: a card taken back must never run because nobody could look"""
+    for again in (True, False):
+        try:
+            return ds().guard(cid) if cid else ""
+        except Exception as ex:                    # noqa: BLE001
+            print("decisions guard:", ex, file=sys.stderr, flush=True)
+            if again:
+                time.sleep(0.2)
+    return "couldn't check whether it was taken back: try again"
 
 
 def dec_key_sent(pid, key):
@@ -11892,7 +11926,7 @@ def auto_execute():
                 with dec_as(f"learned:{aa_.get('cls') or aa_.get('type') or c.get('do')}" if isaa and aa_.get("rule") == "learned" else "auto",
                             "learned approval" if isaa and aa_.get("rule") == "learned" else "auto-approve" if isaa else
                             "goal" if isgoal else "standing approval"):
-                    res, dup = card_run_once(card_cid(c, wid, i), lambda c=c: goal_run(c) if isgoal else aa_run_card(c) if isaa else auto_run_card(c))
+                    res, dup = card_run_once(card_cid(c, wid, i), lambda c=c: goal_run(c) if isgoal else aa_run_card(c) if isaa else auto_run_card(c), item=card_item(c))
                 res, state = claim_done(res), "done"
                 if dup:                                # a page, the tray or a click ran it first: not twice
                     res += " (already run)"
@@ -18822,7 +18856,7 @@ class H(BaseHTTPRequestHandler):
                     if isinstance(req.get("wake"), int) and isinstance(req.get("i"), int):
                         auto_mark(req["wake"], req["i"], "goal " + gid)
                     return {"goal": gid, "done": "goal started"}
-                r, dup = card_run_once(card_cid(c, req.get("wake"), req.get("i")), run_goal)
+                r, dup = card_run_once(card_cid(c, req.get("wake"), req.get("i")), run_goal, item=card_item(c))
                 return self.json({"ok": True, **r, **({"dup": True} if dup else {})})
             if path == "/api/goal/act":                  # the user approved a goal action card: only hard facts are checked
                 c = req.get("card") if isinstance(req.get("card"), dict) else {}
@@ -18843,10 +18877,12 @@ class H(BaseHTTPRequestHandler):
                     if isinstance(req.get("wake"), int) and isinstance(req.get("i"), int):
                         auto_mark(req["wake"], req["i"], res)
                     return res
-                res, dup = card_run_once(gcid, run_gact)
+                res, dup = card_run_once(gcid, run_gact, item=card_item(c))
                 return self.json({"ok": True, "done": claim_done(res), **({"dup": True} if dup else {})})
             if path == "/api/watch/approve":             # the user approved a watch or unwatch card
                 c = req.get("card") if isinstance(req.get("card"), dict) else {}
+                if g := dec_guard_card(card_cid(c, req.get("wake"), req.get("i"))) or dec_guard_card(card_item(c)):
+                    raise ValueError("not run: " + g)
                 if c.get("do") == "watch":
                     w = watch_add(c, "copilot")
                     res = f"watching as {w['id']}"
@@ -18939,12 +18975,12 @@ class H(BaseHTTPRequestHandler):
                 def run_new():
                     r = start_session(req, req.get("cop") if isinstance(req.get("cop"), dict) else None)
                     return {**r, "done": new_done(r)}
-                r, dup = card_run_once(cid, run_new)
+                r, dup = card_run_once(cid, run_new, item=card_item(req))
                 sessions_stale()
                 return self.json({"ok": True, **r, **({"dup": True} if dup else {})})
             pid = str(req.get("id", ""))
             if path == "/api/exit":                      # an exit card: /exit only when idle, clean and pushed
-                r, dup = card_run_once(cid, lambda: {"done": exit_session(pid)})
+                r, dup = card_run_once(cid, lambda: {"done": exit_session(pid)}, item=card_item(req))
                 return self.json({"ok": True, **r, **({"dup": True} if dup else {})})
             if path == "/api/sendq/cancel":              # a held send: dropped, its text back to the page
                 return self.json({"ok": True, "text": sendq_cancel(pid, str(req.get("q", "")))})
@@ -19004,7 +19040,7 @@ class H(BaseHTTPRequestHandler):
                 if not s:
                     raise ValueError("that session is gone")
                 if cid:                                  # a card: send, draft or key, run once under its claim
-                    r, dup = card_run_once(cid, lambda: {"done": card_act(path, pid, s, req)})
+                    r, dup = card_run_once(cid, lambda: {"done": card_act(path, pid, s, req)}, item=card_item(req))
                     return self.json({"ok": True, **r, **({"dup": True} if dup else {})})
                 if path == "/api/send" and req.get("queue"):   # the page's own send: typed now, or held (page_send)
                     text = str(req.get("text", "")).strip("\n")

@@ -4215,8 +4215,9 @@ async function copApprove(mi, ci, btn, pick) {
   if ((c.q || c.do === "ask") && !pick) { toast("pick an option in the question: that runs its cards", true); return copDraw(); }
   if (!pick && cardOutdated(mi) && !c.confirm) { c.confirm = true; copDraw(); return; }   // outdated: the first click only asks
   btn = btn || {disabled: false, closest: () => $(`.card[data-card="${mi}:${ci}"]`) || {querySelector: () => null}};
-  if (c.cid && ["tab", "layout", "open"].includes(c.do)) {   // the page runs these itself: the decision store says first whether it still may (the server checks every other kind)
-    try { const g = await api("/api/dec/guard", {cid: c.cid}); if (g.why) { c.stale = "not run: " + g.why; toast(c.stale, true); return copDraw(); } } catch (e) {}
+  if ((c.cid || c.item) && ["tab", "layout", "open", "archive", "unarchive", "label"].includes(c.do)) {   // the page runs these itself: the decision store says first whether it still may (the server checks every other kind)
+    let why; try { why = (await api("/api/dec/guard", {cid: c.item || c.cid})).why; } catch (e) { why = e.message; }
+    if (why) { c.stale = "not run: " + why; toast(c.stale, true); return copDraw(); }
   }
   const tb = btn.closest(".card")?.querySelector(".cbody"); if (tb) { if (c.do === "new") c.prompt = tb.value; else c.text = tb.value; }
   if (c.do === "watch" || c.do === "unwatch") {          // watches: baton validates and runs them, read-only
@@ -4248,7 +4249,7 @@ async function copApprove(mi, ci, btn, pick) {
   let ask = ""; for (let i = mi; i >= 0; i--) if (COP.items[i].k === "you") { ask = COP.items[i].t; break; }
   const cop = {why: c.why || "", user: ask}; c.user = ask;            // recorded as an open copilot task until its answer is reported
   // the card's run-once id: the server runs it once, whichever page, tab, tray or automatic approval asks first
-  const cid = cardCid(c), K = cid ? {cid} : {}, dupNote = j => j && j.dup ? " (already run)" : "";
+  const cid = cardCid(c), K = Object.assign(cid ? {cid} : {}, c.item ? {item: c.item} : {}), dupNote = j => j && j.dup ? " (already run)" : "";
   try {
     if (c.do === "send") { const j = await api("/api/send", Object.assign({id: c.to, text: c.text, cop, ident: c.ident}, K)); c.done = (j.done || "sent") + dupNote(j); }
     else if (c.do === "draft") {

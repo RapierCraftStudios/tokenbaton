@@ -5,7 +5,7 @@
 # tokenbaton-board-test-cut, a free port from 7587, tmux -L baton-test-cut), at desktop width and at 390 px:
 # the tray holds two 'new' cards, two sends and two questions; one of each kind of card is left 'running' by a restart;
 # one click on Approve all (tests/decisions/cut-page.mjs, headless Chromium, on Legion unless LOCAL=1) runs them all,
-# once, and the tray stays empty. tests/decisions/cut-e2e.py drives it.
+# once, and the tray stays empty. A third 'new' card, cut short too, is retracted first: it leaves the tray and never runs. tests/decisions/cut-e2e.py drives it.
 #   tests/decisions/cut-e2e.sh [1400|390]     one width; without it both, at the same time, each on its own instance
 #   CUT_BIN=<another checkout>/bin            test that code instead (the bug, on the code before the fix)
 set -uo pipefail
