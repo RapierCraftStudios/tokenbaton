@@ -11571,10 +11571,16 @@ def auto_block(c, st):
                 return "session is no longer idle in 'your move'"
             if time.time() - _touch.get(s.id, 0) < auto_t("touch", st):
                 return "you typed into it in the last 2 min"
-    now = time.time()
+    return acts_limit(c)
+
+
+def acts_limit(c):
+    """the hourly limits of automatic actions: overall, and per session. A card with no session (watch, unwatch, new)
+    counts in the overall one only: they used to share one 'session' with an empty name"""
+    now, to = time.time(), c.get("to")
     if sum(1 for t, _ in _auto_acts if now - t < 3600) >= AUTO_T["acts_per_hour"]:
         return "hourly limit of automatic actions"
-    if sum(1 for t, p in _auto_acts if p == c.get("to") and now - t < 3600) >= AUTO_T["acts_per_session_hour"]:
+    if to and sum(1 for t, p in _auto_acts if p == to and now - t < 3600) >= AUTO_T["acts_per_session_hour"]:
         return "hourly limit for this session"
     return ""
 
@@ -11759,11 +11765,9 @@ def aa_page_done(wid, i, ev, result):
 
 
 def aa_limits(c):
-    now = time.time()
-    if sum(1 for t, _ in _auto_acts if now - t < 3600) >= AUTO_T["acts_per_hour"]:
-        return "hourly limit of automatic actions"
-    if sum(1 for t, p in _auto_acts if p == c.get("to") and now - t < 3600) >= AUTO_T["acts_per_session_hour"]:
-        return "hourly limit for this session"
+    why = acts_limit(c)
+    if why:
+        return why
     s = find(c.get("to", ""))
     if c.get("do") == "send" and s and s.state != "idle":
         return "session is mid-turn" if s.state == "busy" else "session is on a prompt"

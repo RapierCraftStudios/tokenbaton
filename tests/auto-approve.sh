@@ -154,6 +154,19 @@ def old(feed):
 m.auto_feed(old); m.auto_execute()
 ok(m.auto_feed()["wakes"][-1]["actions"][0]["auto"] == "needs you", "page card with no open panel -> back to the owner")
 
+# 5) hourly limits: three a session, ten overall; cards with no session don't share a 'session' (audit 2026-12-22, #7)
+lim = lambda c: m.acts_limit(c)
+watch, new, unwatch = {"do": "watch", "kind": "pr", "target": "a/b#1"}, {"do": "new", "dir": "~/x", "to": ""}, {"do": "unwatch", "id": "w1"}
+m._auto_acts[:] = [(time.time(), None)] * 3 + [(time.time(), "")] * 3
+ok(all(m.aa_limits(c) == "" for c in (watch, new, unwatch)), "six automatic cards without a session: the next watch, new or unwatch still runs")
+m._auto_acts[:] = [(time.time(), "%1")] * 3
+ok(lim({"do": "send", "to": "%1"}) == "hourly limit for this session" and lim({"do": "send", "to": "%2"}) == "" and lim(watch) == "", "three in one session: that session waits, others don't")
+m._auto_acts[:] = [(time.time() - 3700, "%1")] * 3
+ok(lim({"do": "send", "to": "%1"}) == "", "an hour later it may again")
+m._auto_acts[:] = [(time.time(), None)] * 10
+ok(m.aa_limits(watch) == "hourly limit of automatic actions" and lim({"do": "send", "to": "%1"}) == "hourly limit of automatic actions", "ten in all: everything waits, saying so")
+m._auto_acts[:] = []
+
 if os.environ.get("AA_REAL") == "1":
     sess.body = ["tests passed"]
     t0 = time.time(); r = m.aa_decide(card()); print("   real:", json.dumps(r), f"{time.time() - t0:.1f}s")

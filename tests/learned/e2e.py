@@ -274,6 +274,16 @@ post("/api/copilot/log", {"ev": "dismiss", "card": {"do": "send", "to": A, "text
 ok(not cls_row()["on"], "dismissed: demoted at once")
 ok(any(n["kind"] == "demoted" and "dismissed" in n["text"] for n in wait(lambda: (aa().get("learned") or {}).get("notes"), 5) or []), "noted in the panel")
 
+print("== four learned watch cards in an hour all run: cards with no session share no 'session' limit of three")
+with open(os.path.join(COP, "log.jsonl"), "a") as f:
+    for i in range(9):
+        f.write(json.dumps({"t": time.time() - 3000 + i, "ev": "approve", "card": {"do": "watch", "kind": "timer", "until": f"+{i + 5}m", "target": f"h{i}", "why": f"h{i}"}}) + "\n")
+ok(wait(lambda: (cls_row("watch") or {}).get("on")), "'watch' is a learned class")
+turn([{"do": "watch", "kind": "timer", "until": "+50m", "target": f"check {i}", "why": f"watch {i}"} for i in range(4)])
+W4 = lambda: [c for w in (get("/api/copilot/auto") or {}).get("wakes", []) for c in w.get("actions", []) if c.get("do") == "watch"]
+done = wait(lambda: len([c for c in W4() if c.get("auto") == "done"]) == 4, 45)
+ok(done, f"all four ran by themselves ({[(c.get('auto'), c.get('why_not')) for c in W4()]})")
+
 st, b = req("GET", "/api/copilot/aa")
 print()
 if fails:
