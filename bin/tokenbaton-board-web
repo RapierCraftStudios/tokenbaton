@@ -18193,7 +18193,13 @@ class H(BaseHTTPRequestHandler):
             n = min(hs - max(have, 0), 20000)
             if n <= 0:
                 return self.json({"hs": hs, "reset": have < 0, "text": ""})
-            text = board.tmux("capture-pane", "-p", "-e", "-S", f"-{n}", "-E", "-1", "-t", pid)
+            for _ in range(6):                 # the size again with the text, in one tmux call: output in between would shift it
+                now_hs, _nl, text = board.tmux("display", "-p", "-t", pid, "#{history_size}", ";",
+                                               "capture-pane", "-p", "-e", "-S", f"-{n}", "-E", "-1", "-t", pid).partition("\n")
+                if not now_hs.isdigit() or int(now_hs) == hs:
+                    break
+                hs = int(now_hs)
+                n = min(max(hs - max(have, 0), 1), 20000)
             lines = text.split("\n")
             if lines and lines[-1] == "":
                 lines.pop()
