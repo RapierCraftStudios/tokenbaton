@@ -7,6 +7,11 @@ Done, tested and on main: c8f01ce. It is not live until the batched deploy (it c
 - `gh pr list --limit 1000` and `forgedock stats` were baton's own: each finished fetch rebuilt the Work view, which queued
   the next, with no page open, in every test server too. Up to 8 test servers ran at once.
 - An idle test server's first minute: 8.5 CPU-s with the old code, 3.7 with the new.
+- Second trace, 14:31 to 14:41, change on main but not live. The box was still full (2413 CPU-s). Side by side, idle for the
+  same 10 minutes: a test server with the old code 42.4 CPU-s, with the new 11.7. Part of that gap may be the new one's low
+  CPU weight; it still did its rounds (3128 process starts against 3689).
+- Whole box, before and after: test servers 484 and 234, live server 209 and 167. NOT an effect of the change: neither the
+  live server nor other sessions' test servers ran it yet, and what sessions were doing differed.
 
 ## Left
 1. After the deploy, repeat the trace. `ops/cputrace/trace.sh after-live 600`, then `ops/cputrace/analyse.py after-live`
