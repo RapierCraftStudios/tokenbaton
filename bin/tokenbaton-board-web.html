@@ -4261,6 +4261,7 @@ function decItemHTML(x, snoozed) {
   if (x.retired) return `<div class="deci retired" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="decret">${esc(x.retired.reason || "retired by the copilot")}</div></div>`;
   if (snoozed) return `<div class="deci later" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="deca"><button class="btn" data-dec="unsnooze" title="Bring it back now">Unsnooze</button><span class="sp"></span>${tail}</div></div>`;
   let body = x.replaces && x.diff ? `<div class="decc decdiff" title="${esc(x.diff)}">replaces ${esc(x.replaces)}: ${esc(named(x.diff))}</div>` : "", main = "";
+  if (x.held) body += `<div class="decc decheld" title="It was auto-approved, but it didn't run">didn't run by itself: ${esc(named(x.held))}</div>`;
   const ed = DEC.edit.has(x.id), E = DEC.ed[x.id] ||= {};
   const edbar = `<div class="deca"><button class="btn pri" data-dec="save" title="Save your edit">Save</button><button class="btn" data-dec="cancel" title="Drop the edit">Cancel</button></div>`;
   if (ed && z === "question") return `<div class="deci editing" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="decol">${(x.options || []).map((o, i) => `<input class="decin" data-dec-ed="o${i}" value="${esc(E["o" + i] ?? o)}" aria-label="Option ${i + 1}" title="Option ${i + 1}">`).join("")}</div>${edbar}</div>`;

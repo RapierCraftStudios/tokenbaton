@@ -8640,7 +8640,7 @@ def _decisions_build(sessions_now, now):
         if pend and gid in closed and a.get("do") not in GOAL_CLEANUP:
             dec_note(iid, "expired", by="system", how="goal", reason=f"goal {gid} is {closed[gid]}")
             continue
-        card = dict(a)
+        card, held = dict(a), ""
         wk = [w for w in feed.get(_card_id(a), []) if w[0] >= t - 5]
         if pend and wk and r and r.get("learned"):
             pass                                     # auto-approved by a learned class: its note shows for a minute
@@ -8649,6 +8649,7 @@ def _decisions_build(sessions_now, now):
             if wa.get("done") or wa.get("dismissed") or wa.get("auto") in ("queued", "page", "done", "undone", "claimed"):
                 continue                               # it ran, was undone, or is about to run by itself
             card.update(wake=wid, wi=wi)
+            held = str(wa.get("why_not") or "") if wa.get("dec") else ""      # auto-approved, but it didn't run: back here
         if pend and now - t > DEC_CARD_WINDOW:
             dec_note(iid, "expired", by="system", how="day", reason="nobody answered it for a day")
             continue
@@ -8671,6 +8672,7 @@ def _decisions_build(sessions_now, now):
               "title": a.get("title") or (str(a.get("why") or "")[:140]) or f"{a.get('do')} {what}"[:140],
               "what": what[:160], "src": "copilot", "to": to, "status": x["status"],
               **({"pcop": a["pcop"], "proj": a.get("proj", "")} if a.get("pcop") else {"pcop": x["copilot"]} if x["copilot"] else {}),
+              **({"held": held[:160]} if held else {}),
               **({"key": str(a["key"])[:60]} if a.get("key") and a.get("do") != "key" else {}),
               **({"target": (meta.get(to, {}).get("label") or s.title)[:60]} if s else {})}
         if x["replaces"]:
@@ -11609,13 +11611,19 @@ def auto_execute():
     feed = auto_feed()
     stale = [(w["id"], i) for w in feed["wakes"] for i, c in enumerate(w.get("actions", []))
              if c.get("auto") == "page" and c.get("due", 0) + AA_PAGE_WAIT <= now]
-    if stale:                                      # a page-only card no open panel took: back to the owner
+    if stale:                                      # a page-only card no open panel took: back to the owner, and to the tray
+        back = []
+
         def unpage(feed, stale=stale):
             for w in feed["wakes"]:
                 for wid, i in stale:
                     if w["id"] == wid and w["actions"][i].get("auto") == "page":
                         w["actions"][i].update(auto="needs you", why_not="no panel was open to run it")
+                        back.append(dict(w["actions"][i], wid=wid))
         auto_feed(unpage)
+        for c in back:
+            learn_unretire(c)
+            aa_audit(ev="held", card=aa_fields(c), to=c.get("to", ""), wake=c["wid"], result=c["why_not"], by="server")
     due = [(w["id"], i) for w in feed["wakes"] for i, c in enumerate(w.get("actions", []))
            if c.get("auto") == "queued" and c.get("due", 0) <= now]
     for wid, i in due:
@@ -11675,7 +11683,7 @@ def auto_execute():
         auto_feed(upd)
 
 
-AA_PAGE_WAIT = 300                                  # seconds a page-only wake card waits for an open panel
+AA_PAGE_WAIT = float(os.environ.get("TOKENBATON_AA_PAGE_WAIT") or 300)    # seconds a page-only wake card waits for an open panel
 
 
 def aa_run_card(c):

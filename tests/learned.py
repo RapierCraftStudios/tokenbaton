@@ -185,6 +185,26 @@ m._learn["taken"].add(m._card_id(c2))
 ok(m.learn_page_claim(c2) != "", "a card baton already queued is not run by the page too")
 ok(m.learn_page_claim(c) != "", "a second page does not run a card another page claimed")
 
+# ── 8) an auto-approved page card ('open') no panel took goes back to the tray, saying why (audit 2026-12-22, #3) ──
+m._learn["classes"]["open"] = m._learn["promoted"]["open"] = dict(x, **{"as-is": 23, "n": 23}) if isinstance(x, dict) else {"n": 23, "as-is": 23, "edited": 0, "dismissed": 0, "undone": 0, "pct": 1.0}
+m.auto_quiet = lambda st: False
+retired = lambda iid: m.dec_state()["retired"].get(iid)
+card = lambda: m.auto_feed()["wakes"][-1]["actions"][0]
+due = lambda ago: m.auto_feed(lambda f: f["wakes"][-1]["actions"][0].update(due=time.time() - ago))
+m.learn_queue({"id": "c:open1"}, {"do": "open", "to": "%1", "why": "look at it"}, "open", m._learn["promoted"]["open"], time.time())
+ok(card()["auto"] == "page" and (retired("c:open1") or {}).get("learned") == "open", "a learned open card leaves the tray and waits for a panel")
+due(m.AA_PAGE_WAIT - 30); m.auto_execute()
+ok(card()["auto"] == "page" and retired("c:open1"), "…still waiting inside the panel's time")
+due(m.AA_PAGE_WAIT + 1); m.auto_execute()
+ok(card()["auto"] == "needs you" and card()["why_not"] == "no panel was open to run it", "no panel took it: back to the owner, with the reason")
+ok(retired("c:open1") is None, "…and back in the tray")
+ok(m.aa_claim(m.auto_feed()["wakes"][-1]["id"], 0) is None, "…and no panel runs it by itself any more")
+m.learn_queue({"id": "c:open2"}, {"do": "open", "to": "%1", "why": "again"}, "open", m._learn["promoted"]["open"], time.time())
+due(1); wid = m.auto_feed()["wakes"][-1]["id"]
+ok(m.aa_claim(wid, 0) is not None, "a panel takes the next one")
+m.aa_page_done(wid, 0, "run", "opened"); due(m.AA_PAGE_WAIT + 1); m.auto_execute()
+ok(card()["auto"] == "done" and retired("c:open2"), "one a panel ran stays out of the tray")
+
 shutil.rmtree(T, ignore_errors=True)
 print()
 print("learned approvals: all passed" if not fails else f"learned approvals: {len(fails)} failed: {fails}")
