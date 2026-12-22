@@ -38,6 +38,16 @@ Check: `systemctl --user show 'tmux-spawn-*.scope' tokenbaton-tmux-server.scope 
 No slice of its own for baton: next to the panes at 20 each it doesn't need one, and moving it takes a restart. It would only
 help against the units outside `app.slice`, and of those `artac.slice` is meant to win.
 
+`tokenbaton-board-web.service.d/stop.conf` (`KillMode=mixed`, 2026-12-22): a stop signals only baton, which lets its running
+cards and copilot turns finish (at most 25 s, `TOKENBATON_STOP_S`) before what is left is killed. Without it systemd ends the
+copilot's process and any tmux command a card is running in the same instant: nothing is lost (messages and updates come back
+from `copilot/wakeq.json` after the start), but the turn is done over. Install (takes effect without a restart):
+
+    install -Dm644 ops/systemd/tokenbaton-board-web.service.d/stop.conf ~/.config/systemd/user/tokenbaton-board-web.service.d/stop.conf
+    systemctl --user daemon-reload
+
+Revert: `rm` that file, then `systemctl --user daemon-reload`.
+
 `batontests.slice` (`CPUWeight=5`, `IOWeight=5`, 2026-12-22): where `bin/tokenbaton-board-test` runs test servers, their
 tmux servers and panes. At most 3 test servers run at once (`TOKENBATON_TEST_MAX`), counted across checkouts;
 `tokenbaton-board-test slots` lists them. Without the file systemd makes the slice up with the default weight.
