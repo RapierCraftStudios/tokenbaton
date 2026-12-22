@@ -19,7 +19,7 @@ yourself; delete the token file to sign every device out.
 TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 """
 import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
-import collections, datetime, functools, glob, gzip, hashlib, socket, struct, sys, tempfile, threading, time, uuid
+import collections, datetime, functools, glob, gzip, hashlib, queue, socket, struct, sys, tempfile, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 try:
     from compression import zstd             # Python 3.14+
@@ -903,6 +903,9 @@ def _body_build():
 
 # the same state with versions (bin/tokenbaton-delta): GET /api/sessions?d=1&e=&v=&w= answers with what changed since v, and
 # the page's terminal socket gets each change as it lands ({"t": "sub"}). Without d=1 the whole body, as older pages expect.
+_ghl = importlib.machinery.SourceFileLoader("ghcache", os.path.join(HERE, "tokenbaton-gh"))
+ghcache = importlib.util.module_from_spec(importlib.util.spec_from_loader("ghcache", _ghl))      # gh answers shared with every other baton process
+_ghl.exec_module(ghcache)
 _dfl = importlib.machinery.SourceFileLoader("bdelta", os.path.join(HERE, "tokenbaton-delta"))
 bdelta = importlib.util.module_from_spec(importlib.util.spec_from_loader("bdelta", _dfl))
 _dfl.exec_module(bdelta)
@@ -2351,7 +2354,8 @@ def usage_proc():
 def usage_loop():
     while True:
         try:
-            usage_proc()
+            if not TEST_MODE or _usage["proc"]:         # a test server: from the first /api/usage on (it reads every transcript here)
+                usage_proc()
         except OSError:
             pass
         time.sleep(30)
@@ -2384,6 +2388,8 @@ def usage_limits():
 
 
 def usage_api():
+    if TEST_MODE and not _usage["proc"]:
+        usage_proc()
     s = usage_summary()
     p = _usage["proc"]
     return {"summary": s, "limits": usage_limits(), "now": time.time(),
@@ -14162,11 +14168,10 @@ def _wsess_hits(s, until):
 
 
 def _wgh_json(args):
-    r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=30,
-                       env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
-    if r.returncode:
-        raise RuntimeError("gh: " + (r.stderr.strip().splitlines() or ["failed"])[-1][:200])
-    return json.loads(r.stdout)
+    rc, out, err = ghcache.call(["gh", *args], ttl=15, timeout=30)      # two watches on one run or PR: one call
+    if rc:
+        raise RuntimeError("gh: " + (err.strip().splitlines() or ["failed"])[-1][:200])
+    return json.loads(out)
 
 
 def watch_check(w):
@@ -15014,16 +15019,15 @@ def _tgh_call(args, timeout=30):
 
 
 def _tgh_run(args, timeout):
-    """gh, niced and non-interactive"""
-    r = subprocess.run(["nice", "-n10", "gh", *args], capture_output=True, text=True, timeout=timeout,
-                       env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
-    if r.returncode:
+    """gh, niced and non-interactive, through the shared cache: an answer younger than a quarter of the shortest poll gap will do"""
+    rc, out, err = ghcache.call(["gh", *args], ttl=min(30, TRACK_GH_MIN / 4), timeout=timeout)
+    if rc:
         try:
-            body = json.loads(r.stdout)
+            body = json.loads(out)
         except ValueError:
             body = None
-        raise TghError("gh: " + (r.stderr.strip().splitlines() or ["failed"])[-1][:200], body)
-    return json.loads(r.stdout)
+        raise TghError("gh: " + (err.strip().splitlines() or ["failed"])[-1][:200], body)
+    return json.loads(out)
 
 
 def _tgh_partial(ex, n):
@@ -15258,7 +15262,7 @@ def track_gh_tick(now=None):
                 for a, b in _tgh_links(t):
                     linkers[(a, b.lower())].add(t["id"])
 
-        def is_due(x):
+        def is_due(x, ahead=0):
             e = st.get(f"{x[0]}:{x[1]}", {})
             if e.get("issue"):                                  # known to be an issue: its link is put right below
                 return False
@@ -15267,7 +15271,9 @@ def track_gh_tick(now=None):
                     return True
                 if x[0] == "pr":
                     return False
-            return now >= e.get("next", 0)
+            if ahead and not e.get("snap"):                     # missing or failing: only in its own time
+                return False
+            return now + ahead >= e.get("next", 0)
         live = {f"{k}:{v}" for k, v in keys}
         dirty = False
         for x in list(st):
@@ -15276,7 +15282,11 @@ def track_gh_tick(now=None):
             elif now - st[x].setdefault("gone", now) > TRACK_GH_FORGET:
                 del st[x]
                 dirty = True
-        due = sorted(keys[x] for x in keys if is_due(x))
+        due = {x for x in keys if is_due(x)}
+        if any(x[0] == "pr" for x in due):                      # one call asks for up to 40 PRs: those due soon go with it,
+            ahead = TRACK_GH_MIN / 2                            # instead of each in a call of its own a tick later
+            due |= {x for x in keys if x[0] == "pr" and x not in due and is_due(x, ahead)}
+        due = sorted(keys[x] for x in due)
         calls, snaps = 0, {}
         prs = [v for k, v in due if k == "pr"]
         if prs:
@@ -17538,12 +17548,44 @@ def goals_public():
 # Local git is read on request (fast, cached 20 s). GitHub is fetched in the background with gh every few
 # minutes for the repos you're active in, so the page never waits on the network. ForgeDock stats are slow
 # (a GitHub crawl), so they refresh hourly, also in the background.
-GH_TTL, GIT_TTL, FD_TTL = 180, 20, 3600
+# All of it only while a page shows the view (it asks every 10 s; WORK_IDLE s after the last ask it stops): until 2026-12-22
+# each finished fetch rebuilt the view, which queued the next, forever, in the live baton and in every test server.
+# One worker thread does the GitHub fetches, one the ForgeDock crawls, however many repos and pages; answers go through
+# ghcache, so a test server beside the live baton reads what that one fetched.
+GH_TTL, GIT_TTL, FD_TTL, WORK_IDLE = 180, 20, 3600, 45
+_work_seen = [0.0]        # when a page last asked for the view
 _work_lock = threading.Lock()
 _gh = {}                  # "owner/repo" -> {"t": when, "data": {...}, "busy": bool}
 _git = {}                 # main repo dir -> (when, data)
 _fd = {}                  # "owner/repo" -> {"t", "data", "busy"}
-_fd_one = threading.Semaphore(1)   # one ForgeDock crawl at a time
+
+
+class Worker:
+    """one background thread for a kind of job, started by the first; jobs run one after the other"""
+    def __init__(self, name):
+        self.name, self.q, self.lock, self.th = name, queue.Queue(), threading.Lock(), None
+
+    def add(self, fn):
+        self.q.put(fn)
+        with self.lock:
+            if not self.th:
+                self.th = threading.Thread(target=self.run, name=self.name, daemon=True)
+                self.th.start()
+
+    def run(self):
+        while True:
+            fn = self.q.get()
+            try:
+                fn()
+            except Exception as ex:
+                print(f"{self.name}:", ex, file=sys.stderr, flush=True)
+
+
+_gh_worker, _fd_worker = Worker("work-gh"), Worker("work-fd")
+
+
+def work_wanted():
+    return time.time() - _work_seen[0] < WORK_IDLE
 
 
 def _git_out(d, *a, timeout=10):
@@ -17559,26 +17601,32 @@ def gh_slug(d):
     return m.group(1) if m else ""
 
 
-def _gh_json(*a, timeout=40):
+def _gh_json(*a, timeout=40, ttl=GH_TTL - 10):
     try:
-        r = subprocess.run(["nice", "-n10", "gh", *a], capture_output=True, text=True, timeout=timeout)
-        return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+        rc, out, _ = ghcache.call(["gh", *a], ttl=ttl, timeout=timeout)
+        return json.loads(out) if rc == 0 and out.strip() else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
 
-def _gh_fetch(slug):
-    since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 21 * 86400))
+def _gh_fetch(slug, old=None, force=False):
+    """old: this repo's last data: only the PRs merged since then are asked for. force: the ⟳ button, nothing cached"""
+    ttl = 5 if force else GH_TTL - 10
+    day = lambda t: time.strftime("%Y-%m-%d", time.gmtime(t))
+    since = day(time.time() - 21 * 86400)
+    have = [m for m in (old or {}).get("merged") or [] if m["at"][:10] >= since] if (old or {}).get("merged_t") else []
+    ask = max(since, day(old["merged_t"] - 86400)) if have else since
     prs = _gh_json("pr", "list", "-R", slug, "--state", "open", "--limit", "60", "--json",
                    "number,title,headRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,createdAt,url,"
-                   "additions,deletions,labels,author,mergeable")
-    merged = _gh_json("pr", "list", "-R", slug, "--state", "merged", "--limit", "1000", "--search", f"merged:>={since}",
-                      "--json", "number,title,mergedAt,author", timeout=90)
+                   "additions,deletions,labels,author,mergeable", ttl=ttl)
+    merged = _gh_json("pr", "list", "-R", slug, "--state", "merged", "--limit", "1000", "--search", f"merged:>={ask}",
+                      "--json", "number,title,mergedAt,author", timeout=90, ttl=ttl)
     issues = _gh_json("issue", "list", "-R", slug, "--state", "open", "--limit", "300", "--json",
-                      "number,title,labels,updatedAt,createdAt,url,assignees")
+                      "number,title,labels,updatedAt,createdAt,url,assignees", ttl=ttl)
     runs = _gh_json("run", "list", "-R", slug, "--limit", "60", "--json",
-                    "databaseId,name,displayTitle,status,conclusion,headBranch,createdAt,updatedAt,url,event,workflowName")
-    out = {"t": time.time(), "prs": [], "merged": [], "issues": [], "runs": [], "error": ""}
+                    "databaseId,name,displayTitle,status,conclusion,headBranch,createdAt,updatedAt,url,event,workflowName", ttl=ttl)
+    out = {"t": time.time(), "prs": [], "merged": [], "issues": [], "runs": [], "error": "",
+           "merged_t": time.time() if merged is not None else (old or {}).get("merged_t", 0)}
     if prs is None and issues is None:
         out["error"] = "gh couldn't read this repo"
     for p in prs or []:
@@ -17596,6 +17644,8 @@ def _gh_fetch(slug):
                            "labels": [l["name"] for l in p.get("labels") or []]})
     out["merged"] = [{"n": p["number"], "title": p["title"], "at": p["mergedAt"],
                       "bot": bool((p.get("author") or {}).get("is_bot"))} for p in merged or []]
+    new = {m["n"] for m in out["merged"]}
+    out["merged"] = sorted(out["merged"] + [m for m in have if m["n"] not in new], key=lambda m: m["at"], reverse=True)
     out["issues"] = [{"n": i["number"], "title": i["title"], "labels": [l["name"] for l in i.get("labels") or []],
                       "updated": i["updatedAt"], "created": i["createdAt"], "url": i["url"]} for i in issues or []]
     out["runs"] = [{"id": r["databaseId"], "name": r.get("workflowName") or r.get("name"), "title": r.get("displayTitle", ""),
@@ -17606,23 +17656,24 @@ def _gh_fetch(slug):
 
 
 def gh_data(slug):
-    """cached GitHub data; a stale entry is refreshed in the background and returned as it is meanwhile"""
+    """cached GitHub data; while a page shows the view, a stale entry is refreshed by the worker and returned as it is
+    meanwhile. A repo that can't be read is asked for ever more rarely (up to every 30 min)"""
     with _work_lock:
-        e = _gh.setdefault(slug, {"t": 0, "data": None, "busy": False})
-        if not e["busy"] and time.time() - e["t"] > GH_TTL:
+        e = _gh.setdefault(slug, {"t": 0, "data": None, "busy": False, "errn": 0})
+        if not e["busy"] and work_wanted() and time.time() - e["t"] > min(1800, GH_TTL * 2 ** e["errn"]):
             e["busy"] = True
 
             def run():
                 try:
-                    d = _gh_fetch(slug)
+                    if not work_wanted():        # queued behind other repos, and the page was closed meanwhile
+                        return
+                    d = _gh_fetch(slug, e["data"], e.pop("force", False))
                     with _work_lock:
-                        e.update(data=d, t=time.time())
+                        e.update(data=d, t=time.time(), errn=min(e["errn"] + 1, 5) if d["error"] else 0)
+                    _work_cache["t"] = 0         # the page's next ask (within 10 s) gets the new numbers
                 finally:
                     e["busy"] = False
-                _work_cache["t"] = 0           # the next look gets the new numbers
-                if not _work_cache["busy"]:
-                    _work_cache["data"] = work()
-            threading.Thread(target=run, daemon=True).start()
+            _gh_worker.add(run)
         return e["data"], e["busy"]
 
 
@@ -17640,18 +17691,19 @@ def fd_stats(slug, d):
             except (OSError, ValueError, KeyError):
                 pass
         e = _fd[slug]
-        if not e["busy"] and time.time() - e["t"] > FD_TTL and os.path.exists(os.path.join(d, "forge.yaml")):
+        if not e["busy"] and work_wanted() and time.time() - e["t"] > FD_TTL and os.path.exists(os.path.join(d, "forge.yaml")):
             e["busy"] = True
 
             def run():
                 try:
-                    _fd_one.acquire()
+                    if not work_wanted():
+                        return
                     since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 14 * 86400))
-                    r = subprocess.run(["nice", "-n19", "ionice", "-c3", "forgedock", "stats", "--json", "--compact", "--since", since, "--repo", slug],
-                                       capture_output=True, text=True, timeout=900, cwd=d)
-                    data = json.loads(r.stdout) if r.stdout.strip().startswith(("{", "[")) else None
+                    _, so, se = ghcache.call(["forgedock", "stats", "--json", "--compact", "--since", since, "--repo", slug],
+                                             ttl=FD_TTL - 60, timeout=900, cwd=d, prefix=("nice", "-n19", "ionice", "-c3"))
+                    data = json.loads(so) if so.strip().startswith(("{", "[")) else None
                     with _work_lock:
-                        e.update(data=data, t=time.time(), err="" if data else (r.stderr.strip().splitlines() or ["no output"])[-1][:200])
+                        e.update(data=data, t=time.time(), err="" if data else (se.strip().splitlines() or ["no output"])[-1][:200])
                     if data:
                         os.makedirs(os.path.dirname(_fd_file(slug)), exist_ok=True)
                         with open(_fd_file(slug) + ".tmp", "w") as fh:
@@ -17661,8 +17713,7 @@ def fd_stats(slug, d):
                     e.update(t=time.time(), err=str(ex)[:200])
                 finally:
                     e["busy"] = False
-                    _fd_one.release()
-            threading.Thread(target=run, daemon=True).start()
+            _fd_worker.add(run)
         return e["data"], e["busy"], e["err"]
 
 
@@ -17744,6 +17795,17 @@ def work_cached():
 _work_slug_cache = {}             # cwd -> "owner/repo" (and _main: worktree -> main checkout)
 
 
+def main_checkout(d):
+    """the main checkout of the worktree at d, read from its .git file as git does (there are hundreds: a git process for
+    each took every start 230 of them)"""
+    try:
+        gd = os.path.join(d, open(os.path.join(d, ".git")).read().split("gitdir:", 1)[1].strip())
+        common = os.path.normpath(os.path.join(gd, open(os.path.join(gd, "commondir")).read().strip()))
+    except (OSError, IndexError, UnicodeDecodeError):
+        return d
+    return os.path.dirname(common) if common.endswith("/.git") else d
+
+
 def work(full=False):
     info = panes_info()
     live = {s.id for s in sessions()}
@@ -17753,16 +17815,17 @@ def work(full=False):
         d = os.path.expanduser(p["dir"])
         if p.get("worktree"):
             if d not in _work_slug_cache.setdefault("_main", {}):
-                common = _git_out(d, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
-                _work_slug_cache["_main"][d] = os.path.dirname(common) if common.endswith("/.git") else d
+                _work_slug_cache["_main"][d] = main_checkout(d)
             d = _work_slug_cache["_main"][d]
         if d in seen or not os.path.isdir(os.path.join(d, ".git")):
             continue
         seen.add(d)
-        slug = _work_slug_cache.get(d) or _work_slug_cache.setdefault(d, gh_slug(d))
         recent = time.time() - p.get("active", 0) < 7 * 86400
         if not (p.get("sessions") or recent):
             continue
+        if d not in _work_slug_cache:             # "" (no GitHub remote) is an answer too
+            _work_slug_cache[d] = gh_slug(d)
+        slug = _work_slug_cache[d]
         repos.append((d, slug))
         if len(repos) >= 12:
             break
@@ -18266,14 +18329,16 @@ class H(BaseHTTPRequestHandler):
             rec = next((a for a in reversed(cop_acts_load(2000)) if a.get("id") == aid), None)
             return self.json({"activity": cop_act_public(rec, full=True)} if rec else {"error": "no such turn"})
         if u.path == "/api/work":
+            _work_seen[0] = time.time()
             return self.json(work_cached())
         if u.path == "/api/work/fd":
             slug = (q.get("slug") or [""])[0]
             e = _fd.get(slug) or {}
             return self.json({"data": e.get("data"), "err": e.get("err", ""), "t": e.get("t", 0)})
         if u.path == "/api/work/refresh":
+            _work_seen[0] = time.time()
             for e in _gh.values():
-                e["t"] = 0
+                e.update(t=0, errn=0, force=True)
             _git.clear(); _work_cache["t"] = 0
             return self.json({"ok": True})
         if u.path == "/api/projects":
@@ -19259,7 +19324,10 @@ def app_bundle():
 
 GZ_MIN = 1400
 GZ_TYPES = {"application/json", "text/html", "text/plain", "text/javascript", "text/css", "application/manifest+json", "image/svg+xml"}
-STATIC_DIR = os.path.join(ACC, "static-cache")            # compressed page and scripts, by content: a restart reuses them
+# compressed page and scripts, by content: a restart reuses them. Test servers share one folder (their own is wiped by every
+# start, and brotli -11 of the page costs seconds of CPU): there a version goes after a week, not when the next one comes
+STATIC_SHARED = TEST_MODE and not os.environ.get("TOKENBATON_STATIC_OWN")
+STATIC_DIR = os.path.expanduser("~/.cache/tokenbaton/static-test") if STATIC_SHARED else os.path.join(ACC, "static-cache")
 _static, _static_lock = {}, threading.Lock()
 
 
@@ -19268,11 +19336,13 @@ def _static_put(name, sha, data):
     try:
         os.makedirs(STATIC_DIR, exist_ok=True)
         f = os.path.join(STATIC_DIR, f"{name}.{sha}.br")
-        with open(f + ".tmp", "wb") as fh:
+        tmp = f"{f}.{os.getpid()}.tmp"
+        with open(tmp, "wb") as fh:
             fh.write(data)
-        os.replace(f + ".tmp", f)
+        os.replace(tmp, f)
         for o in os.listdir(STATIC_DIR):
-            if re.fullmatch(re.escape(name) + r"\.[0-9a-f]{20}\.br", o) and o != os.path.basename(f):
+            if re.fullmatch(re.escape(name) + r"\.[0-9a-f]{20}\.br", o) and o != os.path.basename(f) \
+                    and (not STATIC_SHARED or time.time() - os.path.getmtime(os.path.join(STATIC_DIR, o)) > 7 * 86400):
                 os.unlink(os.path.join(STATIC_DIR, o))
     except OSError as ex:
         print("static cache:", ex, file=sys.stderr, flush=True)
@@ -19585,7 +19655,9 @@ def main():
         threading.Thread(target=labeler, daemon=True).start()
     threading.Thread(target=lambda: [time.sleep(600) or meta_prune(set(panes_info())) for _ in iter(int, 1)],
                      daemon=True).start()
-    threading.Thread(target=work_cached, daemon=True).start()     # warm the Work view so its first open is instant
+    if not TEST_MODE:                       # warm the Work view so its first open is instant (a test server: when a page asks)
+        _work_seen[0] = time.time()
+        threading.Thread(target=work_cached, daemon=True).start()
     threading.Thread(target=usage_loop, daemon=True).start()     # token use and spend, scanned in its own niced process
     threading.Thread(target=stt_fetch_kick, name="stt-fetch", daemon=True).start()   # voice files models.json lists but this box lacks
     if "--https-front" in args:

@@ -7,6 +7,11 @@
 #   tokenbaton-board-test url                   print the sign-in link again
 #   tokenbaton-board-test lock                  show who holds the test instance
 #   tokenbaton-board-test renew [hours]         extend your hold (default 2 h)
+#   tokenbaton-board-test run <command...>      run a test's other heavy part (a browser, a load script) in the tests' slice
+#   tokenbaton-board-test slots                 the test servers running now, and the limit
+# At most $TOKENBATON_TEST_MAX (3) test servers run at once, whatever their unit name: start waits for a free place up to
+# $TOKENBATON_TEST_WAIT s (600), then gives up (exit 2). Server, tmux and panes run in batontests.slice, which gets
+# next to no CPU while anything else wants it (ops/systemd/README.md).
 # The instance is shared by every session on this machine, so start takes a lock (owner, start time, expiry) and
 # refuses while another owner's lock is live; stop releases it (only the owner, or --force). A lock past its expiry
 # is stale and may be taken over. Owner = $TOKENBATON_TEST_OWNER, else the tmux pane ($TMUX_PANE), else the parent pid.
@@ -55,6 +60,34 @@ web = (json.load(sys.stdin) or {}).get("Web") or {}
 sys.exit(0 if any(k.endswith(":" + port) and ((v.get("Handlers") or {}).get("/") or {}).get("Proxy") == "http://127.0.0.1:" + front
                   for k, v in web.items()) else 1)' "$1" "$2"
 }
+SLICE=batontests.slice MAX="${TOKENBATON_TEST_MAX:-3}" WAIT="${TOKENBATON_TEST_WAIT:-600}"
+SLOTS="$HOME/.cache/tokenbaton-board-test.slots"      # flock: counting the running servers and starting one is one step
+[[ "$MAX" =~ ^[1-9][0-9]*$ && "$WAIT" =~ ^[0-9]+$ ]] || { echo "TOKENBATON_TEST_MAX / TOKENBATON_TEST_WAIT must be whole numbers" >&2; exit 1; }
+# running test servers but this one (by unit name: any checkout's). One left behind past its hold's expiry takes no place
+others() {
+  local u x now; now="$(date +%s)"
+  systemctl --user list-units --type=service --state=active,activating --plain --no-legend 'tokenbaton-board-test*' | while read -r u _; do
+    [[ "$u" == "$UNIT.service" ]] && continue
+    x="$(sed -n 's/^expires=//p' "$HOME/.cache/${u%.service}.lock" 2>/dev/null || true)"
+    [[ "$x" =~ ^[0-9]+$ ]] && (( x <= now )) && continue
+    echo "$u"
+  done || true
+}
+# returns holding the slot lock on fd 8, once fewer than MAX others run
+slot_take() {
+  local t0=$SECONDS o n said=""
+  mkdir -p "$(dirname "$SLOTS")"; exec 8>"$SLOTS"
+  while :; do
+    flock -w 60 8 || { echo "another test server is being started" >&2; exit 2; }
+    o="$(others)"; n="$(grep -c . <<<"$o" || true)"
+    (( n < MAX )) && return 0
+    flock -u 8
+    (( SECONDS - t0 >= WAIT )) && { echo "$n test servers are running (limit $MAX) and none ended in $WAIT s:" $o >&2; exit 2; }
+    [[ -n "$said" ]] || { said=1; echo "$n test servers are running (limit $MAX): waiting up to $WAIT s for a place" >&2; }
+    sleep 3
+  done
+}
+in_slice() { systemd-run --user --scope --quiet --collect --slice="$SLICE" -- "$@"; }
 SOCK="${TOKENBATON_TEST_TMUX:-baton-test}"
 HTTPS_PORT="${TOKENBATON_TEST_HTTPS_PORT:-7464}" FRONT="${TOKENBATON_TEST_FRONT:-7472}"   # the test's HTTPS address; 7465/7471 are kept for the real baton
 [[ -z "$SOCK" || "$SOCK" == default ]] && { echo "the test tmux server must not be the default one" >&2; exit 1; }
@@ -62,10 +95,15 @@ HTTPS_PORT="${TOKENBATON_TEST_HTTPS_PORT:-7464}" FRONT="${TOKENBATON_TEST_FRONT:
 
 case "${1:-}" in
   lock) lock_show; exit 0 ;;
+  slots) o="$(others; systemctl --user is-active --quiet "$UNIT" && echo "$UNIT.service" || true)"
+    echo "$(grep -c . <<<"$o" || true) of $MAX test servers running"; [[ -z "$o" ]] || echo "$o"; exit 0 ;;
+  run) shift; [[ $# -gt 0 ]] || { echo "run what?" >&2; exit 1; }
+    exec systemd-run --user --scope --quiet --collect --slice="$SLICE" -- "$@" ;;
   renew)
     lock_read; [[ "$L_OWNER" == "$OWNER" ]] || { echo "you don't hold the test instance" >&2; lock_show >&2; exit 2; }
     HOURS="${2:-$HOURS}"; lock_take; lock_show ;;
   start)
+    slot_take
     exec 9>"$LOCK.flock"; flock -w 10 9 || { echo "another start is in progress" >&2; exit 2; }
     lock_take
     shift; port=7462; https=""
@@ -83,10 +121,10 @@ case "${1:-}" in
     mkdir -p "$TEST/panes"
     # the test's own tmux server: sessions started here are invisible to the real baton and its notifications
     tmux -L "$SOCK" kill-server 2>/dev/null || true
-    TOKENBATON_HOME="$TEST" tmux -L "$SOCK" -f /dev/null new-session -d -s test -x 200 -y 50 -c "$HOME" 9>&-
+    TOKENBATON_HOME="$TEST" in_slice tmux -L "$SOCK" -f /dev/null new-session -d -s test -x 200 -y 50 -c "$HOME" 9>&- 8>&-
     tmux -L "$SOCK" set-environment -g TOKENBATON_HOME "$TEST"
-    systemd-run --user --unit="$UNIT" --collect --quiet \
-      -E TOKENBATON_TEST_LIMIT="${TOKENBATON_TEST_LIMIT:-}" -E TOKENBATON_TB_LIMIT_RETRY_S="${TOKENBATON_TB_LIMIT_RETRY_S:-}" -E TOKENBATON_TB_LIMIT_GAP_S="${TOKENBATON_TB_LIMIT_GAP_S:-}" \
+    systemd-run --user --unit="$UNIT" --collect --quiet --slice="$SLICE" \
+      -E TOKENBATON_STATIC_OWN="${TOKENBATON_STATIC_OWN:-}" -E TOKENBATON_TEST_LIMIT="${TOKENBATON_TEST_LIMIT:-}" -E TOKENBATON_TB_LIMIT_RETRY_S="${TOKENBATON_TB_LIMIT_RETRY_S:-}" -E TOKENBATON_TB_LIMIT_GAP_S="${TOKENBATON_TB_LIMIT_GAP_S:-}" \
       -E TOKENBATON_LIMIT_GRACE_S="${TOKENBATON_LIMIT_GRACE_S:-}" -E TOKENBATON_LIMIT_RETRY_S="${TOKENBATON_LIMIT_RETRY_S:-}" -E TOKENBATON_LOGIN_NUDGE_S="${TOKENBATON_LOGIN_NUDGE_S:-}" \
       -E TOKENBATON_HOME="$TEST" -E TOKENBATON_BOARD_TEST=1 -E TOKENBATON_TMUX_SOCKET="$SOCK" -E PATH="$PATH" \
       -E TOKENBATON_BOARD_UNTRUSTED="${TOKENBATON_BOARD_UNTRUSTED:-}" -E TOKENBATON_HUNG_MIN="${TOKENBATON_HUNG_MIN:-}" \
@@ -97,7 +135,8 @@ case "${1:-}" in
       -E TOKENBATON_AA_PAGE_WAIT="${TOKENBATON_AA_PAGE_WAIT:-}" \
       -E BATON_STT_DIR="${BATON_STT_DIR:-}" -E BATON_STT_AUTOFETCH="${BATON_STT_AUTOFETCH:-}" \
       -E TOKENBATON_TEST_OWNER_PAIRING="${TOKENBATON_TEST_OWNER_PAIRING:-}" -E TOKENBATON_OWNER_SOCK="${TOKENBATON_OWNER_SOCK:-}" -E TOKENBATON_TEST_STRICT_LOCAL="${TOKENBATON_TEST_STRICT_LOCAL:-}" \
-      "$BIN/tokenbaton-board-web" --port "$port" "${front[@]}" 9>&-
+      "$BIN/tokenbaton-board-web" --port "$port" "${front[@]}" 9>&- 8>&-
+    exec 8>&-                                # started: the next one may count
     sleep 2
     if [[ -n "$https" ]]; then
       sudo tailscale serve --bg --https="$HTTPS_PORT" "http://127.0.0.1:$FRONT" >/dev/null
@@ -126,5 +165,5 @@ case "${1:-}" in
     fi
     tmux -L "$SOCK" kill-server 2>/dev/null || true    # every test session goes with its tmux server
     rm -rf "$TEST"; echo "stopped" ;;
-  *) sed -n '2,19p' "$0"; exit 1 ;;
+  *) sed -n '2,24p' "$0"; exit 1 ;;
 esac

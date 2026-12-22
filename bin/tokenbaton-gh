@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""tokenbaton-gh: one cache for the slow read-only commands baton repeats (gh, `forgedock stats`), shared by every baton
+process on this machine: the live server and each throwaway test server ask for the same lists of the same repos.
+
+- Answers are files in ~/.cache/tokenbaton/gh (TOKENBATON_GH_CACHE; folder 0700, files 0600: private repos' titles), named by
+  a hash of the program's real path, its login variables and its arguments. A fake gh in a test has its own path, so its own entries.
+- One run at a time per question, machine-wide (flock): whoever waited gets the answer the first one fetched.
+- A command that fails isn't asked again for ttl x 2, x 4, ... (at most BACKOFF_MAX); its error is what callers get meanwhile.
+  When GitHub says "rate limit", no gh call at all starts for a while (60 s, doubling to 15 min).
+Only for reads: never pass a command that changes something. Loaded by tokenbaton-board-web (SourceFileLoader).
+
+  tokenbaton-gh stats     entries, their age and size, and any back-off in force
+"""
+import fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+
+BACKOFF_MAX = 900
+KEEP = 86400                     # an entry nobody refreshed in a day goes
+LIMIT_RE = re.compile(r"rate limit|HTTP 429|abuse detection", re.I)
+AUTH_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "HOME")
+stats = {"runs": 0, "hits": 0, "held": 0}      # this process: commands started, answers from the cache, refused by a back-off
+_pruned = [0.0]
+
+
+def root():
+    return os.environ.get("TOKENBATON_GH_CACHE") or os.path.expanduser("~/.cache/tokenbaton/gh")
+
+
+def _read(p):
+    try:
+        with open(p) as f:
+            e = json.load(f)
+        return e if isinstance(e, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write(p, e):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p), prefix=".w-")      # mkstemp: 0600
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(e, f)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _prune(d, now):
+    if now - _pruned[0] < 3600:
+        return
+    _pruned[0] = now
+    for n in os.listdir(d):
+        p = os.path.join(d, n)
+        try:
+            if now - os.path.getmtime(p) > KEEP:             # a lock too: at worst two processes ask the same thing once
+                os.unlink(p)
+        except OSError:
+            pass
+
+
+def _answer(e, ttl, now, asked):
+    """what the entry says to a caller that asked at `asked` and takes an answer up to ttl old: (rc, out, err) or None"""
+    if not e or e.get("t", 0) > now + 5:                 # none, or written by a clock that was ahead
+        return None
+    if e["rc"] == 0:
+        ok = now - e["t"] < ttl or e["t"] >= asked       # fetched while this caller waited for the lock: new enough
+        stats["hits"] += ok
+        return (0, e["out"], e["err"]) if ok else None
+    if now < e.get("until", 0) or e["t"] >= asked:
+        stats["held"] += 1
+        return e["rc"], e["out"], e["err"]
+    return None
+
+
+def call(args, ttl, timeout=40, cwd=None, prefix=("nice", "-n10")):
+    """(rc, stdout, stderr) of a read-only command, at most ttl seconds old. Raises subprocess.TimeoutExpired as
+    subprocess.run does (it counts as a failure for the back-off)"""
+    exe = shutil.which(args[0]) or args[0]            # not installed: nice says so (127), a failure like any other
+    d, asked = root(), time.time()
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    _prune(d, asked)
+    who = [os.path.realpath(exe), *(os.environ.get(v, "") for v in AUTH_VARS)]
+    h = lambda x: hashlib.sha256(json.dumps(x).encode()).hexdigest()
+    key = h([who, list(args[1:]), cwd or ""])
+    f, lim = os.path.join(d, key + ".json"), os.path.join(d, "limit-" + h(who)[:32] + ".json")
+    got = _answer(_read(f), ttl, asked, asked + 1e9)
+    if got:
+        return got
+    with open(os.path.join(d, "lock-" + key), "a") as lk:
+        os.utime(lk.fileno())
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        e, now = _read(f), time.time()
+        got = _answer(e, ttl, now, asked)
+        if got:
+            return got
+        L = _read(lim) if args[0] == "gh" else {}
+        if now < L.get("until", 0):
+            stats["held"] += 1
+            return 1, "", f"GitHub rate limit: baton asks again in {int(L['until'] - now) + 1} s"
+        stats["runs"] += 1
+        late = None
+        try:
+            r = subprocess.run([*prefix, *args], capture_output=True, text=True, timeout=timeout, cwd=cwd,
+                               env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
+            rc, out, err = r.returncode, r.stdout, r.stderr
+        except subprocess.TimeoutExpired as ex:
+            rc, out, err, late = 124, "", f"{args[0]} gave no answer in {timeout} s", ex
+        now = time.time()
+        new = {"t": now, "rc": rc, "out": out, "err": err, "cmd": " ".join(args)[:200]}
+        if rc:
+            new["fails"] = e.get("fails", 0) + 1
+            new["until"] = now + min(BACKOFF_MAX, max(ttl, 0.1) * 2 ** min(new["fails"], 12))
+        _write(f, new)
+        if args[0] == "gh":
+            if rc and LIMIT_RE.search(err):
+                n = L.get("fails", 0) + 1
+                _write(lim, {"t": now, "fails": n, "until": now + min(BACKOFF_MAX, 60 * 2 ** min(n - 1, 10))})
+            elif not rc and L:
+                try:
+                    os.unlink(lim)
+                except OSError:
+                    pass
+        if late:
+            raise late
+        return rc, out, err
+
+
+def main():
+    if sys.argv[1:] != ["stats"]:
+        sys.exit(__doc__)
+    d, now = root(), time.time()
+    for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if n.endswith(".json"):
+            e = _read(os.path.join(d, n))
+            left = e.get("until", 0) - now
+            print(f"{now - e.get('t', 0):7.0f} s old  {len(e.get('out', '')):8d} B  "
+                  + (f"backing off {left:.0f} s  " if left > 0 else "") + (e.get("cmd") or "all gh calls: rate limit"))
+
+
+if __name__ == "__main__":
+    main()
