@@ -10418,13 +10418,17 @@ def login_section(now=None):
                      + ["- " + _login_line(r, now) for r in bad])
 
 
+_login_kick = threading.Event()            # a login was just refused: look now, not at the next 10-minute pass
+
+
 def login_loop():
     while True:
+        _login_kick.clear()
         try:
             login_tick()
         except Exception as e:                      # noqa: BLE001
             print("login loop:", e, file=sys.stderr, flush=True)
-        time.sleep(600)
+        _login_kick.wait(600)
 
 
 
@@ -10573,6 +10577,10 @@ def cop_prompt(msg, focus, tiles, tabs, standing="", since="", seen=None, typed=
 # the failure fell into the fresh-conversation retry, which dropped its conversation id. The CLI's own result fields
 # (api_error usage_limit_reached) are checked too: CopStream.limited.
 COP_LIMIT_RE = re.compile(r"hit your [\w -]{0,24}?limit|usage limit|weekly limit|limit reached|rate_limit", re.I)
+# An account whose login ended refuses the turn too ("Failed to authenticate: this login reached its time limit and cannot
+# be renewed.", live 2026-12-20 17:23: 8 wakes failed on it): the turn moves the same way, sessions' own fix is 33be07d.
+COP_LOGIN_RE = re.compile(r"failed to authenticate|authentication_failed|login (?:has )?expired|OAuth token has expired|"
+                          r"not logged in|please run /login", re.I)
 
 
 def cop_pick():
@@ -10659,14 +10667,22 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
             _cop_partial["ok"] = False             # this CLI can't stream: answer whole, as before streaming
             print("copilot: streaming off for this run:", stderr.strip()[:200], file=sys.stderr, flush=True)
             continue
-        if (err or (p.returncode and not text)) and not COP_FAKE and (cs.limited or COP_LIMIT_RE.search(err or stderr)):
-            switched.add(str(acct))                # this account is out (5-hour or weekly): the turn moves to the best other one
+        failed = bool(err or (p.returncode and not text)) and not COP_FAKE
+        limited = failed and bool(cs.limited or COP_LIMIT_RE.search(err or stderr))
+        ended = failed and not limited and bool(COP_LOGIN_RE.search(err or stderr))
+        if limited or ended:
+            switched.add(str(acct))                # this account is out (5-hour or weekly) or logged out: the turn moves to the best other one
+            if ended:
+                login_refused(ACC, acct)           # logged out for every window and pick until `tokenbaton login N`
+                _login_kick.set()                  # the login loop raises its one 'login ended' notice now
             nxt = cop_pick()
             if nxt.isdigit() and nxt not in switched:
-                print(f"copilot: account {acct} hit its usage limit; moving to {nxt}", file=sys.stderr, flush=True)
+                print(f"copilot: account {acct} {'login ended' if ended else 'hit its usage limit'}; moving to {nxt}", file=sys.stderr, flush=True)
                 acct = nxt
                 st = cop_state({**st, "acct": acct})   # conversations are shared between profiles: --resume works there
                 continue
+            if ended:
+                raise ValueError(f"account {acct} needs signing in (tokenbaton login {acct}) and no other account has room")
             raise ValueError(f"every account is at its usage limit ({(err or stderr).strip()[:200]})")
         if err or (p.returncode and not text):
             if sid and not retried:              # a conversation that can't be resumed: start a fresh one once

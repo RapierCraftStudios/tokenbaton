@@ -40,6 +40,10 @@ sid = args[args.index("--resume") + 1] if "--resume" in args else args[args.inde
 open({CALLS!r}, "a").write(json.dumps({{"acct": acct, "resume": "--resume" in args, "sid": sid}}) + "\\n")
 if acct in os.environ.get("LIMITED", "").split(","):
     kind = os.environ.get("KIND", "")
+    if kind == "login":          # live 2026-12-20: the account's login had ended
+        print(json.dumps({{"type": "result", "is_error": True, "session_id": sid,
+                          "result": "Failed to authenticate: this login reached its time limit and cannot be renewed."}}))
+        sys.exit(1)
     if kind:                     # the shape Claude Code 2026-12-15 printed: exit 0, the refusal as an assistant message
         msg = {{"5h": "You've hit your 5-hour limit \\u00b7 resets 3:40pm (Asia/Kolkata)",
                "odd": "Out of credit for now"}}[kind]
@@ -131,7 +135,34 @@ for kind, what in (("5h", "a 5-hour limit"), ("odd", "a limit worded some new wa
     check(f"{what}: the same conversation resumes there", c[-1:] and c[-1]["resume"] and c[-1]["sid"] == SID, c)
     check(f"{what}: conversation id and new account kept",
           bw.cop_state().get("sid") == SID and bw.cop_state().get("acct") == "1", bw.cop_state())
+
+# 7. live 2026-12-20: the account's login has ended: moved like a full account, marked logged out, one notice
+import time
+bw.HOME = TMP                                       # login_rows reads profiles here, never the real ones
+os.makedirs(os.path.join(TMP, ".claude-3"))
+cred = os.path.join(TMP, ".claude-3", ".credentials.json")
+json.dump({"claudeAiOauth": {"refreshToken": "r", "refreshTokenExpiresAt": (time.time() + 20 * 86400) * 1000}}, open(cred, "w"))
+os.utime(cred, (time.time() - 60,) * 2)
+bw.cop_state({"acct": "3", "sid": SID, "since": 1})
+os.environ.update(LIMITED="3", PICK="1", KIND="login")
+bw._login_kick.clear()
+err = turn()
+c = calls()
+check("login ended: moves to the picked account", err == "" and [x["acct"] for x in c] == ["3", "1"], (err, c))
+check("login ended: the same conversation resumes there", c[-1]["resume"] and c[-1]["sid"] == SID, c)
+check("login ended: conversation id and new account kept",
+      bw.cop_state().get("sid") == SID and bw.cop_state().get("acct") == "1", bw.cop_state())
+check("login ended: account 3 counts as logged out", os.path.exists(os.path.join(bw.ACC, "login-dead.3")))
+check("login ended: the login loop is woken", bw._login_kick.is_set())
+n1, n2 = bw.login_tick(), bw.login_tick()
+check("login ended: one notice naming account 3 and its sign-in", len(n1) == 1 and "tokenbaton login 3" in n1[0] and n2 == [], (n1, n2))
+bw.cop_state({"acct": "3", "sid": SID, "since": 1})
+os.environ["PICK"] = ""
+err = turn()
+check("login ended, no other account: says which needs signing in, once", "account 3 needs signing in" in err and len(calls()) == 1, err)
+check("login ended, no other account: the conversation is kept", bw.cop_state().get("sid") == SID, bw.cop_state())
 os.environ.pop("KIND", None)
+check("pattern: a limit is not a login", not bw.COP_LOGIN_RE.search("You've hit your 5-hour limit"))
 check("pattern: 5-hour wording", bool(bw.COP_LIMIT_RE.search("You've hit your 5-hour limit · resets 3:40pm")))
 check("pattern: Opus wording", bool(bw.COP_LIMIT_RE.search("You've hit your Opus limit · resets Dec 16")))
 
