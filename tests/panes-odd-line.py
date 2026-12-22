@@ -27,14 +27,14 @@ def look():
 
 try:
     real = bw.board.tmux
-    good = "%1\t/a\t0\tw\t1\t0\t80\t24"
-    rows = [good, "%2\t/b\t0\tw\t1\t0\t\t"]
+    good = "%1\t/a\t0\tw\t1\t0\t80\t24\t1:1"
+    rows = [good, "%2\t/b\t0\tw\t1\t0\t\t\t1:1"]
     bw.board.tmux = lambda *a: "\n".join(rows)
     i, e = look()
     check("a row with an empty size is skipped, the others are read", list(i) == ["%1"] and i["%1"]["size"] == (80, 24), i)
     check("it is logged in one line", e.count("\n") == 1 and "%2" in e, e)
     check("and not again", look()[1] == "")
-    rows[0] = "%1\t/a\t0\tw\t1\t0\t\t"
+    rows[0] = "%1\t/a\t0\tw\t1\t0\t\t\t1:1"
     i, e = look()
     check("a pane read before keeps its last row", i.get("%1", {}).get("size") == (80, 24), i)
     rows[:] = [good]

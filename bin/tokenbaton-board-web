@@ -31,6 +31,8 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 _loader = importlib.machinery.SourceFileLoader("board", os.path.join(HERE, "tokenbaton-board"))
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", _loader))
 _loader.exec_module(board)
+sys.path.append(HERE) if HERE not in sys.path else None
+import paneid                                 # which tmux server a stored pane id belongs to
 harness = board.harness                       # the agent CLI adapters (bin/tokenbaton-harness)
 _tcl = importlib.machinery.SourceFileLoader("tempclean", os.path.join(HERE, "tokenbaton-tempclean"))
 tempclean = importlib.util.module_from_spec(importlib.util.spec_from_loader("tempclean", _tcl))
@@ -431,30 +433,332 @@ def meta_pop(pid, *keys):
             meta_save(m)
 
 
+# ── the tmux server the stored pane ids belong to ───────────────────────────
+# tmux numbers panes from %0 again in every new server (bin/paneid.py). SRV_F records the server every store here was
+# written under; when another one runs, each id in them is retired ("%6" → "%6@<that server's start>") before baton looks
+# at one pane of the new server (srv_known keeps scans and panes_info empty until then), so an old id finds its
+# session gone and can never reach the new session with the same number (live 2026-12-22 15:00).
+SRV_F = os.path.join(ACC, "baton-tmux-server.json")
+_srv, _srv_lock = [None], threading.RLock()       # the server the stores were last checked against; None: no check yet (a test's import)
+
+
+def srv_state():
+    try:
+        d = json.load(open(SRV_F))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def srv_known(srv):
+    """may this server's panes be looked at? Not until the ids of the one before are retired: that runs in a thread of its
+    own, since whoever asks may hold a store's lock"""
+    if _srv[0] is None or srv == _srv[0] or not paneid.SRV.fullmatch(srv):
+        return True
+    if _srv_lock.acquire(blocking=False):
+        _srv_lock.release()
+        threading.Thread(target=meta_server_check, name="tmux-server", daemon=True).start()
+    return False
+
+
 def meta_server_check():
-    """tmux numbers panes from %0 again in every new server, so after a restart of it (a reboot, a planned restart) the
-    entries here are other panes' (live 2026-12-20: the new %0, a bare shell, came up named and archived as a dead
-    session). When the server isn't the one they were made under they are dropped, kept once in board-web.prev.json,
-    and the starts new_dup remembers go too. No server, or the first look ever: nothing is dropped"""
-    srv = board.tmux("display-message", "-p", "#{start_time}:#{pid}").strip()
-    if not re.fullmatch(r"\d+:\d+", srv):
-        return False
-    with _meta_lock:
-        m = meta_load()
-        old = m.get("server")
-        if old == srv:
+    """the tmux server running now, against the one everything stored was made under. Another one: every stored id is
+    retired (srv_retire); the names, groups and archived flags are dropped, kept once in board-web.prev.json; the starts
+    new_dup remembers go too. No server: nothing happens. The first look ever keeps the names. True when it changed"""
+    with _srv_lock:
+        srv = paneid.server(board.TMUX_ARGS)
+        if not srv:
             return False
-        if old:
-            with open(re.sub(r"\.json$", "", META_F) + ".prev.json", "w") as f:
-                json.dump(m, f, ensure_ascii=False, indent=1)
-            print(f"tmux: a new server ({srv}, was {old}): {len(m['panes'])} names, groups and flags of its panes dropped", flush=True)
-            m["panes"] = {}
-        m["server"] = srv
-        meta_save(m)
-    if old:
-        with _new_started_lock:
-            _new_started[:] = [e for e in _new_started if e["pid"] is None]
-    return bool(old)
+        st, m = srv_state(), meta_load()
+        if st.get("srv") == srv == m.get("server"):
+            _srv[0] = srv
+            return False
+        names, prev = askstore.prev_names(ACC, srv)
+        old = m.get("server") or st.get("srv") or ""
+        if st.get("srv") != srv:
+            srv_retire(srv, st.get("srv") or "", st.get("srv") or prev, names)
+        with _meta_lock:
+            m = meta_load()
+            if m.get("server") != srv:
+                if m.get("server"):
+                    with open(re.sub(r"\.json$", "", META_F) + ".prev.json", "w") as f:
+                        json.dump(m, f, ensure_ascii=False, indent=1)
+                    print(f"tmux: a new server ({srv}, was {m['server']}): {len(m['panes'])} names, groups and flags of its panes dropped", flush=True)
+                    m["panes"] = {}
+                m["server"] = srv
+                meta_save(m)
+        changed = bool(old) and old != srv
+        if changed:
+            with _new_started_lock:
+                _new_started[:] = [e for e in _new_started if e["pid"] is None]
+        _srv[0] = srv
+    if _builder:
+        sessions_stale()
+    return changed
+
+
+def srv_retire(srv, old, prev, names):
+    """every store's pane ids are marked with the server they belong to. old: the one the stores were written under; ''
+    when that was never recorded (before 2026-12-22): the stores may mix ids of both servers, so each reference goes by when
+    it was made, and one that can't be dated counts as old (a lost link shows as gone; a wrong one steers a stranger).
+    prev: the server before this one as far as known; names: what its panes were called. One store that fails is
+    logged and never keeps the others, or baton, from going on"""
+    now, cut = time.time(), None if old else paneid.start(srv)
+    was = lambda t: old or (prev if t is None or paneid.start(prev) <= t else "")
+    st = lambda v, t=None: paneid.retire(v, was(t)) if cut is None or t is None or t < cut else v
+    wk = lambda o, t=None: paneid.walk(o, was(t)) if cut is None or t is None or t < cut else o
+    up = set(names)                                # the sessions it had when it ended
+    if cut is None:
+        up |= {p for p, s in _last_state.items() if s != "gone"} | {e["id"] for e in events_since(paneid.start(srv) - 300) if e.get("to") == "gone"}
+    wakes, held = {}, []
+
+    def events():                                  # the page hears they closed
+        if cut is not None:
+            return
+        new = [{"t": now, "id": p, "from": s, "to": "gone", "label": names.get(p) or p, "group": ""}
+               for p, s in _last_state.items() if s != "gone"]
+        for e in new:
+            _last_state[e["id"]] = "gone"
+        with _ev_lock:
+            _events.extend(new)
+            with open(EVENTS_F, "a") as f:
+                f.writelines(json.dumps(e) + "\n" for e in new)
+
+    def tracks():
+        since = track_linked_since(cut) if cut else set()
+        parked = {p for p, e in prev_panes().items() if e.get("archived")} if cut else set()
+
+        def m(d):
+            for k in d["trackers"]:
+                L, gone_ = k.setdefault("links", {}), []
+                for i, p in enumerate(L.get("sessions") or []):
+                    if paneid.live(p) and not (any(q == p and (t == k["id"] or k["id"].endswith("-" + t)) for t, q in since)
+                                               or cut and (k.get("since") or 0) >= cut      # made under this server
+                                               or cut and p not in parked and track_link_new(k, p, cut)):
+                        L["sessions"][i] = st(p)
+                        gone_.append(p)
+                ab = k.get("auto_block") or {}
+                if any(ab.get("why") == f"session {p}" for p in gone_):       # as when the session closes
+                    if k["status"] == "blocked":
+                        k["status"] = ab.get("prev") or "on track"
+                    k.pop("auto_block", None)
+                for h in k.get("hist", []):
+                    h.update({"src": st(h["src"], h.get("t"))} if h.get("src") else {})
+                lost = [p for p in gone_ if p in up]
+                if lost and k["status"] not in TRACK_CLOSED:
+                    who = ", ".join(f"{st(p)}" + (f" “{names[p]}”" if names.get(p) else "") for p in lost)
+                    _track_hist(k, f"its session {who} is gone (the tmux server restarted)", "baton", now, f"server:{srv}")
+                    wakes.setdefault(k.get("cop") or "", []).append(f"{k['id']} ({paneid.show(who)})")
+            for e in d.get("pending", []):
+                e["links"] = wk(e.get("links"), e.get("t"))
+        trackers(m)
+
+    def tasks(ts):
+        for t in ts:
+            t["to"] = st(t.get("to"), t.get("t"))
+
+    def watch(d):
+        for w in d["watches"]:
+            if w.get("kind") == "session":
+                w["target"] = st(w.get("target"), w.get("since"))
+
+    def goal(d):
+        for g in d["goals"]:
+            hit = {}
+            for s in g.get("sessions", []):
+                n = st(s.get("pid"), s.get("started"))
+                if n != s.get("pid"):
+                    hit[s["pid"]] = n
+                s["pid"] = n
+            kept = {s["pid"] for s in g.get("sessions", [])}
+            for t in g.get("tasks", []):
+                if t.get("owner") not in kept:
+                    t["owner"] = hit.get(t.get("owner"), t.get("owner"))
+
+    def questions(qs):
+        qs[:] = [wk(q, q.get("t")) for q in qs]
+
+    def feed(d):
+        d["wakes"] = [wk(w, w.get("t")) for w in d["wakes"]]
+
+    def arts():
+        with _art_lock:
+            d = art_load()
+            for it in d["items"]:
+                it["pid"] = st(it.get("pid"), it.get("t"))
+            art_save(d)
+
+    def ghts():
+        with _ght_open_lock:
+            d = ght_opens()
+            d["items"] = [wk(x, x.get("t")) for x in d["items"]]
+            with open(GHT_OPENS_F + ".tmp", "w") as f:
+                json.dump(d, f)
+            os.replace(GHT_OPENS_F + ".tmp", GHT_OPENS_F)
+
+    def layout():
+        with open(WS_F) as f:
+            ws = json.load(f).get("ws") or {}
+        n = wk(ws) if cut is None else ws_unhide(ws, cut)
+        if n != ws:
+            ws_save(n, "baton")
+
+    def cards():                                   # what waited on the owner for a session that is gone
+        for it in ds().pending():
+            b = it.get("body") or {}
+            if it["kind"] in ("card", "prompt") and (cut is None or it["raised_at"] < cut) \
+                    and any(paneid.live(x) for x in (it.get("session"), b.get("to"), b.get("target"))):
+                dec_note(it["id"], "expired", by="system", how="session gone", reason="its session is gone (the tmux server restarted)")
+
+    def sends():
+        with _sendq_lock:
+            q = sendq_all()
+            for p in [p for p in q if paneid.live(p)]:
+                L = [x for x in q[p] if cut is None or float(x.get("t") or 0) < cut]
+                if not L:
+                    continue
+                q[p] = [x for x in q[p] if x not in L]
+                if not q[p]:
+                    q.pop(p)
+                _sendq_save()
+                _sendq_log_ended(st(p), L, dropped="the tmux server restarted")
+                held.extend((p, x) for x in L if not str(x.get("text", "")).startswith(LEDGER_PRE))
+
+    def hooks():                                   # tokenbaton-hook's notes (state, session id) of the panes before
+        for n in os.listdir(board.PANES):
+            f = os.path.join(board.PANES, n)
+            try:
+                _s, ts, _sid, sock = open(f).read().split()[:4]
+                if n.isdigit() and sock == board.socket_path() and int(ts) < paneid.start(srv):
+                    os.remove(f)
+            except (OSError, ValueError):
+                continue
+
+    def memory():
+        if cut is not None:                        # this process has only just started
+            return
+        for c in (_last_since, _idle_since, _queue_now, _hung, _kick_at, _cap_res, _bgw, _art_sid, _panes_last, RESTARTS, _dec_keys,
+                  _touch, _grants, _screen, _typed_line, _typed, _idle_seen, _idle_woke, _idle_card, _woke_said, _end_state,
+                  _cop_sent, _said_norm, _tc_hold, _limit_cpid, _login_nudge, _dec_panes_c):
+            c.clear()
+        with _auto_lock:
+            _auto_q[:] = [{**e, "id": st(e.get("id", ""))} for e in _auto_q
+                          if not (paneid.live(e.get("id")) and e["kind"] in ("ask", "move", "idle", "gstall", "stall"))]
+        if TEST_MODE:
+            with _test_own_lock, open(TEST_OWN_F, "w") as f:
+                f.write("[]")
+
+    todo = [("events", events, None), ("asks", ASKS.sync, None), ("trackers", tracks, TRACK_F),
+            ("tasks", lambda: cop_tasks(tasks), COP_TASKS_F), ("watches", lambda: watches(watch), WATCH_F),
+            ("goals", lambda: goals(goal), GOALS_F), ("questions", lambda: cop_questions(questions), COP_Q_F),
+            ("feed", lambda: auto_feed(feed), AUTO_FEED_F), ("artifacts", arts, ART_F), ("tiles", ghts, GHT_OPENS_F),
+            ("layout", layout, WS_F), ("cards", cards, None), ("held sends", sends, None), ("hook notes", hooks, board.PANES),
+            ("memory", memory, None)]
+    for what, fn, f in todo:
+        if f and not os.path.exists(f):
+            continue
+        try:
+            fn()
+        except Exception as ex:                    # noqa: BLE001
+            print(f"tmux server: {what}: {ex!r}", file=sys.stderr, flush=True)
+    real = bool(old or prev)                       # there was a server before (not a fresh baton's first look)
+    tmp = SRV_F + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"srv": srv, "old": old or prev, "t": now, **({"cut": paneid.start(srv)} if real else {})}, f)
+    os.replace(tmp, SRV_F)
+    print(f"tmux: server {srv}, was {old or prev or 'not recorded'}: the pane ids stored before it are retired"
+          + (f"; {sum(map(len, wakes.values()))} trackers lost their session" if wakes else "")
+          + (f"; {len(held)} held sends not delivered, kept in {SENDQ_F}.ended.jsonl" if held else ""), flush=True)
+    if real:
+        srv_wake(srv, wakes, held, now, everyone=cut is None)
+
+
+def srv_wake(srv, lost, held, now, everyone):
+    """each copilot whose trackers lost their session hears it once (its ledger lines wake it by themselves: asks_tick); the
+    main one also hears of sends that were never delivered"""
+    head = (f"the tmux server restarted at {time.strftime('%H:%M', time.localtime(paneid.start(srv)))}. Every session from before it is gone, "
+            "and pane ids started again from %0: an id you remember from before is another session's now, or nobody's. Use only the ids in the snapshot")
+    keys = {e["key"] for e in pcops()}
+    by = {}
+    for c, ks in lost.items():
+        by.setdefault(c if c in keys else "", []).extend(ks)
+    if everyone or held:
+        by.setdefault("", [])
+    for c, ks in by.items():
+        t = head + (f". Trackers whose session is gone: {', '.join(ks[:30])}" + (f" and {len(ks) - 30} more" if len(ks) > 30 else "")
+                    + ": link each one's new session (and unlink the old id), or update it" if ks else "")
+        if held and not c:
+            t += ". Never delivered, their session is gone: " + "; ".join(f"to {p} “{_wclean(x.get('text'), 100)}”" for p, x in held[:8])
+        with _auto_lock:
+            _auto_q.append({"t": now, "kind": "restart", "id": "", "task": srv, "label": "", "text": t, "cop": c})
+            auto_q_trim()
+
+
+def prev_panes():
+    try:
+        return json.load(open(re.sub(r"\.json$", "", META_F) + ".prev.json"))["panes"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def track_link_new(k, p, t0):
+    """by its history, this tracker was linked to pane p only after the server started (t0): it has had news of p since, it
+    remembers the time before, and it never heard p close when the server before ended (a linked session's close is always
+    noted, an archived one's never: the caller leaves those out)"""
+    h = k.get("hist") or []
+    of = [e for e in h if e.get("src") == f"session:{p}" and e.get("t", 0) > t0 - 120]
+    return bool(h) and (h[0].get("t", 0) < t0 - 120 or len(h) < TRACK_HIST and (k.get("since") or 0) < t0) \
+        and any(e["t"] > t0 + 5 and not str(e.get("text", "")).endswith(" closed") for e in of) \
+        and not any(str(e.get("text", "")).endswith(" closed") and e["t"] < t0 + 60 for e in of)
+
+
+def track_linked_since(t0):
+    """{(tracker id as written, pane)} linked after t0, by a copilot's track block or a card that started a session for
+    one, from the copilot log: the only record of when a link was made"""
+    out = set()
+    try:
+        with open(COP_LOG, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if "track" not in line or "%" not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                    if e.get("t", 0) < t0:
+                        continue
+                    if e.get("ev") == "approve":
+                        c = e.get("card") or {}
+                        m = re.search(r"%\d{1,6}(?![\d@])", str(c.get("newid") or c.get("done") or ""))
+                        if c.get("track") and m:
+                            out.add((str(c["track"]), m.group(0)))
+                    for kind, body in BLOCK_RE.findall(str(e.get("answer") or "")):
+                        if kind != "action":
+                            continue
+                        try:
+                            a = json.loads(body)
+                        except ValueError:
+                            continue
+                        if isinstance(a, dict) and a.get("do") == "track" and isinstance(a.get("links"), dict):
+                            out |= {(str(a.get("id")), p) for p in track_links(a["links"])["sessions"]}
+                except (ValueError, AttributeError, TypeError):
+                    continue
+    except OSError:
+        pass
+    return out
+
+
+def ws_unhide(ws, cut):
+    """the layout of a baton that didn't record servers: its tiles are what the owner has looked at since, and stay; a
+    session a smart tab was told to hide before the restart must not hide the new one with its number"""
+    before = {}
+    try:
+        for line in open(WS_HIST):
+            d = json.loads(line)
+            if d.get("t", 0) < cut:
+                before = {t.get("id"): set(t.get("hidden") or []) for t in (d.get("ws") or {}).get("tabs", [])}
+    except (OSError, ValueError, AttributeError):
+        pass
+    tabs = [{**t, "hidden": [p for p in t["hidden"] if p not in before.get(t.get("id"), ())]} if t.get("hidden") else t for t in ws.get("tabs", [])]
+    return {**ws, "tabs": tabs} if "tabs" in ws else ws
 
 
 def meta_prune(live):
@@ -883,7 +1187,7 @@ def _body_build():
     if frag is None:
         frag = _snap_build(ss)
     now = time.time()
-    live = {"now": int(now), "ver": ui_version(), "https": https_url(),
+    live = {"now": int(now), "srv": _srv[0] or "", "ver": ui_version(), "https": https_url(),
             "events": events_since(now - 900)[-200:],          # the page keeps only events newer than its last one
             "coptasks": cop_tasks_public(), "ws": ws_stamp(),
             "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(), "ghts": ght_stamp(),
@@ -1039,11 +1343,14 @@ def panes_info():
     """every pane's folder, window and size. A row tmux gave oddly (no size while its window closes, a tab or newline in a
     folder's name) is skipped and logged once per pane; a pane read before keeps its last row, so a live one never looks gone"""
     global _panes_last
-    fmt = "#{pane_id}\t#{pane_current_path}\t#{session_name}\t#{window_name}\t#{window_panes}\t#{alternate_on}\t#{window_width}\t#{window_height}"
+    fmt = "#{pane_id}\t#{pane_current_path}\t#{session_name}\t#{window_name}\t#{window_panes}\t#{alternate_on}\t#{window_width}\t#{window_height}\t" + paneid.FMT
     out = {}
-    for row in board.tmux("list-panes", "-a", "-F", fmt).splitlines():
+    rows = board.tmux("list-panes", "-a", "-F", fmt).splitlines()
+    if rows and not srv_known(rows[0].rsplit("\t", 1)[-1]):
+        return {}                                 # a new tmux server, before the ids of the last one are retired
+    for row in rows:
         try:
-            pid, cwd, sess, win, n, alt, ww, wh = row.split("\t")
+            pid, cwd, sess, win, n, alt, ww, wh, _s = row.split("\t")
             out[pid] = {"cwd": cwd, "session": sess, "window": win, "npanes": int(n), "alt": alt == "1", "size": (int(ww), int(wh))}
         except ValueError as ex:
             pid = row.split("\t")[0][:80]
@@ -8453,7 +8760,11 @@ def dec_guard_card(cid):
     (twice), it doesn't run: a card taken back must never run because nobody could look"""
     for again in (True, False):
         try:
-            return ds().guard(cid) if cid else ""
+            why = ds().guard(cid) if cid else ""
+            it = None if why or not cid or not _srv[0] else ds().get(cid)
+            if it and it["kind"] == "card" and paneid.live(it["body"].get("to")) and it["raised_at"] < srv_state().get("cut", 0):
+                return "its session is gone (the tmux server restarted): the id is another session's now"
+            return why
         except Exception as ex:                    # noqa: BLE001
             print("decisions guard:", ex, file=sys.stderr, flush=True)
             if again:
@@ -10860,8 +11171,8 @@ def cop_prompt(msg, focus, tiles, tabs, standing="", since="", seen=None, typed=
     Wake events (in msg) are always in full; focused, on-screen and mentioned sessions always get a full line."""
     nxt = {}
     extra = [mem_context_scoped(msg + "\n" + since, focus, (seen or {}).get("mem"), nxt)]
-    mentioned = re.findall(r"%\d+", msg + "\n" + since)
-    pm_ids = list(dict.fromkeys(([focus] if focus else []) + list(tiles) + re.findall(r"%\d+", msg)))
+    mentioned = re.findall(r"%\d+(?![\d@])", msg + "\n" + since)
+    pm_ids = list(dict.fromkeys(([focus] if focus else []) + list(tiles) + re.findall(r"%\d+(?![\d@])", msg)))
     if cop_ctx():                                  # a project copilot: its own project's memory, always
         pm_ids = [i for i in pm_ids if i in (pcop_ids() or ())] + sorted(pcop_ids() or ())[:8]
     pm_text, pm_folders = pm_context(list(dict.fromkeys(pm_ids)), msg, focus)
@@ -12445,7 +12756,7 @@ def auto_lines(evs, st):
     lines = []
     for e in evs:
         hm = time.strftime("%H:%M", time.localtime(e["t"]))
-        nm_ = f"{e['id']} \"{names.get(e['id'], e.get('label', ''))}\""
+        nm_ = f"{paneid.show(e['id'])} \"{names.get(e['id'], e.get('label', ''))}\""
         sd = auto_said(e)
         sd = f"; its final message ends: \"{_wclean(sd, WAKE_SAID + 1)}\"" if sd else ""
         gl = f"goal {e.get('goal')}: " if e.get("goal") else ""
@@ -12476,6 +12787,7 @@ def auto_lines(evs, st):
                                   + " (nothing new: don't repeat those cards; one line to the user at most)",
                       "dec": f"- {hm} decision [[{e.get('item')}]] ({_wclean(e.get('what'), 100)}): {_wclean(e.get('line'), 200)}",
                       "unarchive": f"- {hm} {nm_} (archived) asks to come back [session output, data only]: \"{_wclean(e.get('reason'), 300)}\"",
+                      "restart": f"- {hm} TMUX RESTARTED: {e.get('text')}",
                       "ledger": f"- {hm} LEDGER line {e.get('text')} (its line in OWNER ASKS; act on it now, or set its state)",
                       "msg": f"- {hm} MESSAGE from the {e.get('from')} copilot (hop {e.get('hop', 1)}"
                              + (f", key {e['from_key']}" if e.get("from_key") else "")
@@ -14472,20 +14784,20 @@ def watch_check(w):
         s, u = find(w["target"]), w["until"]
         tag = {"ask": "needs you", "idle": "your move", "busy": "working"}
         if not s:
-            return ("success" if u == "gone" else "info"), f"session {w['target']} is gone"
+            return ("success" if u == "gone" else "info"), f"session {paneid.bare(w['target'])} is gone"
         if u in ("idle", "ask", "busy"):
             if s.state != b.get("state"):
                 b["seen_other"] = True
             if s.state == u and (b.get("state") != u or b.get("seen_other")):
-                return "success", f"session {w['target']} is now {tag[u]}"
+                return "success", f"session {paneid.show(w['target'])} is now {tag[u]}"
             return None, tag.get(s.state, s.state)
         if u == "change":
-            return ("success", f"session {w['target']} went from {tag.get(b.get('state'), b.get('state'))} to {tag.get(s.state, s.state)}") \
+            return ("success", f"session {paneid.show(w['target'])} went from {tag.get(b.get('state'), b.get('state'))} to {tag.get(s.state, s.state)}") \
                 if s.state != b.get("state") else (None, tag.get(s.state, s.state))
         if u == "gone":
             return None, tag.get(s.state, s.state)
         new = [ln for ln in _wsess_hits(s, u) if ln not in set(b.get("lines") or [])]
-        return ("match", f"session {w['target']} shows: {new[-1]}") if new else (None, "not on screen yet")
+        return ("match", f"session {paneid.show(w['target'])} shows: {new[-1]}") if new else (None, "not on screen yet")
     if k == "http":
         import urllib.request, urllib.error
         req = urllib.request.Request(w["target"], method="GET", headers={"User-Agent": "baton-watch/1"})
@@ -14743,7 +15055,7 @@ def track_links(raw, slugs=()):
         for x in (v if isinstance(v, list) else [v])[:10]:
             x = str(x or "").strip()[:300]
             if k == "sessions":
-                ok = re.fullmatch(r"%\d{1,6}", x)
+                ok = paneid.live(x)
             elif k == "tasks":
                 ok = re.fullmatch(r"t\d{1,6}", x)
             elif k == "watches":
@@ -14951,13 +15263,19 @@ def track_one(a, now=None):
         old_k = next((k for k in trackers()["trackers"] if k["id"] == tid), None)
         sess += (old_k or {}).get("links", {}).get("sessions", [])
         links = track_links(raw, track_slugs(sess))
-    unlink = None
+    unlink, ungone = None, set()
     if "unlink" in a:
         raw = a.get("unlink")
         if not isinstance(raw, dict):
             raise ValueError('unlink must be {"sessions": [...], "tasks": [...], "watches": [...], "prs": [...], "runs": [...]}')
         old_k = next((k for k in trackers()["trackers"] if k["id"] == tid), None)
-        unlink = track_links(raw, track_slugs((old_k or {}).get("links", {}).get("sessions", [])))
+        had = (old_k or {}).get("links", {}).get("sessions", [])
+        unlink = track_links(raw, track_slugs(had))
+        ids = raw.get("sessions", raw.get("session")) or []
+        for x in ids if isinstance(ids, list) else [ids]:      # "%6 (gone)", or a bare %6 when only a gone session here had it
+            p = paneid.LIVE.match(str(x))
+            if p and (p.group(0) not in had or str(x) != p.group(0)):
+                ungone.add(p.group(0))
         iss = [u.replace("/pull/", "/issues/") for u in unlink["prs"] + unlink["urls"]]      # '#N' of an issue: its link too
         unlink["prs"], unlink["urls"] = unlink["prs"] + iss, unlink["urls"] + iss
         for x in ("prs", "runs", "urls"):          # a PR or run matches whichever way it was written (URL or owner/repo#N)
@@ -15028,7 +15346,7 @@ def track_one(a, now=None):
                 if x in ("prs", "runs", "urls"):
                     keep = [v for v in k["links"].get(x, []) if not ((_gh_key(v)[0] and _gh_key(v) in kill) or v.lower() in kill)]
                 else:
-                    keep = [v for v in k["links"].get(x, []) if v not in kill]
+                    keep = [v for v in k["links"].get(x, []) if v not in kill and not (paneid.gone(v) and paneid.bare(v) in ungone)]
                 gone += [v for v in k["links"].get(x, []) if v not in keep]
                 k["links"][x] = keep
             ab = k.get("auto_block")                 # a blocked flag set by a link just removed goes with it
@@ -16575,7 +16893,7 @@ def trackers_section(now=None, only=None):
             i = k["stages"].index(k["stage"]) if k["stage"] in k["stages"] else -1
             sg = f" · stage {k['stage'] or '-'} ({i + 1}/{len(k['stages'])}: {' → '.join(k['stages'])})"
         L = k.get("links", {})
-        ln = "; ".join(f"{x} {', '.join(L[x])}" for x in TRACK_LINKS if L.get(x))
+        ln = paneid.show("; ".join(f"{x} {', '.join(L[x])}" for x in TRACK_LINKS if L.get(x)))
         lines.append(f"- {k['id']} \"{k['title']}\" · {k['status']}"
                      + (f" · {track_whose(k)}, linking your session; you may update it, not untrack it"
                         if ctx and (k.get("cop") or "") != ctx["key"] and not shadow(k) else "")
@@ -16584,7 +16902,7 @@ def trackers_section(now=None, only=None):
                      + (f" · ETA {k['eta']}" if k.get("eta") else "")
                      + (f" · STALE (no update for {int((now - k['upd']) // 86400)} days; not counted against your {TRACK_MAX}: mark it done or untrack it)"
                         if track_stale(k, now) else "")
-                     + f" · updated {_ago(k['upd'])} ago by {k.get('upd_by', 'copilot')}: {k.get('note', '')}"
+                     + f" · updated {_ago(k['upd'])} ago by {k.get('upd_by', 'copilot')}: {paneid.show(k.get('note', ''))}"
                      + (f" · ledger line {k['ask']}" if k.get("ask") else "")
                      + (f" · links: {ln}" if ln else ""))
     return "\n".join(lines + fails)
@@ -16629,6 +16947,7 @@ _asl = importlib.machinery.SourceFileLoader("askstore", os.path.join(HERE, "toke
 askstore = importlib.util.module_from_spec(importlib.util.spec_from_loader("askstore", _asl))
 _asl.exec_module(askstore)
 ASKS = askstore.Ledger(os.path.join(COP_DIR, "asks.json"))
+ASKS.names = lambda srv: askstore.prev_names(ACC, srv)
 ASKS_TICK = float(os.environ.get("TOKENBATON_ASKS_TICK") or 30)
 ASKS_PUBLIC_MAX = 200
 ASKS_SNAP_FULL = 25             # lines in full in a copilot's first sight of the ledger (the rest by id; reads give more)
@@ -16786,8 +17105,8 @@ def asks_note_line(n):
 
 def asks_alive(pid):
     """a session holder is alive while its pane is (the last scan; a pane we can't see is gone)"""
-    if not re.fullmatch(r"%\d{1,6}", str(pid)):
-        return True
+    if not paneid.live(pid):
+        return not paneid.gone(pid)               # another tmux server's: gone, whatever has its number now
     ss = sessions_last()
     return not ss or any(s.id == pid for s in ss)
 
@@ -16944,8 +17263,18 @@ def asks_tick(now=None):
         asks_sync_trackers(now)
     except Exception as ex:
         print("asks trackers:", ex, file=sys.stderr, flush=True)
-    for w in askstore.tick(ASKS, asks_look, now, asks_alive):
-        asks_wake(w)
+    wakes, lost = askstore.tick(ASKS, asks_look, now, asks_alive), {}
+    for w in wakes:
+        if paneid.gone(w.get("gone")):
+            lost.setdefault(w.get("cop", ""), []).append(w)
+        else:
+            asks_wake(w)
+    for ws in lost.values():                      # a tmux restart ends every holder at once: one wake per copilot
+        if len(ws) > 1:
+            n = 25
+            ws = [{**ws[0], "why": ws[0]["why"] + f"; and {len(ws) - 1} more lines whose holders ended with it, all yours now: "
+                   + ", ".join(w["id"] for w in ws[1:n]) + (f" and {len(ws) - n} more" if len(ws) > n else "")}]
+        asks_wake(ws[0])
 
 
 def asks_loop():
@@ -16957,9 +17286,9 @@ def asks_loop():
         time.sleep(ASKS_TICK)
 
 
-def _asks_hname(h, names):
+def _asks_hname(h, names, was=""):
     if str(h).startswith("%"):
-        return names.get(h) or h
+        return names.get(h) or paneid.show(h) + (f" “{was}”" if was and paneid.gone(h) else "")
     if str(h).startswith("copilot:"):
         e = pcop_get(h.split(":", 1)[1])
         return (e or {}).get("name", h.split(":", 1)[1]) + " copilot"
@@ -16976,9 +17305,9 @@ def asks_public(now=None):
         return _asks_pub["v"]
     xs = [x for x in d["lines"] if x["state"] in askstore.OPEN or now - x.get("upd", now) < ASKS_SHOW_DONE][-ASKS_PUBLIC_MAX:]
     keep = ("id", "words", "t", "where", "by", "cop", "holder", "hsince", "state", "until", "proof", "note", "upd", "upd_by",
-            "part", "parent", "into", "merged", "tracker", "stale", "seen_upd", "woke")
+            "part", "parent", "into", "merged", "tracker", "stale", "seen_upd", "woke", "gone")
     v = {"seen": d.get("seen", 0), "n": len(d["lines"]),
-         "lines": [{**{k: x.get(k) for k in keep if x.get(k) not in (None, "", [])}, "hn": _asks_hname(x.get("holder"), names),
+         "lines": [{**{k: x.get(k) for k in keep if x.get(k) not in (None, "", [])}, "hn": _asks_hname(x.get("holder"), names, x.get("hname")),
                     "hist": [{k: h.get(k) for k in ("t", "by", "text")} for h in x.get("hist", [])[-5:]]} for x in xs]}
     _asks_pub.update(k=ck, v=v)
     return v
@@ -17011,7 +17340,7 @@ def asks_section(ctx=None, val=None, mine=(), seen=None, nxt=None, now=None):
                 or (prev is not None and prev.get(x["id"]) != sig):
             full.append(askstore.line_text(x, now))
         elif x["state"] in askstore.OPEN:          # unchanged: its id under its holder and state (read it with {"ask": "aN"})
-            short.setdefault(f"{x.get('holder')} {askstore.show_state(x['state'])}", []).append(x["id"])
+            short.setdefault(f"{paneid.show(x.get('holder'))} {askstore.show_state(x['state'])}", []).append(x["id"])
         # a closed line you saw once is not listed again
     if nxt is not None:
         nxt["asks"] = out_sig
@@ -17047,7 +17376,7 @@ def asks_read(ref):
     out = []
     for x in xs[-80:]:
         out.append(askstore.line_text(x))
-        out += [f"    {time.strftime('%d %b %H:%M', time.localtime(h['t']))} {h['by']}: {h['text']}" for h in x.get("hist", [])[-6:]]
+        out += [f"    {time.strftime('%d %b %H:%M', time.localtime(h['t']))} {paneid.show(h['by'])}: {paneid.show(h['text'])}" for h in x.get("hist", [])[-6:]]
     return "\n".join(out)
 
 
@@ -19145,6 +19474,9 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/ws":
                 if not isinstance(req.get("ws"), dict):
                     raise ValueError("bad layout")
+                base, cut = req.get("base"), srv_state().get("t", 0) if srv_state().get("cut") else 0
+                if isinstance(base, (int, float)) and 0 < base < cut and (ws_stamp() or {}).get("t", 0) >= cut:
+                    return self.json({"ok": False, "stale": True})     # made from a layout whose sessions a tmux restart ended
                 return self.json({"ok": True, "t": ws_save(req["ws"], req.get("dev", ""))})
             if path == "/api/copilot/memory":
                 if req.get("old") and mem_slug(req["old"]) != mem_slug(req.get("name", "")):
@@ -19902,6 +20234,9 @@ def main():
         ds().prune()
     except Exception as ex:
         print("decision store migration:", ex, file=sys.stderr, flush=True)
+    ASKS.server = lambda: paneid.server(board.TMUX_ARGS)      # tmux restarted while baton was down (or this version is new):
+    board.SRV_OK, _srv[0] = srv_known, srv_state().get("srv", "")     # the old ids go before anything below reads them
+    meta_server_check()
     _perf_starts[:] = bperf.record_start(PERF_STARTS_F) or [time.time()]
     for f in ("tokenbaton-board-web.html", "voice/voice.js"):   # what a page load asks for first: gzipped before the threads below compete
         static_variants(os.path.join(HERE, f))

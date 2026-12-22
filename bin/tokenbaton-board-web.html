@@ -1606,6 +1606,7 @@ const TAG = {ask: "needs you", idle: "your move", busy: "working", job: "waiting
 const qh = s => (s.sendq?.length ? ` · ${s.sendq.length} to send` : "") + (s.queue ? ` · ${s.queue} queued` : "") + (s.hung ? ` · possibly hung ${s.hung.min}m` : "")
   + (s.state === "job" && s.job ? ` · ${s.job.length > 90 ? s.job.slice(0, 89) + "…" : s.job}` : "")
   + (s.stuck ? ` · possibly stuck: ${s.stuck.length > 90 ? s.stuck.slice(0, 89) + "…" : s.stuck}` : "");
+const srvT = s => +String(s || "").split(":")[0] || 0;      // when a tmux server ("<start>:<pid>") started
 const LAYOUTS = {"1": [1, 1], "2": [2, 1], "3": [3, 1], "2x2": [2, 2], "3x2": [3, 2], "4x2": [4, 2]};
 const LS = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
 
@@ -1748,6 +1749,7 @@ let D = {sessions: [], clients: [], groups: [], tags: [], dirs: [], tmux: []}, n
 const blank = layout => ({layout, cols: {}, slots: [], focus: 0, max: null});
 let ws = Object.assign({mode: "term", rail: true, term: blank("2x2"), inbox: blank("2")}, LS("baton.ws3", {}));
 let railView = LS("baton.rail", "wait"), query = "", shut = LS("baton.shut", {});
+let SRV = LS("baton.srv", "");                  // the tmux server this device's pane ids belong to (srvCheck)
 let drafts = LS("baton.drafts", {}), mobId = null, stopArm = {};
 let notes = LS("baton.notes", []), nset = Object.assign({sound: true, pop: true, idle: true}, LS("baton.nset", {}));
 let lastEv = 0, booted = false;
@@ -1793,7 +1795,7 @@ const saveWs = () => {
   wsPush = setTimeout(async () => {
     const cur = JSON.stringify(wsShared());
     if (cur === wsLast) return;                   // routine re-saves change nothing: only real changes leave this device
-    try { const j = await api("/api/ws", {ws: JSON.parse(cur), dev: DEV}); wsT = j.t; wsLast = cur; localStorage.setItem("baton.wst", JSON.stringify(wsT)); } catch (e) {}
+    try { const j = await api("/api/ws", {ws: JSON.parse(cur), dev: DEV, base: wsT}); if (j.stale) return wsSync(); wsT = j.t; wsLast = cur; localStorage.setItem("baton.wst", JSON.stringify(wsT)); } catch (e) {}
   }, 700);
 };
 function wsAdopt(w, t) {
@@ -2198,8 +2200,11 @@ function autoDraw() {
 }
 async function autoSave(patch) { try { AUTO.feed.settings = (await api("/api/copilot/auto/settings", patch)).settings; } catch (e) { toast(e.message); } autoDraw(); poll(); }
 setInterval(() => $$("[data-due]").forEach(b => { b.textContent = Math.max(0, Math.round(+b.dataset.due - Date.now() / 1000)); }), 1000);
-const pidName = id => { const s = byId(id); return s ? nm(s) : id; };
-const named = t => String(t || "").replace(/%\d+\b/g, m => byId(m) ? nm(byId(m)) : m);   // sessions by name in everything the panel shows
+// a session is its tmux pane id and its tmux server: "%6" is a pane of the server running now, "%6@<start time>" one of a server
+// before it, gone for good (bin/paneid.py). Text written before the running server started (at) names none of today's sessions
+const pidShow = id => String(id || "").replace(/(%\d+)@\d+/g, "$1 (gone)");
+const pidName = id => { const s = byId(id); return s ? nm(s) : pidShow(id); };
+const named = (t, at) => String(t || "").replace(/%\d+(@\d+)?\b(?! \(gone\))/g, (m, g) => g ? pidShow(m) : !(at < srvT(SRV)) && byId(m) ? nm(byId(m)) : m);   // sessions by name in everything the panel shows
 // ── live decision chips: a reply's [[c:…]] / [[q:…]] / [[prompt:%…]] references (and plain item ids, and what an old
 // reply said about a session's card or prompt) show the item's CURRENT status from baton's decision store, kept live:
 // the store's change counter rides on /api/sessions (dstore), and a change refetches the statuses on screen. Wording that
@@ -2218,8 +2223,8 @@ function dsAt(it) { return it.at ? +it.at : it.doneAt ? it.doneAt / 1000 : 0; }
 // an old reply that talks about a session's card or prompt without naming it: which sessions it is about (its own
 // %ids, and those of the automatic update it answers)
 function dsCtx(it, mi) {
-  const ids = new Set(String(it.t || "").match(/%\d+/g) || []), w = COP.items?.[mi - 1];
-  if (w?.k === "wake") for (const l of w.lines || []) for (const m of String(l).match(/%\d+/g) || []) ids.add(m);
+  const ids = new Set(String(it.t || "").match(/%\d+(?![\d@])/g) || []), w = COP.items?.[mi - 1];
+  if (w?.k === "wake") for (const l of w.lines || []) for (const m of String(l).match(/%\d+(?![\d@])/g) || []) ids.add(m);
   return [...ids].slice(0, 4);
 }
 // the stale-wording marks: each sentence that says something waits on you gets the items it is about; once one of
@@ -3793,7 +3798,7 @@ function copDraw(live) {
 function copItemHTML(it, mi, live) {
   return it.k === "dec" ? `<div class="hidden"></div>`          // a tray approval's card with no chat copy: it runs through copApprove from here
       : it.k === "you" ? `<div class="cm you${it.corr ? " corr" : ""}${it.origin || /^FROM SESSION /.test(it.t) ? " fromsess" : ""}">${it.corr ? `<span class="ctag">correction</span>` : ""}${it.origin || /^FROM SESSION /.test(it.t) ? `<span class="ctag" title="Sent through baton's API by a session or script, not typed by you in your browser">from a session · unverified</span>` : ""}${esc(it.t)}</div>`
-      : it.k === "wake" ? `<div class="cm wake"><b>${it.kind === "tempclean" ? "safe temp cleanup" : it.kind === "learned" ? "learned approval" : "automatic update"}</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, "")).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
+      : it.k === "wake" ? `<div class="cm wake"><b>${it.kind === "tempclean" ? "safe temp cleanup" : it.kind === "learned" ? "learned approval" : "automatic update"}</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, ""), it.at).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
       : `<div class="cm ai">${aiBody(it, mi, live)}${it.status ? `<div class="cstat">${esc(it.status)}</div>` : ""}
           ${it.err ? `<div class="cst bad">✕ ${esc(it.err)}</div>` : ""}${it.activity ? actLine(it) : ""}${notesHTML(it)}${labsHTML(it, mi)}</div>`;
 }
@@ -4885,20 +4890,21 @@ const akDay = t => { const d = new Date(t * 1000); return (Date.now() - d < 8640
 const akA = (p, mark = "") => { const l = /^local:(.*)@([0-9a-f]{7,40})$/.exec(p.url), why = esc(p.why || p.status);
   return l ? `<span title="${why}">${mark}${esc(l[1].split("/").pop())}@${l[2].slice(0, 7)} (local)</span>`
     : `<a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer" title="${why}">${mark}${esc(tkLink(p.url))}</a>`; };
+const akGone = x => x.gone && akOpen(x) ? ` · <span class="akgone" title="the session that held this line ended">its session ${esc(x.gone.name ? `“${x.gone.name}”` : String(x.gone.pid).split("@")[0])} is gone</span>` : "";
 function akRow(x) {
   const open = AK.x.has(x.id), st = AKST[x.state] || x.state, pr = (x.proof || []).slice(-1)[0];
   const until = x.state === "waiting" && x.until ? ` · ${esc(x.until.text)}${x.until.kind === "text" ? " (no check)" : ""}` : "";
   const proof = pr ? ` · ${akA(pr, `${pr.status === "ok" ? "✓" : pr.status === "failed" || pr.status === "stale" ? "✕" : "…"} `)}` : "";
   const words = x.part ? `${x.part} — “${x.words}”` : x.words;
-  const body = !open ? "" : `<div class="akb">${x.note ? `<div class="akp">${esc(named(x.note))}</div>` : ""}
+  const body = !open ? "" : `<div class="akb">${x.note ? `<div class="akp">${esc(named(x.note, x.upd))}</div>` : ""}
       ${(x.proof || []).length > 1 ? `<div class="akp">${x.proof.map(p => `${akA(p)} ${esc(p.why || p.status)}`).join("<br>")}</div>` : ""}
-      <div class="tkhist">${(x.hist || []).slice().reverse().map(h => `<div><small>${ghm(h.t)}</small>${esc(named(h.text))} <em>· ${esc(named(h.by))}</em></div>`).join("")}</div>
+      <div class="tkhist">${(x.hist || []).slice().reverse().map(h => `<div><small>${ghm(h.t)}</small>${esc(named(h.text, h.t))} <em>· ${esc(named(h.by))}</em></div>`).join("")}</div>
       <div class="akbtn">${String(x.holder || "").startsWith("%") && byId(x.holder) ? `<button class="btn" data-cto="${esc(x.holder)}">Open ${esc(named(x.holder))}</button>` : ""}
         ${akOpen(x) ? `<button class="btn" data-akop="noask" data-id="${esc(x.id)}">Not an ask</button>` : `<button class="btn" data-akop="reopen" data-id="${esc(x.id)}">Reopen</button>`}
         ${akOpen(x) && String(x.holder || "").startsWith("%") ? `<button class="btn" data-akop="release" data-id="${esc(x.id)}">Back to the copilot</button>` : ""}</div></div>`;
   return `<div class="ak s-${esc(x.state)}${x.stale ? " stale" : ""}${akChanged(x) ? " chg" : ""}${open ? " open" : ""}" data-ak="${esc(x.id)}">
     <div class="akh"><span class="akst">${esc(st)}${x.stale && akOpen(x) ? " · stale" : ""}</span><span class="akw" title="${esc(words)}">${esc(words)}</span></div>
-    <div class="akm">${esc(x.id)} · ${akDay(x.t)} · ${esc(akWhere(x.where))} · held by ${esc(named(x.hn || x.holder || ""))}${until}${proof}${x.into ? ` · → ${esc(x.into.join(", "))}` : ""}</div>${body}</div>`;
+    <div class="akm">${esc(x.id)} · ${akDay(x.t)} · ${esc(akWhere(x.where))} · held by ${esc(named(x.hn || x.holder || ""))}${akGone(x)}${until}${proof}${x.into ? ` · → ${esc(x.into.join(", "))}` : ""}</div>${body}</div>`;
 }
 function asksDraw() {
   const el = $("#copasks"); foldSoon(); if (!el || !statOpen()) { AK.view = null; return; }
@@ -4947,15 +4953,15 @@ function trackDraw() {
     const eta = k.eta && !tkClosed(k) ? `<small class="${late ? "late" : ""}" title="${k.eta_t ? "ETA " + new Date(k.eta_t * 1000).toLocaleString() : "ETA"}">ETA ${esc(k.eta)}${late ? " · late" : ""}</small>` : "";
     const fade = tkClosed(k) ? ` fade" style="--fade:${(1 - 0.5 * Math.min(1, (now - (k.ended || now)) / 3600)).toFixed(2)}` : "";
     const body = !open ? "" : `<div class="tkb">
-        ${Object.values(L).some(v => v && v.length) ? `<div class="tkl">${(L.sessions || []).map(p => byId(p) ? `<button data-cto="${esc(p)}" title="Open the session">↗ ${esc(pidName(p))} · ${esc(TAG[byId(p).state] || byId(p).state)}</button>` : `<span>${esc(p)} · gone</span>`).join("")}
+        ${Object.values(L).some(v => v && v.length) ? `<div class="tkl">${(L.sessions || []).map(p => byId(p) ? `<button data-cto="${esc(p)}" title="Open the session">↗ ${esc(pidName(p))} · ${esc(TAG[byId(p).state] || byId(p).state)}</button>` : `<span>${esc(p.split("@")[0])} · gone</span>`).join("")}
           ${(L.prs || []).concat(L.runs || [], L.urls || []).map(u => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="${esc(u)}">↗ ${esc(tkLink(u))}</a>`).join("")}
           ${(L.tasks || []).map(t => { const x = tasks.find(y => y.id === t); return `<span title="${esc(x ? x.q : "")}">task ${esc(t)} · ${esc(x ? (x.state === "asked" ? "open" : "answered") : "closed")}</span>`; }).join("")}
           ${(L.watches || []).map(w => { const x = ws_.find(y => y.id === w); return `<span title="${esc(x ? x.status || "" : "")}">watch ${esc(w)} · ${esc(x ? (x.state === "active" ? "watching" : x.outcome || x.state) : "ended")}</span>`; }).join("")}</div>` : ""}
-        <div class="tkh2">history</div><div class="tkhist">${(k.hist || []).slice().reverse().map(h => `<div><small>${ghm(h.t)}</small>${esc(named(h.text))}${h.by === "baton" ? ` <em>· baton</em>` : ""}</div>`).join("")}</div>
+        <div class="tkh2">history</div><div class="tkhist">${(k.hist || []).slice().reverse().map(h => `<div><small>${ghm(h.t)}</small>${esc(named(h.text, h.t))}${h.by === "baton" ? ` <em>· baton</em>` : ""}</div>`).join("")}</div>
         <button class="btn tkx" data-tkx="${esc(k.id)}">Stop tracking</button></div>`;
     return `<div class="tk s-${sc}${open ? " open" : ""}${fade}" data-tk="${esc(k.id)}"><div class="tkh"><b title="${esc(k.title)}">${esc(named(k.title))}</b><span class="tkst">${esc(k.status)}</span><span class="sp"></span>${eta}</div>
       ${steps ? `<div class="tks">${steps}</div>` : ""}
-      <div class="tkn"><small>${k.ask ? `${esc(k.ask)} · ${esc(named(k.hn || ""))} · ` : ""}${k.proofwhy ? `<b>${esc(k.proofwhy)}</b> · ` : ""}updated ${ago2(k.upd)}${k.upd_by === "baton" ? " by baton" : ""}${k.blocked_by && k.status === "blocked" ? " · " + esc(named(k.blocked_by.replace(/^session /, ""))) : ""} · </small>${esc(named(k.note || ""))}</div>${body}</div>`; };
+      <div class="tkn"><small>${k.ask ? `${esc(k.ask)} · ${esc(named(k.hn || ""))} · ` : ""}${k.proofwhy ? `<b>${esc(k.proofwhy)}</b> · ` : ""}updated ${ago2(k.upd)}${k.upd_by === "baton" ? " by baton" : ""}${k.blocked_by && k.status === "blocked" ? " · " + esc(named(k.blocked_by.replace(/^session /, ""))) : ""} · </small>${esc(named(k.note || "", k.upd))}</div>${body}</div>`; };
   const cnt = {}; act.forEach(k => { cnt[k.status] = (cnt[k.status] || 0) + 1; });
   const sum = ["blocked", "waiting", "on track"].filter(s => cnt[s]).map(s => `<em class="${TKS[s]}">${cnt[s]} ${s}</em>`).join("");
   const order = k => ({blocked: 0, failed: 1, waiting: 2, "on track": 3, done: 4})[k.status] ?? 5;
@@ -5682,6 +5688,23 @@ function took(txt, date) {                      // an answer without versions: t
     pollSig = sig; adopt(j, null);
   } catch (e) { console.warn("sessions", e); }
 }
+// tmux restarted: what this device keeps about a pane id (tiles, drafts, notes) was about a session that is gone, never the
+// new one with its number. The layout baton keeps is changed the same way there; an older answer (the kept snapshot) changes nothing
+function srvCheck(s) {
+  if (!s || s === SRV || srvT(s) < srvT(SRV)) return;
+  const at = "@" + srvT(SRV), had = !!SRV;
+  if (had) $$(".panel").forEach(saveDraft);      // typed and not sent: kept with the session it was for
+  SRV = s; localStorage.setItem("baton.srv", JSON.stringify(s));
+  if (!had) return;                              // the first time: nothing says which server this device's ids were from
+  const st = v => typeof v === "string" ? (/^%\d+$/.test(v) ? v + at : v) : Array.isArray(v) ? v.map(st)
+    : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [st(k), st(x)])) : v;
+  Object.assign(ws, st(ws)); drafts = st(drafts); saveDrafts(); notes = st(notes); localStorage.setItem("baton.notes", JSON.stringify(notes));
+  localStorage.setItem("baton.unarchSeen", JSON.stringify(st(LS("baton.unarchSeen", {})))); PEEK.clear(); pendingNew = [];
+  $$("#notes .note:not(.cop)").forEach(e => e.remove());                       // a notice's Open button would open the new session
+  $$(".panel").forEach(p => { p.dataset.key = st(p.dataset.key || ""); });     // what is typed in an open tile goes with the old session
+  mobId = st(mobId); if (POP) { POP.id = st(POP.id); if (POP.tab) Object.assign(POP.tab, st(POP.tab)); }
+  saveWs();
+}
 // sections the main view doesn't draw: when only these changed it isn't redrawn
 const SY_LIGHT = new Set(["trackers", "asks", "coptasks", "goals", "watches", "copauto", "ws", "sketch", "arts", "ghts", "dstore", "events", "https", "ver", "clients", "dirs"]);
 const SY_STAMP = new Set(["ws", "sketch", "arts", "ghts", "dstore", "copauto", "events", "https", "ver", "clients", "dirs"]);    // nothing at all to draw: a check each
@@ -5690,6 +5713,7 @@ function adopt(j, ch) {                         // the new state; ch: the sectio
   const t0 = performance.now();
   try {
     if (j.ver && (!ch || ch.has("ver"))) { BOOT_VER ??= j.ver; if (j.ver !== BOOT_VER) offerUpdate(); else if (!POP && !phone()) popPrefetch(); }   // a phone has no pop-out windows: not 150 KB of mobile data for one
+    if (!ch || ch.has("srv")) srvCheck(j.srv);
     const S = !ch || ch.has("sessions") || ch.has("paras");
     if (S) { j.sessions.forEach(s => { s.paras ??= NOPARAS; }); j.all = j.sessions; j.archived = j.all.filter(s => s.archived); j.sessions = j.all.filter(s => !s.archived); }
     D = j;

@@ -963,6 +963,7 @@ def capture_panes(pids):
     return {p: "\n".join(ls) for p, ls in out.items() if ls}
 
 
+SRV_OK = None                             # baton's check that the tmux server is the one its stored pane ids belong to
 _scan_odd = set()                         # panes whose odd list-panes row was logged
 
 
@@ -972,13 +973,16 @@ def scan(only=None):
     hooks = hook_states()
     multi = len(tmux("list-sessions", "-F", "x").split()) > 1
     fmt = "#{pane_id}\t" + ("#{session_name}:" if multi else "") + \
-          "#{window_index}.#{pane_index}\t#{b:pane_current_path}\t#{pane_pid}"
+          "#{window_index}.#{pane_index}\t#{b:pane_current_path}\t#{pane_pid}\t#{start_time}:#{pid}"
     rows = [r.split("\t") for r in tmux("list-panes", "-a", "-F", fmt).splitlines()]
     for r in rows:                        # a tab or newline in a folder's name: that row is skipped, never the whole scan
-        if len(r) != 4 and r[0] not in _scan_odd and len(_scan_odd) < 200:
+        if len(r) != 5 and r[0] not in _scan_odd and len(_scan_odd) < 200:
             _scan_odd.add(r[0])
             print(f"scan: skipped an odd line from tmux: {str(r)[:200]}", file=sys.stderr, flush=True)
-    rows = [r for r in rows if len(r) == 4 and r[0] != SELF and (only is None or r[0] == only)]
+    rows = [r for r in rows if len(r) == 5]
+    if rows and SRV_OK and not SRV_OK(rows[0][4]):
+        return []                         # another server, its ids still mean the last one's panes to baton: nothing yet
+    rows = [r[:4] for r in rows if r[0] != SELF and (only is None or r[0] == only)]
     caps = capture_panes([r[0] for r in rows]) if len(rows) > 1 else {}
     for pid, loc, cwd, ppid in rows:
         cap = caps.get(pid)

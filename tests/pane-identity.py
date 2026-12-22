@@ -88,6 +88,136 @@ b = open(M.path).read()
 M.sync()
 ok(open(M.path).read() == b, "... once")
 
+# ── every store of baton's ──
+m = load("bw", "tokenbaton-board-web")
+srv, home = [S1], T + "/home"
+m.paneid.server = lambda args=(): srv[0]
+m.ASKS.server = lambda: srv[0]
+m.pcops = lambda: [{"key": "alter-1", "name": "AlterLab", "rule": "~/a"}]
+m.dec_panes_gone = lambda pids: set()
+w8 = lambda f, d: json.dump(d, open(f, "w"))
+rd = lambda f: json.load(open(f))
+os.makedirs(m.COP_DIR, exist_ok=True)
+os.makedirs(m.board.PANES, exist_ok=True)
+m.board.socket_path = lambda: "/sock"
+
+
+def seed(t):
+    """one of everything, about %6 and %7, made at t"""
+    w8(m.META_F, {"server": S1, "panes": {"%6": {"label": "no-ms drain", "archived": True}, "%7": {"label": "bug 2"}}})
+    w8(m.TRACK_F, {"trackers": [
+        {"id": "alter-1-k5", "cop": "alter-1", "title": "drain", "stages": [], "stage": "", "status": "blocked", "eta": "", "note": "",
+         "links": {"sessions": ["%6", "%7"], "tasks": [], "watches": [], "prs": [], "runs": [], "urls": []}, "since": t, "upd": t, "upd_by": "copilot",
+         "auto_block": {"prev": "waiting", "why": "session %6"}, "hist": [{"t": t, "text": "x", "by": "baton", "src": "session:%6"}]},
+        {"id": "k9", "title": "other", "stages": [], "stage": "", "status": "on track", "eta": "", "note": "", "since": t, "upd": t,
+         "links": {"sessions": ["%271"]}, "hist": []}],
+        "pending": [{"t": t, "id": "k10", "links": {"sessions": ["%6"]}, "note": ""}]})
+    w8(m.COP_TASKS_F, [{"id": "t1", "to": "%6", "t": t, "state": "asked", "q": "go", "label": "no-ms drain"}])
+    w8(m.WATCH_F, {"seq": 1, "watches": [{"id": "w1", "kind": "session", "target": "%6", "until": "idle", "since": t, "state": "active", "expires": now + 9e3, "base": {}}]})
+    w8(m.GOALS_F, {"seq": 1, "goals": [{"id": "g1", "title": "g", "status": "active", "sessions": [{"pid": "%6", "started": t}],
+                                        "tasks": [{"id": "x1", "owner": "%6", "status": "running"}]}]})
+    w8(m.COP_Q_F, [{"id": "q1", "t": t, "state": "open", "title": "?", "to": "%6", "cards": [{"do": "send", "to": "%6", "text": "about %6"}]}])
+    w8(m.AUTO_FEED_F, {"seq": 1, "v": 0, "wakes": [{"id": 1, "t": t, "events": [{"id": "%6"}], "actions": [{"do": "send", "to": "%6"}]}]})
+    w8(m.ART_F, {"items": [{"id": "p", "url": "u", "pid": "%6", "t": t}], "seen": {}})
+    w8(m.GHT_OPENS_F, {"items": [{"id": "g", "target": "x", "pids": ["%6"], "t": t}], "stamp": 1})
+    w8(m.WS_F, {"ws": {"tabs": [{"id": "t1", "slots": [{"pin": "%6", "cur": "%6"}], "hidden": ["%7"], "tree": {"k": ["%6", {"k": ["%7"]}]}}]}, "t": t, "dev": "d"})
+    w8(m.SENDQ_F, {"%6": [{"q": "a", "text": "please merge", "t": t, "why": "", "ppid": ""}]})
+    m._sendq = None
+    open(m.board.PANES + "/6", "w").write(f"idle {int(t)} old-sid /sock\n")
+    m.ds().raise_item(f"c:{int(t)}", "card", session="%6", body={"do": "send", "to": "%6", "text": "go"}, t=t)
+
+
+def bare_left():
+    out = []
+    for f in (m.TRACK_F, m.COP_TASKS_F, m.WATCH_F, m.GOALS_F, m.COP_Q_F, m.AUTO_FEED_F, m.ART_F, m.GHT_OPENS_F, m.WS_F, m.SENDQ_F):
+        def go(o):
+            if isinstance(o, dict):
+                [go(k) or go(v) for k, v in o.items()]
+            elif isinstance(o, list):
+                [go(v) for v in o]
+            elif isinstance(o, str) and P.REF.fullmatch(o):
+                out.append((os.path.basename(f), o))
+        go(rd(f))
+    return out
+
+
+# 1) baton runs, tmux restarts
+m.meta_server_check()
+ok(m._srv[0] == S1 and rd(m.SRV_F)["srv"] == S1, "the first look records the server")
+seed(now - 300)
+m._last_state.update({"%6": "idle", "%7": "busy"})
+m._end_state["%6"] = "job"
+m._auto_q[:] = [{"t": now, "kind": "ask", "id": "%6", "label": ""}]
+srv[0] = S2
+started = []
+real_thread = m.threading.Thread
+m.threading.Thread = lambda target=None, **k: types.SimpleNamespace(start=lambda: started.append(target))
+ok(not m.srv_known(S2) and started == [m.meta_server_check], "a pane of the new server isn't looked at before the old ids are retired")
+m.threading.Thread = real_thread
+ok(m.meta_server_check() is True and m.srv_known(S2), "then it is")
+ok(bare_left() == [], "no store has a bare id left", bare_left())
+k = rd(m.TRACK_F)["trackers"][0]
+ok(k["links"]["sessions"] == ["%6" + OLD, "%7" + OLD] and "“no-ms drain”" in k["note"] and "is gone (the tmux server restarted)" in k["note"], "a tracker shows its sessions as gone", k)
+ok(k["status"] == "waiting" and "auto_block" not in k, "... and isn't blocked by one that ended")
+ok(rd(m.TRACK_F)["trackers"][1]["hist"] == [], "a link to a session that closed long before is retired silently")
+q = [e for e in m._auto_q if e["kind"] == "restart"]
+ok({e["cop"] for e in q} == {"", "alter-1"} and "alter-1-k5" in next(e["text"] for e in q if e["cop"]), "the tracker's copilot is woken, once", m._auto_q)
+ok("please merge" in next(e["text"] for e in q if not e["cop"]) and rd(m.SENDQ_F) == {}, "a held send is out of the queue, and said so")
+ok(not [e for e in m._auto_q if e["kind"] == "ask"] and "%6" not in m._end_state, "nothing queued or remembered is left for the new %6")
+ok(rd(m.META_F)["panes"] == {} and rd(home + "/board-web.prev.json")["panes"]["%6"]["label"] == "no-ms drain", "names and archived flags go too, kept aside")
+ok(not os.path.exists(m.board.PANES + "/6"), "the hook's note of the old %6 (its state and session id) is removed")
+it = m.ds().get(f"c:{int(now - 300)}")
+ok(it["status"] == "expired" and "tmux" in it["reason"], "a card waiting for the old session has left the tray", it)
+ok(m.watch_check(rd(m.WATCH_F)["watches"][0]) == ("info", "session %6 is gone"), "its watch says it is gone")
+ok(not m.track_on_session({"id": "%6", "to": "ask", "from": "busy", "label": "new one"}), "what the new %6 does is no tracker's news")
+ok(m.asks_alive("%6" + OLD) is False, "a holder of an earlier server is never alive, whoever has its number")
+ok("%6 (gone)" in m.trackers_section() and OLD not in m.trackers_section(), "the copilot reads '%6 (gone)'", m.trackers_section())
+m.track_one({"do": "track", "id": "k9", "links": {"sessions": ["%271"]}})
+m.track_one({"do": "track", "id": "k9", "unlink": {"sessions": ["%271 (gone)"]}})
+ok(rd(m.TRACK_F)["trackers"][1]["links"]["sessions"] == ["%271"], "'%271 (gone)' unlinks the gone one only")
+b = {f: open(f).read() for f in (m.TRACK_F, m.WS_F, m.COP_TASKS_F)}
+ok(m.meta_server_check() is False and all(open(f).read() == v for f, v in b.items()), "the same server again: nothing changes")
+srv[0] = ""
+ok(m.meta_server_check() is False and m._srv[0] == S2, "no tmux server: nothing changes")
+
+# 2) the state of 2026-12-22: baton restarted on this version hours after the tmux restart, stores mixing both servers
+srv[0] = S2
+t0, t2 = P.start(S2) - 100, P.start(S2) + 2
+seed(t0)
+os.remove(m.SRV_F)
+os.path.exists(m.EVENTS_F) and os.remove(m.EVENTS_F)
+w8(home + "/board-web.prev.json", {"server": S1, "panes": {"%6": {"label": "no-ms drain"}}})
+w8(m.META_F, {"server": S2, "panes": {"%6": {"label": "tmux CPU weight"}}})
+d = rd(m.COP_TASKS_F); d.append({**d[0], "id": "t2", "t": t2}); w8(m.COP_TASKS_F, d)
+with open(m.COP_LOG, "w") as f:
+    for t, p in ((t0, "%6"), (t2, "%7")):
+        f.write(json.dumps({"t": t, "ev": "turn", "answer": '```baton-action\n{"do": "track", "id": "k5", "links": {"sessions": ["%s"]}}\n```' % p}) + "\n")
+with open(m.WS_HIST, "w") as f:
+    f.write(json.dumps({"t": t0, "ws": {"tabs": [{"id": "t1", "hidden": ["%7"]}]}}) + "\n")
+m._auto_q.clear()
+m._srv[0] = ""                                                     # as main() starts
+m.meta_server_check()
+h = lambda t, x, src="session:%8": {"t": t, "text": x, "by": "baton", "src": src}
+K = lambda *hs, since=t0 - 900: {"since": since, "hist": list(hs)}
+new = lambda k: m.track_link_new(k, "%8", t0 + 100)
+ok(new(K(h(t0 - 500, "x", ""), h(t0 + 200, "b is working"))), "a tracker's history shows a link made after the restart")
+ok(not new(K(h(t0 - 500, "x", ""), h(t0 + 104, "a closed"), h(t0 + 200, "b is working"))), "... not one whose session closed with the old server")
+ok(not new(K(h(t0 - 500, "x", ""))) and not new(K(*[h(t0 + 200 + i, "b is working") for i in range(40)])), "... nor one it can't tell")
+k = rd(m.TRACK_F)["trackers"][0]
+ok(k["links"]["sessions"] == ["%6" + OLD, "%7"], "migration: a link the copilot made after the restart is kept, one from before is gone", k["links"])
+ok([t["to"] for t in rd(m.COP_TASKS_F)] == ["%6" + OLD, "%6"], "migration: a task goes by when it was sent")
+ok(rd(m.META_F)["panes"]["%6"]["label"] == "tmux CPU weight", "migration: the running sessions keep their names")
+ok(rd(m.WS_F)["ws"]["tabs"][0]["slots"][0]["pin"] == "%6" and rd(m.WS_F)["ws"]["tabs"][0]["hidden"] == [], "migration: the layout stays, minus what was hidden before the restart")
+ok([e["cop"] for e in m._auto_q if e["kind"] == "restart" and "k5" in e["text"]] == ["alter-1"], "migration: the tracker's copilot is told", m._auto_q)
+b = open(m.TRACK_F).read()
+m.meta_server_check()
+ok(open(m.TRACK_F).read() == b, "migration: once")
+seed(t2)
+os.remove(m.SRV_F)
+m.meta_server_check()
+ok(rd(m.TRACK_F)["trackers"][0]["links"]["sessions"] == ["%6", "%7"] and rd(m.SENDQ_F) and m.ds().get(f"c:{int(t2)}")["status"] == "pending",
+   "migration: with no restart since anything was made, nothing is retired")
+
 shutil.rmtree(T)
 print(f"\n{len(fails)} failure(s)")
 sys.exit(bool(fails))

@@ -46,7 +46,7 @@ TRUST = """───────────────────────
 SCREENS = {}
 real_tmux = board.tmux
 board.tmux = lambda *a: ("x" if a[0] == "list-sessions" else
-                         "\n".join(f"{p}\t0.{i}\t/home/u/p\t{1000 + i}" for i, p in enumerate(SCREENS)) if a[0] == "list-panes" else
+                         "\n".join(f"{p}\t0.{i}\t/home/u/p\t{1000 + i}\t1:1" for i, p in enumerate(SCREENS)) if a[0] == "list-panes" else
                          SCREENS[a[a.index("-t") + 1]] if a[0] == "capture-pane" else "")
 board.runs_claude = lambda pid, depth=4: True          # Claude on the other machine, through tokenbaton-remote's ssh
 board.hook_states = lambda: {}                          # no hook reports a remote pane

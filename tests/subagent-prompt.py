@@ -30,7 +30,7 @@ def fake_tmux(*a):
     if a[0] == "list-sessions":
         return "x"
     if a[0] == "list-panes":
-        return "\n".join(f"{p}\t0.{i}\t/home/u/p\t{1000 + i}" for i, p in enumerate(SCREENS))
+        return "\n".join(f"{p}\t0.{i}\t/home/u/p\t{1000 + i}\t1:1" for i, p in enumerate(SCREENS))
     if a[0] == "capture-pane":
         return SCREENS[a[a.index("-t") + 1]]
     if a[0] == "send-keys":
