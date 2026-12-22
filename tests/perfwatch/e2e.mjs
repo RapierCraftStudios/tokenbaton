@@ -33,6 +33,11 @@ try {
   ws.onmessage = m => { const j = JSON.parse(m.data); if (j.id && pend[j.id]) { const p = pend[j.id]; delete pend[j.id]; j.error ? p.rej(new Error(j.error.message)) : p.res(j.result); } };
   await cdp("Page.enable"); await cdp("Runtime.enable");
   await cdp("Page.navigate", {url: base});
+  // the readout is about the last minute, and a new instance's first request waits for its first scan (seconds on a busy
+  // machine: rightly amber). Quiet starts once that request is over a minute old; then nothing slow may be left.
+  const first = await until(`PF.r && PF.r.starts.up`, 20000), wait = Math.max(0, 65 - (first - +(process.env.ANSWERED_UP || 0)));
+  await sleep(wait * 1000); await ev(`pfPoll()`); await sleep(2500); await ev(`pfPoll()`);
+  console.log("   last minute, once quiet: " + JSON.stringify(await ev(`PF.r.recent.sessions`)) + ", load " + await ev(`PF.r.load[0]`));
   const txt = await until(`(() => { const t = document.querySelector("#perfro")?.textContent || ""; return /^sessions .+ · p95 .+ · load \\d+$/.test(t) && t; })()`, 20000);
   check("the readout is drawn", !!txt, txt);
   const hid = await ev(`(() => { const r = document.querySelector("#perfro").getBoundingClientRect(); return r.width === 0; })()`);
@@ -63,10 +68,11 @@ try {
   await ev(`document.querySelector("#perfro").click(), 1`);
   await until(`document.querySelector("#perfp .pft")`, 10000);
   const rows = await ev(`[...document.querySelectorAll("#perfp .pft td:first-child")].map(td => td.textContent.trim())`);
-  check("the panel lists /api/sessions with its snapshot and build phases", rows.includes("/api/sessions · send") && rows.some(r => /snapshot/.test(r)) && rows.some(r => /build/.test(r)), rows);
+  check("the panel lists /api/sessions with its snapshot and build phases", rows.includes("/api/sessions · serve") && rows.some(r => /snapshot/.test(r)) && rows.some(r => /build/.test(r)), rows);
   check("the panel has the page's own numbers", ["poll round-trip", "click → feedback", "keystroke → screen"].every(k => rows.includes(k)) && rows.some(r => /^long tasks/.test(r)), rows);
-  const sp = await ev(`document.querySelectorAll("#perfp svg.pfsp").length`);
-  check("every row has a sparkline", sp >= rows.length, {sp, rows: rows.length});
+  // each row by itself; only a slow client's has none (it lists who was slow to take replies in, /api/perf keeps no series for it)
+  const bare = await ev(`[...document.querySelectorAll("#perfp .pft tbody tr")].filter(r => !r.querySelector("svg.pfsp")).map(r => r.cells[0].textContent.trim())`);
+  check("every row has a sparkline", rows.length > 0 && bare.every(n => /^slow client /.test(n)), bare);
   const over = await ev(`document.querySelectorAll("#perfp svg.pfsp rect.ov").length`);
   check("over-budget bars are marked", over > 0, over);
   const rtt = await ev(`PF.rtt.length`);
