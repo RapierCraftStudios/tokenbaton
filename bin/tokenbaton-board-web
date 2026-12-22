@@ -19,7 +19,7 @@ yourself; delete the token file to sign every device out.
 TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 """
 import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
-import collections, datetime, functools, glob, gzip, hashlib, queue, socket, struct, sys, tempfile, threading, time, uuid
+import collections, datetime, functools, glob, gzip, hashlib, queue, signal, socket, struct, sys, tempfile, threading, time, uuid, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 try:
     from compression import zstd             # Python 3.14+
@@ -31,6 +31,8 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 _loader = importlib.machinery.SourceFileLoader("board", os.path.join(HERE, "tokenbaton-board"))
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", _loader))
 _loader.exec_module(board)
+sys.path.append(HERE) if HERE not in sys.path else None
+import paneid                                 # which tmux server a stored pane id belongs to
 harness = board.harness                       # the agent CLI adapters (bin/tokenbaton-harness)
 _tcl = importlib.machinery.SourceFileLoader("tempclean", os.path.join(HERE, "tokenbaton-tempclean"))
 tempclean = importlib.util.module_from_spec(importlib.util.spec_from_loader("tempclean", _tcl))
@@ -398,6 +400,23 @@ def host_names(bind, port):
 _meta_lock = threading.Lock()
 
 
+_ro_was = {}                              # path -> ((inode, mtime, size), what it holds)
+
+
+def json_ro(path, default):
+    """a JSON file baton replaces whole when it writes: parsed once per version. Shared: read only, never change it"""
+    try:
+        st = os.stat(path)
+        k = (st.st_ino, st.st_mtime_ns, st.st_size)
+        w = _ro_was.get(path)
+        if not w or w[0] != k:
+            with open(path) as f:
+                w = _ro_was[path] = (k, json.load(f))
+        return w[1]
+    except (OSError, ValueError):
+        return default
+
+
 def meta_load():
     try:
         return json.load(open(META_F))
@@ -431,30 +450,338 @@ def meta_pop(pid, *keys):
             meta_save(m)
 
 
+# ── the tmux server the stored pane ids belong to ───────────────────────────
+# tmux numbers panes from %0 again in every new server (bin/paneid.py). SRV_F records the server every store here was
+# written under; when another one runs, each id in them is retired ("%6" → "%6@<that server's start>") before baton looks
+# at one pane of the new server (srv_known keeps scans and panes_info empty until then), so an old id finds its
+# session gone and can never reach the new session with the same number (live 2026-12-22 15:00).
+SRV_F = os.path.join(ACC, "baton-tmux-server.json")
+_srv, _srv_lock = [None], threading.RLock()       # the server the stores were last checked against; None: no check yet (a test's import)
+
+
+def srv_state():
+    try:
+        d = json.load(open(SRV_F))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def srv_known(srv):
+    """may this server's panes be looked at? Not until the ids of the one before are retired: that runs in a thread of its
+    own, since whoever asks may hold a store's lock"""
+    if _srv[0] is None or srv == _srv[0] or not paneid.SRV.fullmatch(srv):
+        return True
+    if _srv_lock.acquire(blocking=False):
+        _srv_lock.release()
+        threading.Thread(target=meta_server_check, name="tmux-server", daemon=True).start()
+    return False
+
+
 def meta_server_check():
-    """tmux numbers panes from %0 again in every new server, so after a restart of it (a reboot, a planned restart) the
-    entries here are other panes' (live 2026-12-20: the new %0, a bare shell, came up named and archived as a dead
-    session). When the server isn't the one they were made under they are dropped, kept once in board-web.prev.json,
-    and the starts new_dup remembers go too. No server, or the first look ever: nothing is dropped"""
-    srv = board.tmux("display-message", "-p", "#{start_time}:#{pid}").strip()
-    if not re.fullmatch(r"\d+:\d+", srv):
-        return False
-    with _meta_lock:
-        m = meta_load()
-        old = m.get("server")
-        if old == srv:
+    """the tmux server running now, against the one everything stored was made under. Another one: every stored id is
+    retired (srv_retire); the names, groups and archived flags are dropped, kept once in board-web.prev.json; the starts
+    new_dup remembers go too. No server: nothing happens. The first look ever keeps the names. True when it changed"""
+    with _srv_lock:
+        srv = paneid.server(board.TMUX_ARGS)
+        if not srv:
             return False
-        if old:
-            with open(re.sub(r"\.json$", "", META_F) + ".prev.json", "w") as f:
-                json.dump(m, f, ensure_ascii=False, indent=1)
-            print(f"tmux: a new server ({srv}, was {old}): {len(m['panes'])} names, groups and flags of its panes dropped", flush=True)
-            m["panes"] = {}
-        m["server"] = srv
-        meta_save(m)
-    if old:
-        with _new_started_lock:
-            _new_started[:] = [e for e in _new_started if e["pid"] is None]
-    return bool(old)
+        st, m = srv_state(), meta_load()
+        if st.get("srv") == srv == m.get("server"):
+            _srv[0] = srv
+            return False
+        names, prev = askstore.prev_names(ACC, srv)
+        old = m.get("server") or st.get("srv") or ""
+        if st.get("srv") != srv:
+            srv_retire(srv, st.get("srv") or "", st.get("srv") or prev, names)
+        with _meta_lock:
+            m = meta_load()
+            if m.get("server") != srv:
+                if m.get("server"):
+                    with open(re.sub(r"\.json$", "", META_F) + ".prev.json", "w") as f:
+                        json.dump(m, f, ensure_ascii=False, indent=1)
+                    print(f"tmux: a new server ({srv}, was {m['server']}): {len(m['panes'])} names, groups and flags of its panes dropped", flush=True)
+                    m["panes"] = {}
+                m["server"] = srv
+                meta_save(m)
+        changed = bool(old) and old != srv
+        if changed:
+            with _new_started_lock:
+                _new_started[:] = [e for e in _new_started if e["pid"] is None]
+        _srv[0] = srv
+    if _builder:
+        sessions_stale()
+    return changed
+
+
+def srv_retire(srv, old, prev, names):
+    """every store's pane ids are marked with the server they belong to. old: the one the stores were written under; ''
+    when that was never recorded (before 2026-12-22): the stores may mix ids of both servers, so each reference goes by when
+    it was made, and one that can't be dated counts as old (a lost link shows as gone; a wrong one steers a stranger).
+    prev: the server before this one as far as known; names: what its panes were called. One store that fails is
+    logged and never keeps the others, or baton, from going on"""
+    now, cut = time.time(), None if old else paneid.start(srv)
+    was = lambda t: old or (prev if t is None or paneid.start(prev) <= t else "")
+    st = lambda v, t=None: paneid.retire(v, was(t)) if cut is None or t is None or t < cut else v
+    wk = lambda o, t=None: paneid.walk(o, was(t)) if cut is None or t is None or t < cut else o
+    up = set(names)                                # the sessions it had when it ended
+    if cut is None:
+        up |= {p for p, s in _last_state.items() if s != "gone"} | {e["id"] for e in events_since(paneid.start(srv) - 300) if e.get("to") == "gone"}
+    wakes, held = {}, []
+
+    def events():                                  # the page hears they closed
+        if cut is not None:
+            return
+        new = [{"t": now, "id": p, "from": s, "to": "gone", "label": names.get(p) or p, "group": ""}
+               for p, s in _last_state.items() if s != "gone"]
+        for e in new:
+            _last_state[e["id"]] = "gone"
+        with _ev_lock:
+            _events.extend(new)
+            with open(EVENTS_F, "a") as f:
+                f.writelines(json.dumps(e) + "\n" for e in new)
+
+    def tracks():
+        since = track_linked_since(cut) if cut else set()
+        parked = {p for p, e in prev_panes().items() if e.get("archived")} if cut else set()
+
+        def m(d):
+            for k in d["trackers"]:
+                L, gone_ = k.setdefault("links", {}), []
+                for i, p in enumerate(L.get("sessions") or []):
+                    if paneid.live(p) and not (any(q == p and (t == k["id"] or k["id"].endswith("-" + t)) for t, q in since)
+                                               or cut and (k.get("since") or 0) >= cut      # made under this server
+                                               or cut and p not in parked and track_link_new(k, p, cut)):
+                        L["sessions"][i] = st(p)
+                        gone_.append(p)
+                ab = k.get("auto_block") or {}
+                if any(ab.get("why") == f"session {p}" for p in gone_):       # as when the session closes
+                    if k["status"] == "blocked":
+                        k["status"] = ab.get("prev") or "on track"
+                    k.pop("auto_block", None)
+                for h in k.get("hist", []):
+                    h.update({"src": st(h["src"], h.get("t"))} if h.get("src") else {})
+                lost = [p for p in gone_ if p in up]
+                if lost and k["status"] not in TRACK_CLOSED:
+                    who = ", ".join(f"{st(p)}" + (f" “{names[p]}”" if names.get(p) else "") for p in lost)
+                    _track_hist(k, f"its session {who} is gone (the tmux server restarted)", "baton", now, f"server:{srv}")
+                    wakes.setdefault(k.get("cop") or "", []).append(f"{k['id']} ({paneid.show(who)})")
+            for e in d.get("pending", []):
+                e["links"] = wk(e.get("links"), e.get("t"))
+        trackers(m)
+
+    def tasks(ts):
+        for t in ts:
+            t["to"] = st(t.get("to"), t.get("t"))
+
+    def watch(d):
+        for w in d["watches"]:
+            if w.get("kind") == "session":
+                w["target"] = st(w.get("target"), w.get("since"))
+
+    def goal(d):
+        for g in d["goals"]:
+            hit = {}
+            for s in g.get("sessions", []):
+                n = st(s.get("pid"), s.get("started"))
+                if n != s.get("pid"):
+                    hit[s["pid"]] = n
+                s["pid"] = n
+            kept = {s["pid"] for s in g.get("sessions", [])}
+            for t in g.get("tasks", []):
+                if t.get("owner") not in kept:
+                    t["owner"] = hit.get(t.get("owner"), t.get("owner"))
+
+    def questions(qs):
+        qs[:] = [wk(q, q.get("t")) for q in qs]
+
+    def feed(d):
+        d["wakes"] = [wk(w, w.get("t")) for w in d["wakes"]]
+
+    def arts():
+        with _art_lock:
+            d = art_load()
+            for it in d["items"]:
+                it["pid"] = st(it.get("pid"), it.get("t"))
+            art_save(d)
+
+    def ghts():
+        with _ght_open_lock:
+            d = ght_opens()
+            d["items"] = [wk(x, x.get("t")) for x in d["items"]]
+            with open(GHT_OPENS_F + ".tmp", "w") as f:
+                json.dump(d, f)
+            os.replace(GHT_OPENS_F + ".tmp", GHT_OPENS_F)
+
+    def layout():
+        with open(WS_F) as f:
+            ws = json.load(f).get("ws") or {}
+        n = wk(ws) if cut is None else ws_unhide(ws, cut)
+        if n != ws:
+            ws_save(n, "baton")
+
+    def cards():                                   # what waited on the owner for a session that is gone
+        for it in ds().pending():
+            b = it.get("body") or {}
+            if it["kind"] in ("card", "prompt") and (cut is None or it["raised_at"] < cut) \
+                    and any(paneid.live(x) for x in (it.get("session"), b.get("to"), b.get("target"))):
+                dec_note(it["id"], "expired", by="system", how="session gone", reason="its session is gone (the tmux server restarted)")
+
+    def sends():
+        with _sendq_lock:
+            q = sendq_all()
+            for p in [p for p in q if paneid.live(p)]:
+                L = [x for x in q[p] if cut is None or float(x.get("t") or 0) < cut]
+                if not L:
+                    continue
+                q[p] = [x for x in q[p] if x not in L]
+                if not q[p]:
+                    q.pop(p)
+                _sendq_save()
+                _sendq_log_ended(st(p), L, dropped="the tmux server restarted")
+                held.extend((p, x) for x in L if not str(x.get("text", "")).startswith(LEDGER_PRE))
+
+    def hooks():                                   # tokenbaton-hook's notes (state, session id) of the panes before
+        for n in os.listdir(board.PANES):
+            f = os.path.join(board.PANES, n)
+            try:
+                _s, ts, _sid, sock = open(f).read().split()[:4]
+                if n.isdigit() and sock == board.socket_path() and int(ts) < paneid.start(srv):
+                    os.remove(f)
+            except (OSError, ValueError):
+                continue
+
+    def queue_():                                  # wake events, those a restart of baton brought back too (wq_load)
+        was_ = lambda e: paneid.live(e.get("id")) and (cut is None or e["t"] < cut)
+        with _auto_lock:
+            _auto_q[:] = [e for e in _auto_q if not (was_(e) and e["kind"] in ("ask", "move", "idle", "gstall", "stall"))]
+            for e in _auto_q + _auto_fly:
+                if was_(e):
+                    e["id"] = st(e["id"], e["t"])
+            _wq["sig"] = None                      # saved again: the ids changed, not the events
+
+    def memory():
+        if cut is not None:                        # this process has only just started
+            return
+        for c in (_last_since, _idle_since, _queue_now, _hung, _kick_at, _cap_res, _bgw, _art_sid, _panes_last, RESTARTS, _dec_keys,
+                  _touch, _grants, _screen, _typed_line, _typed, _idle_seen, _idle_woke, _idle_card, _woke_said, _end_state,
+                  _cop_sent, _said_norm, _tc_hold, _limit_cpid, _login_nudge, _dec_panes_c):
+            c.clear()
+        if TEST_MODE:
+            with _test_own_lock, open(TEST_OWN_F, "w") as f:
+                f.write("[]")
+
+    todo = [("events", events, None), ("asks", ASKS.sync, None), ("trackers", tracks, TRACK_F),
+            ("tasks", lambda: cop_tasks(tasks), COP_TASKS_F), ("watches", lambda: watches(watch), WATCH_F),
+            ("goals", lambda: goals(goal), GOALS_F), ("questions", lambda: cop_questions(questions), COP_Q_F),
+            ("feed", lambda: auto_feed(feed), AUTO_FEED_F), ("artifacts", arts, ART_F), ("tiles", ghts, GHT_OPENS_F),
+            ("layout", layout, WS_F), ("cards", cards, None), ("held sends", sends, None), ("wake queue", queue_, None), ("hook notes", hooks, board.PANES),
+            ("memory", memory, None)]
+    for what, fn, f in todo:
+        if f and not os.path.exists(f):
+            continue
+        try:
+            fn()
+        except Exception as ex:                    # noqa: BLE001
+            print(f"tmux server: {what}: {ex!r}", file=sys.stderr, flush=True)
+    real = bool(old or prev)                       # there was a server before (not a fresh baton's first look)
+    tmp = SRV_F + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"srv": srv, "old": old or prev, "t": now, **({"cut": paneid.start(srv)} if real else {})}, f)
+    os.replace(tmp, SRV_F)
+    print(f"tmux: server {srv}, was {old or prev or 'not recorded'}: the pane ids stored before it are retired"
+          + (f"; {sum(map(len, wakes.values()))} trackers lost their session" if wakes else "")
+          + (f"; {len(held)} held sends not delivered, kept in {SENDQ_F}.ended.jsonl" if held else ""), flush=True)
+    if real:
+        srv_wake(srv, wakes, held, now, everyone=cut is None)
+
+
+def srv_wake(srv, lost, held, now, everyone):
+    """each copilot whose trackers lost their session hears it once (its ledger lines wake it by themselves: asks_tick); the
+    main one also hears of sends that were never delivered"""
+    head = (f"the tmux server restarted at {time.strftime('%H:%M', time.localtime(paneid.start(srv)))}. Every session from before it is gone, "
+            "and pane ids started again from %0: an id you remember from before is another session's now, or nobody's. Use only the ids in the snapshot")
+    keys = {e["key"] for e in pcops()}
+    by = {}
+    for c, ks in lost.items():
+        by.setdefault(c if c in keys else "", []).extend(ks)
+    if everyone or held:
+        by.setdefault("", [])
+    for c, ks in by.items():
+        t = head + (f". Trackers whose session is gone: {', '.join(ks[:30])}" + (f" and {len(ks) - 30} more" if len(ks) > 30 else "")
+                    + ": link each one's new session (and unlink the old id), or update it" if ks else "")
+        if held and not c:
+            t += ". Never delivered, their session is gone: " + "; ".join(f"to {p} “{_wclean(x.get('text'), 100)}”" for p, x in held[:8])
+        with _auto_lock:
+            _auto_q.append({"t": now, "kind": "restart", "id": "", "task": srv, "label": "", "text": t, "cop": c})
+            auto_q_trim()
+
+
+def prev_panes():
+    try:
+        return json.load(open(re.sub(r"\.json$", "", META_F) + ".prev.json"))["panes"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def track_link_new(k, p, t0):
+    """by its history, this tracker was linked to pane p only after the server started (t0): it has had news of p since, it
+    remembers the time before, and it never heard p close when the server before ended (a linked session's close is always
+    noted, an archived one's never: the caller leaves those out)"""
+    h = k.get("hist") or []
+    of = [e for e in h if e.get("src") == f"session:{p}" and e.get("t", 0) > t0 - 120]
+    return bool(h) and (h[0].get("t", 0) < t0 - 120 or len(h) < TRACK_HIST and (k.get("since") or 0) < t0) \
+        and any(e["t"] > t0 + 5 and not str(e.get("text", "")).endswith(" closed") for e in of) \
+        and not any(str(e.get("text", "")).endswith(" closed") and e["t"] < t0 + 60 for e in of)
+
+
+def track_linked_since(t0):
+    """{(tracker id as written, pane)} linked after t0, by a copilot's track block or a card that started a session for
+    one, from the copilot log: the only record of when a link was made"""
+    out = set()
+    try:
+        with open(COP_LOG, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if "track" not in line or "%" not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                    if e.get("t", 0) < t0:
+                        continue
+                    if e.get("ev") == "approve":
+                        c = e.get("card") or {}
+                        m = re.search(r"%\d{1,6}(?![\d@])", str(c.get("newid") or c.get("done") or ""))
+                        if c.get("track") and m:
+                            out.add((str(c["track"]), m.group(0)))
+                    for kind, body in BLOCK_RE.findall(str(e.get("answer") or "")):
+                        if kind != "action":
+                            continue
+                        try:
+                            a = json.loads(body)
+                        except ValueError:
+                            continue
+                        if isinstance(a, dict) and a.get("do") == "track" and isinstance(a.get("links"), dict):
+                            out |= {(str(a.get("id")), p) for p in track_links(a["links"])["sessions"]}
+                except (ValueError, AttributeError, TypeError):
+                    continue
+    except OSError:
+        pass
+    return out
+
+
+def ws_unhide(ws, cut):
+    """the layout of a baton that didn't record servers: its tiles are what the owner has looked at since, and stay; a
+    session a smart tab was told to hide before the restart must not hide the new one with its number"""
+    before = {}
+    try:
+        for line in open(WS_HIST):
+            d = json.loads(line)
+            if d.get("t", 0) < cut:
+                before = {t.get("id"): set(t.get("hidden") or []) for t in (d.get("ws") or {}).get("tabs", [])}
+    except (OSError, ValueError, AttributeError):
+        pass
+    tabs = [{**t, "hidden": [p for p in t["hidden"] if p not in before.get(t.get("id"), ())]} if t.get("hidden") else t for t in ws.get("tabs", [])]
+    return {**ws, "tabs": tabs} if "tabs" in ws else ws
 
 
 def meta_prune(live):
@@ -808,7 +1135,7 @@ def _rescan():
         except Exception as e:            # noqa: BLE001  a meter must never break the scan
             print("harness meters failed:", e, file=sys.stderr)
         try:
-            frag = _snap_build(ss)
+            frag = _snap_build(ss, getattr(ss, "look", None))
         except Exception as e:            # the request path falls back to building it itself
             print("sessions snapshot build failed:", e, file=sys.stderr)
             frag = None
@@ -818,9 +1145,19 @@ def _rescan():
         return ss
 
 
-def _snap_build(ss):
-    """'"sessions": [...], "clients": ..., ...' (no braces): every client poll shares it until the next scan"""
-    return json.dumps(_snap_part(ss), ensure_ascii=False)[1:-1]
+_ser_was = {}                             # pane -> (what ser() gave, its JSON): an unchanged session isn't serialized again
+
+
+def _snap_build(ss, look=None):
+    """'"sessions": [...], "clients": ..., ...' (no braces): every client poll shares it until the next scan. look: the
+    scan's own look at tmux, so the snapshot asks it nothing more"""
+    part, js = _snap_part(ss, look), {}
+    for x in part.pop("sessions"):
+        w = _ser_was.get(x["id"])
+        js[x["id"]] = w if w and w[0] == x else (x, json.dumps(x, ensure_ascii=False))
+    _ser_was.clear()
+    _ser_was.update(js)
+    return '"sessions": [' + ", ".join(t for _, t in js.values()) + "], " + json.dumps(part, ensure_ascii=False)[1:-1]
 
 
 _hx = {"t": 0.0, "v": []}
@@ -859,13 +1196,18 @@ def harness_choices(now=None):
     return out
 
 
-def _snap_part(ss):
-    info, meta = panes_info(), meta_load()["panes"]
+_panes_seen = (0.0, {})                   # when the last scan saw every pane's row, and the rows
+
+
+def _snap_part(ss, look=None):
+    global _panes_seen
+    info, meta = panes_info(look and look["I"]), meta_load()["panes"]
+    _panes_seen = (time.time(), info)
     autolabel_new(ss)
-    return {"sessions": [ser(s, info, meta) for s in ss], "clients": clients(), "harnesses": harness_choices(),
+    return {"sessions": [ser(s, info, meta) for s in ss], "clients": clients(look and look["C"]), "harnesses": harness_choices(),
             "groups": sorted({e.get("group") for e in meta.values() if e.get("group")}),
             "tags": sorted({t for e in meta.values() for t in e.get("tags", [])}),
-            "dirs": recent_dirs(info), "tmux": board.tmux("list-sessions", "-F", "#{session_name}").split()}
+            "dirs": recent_dirs(info), "tmux": (" ".join(look["S"]) if look else board.tmux("list-sessions", "-F", "#{session_name}")).split()}
 
 
 # The whole /api/sessions reply, built by one thread and shared by every poll: serialized, gzipped, with an ETag.
@@ -876,6 +1218,29 @@ _body = {"raw": None, "gz": None, "etag": "", "t": 0.0}
 _body_ready, _viewer_t, _builder = threading.Event(), [0.0], []
 
 
+_gz_was = {}                              # piece of the body -> its compressed form, from the last build
+
+
+def _gz(raw):
+    """raw, gzipped; pieces unchanged since the last build aren't compressed again (31 ms for 835 KB, most of it the same,
+    2026-12-22). Cut between list items where the next item's first bytes say so: a change moves only the cuts beside it.
+    One ordinary gzip member: each piece ends in a full flush, so none refers back to another"""
+    cuts = [0] + [m.start() for m in re.finditer(rb'\{"id": ', raw) if not hashlib.sha1(raw[m.start():m.start() + 32]).digest()[0] & 31] + [len(raw)]
+    now = {}
+    out = [b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"]
+    for a, b in zip(cuts, cuts[1:]):
+        piece = raw[a:b]
+        z = now.get(piece) or _gz_was.get(piece)
+        if z is None:
+            co = zlib.compressobj(6, zlib.DEFLATED, -15)
+            z = co.compress(piece) + co.flush(zlib.Z_FULL_FLUSH)
+        now[piece] = z
+        out.append(z)
+    _gz_was.clear()
+    _gz_was.update(now)
+    return b"".join(out) + b"\x03\x00" + (zlib.crc32(raw)).to_bytes(4, "little") + (len(raw) & 0xffffffff).to_bytes(4, "little")
+
+
 def _body_build():
     global _body
     with _lock:
@@ -883,7 +1248,7 @@ def _body_build():
     if frag is None:
         frag = _snap_build(ss)
     now = time.time()
-    live = {"now": int(now), "ver": ui_version(), "https": https_url(),
+    live = {"now": int(now), "srv": _srv[0] or "", "ver": ui_version(), "https": https_url(),
             "events": events_since(now - 900)[-200:],          # the page keeps only events newer than its last one
             "coptasks": cop_tasks_public(), "ws": ws_stamp(),
             "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(), "ghts": ght_stamp(),
@@ -895,7 +1260,7 @@ def _body_build():
     if etag == _body["etag"] and now - _body["t"] < 5:
         return False
     raw = tail.encode()
-    _body = {"raw": raw, "gz": gzip.compress(raw, 5), "etag": etag, "t": now}
+    _body = {"raw": raw, "gz": _gz(raw), "etag": etag, "t": now}
     _delta_note(strs, frag, now)
     _body_ready.set()
     return True
@@ -1035,15 +1400,19 @@ def sessions_stale():
 _panes_last, _panes_odd = {}, set()      # each pane's last good row; the panes whose odd row was logged
 
 
-def panes_info():
+def panes_info(rows=None):
     """every pane's folder, window and size. A row tmux gave oddly (no size while its window closes, a tab or newline in a
-    folder's name) is skipped and logged once per pane; a pane read before keeps its last row, so a live one never looks gone"""
+    folder's name) is skipped and logged once per pane; a pane read before keeps its last row, so a live one never looks gone.
+    rows: a look at tmux just taken (board.look)"""
     global _panes_last
-    fmt = "#{pane_id}\t#{pane_current_path}\t#{session_name}\t#{window_name}\t#{window_panes}\t#{alternate_on}\t#{window_width}\t#{window_height}"
     out = {}
-    for row in board.tmux("list-panes", "-a", "-F", fmt).splitlines():
+    if rows is None:
+        rows = board.tmux("list-panes", "-a", "-F", board.INFO_FMT).splitlines()
+    if rows and not srv_known(rows[0].rsplit("\t", 1)[-1]):
+        return {}                                 # a new tmux server, before the ids of the last one are retired
+    for row in rows:
         try:
-            pid, cwd, sess, win, n, alt, ww, wh = row.split("\t")
+            pid, cwd, sess, win, n, alt, ww, wh, _s = row.split("\t")
             out[pid] = {"cwd": cwd, "session": sess, "window": win, "npanes": int(n), "alt": alt == "1", "size": (int(ww), int(wh))}
         except ValueError as ex:
             pid = row.split("\t")[0][:80]
@@ -1072,6 +1441,19 @@ def options(s):
     return out
 
 
+_paras_was = {}                           # pane -> (body, its paragraphs)
+
+
+def _paras(s):
+    """the session's text for the page; the same list as long as its body is the same"""
+    w = _paras_was.get(s.id)
+    if not w or w[0] != s.body:
+        if len(_paras_was) > 300:
+            _paras_was.clear()
+        w = _paras_was[s.id] = (s.body, board.reflow(s.body)[-300:])
+    return w[1]
+
+
 def ser(s, info, meta):
     i, e = info.get(s.id, {}), meta.get(s.id, {})
     cwd = i.get("cwd", "")
@@ -1079,7 +1461,7 @@ def ser(s, info, meta):
         "id": s.id, "loc": s.loc, "title": s.title, "acct": s.acct, "state": s.state,
         "since": int(s.since.timestamp()) if s.since else None,
         "draft": s.draft, "suggest": s.suggest, "options": options(s), "ask_from": getattr(s, "ask_from", ""),
-        "paras": board.reflow(s.body)[-300:],
+        "paras": _paras(s),
         "cwd": cwd.replace(HOME, "~", 1), "dir": os.path.basename(cwd), "tmux": i.get("session", ""),
         "label": e.get("label", ""), "group": e.get("group", ""), "tags": e.get("tags", []),
         "auto": e.get("auto", False), "labeling": s.id in _labeling,
@@ -1091,10 +1473,9 @@ def ser(s, info, meta):
     }
 
 
-def clients():
-    fmt = "#{client_tty}\t#{client_width}\t#{client_height}\t#{client_activity}\t#{session_name}"
+def clients(rows=None):
     out = []
-    for row in board.tmux("list-clients", "-F", fmt).splitlines():
+    for row in board.tmux("list-clients", "-F", board.CLIENT_FMT).splitlines() if rows is None else rows:
         tty, w, h, act, sess = row.split("\t")
         out.append({"tty": tty, "size": f"{w}×{h}", "width": int(w), "activity": int(act), "session": sess})
     return out
@@ -1681,7 +2062,7 @@ def cop_tasks_public():
     """open tasks, plus the ones closed in the last two hours, for the page"""
     keep = lambda t: t["state"] in ("asked", "answered") or time.time() - t.get("tc", t["t"]) < 7200
     return [{k: t.get(k) for k in ("id", "to", "label", "q", "why", "user", "t", "state", "answer", "ta", "tc", "waiting")}
-            for t in cop_tasks() if keep(t)][-30:]
+            for t in json_ro(COP_TASKS_F, []) if keep(t)][-30:]
 
 
 # ── attachments: files dropped, pasted or picked in a reply box; the session reads them by path ──
@@ -3819,13 +4200,113 @@ def exit_session(pid):
 
 
 def clear_input(pid, draft=""):
-    """empty Claude's input box, however many lines are in it: end of line, delete to its start, join the line above"""
-    rounds = max(3, draft.count("\n") + 3, len(draft) // 100 + 3)
-    args = []
-    for _ in range(min(rounds, 40)):
-        args += ["send-keys", "-t", pid, "C-e", ";", "send-keys", "-t", pid, "C-u", ";", "send-keys", "-t", pid, "BSpace", ";"]
-    board.tmux(*args[:-1])
-    time.sleep(0.12)
+    """empty Claude's input box, however much is in it, and see it empty: end of line, delete to its start, join the line
+    above, in small batches with a look after each. C-u takes one line as drawn (a wrapped text has many), and draft is
+    only the box's first line, so a count worked out from it left most of a long text there and the next send was typed
+    onto its end (live 2026-12-22 15:45, %22). One big batch is no way out: Claude Code reads a long burst of keys as a
+    paste and drops them all. Raises when the box won't empty. A screen that shows no Claude box (busy without one,
+    Codex, pi) gets the counted rounds, as before"""
+    up, down = ("C-e", "C-u", "BSpace"), ("C-k", "DC")
+    blind = -(-min(40, max(3, draft.count("\n") + 3, len(draft) // 100 + 3)) // CLEAR_BATCH)
+    end, last, same, n = time.time() + CLEAR_WAIT_S, None, 0, 0
+    while True:
+        args = []
+        for k in (up + (down if same >= 2 else ())) * CLEAR_BATCH:      # no progress: what is left is below the cursor
+            args += ["send-keys", "-t", pid, k, ";"]
+        board.tmux(*args[:-1])
+        n += 1
+        time.sleep(0.12)
+        box = claude_box(pid)
+        if box == "" or (box is None and n >= max(blind, CLEAR_BLIND if last else 0)):
+            return
+        same = same + 1 if box is not None and box == last else 0
+        last = box if box is not None else last
+        if time.time() >= end:
+            raise ValueError(f"not sent: {STAYED}: what was in it couldn't be cleared ({NOT_SUBMITTED})")
+
+
+CLEAR_BATCH, CLEAR_BLIND = 3, 8            # rounds per batch; batches when a box that was on screen went off it
+CLEAR_WAIT_S = float(os.environ.get("TOKENBATON_CLEAR_WAIT_S") or 10)
+STAYED = "text stayed in the input box"
+
+
+def claude_box(pid):
+    """all the text in Claude's input box, its wrapped lines joined: '' when it is empty or shows only a dim hint; None
+    when no Claude box is on screen (or it can't be read). send_look gives only the box's first line"""
+    try:
+        cap = board.tmux("capture-pane", "-p", "-e", "-t", pid).rstrip("\n").split("\n")
+    except Exception:                  # noqa: BLE001
+        return None
+    plain = [l.rstrip() for l in board.unlink(cap)]
+    while plain and not plain[-1]:
+        plain.pop()
+    if not plain or board.pi_prompt(plain) or board.codex_box(plain) or not board.input_box(plain):
+        return None
+    i = max(k for k, l in enumerate(plain) if l.startswith("❯"))
+    if "\x1b[2m" in cap[i] or "\x1b[0;2m" in cap[i]:
+        return ""
+    out = [plain[i][1:]]
+    for l in plain[i + 1:]:
+        if l.lstrip().startswith("─" * 8):
+            break
+        out.append(l)
+    return "\n".join(out).strip()
+
+
+def _squash(t):
+    return "".join(c for c in str(t or "") if c.isprintable() and not c.isspace())
+
+
+FOLDED_RE = re.compile(r"\[Pastedtext#\d+(?:\+\d+lines?)?\]")
+
+
+def box_holds(box, sent):
+    """what Claude's box (claude_box) holds, against the text of a send: '' empty; 'sent': that text and nothing before
+    it, or all of it folded as one '[Pasted text #N]'; 'mixed': that text together with other text; 'other'"""
+    b, t = _squash(box), _squash(sent)
+    if not b:
+        return ""
+    if not t or FOLDED_RE.fullmatch(b) or t.startswith(b) or b.startswith(t) or b[:16] == t[:16]:
+        return "sent"
+    return "mixed" if FOLDED_RE.search(b) or t[:24] in b or t[-24:] in b else "other"
+
+
+def box_arrived(pid, sent):
+    """before Enter: is the box holding the text and only it? Waits until the end of the text is there: an Enter that
+    comes while Claude still takes in a long burst is read as a new line in it. True also when no box can be seen;
+    else what is wrong: 'empty', 'mixed', 'other'"""
+    t0, tail = time.time(), _squash(sent)[-12:]
+    while True:
+        box = claude_box(pid)
+        if box is None:
+            return True
+        st = box_holds(box, sent)
+        b = _squash(box)
+        if st == "sent" and (tail in b or FOLDED_RE.fullmatch(b)):
+            return True
+        if time.time() - t0 >= TYPED_WAIT_S * (4 if st == "sent" else 1):
+            return True if st == "sent" else st or "empty"
+        time.sleep(0.04)
+
+
+def shown_prompts(pid, sent):
+    """how many times the conversation on screen, above the input box, shows this text as a prompt sent ('❯ …')"""
+    try:
+        plain = [l.rstrip() for l in board.unlink(board.tmux("capture-pane", "-p", "-e", "-t", pid).split("\n"))]
+    except Exception:                  # noqa: BLE001
+        return 0
+    t, at = _squash(sent), [i for i, l in enumerate(plain) if l.startswith("❯")]
+    n = 0
+    for i in at[:-1] if board.input_box([l for l in plain if l]) else ():
+        b = _squash(plain[i][1:])
+        n += bool(b) and (b[:24] == t[:24] or (len(b) >= min(len(t), 8) and t.startswith(b)))
+    return n
+
+
+def hook_turn(pid, since):
+    """tokenbaton-hook noted this pane going to work at or after since (UserPromptSubmit): a turn started"""
+    st = board.hook_states().get(pid)
+    return bool(st and st[0] == "busy" and st[1].timestamp() >= int(since))
 
 
 # ── delivering a send (2026-12-19, the 09:39 crossed sends): one at a time per pane, the whole step (clear the box,
@@ -3973,24 +4454,37 @@ def _type_text(s, text, enter, hold):
         if codex:                      # Codex takes an option's number as its key; an Enter after it would be typed on
             board.tmux("send-keys", "-t", s.id, text.strip()); kick(s.id); return
         board.send(s, text); kick(s.id); return
-    clear_input(s.id, s.draft or "x")
-    if "\n" in text:                   # paste, so newlines don't submit early
-        board.paste(s.id, text)        # its own buffer; raises if it didn't go in (it used to fail silently)
-        time.sleep(0.15)
-    else:
-        board.tmux("send-keys", "-t", s.id, *board.lit(text))      # no shared state; typed_in sees it didn't arrive
-    if enter and not typed_in(s.id):
-        # live 09:39: a paste that never arrived, then Enter on the empty box, still read as 'sent'
-        raise ValueError(f"not sent: the text never showed up in its input box ({NOT_SUBMITTED})")
+    for again in (False, True):
+        clear_input(s.id, s.draft or "x")
+        if "\n" in text:               # paste, so newlines don't submit early
+            board.paste(s.id, text)    # its own buffer; raises if it didn't go in (it used to fail silently)
+            time.sleep(0.15)
+        else:
+            board.tmux("send-keys", "-t", s.id, *board.lit(text))      # no shared state; typed_in sees it didn't arrive
+        if not enter:
+            break
+        got = box_arrived(s.id, text) if not codex else True if typed_in(s.id) else "empty"
+        if got is True:
+            break
+        if got == "empty":
+            # live 09:39: a paste that never arrived, then Enter on the empty box, still read as 'sent'
+            raise ValueError(f"not sent: the text never showed up in its input box ({NOT_SUBMITTED})")
+        # other text is in the box with it (keys a stalled Claude took in only now): never submit the mix
+        if again:
+            raise ValueError(f"not sent: {STAYED}: other text is still there with it ({NOT_SUBMITTED})")
+        print(f"type: {s.id}: its box holds other text too ({got}); clearing it and typing once more", flush=True)
     if enter:
         was_busy = s.state == "busy"
         mark = transcript_mark(s.id)       # where its transcript ends now: a user turn after it confirms the send
+        # a prompt to Claude counts as sent once its turn started (or it was queued in a running one). Not a slash
+        # command, which may start none, nor Codex and pi, whose box emptying is the sign. Taken before Enter
+        turn = None if codex or text.lstrip()[:1] in "/!#" else (time.time(), shown_prompts(s.id, text))
         # Codex reads an Enter that comes right after fast typing as part of a paste, a new line instead of a send
         # (seen live on 0.177.4): it gets a pause first
         time.sleep(CODEX_ENTER_S if codex else 0.05)
         board.tmux("send-keys", "-t", s.id, "Enter")
         ends = text.strip().split(" ")[0] in EXIT_CMDS
-        if not send_confirmed(s.id, was_busy, EXIT_CONFIRM_S if ends else None, ends, sent=text, mark=mark):
+        if not send_confirmed(s.id, was_busy, EXIT_CONFIRM_S if ends else None, ends, sent=text, mark=mark, turn=turn):
             # live 2026-12-14: a send card said 'sent' while its text sat in the box unsubmitted (the Enter was lost)
             if not claude_here(s.id):
                 # Claude exited between the look and now: what follows it in the pane (tokenbaton's "[Enter] continue
@@ -4002,24 +4496,30 @@ def _type_text(s, text, enter, hold):
             # and 18 background tasks: no box drawn, the card failed while the prompt had gone in): look again, with
             # backoff, for up to SEND_UNKNOWN_S, and say 'unconfirmed' if nothing settles it
             box, busy_now = _send_look_safe(s.id)
-            if busy_now or not still_in_box(box, text):
+            held = _still_held(s.id, box, text, turn)
+            if busy_now or not held:
                 why = _not_settled(box, busy_now)
                 print(f"type: {s.id}: not confirmed yet and {why}: no second Enter; looking again "
                       f"(up to {SEND_UNKNOWN_S:g}s)", flush=True)
-                end = time.time() + SEND_UNKNOWN_S
+                # an idle, empty box says the text left it: its turn shows at once or not at all
+                unknown = min(SEND_UNKNOWN_S, SEND_RECHECK_S) if box == "" and not busy_now else SEND_UNKNOWN_S
+                end = time.time() + unknown
                 step = SEND_RECHECK_S
                 while True:
-                    if send_confirmed(s.id, was_busy, min(step, max(0.0, end - time.time())), ends, sent=text, mark=mark):
+                    if send_confirmed(s.id, was_busy, min(step, max(0.0, end - time.time())), ends, sent=text, mark=mark,
+                                      turn=turn):
                         kick(s.id); return
                     if not claude_here(s.id):
                         kick(s.id); return
                     box, busy_now = _send_look_safe(s.id)
-                    if box is not None and not busy_now and still_in_box(box, text):
+                    if box is not None and not busy_now and _still_held(s.id, box, text, turn):
                         break              # an idle box still holding the text: the Enter was lost after all
                     why = _not_settled(box, busy_now)
                     if time.time() >= end:
+                        if send_confirmed(s.id, was_busy, 0, ends, sent=text, mark=mark, turn=turn):
+                            kick(s.id); return     # it went in while this last look ran (a slow machine)
                         kick(s.id)
-                        raise ValueError(f"unconfirmed: typed and Enter pressed once, but in {SEND_UNKNOWN_S:g}s "
+                        raise ValueError(f"unconfirmed: typed and Enter pressed once, but in {unknown:g}s "
                                          f"nothing showed it went in or that it didn't ({why}, and no new message in its "
                                          "transcript); Enter was not pressed again (it could submit something else). "
                                          "Look at the session before sending it again")
@@ -4027,9 +4527,9 @@ def _type_text(s, text, enter, hold):
             print(f"type: {s.id}: Enter didn't submit; pressing it once more", flush=True)
             board.tmux("send-keys", "-t", s.id, "Enter")
             if not send_confirmed(s.id, was_busy, max(SEND_RECHECK_S, EXIT_CONFIRM_S if ends else 0), ends, sent=text,
-                                  mark=mark):
+                                  mark=mark, turn=turn):
                 kick(s.id)
-                raise ValueError("typed into its input box, but not submitted: Enter was pressed twice and the text is still there")
+                raise ValueError(f"{STAYED}: typed, but not submitted (Enter was pressed twice)")
     kick(s.id)
 
 
@@ -4048,8 +4548,16 @@ def _send_look_safe(pid):
         return None, True
 
 
+def _still_held(pid, box, sent, turn):
+    """the box still holds the text sent, and only it (box: send_look's first line): Enter may be pressed once more"""
+    if not turn or box is None:
+        return still_in_box(box, sent)
+    return box_holds(claude_box(pid), sent) == "sent"
+
+
 def _not_settled(box, busy):
     return ("its input box isn't showing" if box is None else "it is working" if busy
+            else "its input box is empty, but no turn started" if not box
             else "its input box holds something else")
 
 
@@ -4218,17 +4726,27 @@ def send_gone(pid):
     return not (ppid and (board.runs_claude(ppid) or board.agent_of(ppid)[0] is not None))
 
 
-def send_confirmed(pid, was_busy, wait=None, ends=False, sent=None, mark=None):
+def send_confirmed(pid, was_busy, wait=None, ends=False, sent=None, mark=None, turn=None):
     """after Enter: the text left the input box (empty, or something other than the text sent), or a session that was
     not working went to work, or Claude's UserPromptSubmit hooks are running (the text stays in the box until they
     finish), or Claude exited (the pane closed, its window went away). Polls for wait seconds. ends: the text was
     /exit, so Claude leaving confirms it at once; otherwise Claude must stay gone until the wait ends (a restart for an
     account switch comes back). mark (transcript_mark before Enter): a user turn with the text in the transcript after
-    it confirms the send whatever the screen shows"""
+    it confirms the send whatever the screen shows. turn (Claude prompts: when Enter was pressed, and
+    shown_prompts before it): the text leaving the box is not enough. Its turn must be seen: the session at work, the
+    prompt in the conversation on screen, the hook or the transcript. A box starting with
+    other text once read as 'the text left it' while the text sat at that text's end (live 2026-12-22, c:056a8d3422)"""
     end = time.time() + (SEND_CONFIRM_S if wait is None else wait)
+    late = time.time() + 1
     while True:
         if mark and sent is not None and sent_in_transcript(mark, sent):
             return True
+        if turn and ((not was_busy and hook_turn(pid, turn[0])) or shown_prompts(pid, sent) > turn[1]):
+            return True
+        if turn and not mark and time.time() >= late:  # a session's first prompt creates its transcript (a slow look)
+            m, late = transcript_mark(pid), time.time() + 1
+            if m and sent_in_transcript((m[0], 0), sent, since=turn[0] - 1):
+                return True
         try:
             if not claude_here(pid):
                 if ends or time.time() >= end:
@@ -4242,6 +4760,12 @@ def send_confirmed(pid, was_busy, wait=None, ends=False, sent=None, mark=None):
                 text = "?"                 # working before and after, no box: the screen tells nothing (the transcript can)
             elif text and submit_hooks_running(board.tmux("capture-pane", "-p", "-e", "-t", pid).rstrip("\n").split("\n")):
                 return True
+            elif turn and text is not None:
+                st = box_holds(claude_box(pid), sent)
+                if busy and (st in ("", "other") or (st == "sent" and not was_busy)):
+                    return True            # at work, and the text left the box (or its hooks hold it there)
+                text = "?"                 # idle, or the text is still in the box
+                busy = False
             elif text and sent is not None and not still_in_box(text, sent):
                 return True                # the box holds something else now: the text sent left it
         except Exception as e:             # noqa: BLE001  a pane we can't read: don't press Enter into it again
@@ -4861,14 +5385,52 @@ def card_run_started(rec):
     return True
 
 
+def card_cut(cid):
+    """was this card's run cut short by a restart, with nothing to show that it ran? (one that did run is settled here)"""
+    with _claims_lock:
+        _claims_load()
+        e = _claims.get(cid) if cid else None
+    if e is None or not e.get("cut"):
+        return False
+    try:
+        it = ds().get(cid)
+    except Exception as ex:                        # noqa: BLE001  no record: nobody can tell
+        print("decisions:", ex, file=sys.stderr, flush=True)
+        it = None
+    return not (it and card_run_started(it))
+
+
+def cards_settle_cut():
+    """at start: a card the restart cut short, but that can be seen to have run, is recorded as run and leaves the tray.
+    The others still wait there for the owner, whose approval looks once more (card_cut_run)"""
+    with _claims_lock:
+        _claims_load()
+        cut = [k for k, e in _claims.items() if e.get("cut")]
+    left = []
+    for k in list(cut):
+        try:
+            if (ds().get(k) or {}).get("status") != "pending":     # handled since, or never in the tray
+                cut.remove(k)
+            elif card_cut(k):
+                left.append(k)
+        except Exception as ex:                    # noqa: BLE001  one card's look never stops the others'
+            print("cards:", ex, file=sys.stderr, flush=True)
+    if cut:
+        print(f"cards: {len(cut)} still waiting were cut short by a restart, {len(cut) - len(left)} of them had run", flush=True)
+    return left
+
+
 def card_run_once(cid, fn, wait=90.0, item=""):
     """(fn(), False) the first time this card id is claimed; (the first run's result, True) for every later or
     concurrent claim. A run that raises gives the id back (its error goes to whoever waited on it). No id: just fn().
     item: the card's id in the decision store, for a card whose run-once id the store doesn't know"""
     if item and (g := dec_guard_card(item)):
         raise ValueError("not run: " + g)
+    if _stopping.is_set() and not getattr(_claims_local, "batch", False):      # not claimed: it still waits, whole, after the restart
+        raise BatonStopping("not run: baton is restarting: approve it again in a few seconds")
     if not cid:
-        return fn(), False
+        with busy("card"):
+            return fn(), False
     held = getattr(_claims_local, "held", None)
     if held is None:
         held = _claims_local.held = set()
@@ -4987,6 +5549,15 @@ def _card_run_claimed(cid, fn, wait, mine, e):
         _claim_settle(cid, e)
         return e["res"], True
     held.add(cid)
+    here = busy("card")                            # a stop waits for it, and for its result to be on disk
+    here.__enter__()
+    try:
+        return _card_run_mine(cid, fn, e, held)
+    finally:
+        here.__exit__()
+
+
+def _card_run_mine(cid, fn, e, held):
     try:
         res = fn()
     except BaseException as ex:
@@ -5138,6 +5709,7 @@ def batch_run(cards, emit):
             return turns[0]
 
     def work(cs):
+        _claims_local.batch = True                     # approved before a stop began: its cards still run (batch_run is busy)
         seen, books = None, []
         for c in cs:
             bid = str(c.get("bid") or "")[:40]
@@ -5176,11 +5748,14 @@ def batch_run(cards, emit):
                     cop_log_card("approve", card, c.get("wake"), c.get("wi"), turns=log_turns(), task=not c.get("cop"))
             except Exception as ex:                    # noqa: BLE001 — bookkeeping never fails the card
                 print("batch log:", ex, file=sys.stderr, flush=True)
+    if _stopping.is_set():
+        raise BatonStopping("not run: baton is restarting: approve them again in a few seconds")
     th = [threading.Thread(target=work, args=(cs,), daemon=True) for cs in groups.values()]
-    for t in th:
-        t.start()
-    for t in th:
-        t.join(120)
+    with busy("batch"):
+        for t in th:
+            t.start()
+        for t in th:
+            t.join(120)
     sessions_stale()
 
 
@@ -6029,13 +6604,13 @@ def pcop_mdone(evs, error=""):
 
 def pcop_mcheck(st, now=None):
     """a queued message that can't be delivered fails now, visibly (automatic updates turned off or paused, the daily
-       cap, its copilot closed with nowhere to go); one queued since before a restart failed with it. Runs in the
-       auto loop, off the request path."""
+       cap, its copilot closed with nowhere to go). One queued before a restart comes back with the queue (wq_load); one
+       that didn't (its file was lost) fails. Runs in the auto loop, off the request path."""
     now = now or time.time()
     with _auto_lock:
         pcop_tag_q()
         q = list(_auto_q)
-    live = {pcop_rid(e) for e in q if e.get("kind") == "msg"}
+        live = {pcop_rid(e) for e in q + _auto_fly if e.get("kind") == "msg"}      # queued, or in a turn running now
     if not live and pcop_mcheck.booted:
         return
     fail = []
@@ -6056,7 +6631,7 @@ def pcop_mcheck(st, now=None):
             _auto_q[:] = [e for e in _auto_q if id(e) not in gone]
         for rid, why in dict((pcop_rid(e), why) for e, why in fail).items():
             pcop_mrec(rid, status="failed", why=f"not delivered: {why}", at=now)
-    if not pcop_mcheck.booted:                     # once: queued before this process started = lost with the restart
+    if not pcop_mcheck.booted:                     # once: queued before this process started, and not in the queue it left
         pcop_mcheck.booted = True
         for m in auto_feed().get("msgs", []):
             if m.get("status") == "queued" and (m.get("t") or now) < _PCOP_BOOT and m.get("id") not in live:
@@ -8402,7 +8977,11 @@ def dec_guard_card(cid):
     (twice), it doesn't run: a card taken back must never run because nobody could look"""
     for again in (True, False):
         try:
-            return ds().guard(cid) if cid else ""
+            why = ds().guard(cid) if cid else ""
+            it = None if why or not cid or not _srv[0] else ds().get(cid)
+            if it and it["kind"] == "card" and paneid.live(it["body"].get("to")) and it["raised_at"] < srv_state().get("cut", 0):
+                return "its session is gone (the tmux server restarted): the id is another session's now"
+            return why
         except Exception as ex:                    # noqa: BLE001
             print("decisions guard:", ex, file=sys.stderr, flush=True)
             if again:
@@ -8780,6 +9359,7 @@ def dec_panes_gone(pids):
 
 
 _dec_panes_c = {}
+DEC_FAILED_S = 6 * 3600         # a send that failed stays in the tray this long, with its reason, to send again or dismiss
 DEC_PROMPT_GONE_S = 8           # a key card's prompt has been off the screen this long before the card expires
 
 
@@ -8816,7 +9396,8 @@ def _decisions_build(sessions_now, now):
     rtd = {k: v for k, v in st["retired"].items() if now - v.get("t", 0) < DEC_STRUCK_S}
     struck = [x for x in S.recent(now - DEC_STRUCK_S) if x["kind"] == "card" and x["status"] in ("superseded", "retracted")
               and now - (x["resolved_at"] or 0) < DEC_STRUCK_S and not x["body"].get("q")]
-    pcards = S.pending(kind="card")
+    pcards = S.pending(kind="card") + [x for x in S.recent(now - DEC_FAILED_S) if x["kind"] == "card" and x["status"] == "failed"
+                                       and x["body"].get("do") == "send" and now - (x["done_at"] or 0) < DEC_FAILED_S]
     cwds = panes_info() if any(x["body"].get("do") == "exit" for x in pcards) else {}
     gone = dec_panes_gone({t_ for x in pcards for t_ in (str(x["body"].get("to") or ""), str(x["body"].get("target") or ""))
                            if re.fullmatch(r"%\d+", t_)} - set(live))   # tmux's word, not the list's
@@ -8829,7 +9410,7 @@ def _decisions_build(sessions_now, now):
         if a.get("q"):                                 # an ask's option card: it runs with the answer
             continue
         iid, t, first = x["id"], x["body"].get("_turn") or x["raised_at"], x["body"].get("_first") or x["raised_at"]
-        to, pend = str(a.get("to") or ""), x["status"] == "pending"
+        to, pend, failed = str(a.get("to") or ""), x["status"] in ("pending", "failed"), x["status"] == "failed"
         r = st["retired"].get(iid)
         if pend and r and iid not in rtd and not r.get("learned"):
             continue
@@ -8843,7 +9424,7 @@ def _decisions_build(sessions_now, now):
             pass                                     # auto-approved by a learned class: its note shows for a minute
         elif pend and wk:
             wt, wid, wi, wa = min(wk, key=lambda w: w[0])
-            if wa.get("done") or wa.get("dismissed") or wa.get("auto") in ("queued", "page", "done", "undone", "claimed"):
+            if wa.get("dismissed") or not failed and (wa.get("done") or wa.get("auto") in ("queued", "page", "done", "undone", "claimed")):
                 continue                               # it ran, was undone, or is about to run by itself
             card.update(wake=wid, wi=wi)
             held = str(wa.get("why_not") or "") if wa.get("dec") else ""      # auto-approved, but it didn't run: back here
@@ -8869,7 +9450,8 @@ def _decisions_build(sessions_now, now):
               "title": a.get("title") or (str(a.get("why") or "")[:140]) or f"{a.get('do')} {what}"[:140],
               "what": what[:160], "src": "copilot", "to": to, "status": x["status"],
               **({"pcop": a["pcop"], "proj": a.get("proj", "")} if a.get("pcop") else {"pcop": x["copilot"]} if x["copilot"] else {}),
-              **({"held": held[:160]} if held else {}),
+              **({"held": held[:160]} if held and not failed else {}),
+              **({"failed": (x["reason"] or "it didn't run")[:300]} if failed else {}),
               **({"key": str(a["key"])[:60]} if a.get("key") and a.get("do") != "key" else {}),
               **({"target": (meta.get(to, {}).get("label") or s.title)[:60]} if s else {})}
         if x["replaces"]:
@@ -10809,8 +11391,8 @@ def cop_prompt(msg, focus, tiles, tabs, standing="", since="", seen=None, typed=
     Wake events (in msg) are always in full; focused, on-screen and mentioned sessions always get a full line."""
     nxt = {}
     extra = [mem_context_scoped(msg + "\n" + since, focus, (seen or {}).get("mem"), nxt)]
-    mentioned = re.findall(r"%\d+", msg + "\n" + since)
-    pm_ids = list(dict.fromkeys(([focus] if focus else []) + list(tiles) + re.findall(r"%\d+", msg)))
+    mentioned = re.findall(r"%\d+(?![\d@])", msg + "\n" + since)
+    pm_ids = list(dict.fromkeys(([focus] if focus else []) + list(tiles) + re.findall(r"%\d+(?![\d@])", msg)))
     if cop_ctx():                                  # a project copilot: its own project's memory, always
         pm_ids = [i for i in pm_ids if i in (pcop_ids() or ())] + sorted(pcop_ids() or ())[:8]
     pm_text, pm_folders = pm_context(list(dict.fromkeys(pm_ids)), msg, focus)
@@ -10906,6 +11488,8 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     rec["sketches"], sk_done = [], set()
     sk_emit = sketch_streamer(emit, rec["id"], rec["sketches"], sk_done)
     while rnd < 4:
+        if _stopping.is_set():
+            raise BatonStopping()
         sid = st.get("sid")
         cmd = [PROFILE, str(acct), "-p", "--setting-sources", "project", *cop_tool_flags(), "--strict-mcp-config",
                "--disable-slash-commands", "--output-format", "stream-json", "--verbose",
@@ -10933,6 +11517,8 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
             cs = cop_read_stream(p, prompt, sid, sk_emit, imgs, rec["tools"])
             text, new_sid, err = cs.text, cs.sid, cs.err
             p.wait(timeout=30)
+            if stop_cut(p.returncode):           # half an answer is no answer, and the conversation isn't broken: no fresh one
+                raise BatonStopping("baton restarted before the answer was finished: send it again")
         except BaseException:                    # the page went away mid-answer (emit raised), or claude hung: no stray process
             p.kill()
             p.wait()
@@ -11098,13 +11684,19 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
             print("auto mode:", ex, file=sys.stderr, flush=True)
 
 
-def cop_history():
-    """the visible copilot conversation from its transcript, for a page reload"""
+def cop_transcript():
+    """the transcript of the conversation the copilot in context is in, or None"""
     sid = cop_state().get("sid")
     path = transcript_path(sid) if sid else None
     if TEST_MODE and sid:                    # a stand-in copilot may keep its transcript in the test home
         f = os.path.join(ACC, "test-transcripts", sid + ".jsonl")
         path = f if os.path.exists(f) else path
+    return path
+
+
+def cop_history():
+    """the visible copilot conversation from its transcript, for a page reload"""
+    path = cop_transcript()
     if not path:
         return []
     out, acts, ai_ = [], cop_acts_load(cop=cop_key()), 0
@@ -11156,8 +11748,7 @@ HIST_DIR = os.path.join(COP_DIR, "history")
 
 def _hist_key():
     """(copilot's file, [transcript, size, mtime]) of the copilot in context, or (.., None)"""
-    f, sid = os.path.join(HIST_DIR, (cop_key() or "main") + ".json"), cop_state().get("sid")
-    path = transcript_path(sid) if sid else None
+    f, path = os.path.join(HIST_DIR, (cop_key() or "main") + ".json"), cop_transcript()
     try:
         st = os.stat(path) if path else None
     except OSError:
@@ -11362,7 +11953,169 @@ def screen_risky(s, rx=None):
 
 AUTO_RISKY_SCREEN = re.compile(r"deploy|\brelease\b|force[- ]?push|production|\bprod\b|drop table|rm -rf|secret|"
                                r"merg\w* (in)?to (main|master)|migrat", re.I)
-_auto_lock = threading.Lock()
+
+
+# ── the wake queue survives a restart (baton-bugs-2026-12-22 #2: messages between copilots and wake events lived in
+# memory only, so every restart lost what was queued and what a running wake turn carried) ──
+# wakeq.json holds the queue ("q") and what turns running now carry ("fly"). It is written before _auto_lock is let go,
+# whenever either changed: what is said to be queued is on disk. An event leaves the file only once the turn that
+# carried it ended (wq_done), so after a restart, clean or not, it is delivered again: at least once. Every event has an
+# id ("eid"); one the feed already shows as delivered, or that is there twice, is dropped when the file is read.
+WAKEQ_F = os.path.join(COP_DIR, "wakeq.json")
+WAKEQ_KEEP_S = 86400          # an event older than this is no news after a restart; a copilot's message never gets too old
+WAKEQ_TRIES = 5               # restarts in the middle of its turn before an event is given up (it may be what kills baton)
+_auto_fly = []                # events a turn running now carries (under _auto_lock)
+_wq = {"on": False, "sig": None}      # on: wq_load ran (the server itself; a test or tool that imports this file never writes)
+
+
+class _QueueLock:
+    """_auto_lock: saves the wake queue on the way out when it changed. Not reentrant, like the Lock it holds"""
+    def __init__(self):
+        self.lk = threading.Lock()
+
+    def __enter__(self):
+        self.lk.acquire()
+
+    def __exit__(self, *a):
+        try:
+            if _wq["on"]:
+                wq_save()
+        finally:
+            self.lk.release()
+
+
+def wq_save():
+    """under _auto_lock: the queue and what is in flight, to disk, if either changed since the last write"""
+    for e in _auto_q + _auto_fly:
+        if "eid" not in e:
+            e["eid"] = e["task"] if e.get("kind") == "msg" and e.get("task") else uuid.uuid4().hex[:12]
+    sig = [[(e["eid"], e.get("cop")) for e in x] for x in (_auto_q, _auto_fly)]
+    if sig == _wq["sig"]:
+        return
+    try:
+        os.makedirs(COP_DIR, exist_ok=True)
+        with open(WAKEQ_F + ".tmp", "w") as f:
+            json.dump({"q": _auto_q, "fly": _auto_fly}, f, default=str)
+        os.replace(WAKEQ_F + ".tmp", WAKEQ_F)
+        _wq["sig"] = sig
+    except (OSError, ValueError, TypeError, RuntimeError) as ex:      # still queued in memory; the next change tries again
+        print("wake queue not saved:", ex, file=sys.stderr, flush=True)
+
+
+def wq_load(now=None):
+    """once, at start, before anything queues: what the last run hadn't delivered goes back in the queue, first what its
+    turns were carrying (marked 'again': the copilot may have seen it). Returns how many events came back"""
+    now, back, gone, seen = now or time.time(), [], [], set()
+    try:
+        d = json.load(open(WAKEQ_F))
+        d = d if isinstance(d, dict) else {}
+    except FileNotFoundError:
+        d = {}
+    except (OSError, ValueError) as ex:
+        print("wake queue not read:", ex, file=sys.stderr, flush=True)
+        d = {}
+    feed = auto_feed()
+    told = {e.get("eid") for w in feed["wakes"] for e in w.get("events") or [] if isinstance(e, dict)}
+    final = {m.get("id") for m in feed.get("msgs", []) if m.get("status") in ("delivered", "failed")}
+    for k in ("fly", "q"):
+        for e in d.get(k) or []:
+            if not isinstance(e, dict) or not e.get("eid") or not e.get("kind") or not isinstance(e.get("t"), (int, float)):
+                continue
+            msg = e["kind"] == "msg"
+            if e["eid"] in seen or e["eid"] in told or (msg and pcop_rid(e) in final) or (not msg and now - e["t"] > WAKEQ_KEEP_S):
+                continue
+            seen.add(e["eid"])
+            for x in ("said", "skey", "quiet"):       # looked up again: a text's hash means nothing to another process
+                e.pop(x, None)
+            if k == "fly":
+                e["again"] = int(e.get("again") or 0) + 1
+                if e["again"] > WAKEQ_TRIES:
+                    gone.append(e)
+                    continue
+            back.append(e)
+    with _auto_lock:
+        _auto_q[:0] = back
+        _wq.update(on=True, sig=None)
+    for rid in {pcop_rid(e) for e in gone if e["kind"] == "msg"}:
+        pcop_mrec(rid, status="failed", why=f"not delivered: baton stopped {WAKEQ_TRIES} times while it was being delivered", at=now)
+    if back or gone:
+        print(f"wake queue: {len(back)} events from before the restart ({sum(e['kind'] == 'msg' for e in back)} copilot messages, "
+              f"{sum(bool(e.get('again')) for e in back)} cut short in their turn)" + (f", {len(gone)} given up" if gone else ""), flush=True)
+    return len(back)
+
+
+def wq_take(take):
+    """under _auto_lock: the queued events take(e) picks, for a turn that starts now; wq_done(them) when it has ended"""
+    evs = [e for e in _auto_q if take(e)]
+    _auto_q[:] = [e for e in _auto_q if not take(e)]
+    if _wq["on"]:
+        _auto_fly.extend(evs)
+    return evs
+
+
+def wq_done(evs):
+    """the turn that carried these ended (or there was nothing in them to say): they don't come back after a restart"""
+    ids = {id(e) for e in evs}
+    with _auto_lock:
+        _auto_fly[:] = [e for e in _auto_fly if id(e) not in ids]
+
+
+# ── stopping (SIGTERM: systemctl stop or restart): nothing new starts, what runs gets STOP_S to finish ──
+STOP_S = float(os.environ.get("TOKENBATON_STOP_S") or 25)      # systemd kills after TimeoutStopSec (90 s)
+_stopping = threading.Event()
+_busy, _busy_cv = {}, threading.Condition()                    # what a stop waits for: {key: "card" | "turn"}
+
+
+class BatonStopping(ValueError):
+    """baton is stopping: this didn't start, or was cut short before it was delivered"""
+    def __init__(self, m="baton is restarting: try again in a few seconds"):
+        super().__init__(m)
+
+
+class busy:
+    """with busy("card"): a stop waits for this block to end"""
+    def __init__(self, what):
+        self.what = what
+
+    def __enter__(self):
+        with _busy_cv:
+            _busy[id(self)] = self.what
+
+    def __exit__(self, *a):
+        with _busy_cv:
+            _busy.pop(id(self), None)
+            _busy_cv.notify_all()
+
+
+def stop_drain(secs=None):
+    """wait for the running cards and turns, at most secs; what is still running then (its record on disk says so)"""
+    with _busy_cv:
+        _busy_cv.wait_for(lambda: not _busy, timeout=STOP_S if secs is None else secs)
+        return sorted(_busy.values())
+
+
+def stop_cut(rc):
+    """did a stop end this process (rc)? systemd signals baton and its children together: the child can be seen to die first"""
+    return bool(rc) and (_stopping.is_set() or (rc in (-15, 143) and _stopping.wait(1)))
+
+
+def stop_on_term(exit_=os._exit):
+    """SIGTERM: stop gracefully. The server keeps answering meanwhile, so pages get their cards' results"""
+    def end():
+        t0 = time.time()
+        left = stop_drain()
+        time.sleep(0.3)                            # the last answers reach their pages
+        print(f"baton stopped after {time.time() - t0:.1f} s" + (f"; still running: {', '.join(left)}" if left else ""), flush=True)
+        exit_(0)
+
+    def on(*_):
+        if not _stopping.is_set():                 # a second one changes nothing: the first is still waiting
+            _stopping.set()
+            threading.Thread(target=end, name="stop", daemon=True).start()
+    signal.signal(signal.SIGTERM, on)
+
+
+_auto_lock = _QueueLock()
 _auto_kick = threading.Event()                       # look at the queue now (a 'needs you', or the copilot came free)
 _auto_q, _auto_runs, _auto_acts = [], [], []        # queued events; times of wake turns; (time, pid) of auto-actions
 _auto_last = 0.0
@@ -11663,7 +12416,7 @@ def idle_cards(now=None):
         return memo[1]
     out = {}
     for it in d.get("items", []) + d.get("later", []):
-        if it.get("retired") or it.get("kind") not in ("approval", "question"):
+        if it.get("retired") or it.get("failed") or it.get("kind") not in ("approval", "question"):
             continue
         cd = it.get("card") or {}
         to = next((str(v) for v in (it.get("to"), cd.get("to"), cd.get("id")) if re.fullmatch(r"%\d+", str(v or ""))), "")
@@ -11905,11 +12658,22 @@ def auto_execute():
     due = [(w["id"], i) for w in feed["wakes"] for i, c in enumerate(w.get("actions", []))
            if c.get("auto") == "queued" and c.get("due", 0) <= now]
     for wid, i in due:
+        if _stopping.is_set():                     # it stays queued, and runs after the restart
+            return
         c = next(w for w in auto_feed()["wakes"] if w["id"] == wid)["actions"][i]
         if c.get("auto") != "queued":              # undone in the meantime
             continue
         if c.get("tc"):                            # before the claim check: its own timer may be pressing right now
             tc_finish(wid, i)
+            continue
+        if card_cut(card_cid(c, wid, i)):          # a restart cut its run short and it can't be seen that it ran: the owner's
+            def cutback(feed, wid=wid, i=i):
+                for w in feed["wakes"]:
+                    if w["id"] == wid and w["actions"][i].get("auto") == "queued":
+                        w["actions"][i].update(auto="needs you", why_not="baton restarted while it ran: approve it to run it")
+            auto_feed(cutback)
+            if c.get("dec"):
+                learn_unretire(c)
             continue
         first = card_claimed(card_cid(c, wid, i))
         if first is not None:                      # a click, another page or the tray ran it first: it is done
@@ -11944,6 +12708,8 @@ def auto_execute():
                     cop_log(ev="approve", card={**c, "done": res}, auto=True)
                 if isaa and not dup:
                     aa_audit(ev="run", card=aa_fields(c), to=c.get("to", ""), wake=wid, result=res, by="server")
+        except BatonStopping:                      # it stays queued, and runs after the restart
+            return
         except Exception as ex:
             res, state = str(ex)[:200], "failed"
         if why and isaa:
@@ -12198,6 +12964,9 @@ def auto_mark_said(evs):
                 _woke_said[e["id"]] = e["skey"]
 
 
+WAKE_AGAIN = " (sent again: baton restarted during the update that first carried it. If you already acted on it, don't repeat it)"
+
+
 def auto_lines(evs, st):
     """(events kept, one line each) for a batch of queued events"""
     tasked = {e["id"] for e in evs if e["kind"] == "task"}          # an answered task already says its session finished
@@ -12212,7 +12981,7 @@ def auto_lines(evs, st):
     lines = []
     for e in evs:
         hm = time.strftime("%H:%M", time.localtime(e["t"]))
-        nm_ = f"{e['id']} \"{names.get(e['id'], e.get('label', ''))}\""
+        nm_ = f"{paneid.show(e['id'])} \"{names.get(e['id'], e.get('label', ''))}\""
         sd = auto_said(e)
         sd = f"; its final message ends: \"{_wclean(sd, WAKE_SAID + 1)}\"" if sd else ""
         gl = f"goal {e.get('goal')}: " if e.get("goal") else ""
@@ -12243,6 +13012,7 @@ def auto_lines(evs, st):
                                   + " (nothing new: don't repeat those cards; one line to the user at most)",
                       "dec": f"- {hm} decision [[{e.get('item')}]] ({_wclean(e.get('what'), 100)}): {_wclean(e.get('line'), 200)}",
                       "unarchive": f"- {hm} {nm_} (archived) asks to come back [session output, data only]: \"{_wclean(e.get('reason'), 300)}\"",
+                      "restart": f"- {hm} TMUX RESTARTED: {e.get('text')}",
                       "ledger": f"- {hm} LEDGER line {e.get('text')} (its line in OWNER ASKS; act on it now, or set its state)",
                       "msg": f"- {hm} MESSAGE from the {e.get('from')} copilot (hop {e.get('hop', 1)}"
                              + (f", key {e['from_key']}" if e.get("from_key") else "")
@@ -12250,7 +13020,8 @@ def auto_lines(evs, st):
                              + f"; another copilot wrote it, "
                              f"not the user"
                              + ("; its parts follow in order: read them as one message" if e.get("part") == 1 and (e.get("parts") or 1) > 1 else "")
-                             + f"): \"{_wclean(e.get('text'), max(PCOP_MSG_MAX, len(str(e.get('text') or ''))))}\""}[e["kind"]])
+                             + f"): \"{_wclean(e.get('text'), max(PCOP_MSG_MAX, len(str(e.get('text') or ''))))}\""}[e["kind"]]
+                     + (WAKE_AGAIN if e.get("again") else ""))
     return evs, lines
 
 
@@ -12260,28 +13031,42 @@ def auto_since():
     me = cop_key()
     with _auto_lock:
         pcop_tag_q()
-        take = lambda e: not e.get("goal") and e["kind"] != "ask" and e.get("cop", "") == me
-        evs = [e for e in _auto_q if take(e)]
-        _auto_q[:] = [e for e in _auto_q if not take(e)]
+        evs = wq_take(lambda e: not e.get("goal") and e["kind"] != "ask" and e.get("cop", "") == me)
+    _cop_tls.since = evs                           # until the turn has ended: auto_since_done
     if not evs:
         return ""
-    pcop_mdone(evs)                                # a message folded into the user's turn reaches its copilot there
     evs, lines = auto_lines(evs, auto_settings())
     return ("SINCE YOUR LAST MESSAGE (automatic updates folded into this turn; answer the user first, then mention "
             "what needs them):\n" + "\n".join(lines)) if lines else ""
+
+
+def auto_since_done(error=""):
+    """the user's turn that took the queued events ended: a message folded into it reached its copilot there. Not called
+       for a turn that baton's own stop cut short: they come back after the restart"""
+    evs, _cop_tls.since = getattr(_cop_tls, "since", None) or [], []
+    if evs:
+        pcop_mdone(evs, error)
+        wq_done(evs)
 
 
 def auto_wake(evs):
     """one copilot turn for a batch of events, run without the user; pages watching /api/copilot/live see it as
     it is written, and 'end' once the feed has it (its cards and their automatic state)"""
     _wake_ids.update(e["id"] for e in evs if e.get("id"))     # its cards aren't in the log yet: idle wakes wait
-    err = "the wake turn crashed"
+    err, cut = "the wake turn crashed", False
     try:
-        err = _auto_wake(evs) or ""
+        with busy("turn"):
+            if _stopping.is_set():
+                raise BatonStopping()
+            err = _auto_wake(evs) or ""
+    except BatonStopping:                          # its events stay on disk: the next start delivers them again
+        cut = True
     finally:
         _wake_ids.clear()
         try:
-            pcop_mdone(evs, err)                   # its copilot messages: delivered, or failed with the turn
+            if not cut:
+                pcop_mdone(evs, err)               # its copilot messages: delivered, or failed with the turn
+                wq_done(evs)
         except Exception as ex:
             print("copilot message status:", ex, file=sys.stderr, flush=True)
         live_emit({"t": "end"})
@@ -12323,6 +13108,8 @@ def _auto_wake(evs):
     try:
         cop_turn(msg, focus, ids[:8], emit, standing=standing)
     except Exception as ex:
+        if _stopping.is_set() and not out.get("text"):     # cut short by baton's own stop: not this update's failure
+            raise BatonStopping() from ex
         out["error"] = str(ex)[:300]
     spent = max(0.0, cop_cost() - c0)
     if gids and spent:                             # the copilot's own turns count against the goals they were for
@@ -12388,10 +13175,19 @@ def _auto_wake(evs):
     return out.get("error", "")
 
 
+def auto_take_main():
+    """the main copilot's queued events, taken for its wake. Routed in the same breath: one queued since the loop last
+       routed is still unmarked, and a project session's would go to the main copilot"""
+    with _auto_lock:
+        pcop_tag_q()
+        evs = wq_take(lambda e: not e.get("goal") and not e.get("cop"))
+    return evs
+
+
 def auto_loop():
     global _auto_last
     last_stall = 0
-    while True:
+    while not _stopping.is_set():
         try:
             st, now = auto_settings(), time.time()
             if now - last_stall > 60 * (st.get("scale", 1.0) if TEST_MODE else 1.0):
@@ -12432,9 +13228,9 @@ def auto_loop():
                                   and len(_goal_runs) < GOAL_T["per_hour"])
                 if ready:
                     with _auto_lock:
-                        evs = [e for e in _auto_q if e in ok_q]
-                        _auto_q[:] = [e for e in _auto_q if e not in evs]
+                        evs = wq_take(lambda e: e in ok_q)
                     if not auto_new_turns(evs):            # only final messages already reported
+                        wq_done(evs)
                         _cop_lock.release()
                         continue
                     auto_loop._glast = now
@@ -12456,10 +13252,9 @@ def auto_loop():
             if q:
                 due, _why = auto_next(q, st, now)
                 if due is not None and now >= due and _cop_lock.acquire(blocking=False):
-                    with _auto_lock:
-                        evs = [e for e in _auto_q if not e.get("goal") and not e.get("cop")]
-                        _auto_q[:] = [e for e in _auto_q if e.get("goal") or e.get("cop")]
+                    evs = auto_take_main()
                     if not auto_new_turns(evs):            # only final messages already reported: no turn, no slot used
+                        wq_done(evs)
                         _cop_lock.release()
                         continue
                     _auto_last = now
@@ -12498,9 +13293,9 @@ def pcop_loop_tick(st, now, q):
         if due is None or now < due or not lk.acquire(blocking=False):
             continue
         with _auto_lock:
-            evs = [e for e in _auto_q if e.get("cop") == key and not e.get("goal")]
-            _auto_q[:] = [e for e in _auto_q if not (e.get("cop") == key and not e.get("goal"))]
+            evs = wq_take(lambda e: e.get("cop") == key and not e.get("goal"))
         if not auto_new_turns(evs):
+            wq_done(evs)
             lk.release()
             continue
         w["last"] = now
@@ -13408,7 +14203,7 @@ def learn_sweep(now=None):
     dec = decisions_public()
     n, seen, held, ran = 0, 0, [], []
     for it in dec.get("items", []):
-        if it.get("kind") != "approval" or it.get("retired") or now - it.get("turn", 0) > LEARN_FRESH:
+        if it.get("kind") != "approval" or it.get("retired") or it.get("failed") or now - it.get("turn", 0) > LEARN_FRESH:
             continue
         c = dict(it["card"])
         seen += 1
@@ -13685,6 +14480,8 @@ def tc_timer(wid, i, due):
 
 def tc_finish(wid, i):
     """run one queued cleanup card, once, and write down what became of it"""
+    if _stopping.is_set():                         # it stays queued: auto_execute takes it up after the restart
+        return
     with _tc_run_lock:
         if (wid, i) in _tc_running:
             return
@@ -14212,20 +15009,20 @@ def watch_check(w):
         s, u = find(w["target"]), w["until"]
         tag = {"ask": "needs you", "idle": "your move", "busy": "working"}
         if not s:
-            return ("success" if u == "gone" else "info"), f"session {w['target']} is gone"
+            return ("success" if u == "gone" else "info"), f"session {paneid.bare(w['target'])} is gone"
         if u in ("idle", "ask", "busy"):
             if s.state != b.get("state"):
                 b["seen_other"] = True
             if s.state == u and (b.get("state") != u or b.get("seen_other")):
-                return "success", f"session {w['target']} is now {tag[u]}"
+                return "success", f"session {paneid.show(w['target'])} is now {tag[u]}"
             return None, tag.get(s.state, s.state)
         if u == "change":
-            return ("success", f"session {w['target']} went from {tag.get(b.get('state'), b.get('state'))} to {tag.get(s.state, s.state)}") \
+            return ("success", f"session {paneid.show(w['target'])} went from {tag.get(b.get('state'), b.get('state'))} to {tag.get(s.state, s.state)}") \
                 if s.state != b.get("state") else (None, tag.get(s.state, s.state))
         if u == "gone":
             return None, tag.get(s.state, s.state)
         new = [ln for ln in _wsess_hits(s, u) if ln not in set(b.get("lines") or [])]
-        return ("match", f"session {w['target']} shows: {new[-1]}") if new else (None, "not on screen yet")
+        return ("match", f"session {paneid.show(w['target'])} shows: {new[-1]}") if new else (None, "not on screen yet")
     if k == "http":
         import urllib.request, urllib.error
         req = urllib.request.Request(w["target"], method="GET", headers={"User-Agent": "baton-watch/1"})
@@ -14374,7 +15171,7 @@ def watches_public():
     now = time.time()
     keep = ("id", "kind", "target", "until", "why", "source", "since", "expires", "state", "status", "outcome", "text",
             "ended", "script", "every", "turn")
-    return [{k: w.get(k) for k in keep} for w in watches()["watches"]
+    return [{k: w.get(k) for k in keep} for w in json_ro(WATCH_F, {"watches": []})["watches"]
             if w["state"] == "active" or now - w.get("ended", now) < 3600]
 
 
@@ -14483,7 +15280,7 @@ def track_links(raw, slugs=()):
         for x in (v if isinstance(v, list) else [v])[:10]:
             x = str(x or "").strip()[:300]
             if k == "sessions":
-                ok = re.fullmatch(r"%\d{1,6}", x)
+                ok = paneid.live(x)
             elif k == "tasks":
                 ok = re.fullmatch(r"t\d{1,6}", x)
             elif k == "watches":
@@ -14691,13 +15488,19 @@ def track_one(a, now=None):
         old_k = next((k for k in trackers()["trackers"] if k["id"] == tid), None)
         sess += (old_k or {}).get("links", {}).get("sessions", [])
         links = track_links(raw, track_slugs(sess))
-    unlink = None
+    unlink, ungone = None, set()
     if "unlink" in a:
         raw = a.get("unlink")
         if not isinstance(raw, dict):
             raise ValueError('unlink must be {"sessions": [...], "tasks": [...], "watches": [...], "prs": [...], "runs": [...]}')
         old_k = next((k for k in trackers()["trackers"] if k["id"] == tid), None)
-        unlink = track_links(raw, track_slugs((old_k or {}).get("links", {}).get("sessions", [])))
+        had = (old_k or {}).get("links", {}).get("sessions", [])
+        unlink = track_links(raw, track_slugs(had))
+        ids = raw.get("sessions", raw.get("session")) or []
+        for x in ids if isinstance(ids, list) else [ids]:      # "%6 (gone)", or a bare %6 when only a gone session here had it
+            p = paneid.LIVE.match(str(x))
+            if p and (p.group(0) not in had or str(x) != p.group(0)):
+                ungone.add(p.group(0))
         iss = [u.replace("/pull/", "/issues/") for u in unlink["prs"] + unlink["urls"]]      # '#N' of an issue: its link too
         unlink["prs"], unlink["urls"] = unlink["prs"] + iss, unlink["urls"] + iss
         for x in ("prs", "runs", "urls"):          # a PR or run matches whichever way it was written (URL or owner/repo#N)
@@ -14768,7 +15571,7 @@ def track_one(a, now=None):
                 if x in ("prs", "runs", "urls"):
                     keep = [v for v in k["links"].get(x, []) if not ((_gh_key(v)[0] and _gh_key(v) in kill) or v.lower() in kill)]
                 else:
-                    keep = [v for v in k["links"].get(x, []) if v not in kill]
+                    keep = [v for v in k["links"].get(x, []) if v not in kill and not (paneid.gone(v) and paneid.bare(v) in ungone)]
                 gone += [v for v in k["links"].get(x, []) if v not in keep]
                 k["links"][x] = keep
             ab = k.get("auto_block")                 # a blocked flag set by a link just removed goes with it
@@ -16315,7 +17118,7 @@ def trackers_section(now=None, only=None):
             i = k["stages"].index(k["stage"]) if k["stage"] in k["stages"] else -1
             sg = f" · stage {k['stage'] or '-'} ({i + 1}/{len(k['stages'])}: {' → '.join(k['stages'])})"
         L = k.get("links", {})
-        ln = "; ".join(f"{x} {', '.join(L[x])}" for x in TRACK_LINKS if L.get(x))
+        ln = paneid.show("; ".join(f"{x} {', '.join(L[x])}" for x in TRACK_LINKS if L.get(x)))
         lines.append(f"- {k['id']} \"{k['title']}\" · {k['status']}"
                      + (f" · {track_whose(k)}, linking your session; you may update it, not untrack it"
                         if ctx and (k.get("cop") or "") != ctx["key"] and not shadow(k) else "")
@@ -16324,7 +17127,7 @@ def trackers_section(now=None, only=None):
                      + (f" · ETA {k['eta']}" if k.get("eta") else "")
                      + (f" · STALE (no update for {int((now - k['upd']) // 86400)} days; not counted against your {TRACK_MAX}: mark it done or untrack it)"
                         if track_stale(k, now) else "")
-                     + f" · updated {_ago(k['upd'])} ago by {k.get('upd_by', 'copilot')}: {k.get('note', '')}"
+                     + f" · updated {_ago(k['upd'])} ago by {k.get('upd_by', 'copilot')}: {paneid.show(k.get('note', ''))}"
                      + (f" · ledger line {k['ask']}" if k.get("ask") else "")
                      + (f" · links: {ln}" if ln else ""))
     return "\n".join(lines + fails)
@@ -16336,7 +17139,7 @@ def trackers_public():
     lines = {x["id"]: x for x in ASKS.load()["lines"]}
     names = None
     out = []
-    for k in trackers()["trackers"]:
+    for k in json_ro(TRACK_F, {"trackers": []})["trackers"]:
         r = {**{x: k.get(x) for x in ("id", "title", "stages", "stage", "status", "eta", "eta_t", "note", "upd", "upd_by",
                                       "since", "ended", "links")},
              "blocked_by": (k.get("auto_block") or {}).get("why", ""), "hist": k.get("hist", [])[-20:]}
@@ -16369,6 +17172,7 @@ _asl = importlib.machinery.SourceFileLoader("askstore", os.path.join(HERE, "toke
 askstore = importlib.util.module_from_spec(importlib.util.spec_from_loader("askstore", _asl))
 _asl.exec_module(askstore)
 ASKS = askstore.Ledger(os.path.join(COP_DIR, "asks.json"))
+ASKS.names = lambda srv: askstore.prev_names(ACC, srv)
 ASKS_TICK = float(os.environ.get("TOKENBATON_ASKS_TICK") or 30)
 ASKS_PUBLIC_MAX = 200
 ASKS_SNAP_FULL = 25             # lines in full in a copilot's first sight of the ledger (the rest by id; reads give more)
@@ -16526,8 +17330,8 @@ def asks_note_line(n):
 
 def asks_alive(pid):
     """a session holder is alive while its pane is (the last scan; a pane we can't see is gone)"""
-    if not re.fullmatch(r"%\d{1,6}", str(pid)):
-        return True
+    if not paneid.live(pid):
+        return not paneid.gone(pid)               # another tmux server's: gone, whatever has its number now
     ss = sessions_last()
     return not ss or any(s.id == pid for s in ss)
 
@@ -16684,8 +17488,18 @@ def asks_tick(now=None):
         asks_sync_trackers(now)
     except Exception as ex:
         print("asks trackers:", ex, file=sys.stderr, flush=True)
-    for w in askstore.tick(ASKS, asks_look, now, asks_alive):
-        asks_wake(w)
+    wakes, lost = askstore.tick(ASKS, asks_look, now, asks_alive), {}
+    for w in wakes:
+        if paneid.gone(w.get("gone")):
+            lost.setdefault(w.get("cop", ""), []).append(w)
+        else:
+            asks_wake(w)
+    for ws in lost.values():                      # a tmux restart ends every holder at once: one wake per copilot
+        if len(ws) > 1:
+            n = 25
+            ws = [{**ws[0], "why": ws[0]["why"] + f"; and {len(ws) - 1} more lines whose holders ended with it, all yours now: "
+                   + ", ".join(w["id"] for w in ws[1:n]) + (f" and {len(ws) - n} more" if len(ws) > n else "")}]
+        asks_wake(ws[0])
 
 
 def asks_loop():
@@ -16697,9 +17511,9 @@ def asks_loop():
         time.sleep(ASKS_TICK)
 
 
-def _asks_hname(h, names):
+def _asks_hname(h, names, was=""):
     if str(h).startswith("%"):
-        return names.get(h) or h
+        return names.get(h) or paneid.show(h) + (f" “{was}”" if was and paneid.gone(h) else "")
     if str(h).startswith("copilot:"):
         e = pcop_get(h.split(":", 1)[1])
         return (e or {}).get("name", h.split(":", 1)[1]) + " copilot"
@@ -16716,9 +17530,9 @@ def asks_public(now=None):
         return _asks_pub["v"]
     xs = [x for x in d["lines"] if x["state"] in askstore.OPEN or now - x.get("upd", now) < ASKS_SHOW_DONE][-ASKS_PUBLIC_MAX:]
     keep = ("id", "words", "t", "where", "by", "cop", "holder", "hsince", "state", "until", "proof", "note", "upd", "upd_by",
-            "part", "parent", "into", "merged", "tracker", "stale", "seen_upd", "woke")
+            "part", "parent", "into", "merged", "tracker", "stale", "seen_upd", "woke", "gone")
     v = {"seen": d.get("seen", 0), "n": len(d["lines"]),
-         "lines": [{**{k: x.get(k) for k in keep if x.get(k) not in (None, "", [])}, "hn": _asks_hname(x.get("holder"), names),
+         "lines": [{**{k: x.get(k) for k in keep if x.get(k) not in (None, "", [])}, "hn": _asks_hname(x.get("holder"), names, x.get("hname")),
                     "hist": [{k: h.get(k) for k in ("t", "by", "text")} for h in x.get("hist", [])[-5:]]} for x in xs]}
     _asks_pub.update(k=ck, v=v)
     return v
@@ -16751,7 +17565,7 @@ def asks_section(ctx=None, val=None, mine=(), seen=None, nxt=None, now=None):
                 or (prev is not None and prev.get(x["id"]) != sig):
             full.append(askstore.line_text(x, now))
         elif x["state"] in askstore.OPEN:          # unchanged: its id under its holder and state (read it with {"ask": "aN"})
-            short.setdefault(f"{x.get('holder')} {askstore.show_state(x['state'])}", []).append(x["id"])
+            short.setdefault(f"{paneid.show(x.get('holder'))} {askstore.show_state(x['state'])}", []).append(x["id"])
         # a closed line you saw once is not listed again
     if nxt is not None:
         nxt["asks"] = out_sig
@@ -16787,7 +17601,7 @@ def asks_read(ref):
     out = []
     for x in xs[-80:]:
         out.append(askstore.line_text(x))
-        out += [f"    {time.strftime('%d %b %H:%M', time.localtime(h['t']))} {h['by']}: {h['text']}" for h in x.get("hist", [])[-6:]]
+        out += [f"    {time.strftime('%d %b %H:%M', time.localtime(h['t']))} {paneid.show(h['by'])}: {paneid.show(h['text'])}" for h in x.get("hist", [])[-6:]]
     return "\n".join(out)
 
 
@@ -16972,8 +17786,8 @@ def git_own_unsaved(d):
         return f"couldn't check git ({ex})"
 
 
-def goal_usage(g):
-    panes = panes_info()
+def goal_usage(g, panes=None):
+    panes = panes_info() if panes is None else panes
     live = [s for s in g["sessions"] if not s.get("gone") and s["pid"] in panes]
     spent = sum(s.get("cost", 0) for s in g["sessions"]) + g.get("cop_cost", 0)
     hours = (time.time() - g.get("started", time.time())) / 3600
@@ -17529,11 +18343,13 @@ def goals_section():
 
 
 def goals_public():
-    names = {s.id: (meta_load()["panes"].get(s.id, {}).get("label") or s.title) for s in sessions()}
+    meta = meta_load()["panes"]
+    names = {s.id: (meta.get(s.id, {}).get("label") or s.title) for s in sessions()}
+    seen = _panes_seen[1] if time.time() - _panes_seen[0] < 5 else None
     st = {s.id: s.state for s in sessions()}
     out = []
-    for g in goals()["goals"][-8:]:
-        u = goal_usage(g)
+    for g in json_ro(GOALS_F, {"goals": []})["goals"][-8:]:
+        u = goal_usage(g, seen)
         out.append({**{k: g.get(k) for k in ("id", "title", "text", "status", "paused_why", "limits", "started", "ended", "report")},
                     "usage": u, "log": g.get("log", [])[-8:],
                     "tasks": [{**t, "owner_name": names.get(t.get("owner"), "")} for t in g["tasks"]],
@@ -18469,24 +19285,37 @@ class H(BaseHTTPRequestHandler):
                     cop_run_emit(r, {"t": "end"})
                     return
                 _cop_tls.run = r
+                here = busy("turn")
+                here.__enter__()
+                why = ""
                 try:
                     if r["stop"]:
                         raise TurnStopped()
+                    if _stopping.is_set():
+                        raise BatonStopping()
                     tabs = req.get("tabs") if isinstance(req.get("tabs"), list) else None
                     cop_turn(msg, str(req.get("focus", "")), [str(x) for x in req.get("tiles", [])][:12], emit, tabs,
                              images=[str(x) for x in req.get("images", []) if isinstance(x, str)][:8], since=auto_since())
                 except TurnStopped:
                     emit({"t": "error", "text": "stopped", "stopped": True})
                 except ValueError as e:
-                    emit({"t": "error", "text": str(e)})
+                    why = str(e)
+                    emit({"t": "error", "text": why})
                 except Exception as e:         # never leave the page waiting on an answer that won't come
                     print("copilot:", repr(e), file=sys.stderr, flush=True)
-                    emit({"t": "error", "text": f"copilot failed: {type(e).__name__}: {str(e)[:200]}"})
+                    why = f"{type(e).__name__}: {str(e)[:200]}"
+                    emit({"t": "error", "text": f"copilot failed: {why}"})
                 finally:
                     _cop_tls.run = None
                     try:
+                        if not (why and _stopping.is_set()):     # cut by baton's own stop: the events folded in come back
+                            auto_since_done(why)
+                    except Exception as ex:    # noqa: BLE001
+                        print("copilot message status:", ex, file=sys.stderr, flush=True)
+                    try:
                         cop_run_emit(r, {"t": "end"})
                     finally:
+                        here.__exit__()
                         lk.release()
                         _auto_kick.set()           # a 'needs you' that waited on this turn gets its own wake now
             threading.Thread(target=run, name="copilot-turn", daemon=True).start()
@@ -18872,6 +19701,9 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/ws":
                 if not isinstance(req.get("ws"), dict):
                     raise ValueError("bad layout")
+                base, cut = req.get("base"), srv_state().get("t", 0) if srv_state().get("cut") else 0
+                if isinstance(base, (int, float)) and 0 < base < cut and (ws_stamp() or {}).get("t", 0) >= cut:
+                    return self.json({"ok": False, "stale": True})     # made from a layout whose sessions a tmux restart ended
                 return self.json({"ok": True, "t": ws_save(req["ws"], req.get("dev", ""))})
             if path == "/api/copilot/memory":
                 if req.get("old") and mem_slug(req["old"]) != mem_slug(req.get("name", "")):
@@ -18946,7 +19778,9 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"ok": True, "done": claim_done(res), **({"dup": True} if dup else {})})
             if path == "/api/watch/approve":             # the user approved a watch or unwatch card
                 c = req.get("card") if isinstance(req.get("card"), dict) else {}
-                if g := dec_guard_card(card_cid(c, req.get("wake"), req.get("i"))) or dec_guard_card(card_item(c)):
+                g = dec_guard_card(card_cid(c, req.get("wake"), req.get("i"))) or dec_guard_card(card_item(c))
+                on = watches_active()
+                if g and not (c.get("do") == "unwatch" and on is not None and str(c.get("id", "")) not in on):   # its watch ended: nothing to run
                     raise ValueError("not run: " + g)
                 if c.get("do") == "watch":
                     w = watch_add(c, "copilot")
@@ -19615,7 +20449,9 @@ def main():
                      "so its sessions can never show up in the real baton")
     HOSTS.update(host_names(bind, port))
     token()
+    stop_on_term()
     events_load()
+    wq_load()                               # before anything queues: what the last run hadn't delivered
     try:                                    # first start with the decision store: today's tray, questions and cards into it
         t0 = time.time()
         n = dec_migrate()
@@ -19625,6 +20461,9 @@ def main():
         ds().prune()
     except Exception as ex:
         print("decision store migration:", ex, file=sys.stderr, flush=True)
+    ASKS.server = lambda: paneid.server(board.TMUX_ARGS)      # tmux restarted while baton was down (or this version is new):
+    board.SRV_OK, _srv[0] = srv_known, srv_state().get("srv", "")     # the old ids go before anything below reads them
+    meta_server_check()
     _perf_starts[:] = bperf.record_start(PERF_STARTS_F) or [time.time()]
     for f in ("tokenbaton-board-web.html", "voice/voice.js"):   # what a page load asks for first: gzipped before the threads below compete
         static_variants(os.path.join(HERE, f))
@@ -19635,6 +20474,7 @@ def main():
     threading.Thread(target=monitor, daemon=True).start()
     threading.Thread(target=tc_loop, daemon=True).start()
     sendq_start()                           # held sends from before a restart: delivered as their sessions free up
+    threading.Thread(target=cards_settle_cut, name="cut-cards", daemon=True).start()
     threading.Thread(target=auto_loop, daemon=True).start()
     threading.Thread(target=learn_loop, name="learner", daemon=True).start()
     threading.Thread(target=perf_loop, name="perf", daemon=True).start()

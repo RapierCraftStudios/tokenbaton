@@ -3,7 +3,7 @@
    mode; every key redraws the whole screen after a short delay (TUI_DELAY, default 0.008 s, like Ink's next frame),
    with the cursor left after the typed text. Backspace deletes, Ctrl+U clears, Enter 'sends' (shown above the box).
    It marks its pane idle like tokenbaton-hook, so baton lists it as a session in 'your move'."""
-import os, select, sys, termios, time, tty
+import os, select, sys, termios, threading, time, tty
 
 open("/proc/self/comm", "w").write("claude")          # baton tells a session by a claude process in the pane
 home, pane, sock = os.environ["TOKENBATON_HOME"], os.environ["TMUX_PANE"].lstrip("%"), os.environ["TMUX"].split(",")[0]
@@ -12,6 +12,15 @@ os.makedirs(home + "/panes", exist_ok=True)
 f = f"{home}/panes/{pane}"
 open(f + ".tmp", "w").write(f"idle {int(time.time())} {sid} {sock}\n")
 os.replace(f + ".tmp", f)
+idle_note = open(f).read()
+
+
+def turn():
+    """a prompt starts a short turn: the pane goes to busy and back, as tokenbaton-hook notes it"""
+    for text, wait in ((f"busy {int(time.time())} {sid} {sock}\n", 1.0), (idle_note, 0)):
+        open(f + ".tmp", "w").write(text); os.replace(f + ".tmp", f); time.sleep(wait)
+
+
 delay = float(os.environ.get("TUI_DELAY") or 0.008)
 fd = sys.stdin.fileno()
 old = termios.tcgetattr(fd)
@@ -57,6 +66,7 @@ try:
             elif c in ("\r", "\n"):
                 if buf:
                     sent.append(buf)
+                    threading.Thread(target=turn, daemon=True).start()
                 buf = ""
             elif c == "\x03":
                 pass

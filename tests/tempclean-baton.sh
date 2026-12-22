@@ -192,6 +192,21 @@ NORM = "for i in 1 2; do git log origin/develop --format=%H -1 --grep=\"#$i\"; d
 reset(); transcript(NORM, tid="toolu_n6"); show(NORM, "1:44"); n, a = len(feed()), len(audit()); m.tc_scan([sess])
 ok(len(feed()) == n and len(audit()) == a and m._tc_seen["%1"]["done"], "new wording on a command with no rm: left alone, not logged, not read again")
 
+# 10b) "Dangerous rm operation on possibly-empty variable path": pressed when the command itself sets the variables
+def show_var(cmd):
+    show(cmd, "1:33")
+    a, b = screen["text"].index(" │ Claude Code can't be sure"), screen["text"].index(" ⚠ Claude Code will")
+    screen["text"] = screen["text"][:a] + " │ Dangerous rm operation on possibly-empty variable path: $S/$f.mjs in\n │ `rm -f $S/$f.mjs` (rewrite it as \"${S:?}\"/$f.mjs or use a literal path)\n" + screen["text"][b:]
+    sess.body = screen["text"].split("\n")[:-5]
+VAR = f"S={SCR}/st; mkdir -p $S; for f in lean/a engine; do mkdir -p $S/$(dirname $f); git show origin/staging:bin/$f.mjs > $S/$f.mjs 2>/dev/null || rm -f $S/$f.mjs; done"
+reset(); transcript(VAR, tid="toolu_v1"); show_var(VAR); m.tc_scan([sess]); c = feed()[-1]["actions"][0]
+ok(c["tc"]["tool"] == "toolu_v1" and 7 <= c["due"] - time.time() <= 8.5 and f"{SCR}/st/engine.mjs" in feed()[-1]["text"], "variable wording: queued with 8 s to undo")
+m.auto_feed(due_now); m.auto_execute()
+ok(calls.count(("send-keys", "-t", "%1", "1")) == 1 and feed()[-1]["actions"][0]["auto"] == "done", "variable wording: pressed once after the window")
+for k, bad in enumerate((VAR.replace(f"S={SCR}/st; ", ""), VAR.replace(f"S={SCR}/st", "S=$HOME/st"), VAR.replace(f"S={SCR}/st; ", "") + f"; S={SCR}/st")):
+    reset(); transcript(bad, tid=f"toolu_v2{k}"); show_var(bad); n = len(feed()); m.tc_scan([sess])
+    ok(len(feed()) == n and not calls and "$S isn't surely set" in audit()[-1]["reason"], f"variable wording, S {('unset', 'under $HOME', 'set after the rm')[k]}: left for the owner")
+
 # 11) the press has its own timer (auto_loop never runs here), and runs once
 reset(); transcript(SAFE, tid="toolu_t1"); show(SAFE, "0:06"); m.tc_scan([sess]); time.sleep(2); m.auto_execute()
 ok(calls.count(("send-keys", "-t", "%1", "1")) == 1 and feed()[-1]["actions"][0]["auto"] == "done", "0:06 left: pressed once by the timer within 2 s")
@@ -201,7 +216,12 @@ def slow(*a):                                      # auto_loop comes by while th
         time.sleep(0.8)
     return real(*a)
 m.board.tmux = slow; reset(); transcript(SAFE, tid="toolu_t3"); show(SAFE, "0:06"); m.tc_scan([sess]); m.auto_feed(due_now)
-time.sleep(1.3); m.auto_execute(); time.sleep(0.3); m.board.tmux = real; c = feed()[-1]["actions"][0]
+time.sleep(1.3); m.auto_execute()
+for _ in range(50):                                # the slow press ends about 1.8 s in, later on a busy machine
+    if feed()[-1]["actions"][0]["auto"] != "queued":
+        break
+    time.sleep(0.1)
+time.sleep(0.3); m.board.tmux = real; c = feed()[-1]["actions"][0]
 ok(calls.count(("send-keys", "-t", "%1", "1")) == 1 and c["done"] == "pressed 1 (Yes)", f"both at once: pressed once, and it reads so ({c.get('done')})")
 reset(); transcript(SAFE, tid="toolu_t2"); show(SAFE, "0:25"); m.tc_scan([sess]); show(SAFE, "0:01"); m.auto_feed(due_now); m.auto_execute()
 ok(not calls and "about to block" in feed()[-1]["actions"][0]["why_not"], "1 s left at the press: held, the key could land on the next screen")

@@ -19,9 +19,16 @@
 
 The session is $TMUX_PANE (override with --as %N). A line is never deleted: split, merged and "not an ask" lines stay,
 saying where they went. Storage: $TOKENBATON_HOME/copilot/asks.json (written under an flock, atomically) plus
-asks.jsonl (every change, append-only). baton (bin/tokenbaton-board-web) imports this module; the rules live here.
+asks.jsonl (every change, append-only). The file records the tmux server its session ids belong to: under another one
+(tmux restarted, and numbers its panes from %0 again) they are all marked gone first (paneid.py), and a line whose holder
+is gone goes back to its copilot, never to the new session with the same number. baton (bin/tokenbaton-board-web) imports this module; the rules live here.
 """
 import datetime, fcntl, json, os, re, subprocess, sys, time
+
+_here = os.path.dirname(os.path.realpath(__file__))
+if _here not in sys.path:
+    sys.path.append(_here)
+import paneid
 
 STATES = ("doing", "waiting", "needs", "done", "split", "merged", "noask")
 OPEN = ("doing", "waiting", "needs")
@@ -260,7 +267,44 @@ def parse_until(s, now=None):
 
 
 # ── the store ──
+def retire(d, srv, names=None, prev=""):
+    """the ledger's session ids are another tmux server's: each is marked with it, so none can mean a session of srv.
+    A file that never recorded its server (written before 2026-12-22) may already mix both: there a reference goes by
+    when it was made, and one made since srv started is kept. names: {pane id: name} under the old server; prev: that
+    server, for a file that didn't record it"""
+    old, names = d.get("srv") or "", names or {}
+    cut = None if old else paneid.start(srv)
+    was = lambda t: old or (prev if paneid.start(prev) <= (t or 0) else "")
+
+    def st(v, t):
+        return paneid.retire(v, was(t)) if cut is None or not t or t < cut else v
+    n = 0
+    for x in d["lines"]:
+        w, h, u = x.get("where") or {}, x.get("holder"), x.get("until") or {}
+        nh = st(h, x.get("hsince") or x["t"])
+        if nh != h:
+            n += 1
+            nm = x.get("hname") or names.get(h) or (w.get("name") if w.get("pid") == h else "")
+            if nm:
+                x["hname"] = _clean1(nm, 60)
+            x["holder"] = nh
+        for k in ("pid", "by"):
+            if k in w:
+                w[k] = st(w[k], x["t"])
+        x["by"], x["upd_by"] = st(x.get("by"), x["t"]), st(x.get("upd_by"), x.get("upd"))
+        if u.get("kind") == "idle":                 # set when? its history says; not there any more: long ago
+            t = next((y["t"] for y in reversed(x.get("hist", [])) if u.get("text", "?") in y.get("text", "")), 0)
+            u["pid"] = st(u.get("pid"), t)
+        for y in x.get("hist", []):
+            y["by"] = st(y.get("by"), y.get("t"))
+    d["srv"] = srv
+    return n
+
+
 class Ledger:
+    server = staticmethod(lambda: "")              # the tmux server running now (paneid.server); "" : can't tell, no check
+    names = staticmethod(lambda srv: ({}, ""))     # ({pane id: name} under the server before srv, that server)
+
     def __init__(self, path):
         self.path = path
         self.log = re.sub(r"\.json$", "", path) + ".jsonl"
@@ -297,6 +341,10 @@ class Ledger:
                 except (OSError, ValueError):
                     d = {"seq": 0, "lines": [], "seen": 0}
                 evs = []
+                srv = self.server()                # asked under the lock, so an older answer never overrules a newer one
+                if srv and srv != d.get("srv"):
+                    n = retire(d, srv, *self.names(srv))
+                    evs.append({"ev": "server", "srv": srv, "gone": n})
                 r = fn(d, evs)
                 now = time.time()
                 keep = [x for x in d["lines"] if x["state"] in OPEN or now - x.get("upd", now) < KEEP_DONE]
@@ -313,6 +361,12 @@ class Ledger:
                 return r
             finally:
                 fcntl.flock(lk, fcntl.LOCK_UN)
+
+    def sync(self):
+        """before reading: another tmux server's session ids are marked gone (nothing is written when it is the same one)"""
+        srv = self.server()
+        if srv and srv != self.load().get("srv") and os.path.exists(self.path):
+            self.mut(lambda d, evs: None)
 
     def get(self, lid):
         return next((x for x in self.load()["lines"] if x["id"] == lid), None)
@@ -374,17 +428,17 @@ def _where_text(w):
     if k == "copilot":
         return "the " + (f"{w.get('name') or w.get('cop')} project copilot" if w.get("cop") else "main copilot") + " panel"
     if k == "session":
-        return f"{w.get('pid')} " + (f"“{w['name']}” " if w.get("name") else "") + "reply box"
+        return f"{paneid.show(w.get('pid'))} " + (f"“{w['name']}” " if w.get("name") else "") + "reply box"
     if k == "terminal":
-        return f"{w.get('pid')} " + (f"“{w['name']}” " if w.get("name") else "") + "terminal"
+        return f"{paneid.show(w.get('pid'))} " + (f"“{w['name']}” " if w.get("name") else "") + "terminal"
     if k == "filed":
-        return "a line filed by " + str(w.get("by") or "a copilot")
+        return "a line filed by " + paneid.show(w.get("by") or "a copilot")
     return k or "?"
 
 
 def holder_live(h, alive):
-    """a session holder is live while alive(pid) says so; a copilot always is"""
-    return not str(h or "").startswith("%") or alive(h)
+    """a session holder is live while alive(pid) says so, and never when it was another tmux server's; a copilot always is"""
+    return not str(h or "").startswith("%") or (paneid.live(h) and alive(h))
 
 
 def apply(L, op, by, alive=lambda pid: True, now=None, home_cop=None, repo_dirs=None):
@@ -399,7 +453,8 @@ def apply(L, op, by, alive=lambda pid: True, now=None, home_cop=None, repo_dirs=
     repo_dirs(x, by) → folders to resolve a bare-sha proof in (default_repo_dirs). The note carries the line's state,
     its until text and the resolved proof URL"""
     now = now or time.time()
-    res = {}
+    res, ask = {}, alive
+    alive = lambda h: holder_live(h, ask)
 
     def fn(d, evs):
         if op.get("new"):
@@ -451,16 +506,14 @@ def apply(L, op, by, alive=lambda pid: True, now=None, home_cop=None, repo_dirs=
                                  + f" since {time.strftime('%H:%M', time.localtime(x.get('hsince') or x['t']))} ({show_state(x['state'])})"
                                  + ": ask its holder or the copilot to hand it over")
             if h != by:
-                x["holder"], x["hsince"] = by, now
-                x.pop("hname", None)
+                _hold(x, by, now)
                 _hist(x, by, f"taken from {h}", now)
             if x["state"] == "noask":
                 x["state"] = "doing"
             evs.append({"ev": "take", "id": x["id"], "by": by, "from": h})
         if op.get("release"):
             back = "copilot" + (f":{x['cop']}" if x.get("cop") else "")
-            x["holder"], x["hsince"] = back, now
-            x.pop("hname", None)
+            _hold(x, back, now)
             _hist(x, by, f"released to {back}" + (f": {_clean1(op.get('note'), 200)}" if op.get("note") else ""), now)
             evs.append({"ev": "release", "id": x["id"], "by": by})
         _set(d, x, op, by, now, alive, evs, res, repo_dirs)
@@ -471,6 +524,12 @@ def apply(L, op, by, alive=lambda pid: True, now=None, home_cop=None, repo_dirs=
             res["until"] = x["until"]["text"]
     L.mut(fn)
     return res
+
+
+def _hold(x, h, now):
+    x["holder"], x["hsince"] = h, now
+    x.pop("hname", None)
+    x.pop("gone", None)
 
 
 def _cop_of(by):
@@ -494,8 +553,7 @@ def _set(d, x, op, by, now, alive, evs, res, repo_dirs=None):
             old = x.get("holder")
             if str(by).startswith("%") and str(old).startswith("%") and old != by and alive(old) and x["state"] in OPEN:
                 raise ValueError(f"{x['id']} is held by {old}: only its holder or a copilot can hand it over")
-            x["holder"], x["hsince"] = h, now
-            x.pop("hname", None)
+            _hold(x, h, now)
             ch.append(f"holder {old} → {h}")
     if op.get("hname"):
         x["hname"] = _clean1(op["hname"], 60)
@@ -627,7 +685,7 @@ def cond_met(c, look, now):
         return bool((look("host", c["host"]) or {}).get("up")), f"{c['host']} is up"
     if k == "idle":
         st = (look("idle", c["pid"]) or {}).get("state")
-        return st in ("idle", "gone"), f"{c['pid']} is {st or '?'}"
+        return st in ("idle", "gone"), f"{paneid.bare(c['pid'])} is {st or '?'}"
     if k == "line":
         st = (look("line", c["line"]) or {}).get("state")
         return st in ("done", "merged", "split", "noask"), f"{c['line']} is {st or '?'}"
@@ -643,14 +701,14 @@ def tick(L, look, now=None, alive=lambda pid: True):
     for x in d["lines"]:
         if x["state"] not in OPEN:
             continue
+        h = x.get("holder", "")
+        if not holder_live(h, alive):               # first: whatever else woke the line, it is its copilot's by then
+            work.append(("gone", x["id"], h))
         for p in x.get("proof", []):
             if p.get("status") in ("checking", "pending") and now - p.get("checked", 0) >= (60 if p["status"] == "pending" else 0):
                 work.append(("proof", x["id"], p["url"]))
         if x["state"] == "waiting" and x.get("until") and x["until"].get("kind") != "text":
             work.append(("cond", x["id"], None))
-        h = x.get("holder", "")
-        if str(h).startswith("%") and not alive(h):
-            work.append(("gone", x["id"], h))
         idle = now - x.get("upd", x["t"])
         if x["state"] != "waiting" or (x.get("until") or {}).get("kind") == "text":
             if idle > STALE_OWNER and not x.get("stale"):
@@ -686,14 +744,20 @@ def tick(L, look, now=None, alive=lambda pid: True):
                                     v, w2, ex = proof_verdict(p, look)
                                     _proof_apply(L, lid, p["url"], v, w2, ex, now, wakes)
             elif kind == "gone":
+                old = paneid.gone(arg)
+
                 def f(y, h=arg):
                     if y.get("holder") != h:
                         return False
-                    y["holder"], y["hsince"] = "copilot" + (f":{y['cop']}" if y.get("cop") else ""), now
-                    y.pop("hname", None)
+                    nm = y.get("hname") or ""
+                    _hold(y, "copilot" + (f":{y['cop']}" if y.get("cop") else ""), now)
+                    y["gone"] = {"pid": h, "t": now, **({"name": nm} if nm else {})}
                     return True
-                if baton_set(L, lid, f, f"holder {arg} closed: back to its copilot", now):
-                    wakes.append(_wake(L.get(lid), f"its holder {arg} closed"))
+                if baton_set(L, lid, f, f"holder {arg} " + ("is gone (the tmux server restarted)" if old else "closed")
+                             + ": back to its copilot", now):
+                    y = L.get(lid)
+                    wakes.append({**_wake(y, "its holder " + (was_text(y) + " is gone (the tmux server restarted)" if old
+                                                              else f"{arg} closed")), "gone": arg})
             elif kind == "stale":
                 baton_set(L, lid, lambda y: not y.get("stale") and (y.update(stale=True) or True),
                           "stale: no update for 48 h (shown to the owner as needing them)", now, touch=False)
@@ -739,6 +803,12 @@ def _wake(x, why):
             "words": _clean1(x.get("part") or x["words"], 160)}
 
 
+def was_text(x):
+    """the session that held this line until it ended: '%6 “no-ms drain”' ('' : its holder didn't end)"""
+    g = x.get("gone") or {}
+    return paneid.bare(g.get("pid")) + (f" “{g['name']}”" if g.get("name") else "") if g else ""
+
+
 def match(L, text, n=5):
     """open lines whose words share the most words with text"""
     ws = set(re.findall(r"[a-z0-9#]{3,}", str(text).lower()))
@@ -759,10 +829,11 @@ def line_text(x, now=None, full=True):
     if x["state"] == "waiting" and x.get("until"):
         st += " " + x["until"]["text"] + (" (no machine check: give it a real condition)" if x["until"]["kind"] == "text" else "")
     pr = [p for p in x.get("proof", [])]
-    s = (f"- {x['id']} [{st}] held by {h}{' “' + x['hname'] + '”' if x.get('hname') else ''} · "
+    s = (f"- {x['id']} [{st}] held by {paneid.show(h)}{' “' + x['hname'] + '”' if x.get('hname') else ''}"
+         + (f" (its session {was_text(x)} is gone)" if x.get("gone") and x["state"] in OPEN else "") + " · "
          f"{time.strftime('%d %b %H:%M', time.localtime(x['t']))} in {_where_text(x.get('where'))}"
          + ("" if x.get("by") == "owner" else " (not the owner's words)" if (x.get("where") or {}).get("kind") == "filed"
-            else f" (filed by {x.get('by')}, not the owner's words)") + ": "
+            else f" (filed by {paneid.show(x.get('by'))}, not the owner's words)") + ": "
          + "“" + (x["words"] if full else _clean1(x["words"], 90)) + "”")
     if x.get("part"):
         s += f" → part: {x['part']}"
@@ -783,6 +854,25 @@ def _home():
     return os.path.join(os.environ.get("TOKENBATON_HOME") or os.path.expanduser("~/.claude-accounts"), "copilot", "asks.json")
 
 
+def _tmux_args():
+    sock = os.environ.get("TOKENBATON_TMUX_SOCKET", "").strip()
+    return ("-L", sock) if sock else ()
+
+
+def prev_names(home, srv):
+    """({pane id: name} under the tmux server before srv, that server): baton's names file, or what it kept of the last one
+    when the server changed"""
+    for f in ("board-web.json", "board-web.prev.json"):
+        try:
+            with open(os.path.join(home, f)) as fh:
+                d = json.load(fh)
+            if d.get("server") and d["server"] != srv:
+                return {p: e.get("label") or "" for p, e in d["panes"].items()}, d["server"]
+        except (OSError, ValueError, KeyError, AttributeError):
+            pass
+    return {}, ""
+
+
 def _alive_pane(pid):
     sock = os.environ.get("TOKENBATON_TMUX_SOCKET", "").strip()
     try:
@@ -801,6 +891,8 @@ def main(argv):
         me = args[i + 1] if i + 1 < len(args) else ""
         del args[i:i + 2]
     L = Ledger(_home())
+    L.server = lambda: paneid.server(_tmux_args())
+    L.names = lambda srv: prev_names(os.path.dirname(os.path.dirname(L.path)), srv)
     if not args or args[0] in ("-h", "--help", "help"):
         print(__doc__.strip())
         return 0
@@ -811,6 +903,7 @@ def main(argv):
         print("tokenbaton-asks: run it inside a tmux session (TMUX_PANE), or pass --as %N", file=sys.stderr)
         return 2
     try:
+        L.sync()
         if cmd == "list":
             alll, mine = flag("--all"), flag("--mine")
             xs = [x for x in L.load()["lines"] if (alll or x["state"] in OPEN) and (not mine or x.get("holder") == me)]
@@ -826,7 +919,7 @@ def main(argv):
                 return 1
             print(line_text(x))
             for h in x.get("hist", []):
-                print(f"  {time.strftime('%d %b %H:%M', time.localtime(h['t']))} {h['by']}: {h['text']}")
+                print(f"  {time.strftime('%d %b %H:%M', time.localtime(h['t']))} {paneid.show(h['by'])}: {paneid.show(h['text'])}")
             return 0
         if cmd == "find":
             xs = match(L, " ".join(rest))
@@ -839,7 +932,7 @@ def main(argv):
             take = flag("--take")
             anyway = flag("--anyway")
             text = " ".join(rest)
-            held = [x for x in match(L, text) if str(x.get("holder", "")).startswith("%") and x["holder"] != me and _alive_pane(x["holder"])]
+            held = [x for x in match(L, text) if paneid.live(x.get("holder")) and x["holder"] != me and _alive_pane(x["holder"])]
             if held and not anyway:
                 print("these open lines look like the same work and another session holds them:", file=sys.stderr)
                 for x in held:

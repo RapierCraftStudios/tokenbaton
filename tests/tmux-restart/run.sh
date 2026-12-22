@@ -4,6 +4,7 @@
 # kills that server and restarts the unit (a scratch copy of tokenbaton-tmux.service).
 #   - the timer outlives the pane it was launched from; the new server is in its own scope, session '0' exists
 #   - baton, not restarted, sees the new server's panes and opens a session in it
+#   - trackers, tasks, ledger lines and tiles of the old %1 say it is gone; none of them is about the new %1
 #   - names, groups and archived flags of the old server's panes are not put on the new panes with the same ids
 # Never touches the default socket, the real unit or the real baton.   nice -n19 ionice -c3 tests/tmux-restart/run.sh
 set -u
@@ -30,6 +31,18 @@ systemctl --user start "$ID-tmux.service"            # active, server left alone
 old=$(T display-message -p '#{pid}')
 mkdir -p "$H/panes"; printf '#!/bin/sh\nexec sleep 9999\n' >"$H/fake"; chmod +x "$H/fake"
 echo '{"panes": {"%1": {"label": "old one", "group": "old group", "archived": true}, "%2": {"label": "old two"}}}' >"$H/board-web.json"
+mkdir -p "$H/copilot"
+python3 - "$ROOT" "$H" <<'PY'
+import importlib.machinery, importlib.util, json, os, sys, time
+root, h, t = sys.argv[1], sys.argv[2], time.time()
+w = lambda f, d: json.dump(d, open(os.path.join(h, f), "w"))
+w("copilot/trackers.json", {"seq": 1, "trackers": [{"id": "k1", "title": "a job", "stages": [], "stage": "", "status": "on track", "eta": "", "note": "", "since": t,
+  "upd": t, "upd_by": "copilot", "links": {"sessions": ["%1"], "tasks": [], "watches": [], "prs": [], "runs": [], "urls": []}, "hist": []}], "pending": []})
+w("baton-ws.json", {"ws": {"tabs": [{"id": "t1", "name": "Main", "slots": [{"pin": "%1", "cur": "%1"}]}], "tab": "t1"}, "t": t, "dev": "d"})
+L = importlib.machinery.SourceFileLoader("asks", root + "/bin/tokenbaton-asks")
+A = importlib.util.module_from_spec(importlib.util.spec_from_loader("asks", L)); L.exec_module(A)
+A.capture(A.Ledger(h + "/copilot/asks.json"), "finish the job", {"kind": "session", "pid": "%1", "name": "old one"}, "%1")
+PY
 systemd-run --user --quiet --collect --unit "$ID-baton" -E TOKENBATON_HOME="$H" -E TOKENBATON_BOARD_TEST=1 \
     -E TOKENBATON_TMUX_SOCKET="$ID" -E TOKENBATON_TMUX_UNIT="$ID-tmux.service" -E TOKENBATON_TEST_LAUNCH="$H/fake" \
     -E TOKENBATON_BOARD_AUTOLABEL=0 -E TOKENBATON_TRACK_GH=0 -E TOKENBATON_ASKS_LOOP=0 -E BATON_STT_AUTOFETCH=0 -E PATH="$PATH" \
@@ -54,6 +67,18 @@ check "baton opens a session in the new server" 'T list-panes -a -F "#{pane_id}"
 check "... with a pane id the old server had used" '[ "$new" = %1 ]' "$new"
 check "... its own name, not archived, no old group" 'meta | grep -qF "{\"%1\": {\"auto\": false, \"label\": \"restored\"}}"' "$(meta)"
 check "the old names are kept aside" 'grep -q "old two" "$H/board-web.prev.json"'
+left() { python3 - "$H" <<'PY'
+import json, re, sys
+h = sys.argv[1]
+j = lambda f: json.load(open(f"{h}/{f}"))
+k = j("copilot/trackers.json")["trackers"][0]
+print("tracker", k["links"]["sessions"], "| note", k["note"], "| ledger", [x["holder"] for x in j("copilot/asks.json")["lines"]],
+      "| tiles", [s["pin"] for t in j("baton-ws.json")["ws"]["tabs"] for s in t["slots"]], "| server", j("baton-tmux-server.json")["srv"])
+PY
+}
+check "the tracker's session is the old server's, and its note says it is gone" 'left | grep -qE "tracker ..%1@[0-9]+.. \| note its session %1@[0-9]+ .*is gone"' "$(left)"
+check "the ledger line and the tile too" 'left | grep -qE "ledger ..%1@[1-9][0-9]+.. \| tiles ..%1@[1-9][0-9]+.."' "$(left)"
+check "the record names the new server" 'left | grep -q ":$n$"' "$(left)"
 check "baton was not restarted" '[ "$(systemctl --user show -p MainPID --value $ID-baton)" = "$bpid" ]'
 echo; [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; journalctl --user -u "$ID-baton" --no-pager -n 30; }
 exit $((fails > 0))

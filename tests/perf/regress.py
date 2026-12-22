@@ -17,7 +17,7 @@ WARM_S, SOAK_S = 20, 40
 
 # name: (limit, "max" or "min", unit)    # measured on Legion, 2026-12-22 (main at 12a7c4b, runs alone and three at a time)
 BUDGET = {
-    "scan CPU": (180, "max", "ms a scan with the reply made from it, tmux's share included"),        # 149-155
+    "scan CPU": (110, "max", "ms a scan with the reply made from it, tmux's share included"),        # 75-77 (163-165 before panes were kept between scans)
     "server CPU, one idle page": (42, "max", "% of a core"),                                         # 19-30
     "reply, whole": (750, "max", "kB"),                                                              # 666
     "reply, whole, gzip": (34, "max", "kB"),                                                         # 28

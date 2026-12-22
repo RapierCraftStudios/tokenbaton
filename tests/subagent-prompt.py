@@ -30,7 +30,7 @@ def fake_tmux(*a):
     if a[0] == "list-sessions":
         return "x"
     if a[0] == "list-panes":
-        return "\n".join(f"{p}\t0.{i}\t/home/u/p\t{1000 + i}" for i, p in enumerate(SCREENS))
+        return "\n".join(f"{p}\t0.{i}\t/home/u/p\t{1000 + i}\t1:1" for i, p in enumerate(SCREENS))
     if a[0] == "capture-pane":
         return SCREENS[a[a.index("-t") + 1]]
     if a[0] == "send-keys":
@@ -154,12 +154,17 @@ c = bw.cop_card({"do": "key", "to": "%1", "key": "1"}, {"%1": s})
 check("…and is still refused when no prompt is on screen", c.get("invalid") == "that session isn't waiting on a prompt", c)
 
 # (5) cost, relative to what a poll already does for that pane (board.scan of it), so a busy machine can't flake it
+def first_look():                          # a pane whose text is new: an unchanged one costs next to nothing
+    board._caps.clear(), board.chrome.cache_clear(), board._unsgr.cache_clear()
+    board.scan()
+
+
 for name, text in (("prompt", p148 + "\n" + fx["subagent"]), ("no prompt", p148)):
     SCREENS.clear(); HOOKS.clear(); SCREENS["%1"] = text; HOOKS["%1"] = ("idle", datetime.datetime.now())
     scr = [l.rstrip() for l in board.unlink(text.split("\n"))]
     n, best = 200, {}
     for _ in range(5):
-        for k, f in (("prompt_at", lambda: board.prompt_at(scr)), ("scan", lambda: board.scan())):
+        for k, f in (("prompt_at", lambda: board.prompt_at(scr)), ("scan", first_look)):
             t = time.perf_counter()
             for _ in range(n):
                 f()

@@ -114,6 +114,12 @@ try:
             check("  its watch ends: the card leaves at the next build, expired with the reason",
                   not tray(iid) and status(iid) == "expired" and bw.ds().get(iid)["reason"] == "watch already ended", bw.ds().get(iid))
             check("  …an old page's click on it still succeeds", approve({"do": "unwatch", "id": w, "item": iid}).get("ok") is True)
+            # taken back while its watch runs: a click must not stop the watch
+            w = f"w{n}4"
+            watch(w); iid = propose({"do": "unwatch", "id": w}, cop, wake); card = tray(iid)["card"]
+            bw.ds().transition(iid, "retracted", by="copilot", reason="keep it")
+            r = approve({**card, "item": iid})
+            check("  taken back while its watch runs: refused, the watch goes on", "not run" in str(r.get("body")) and w in bw.watches_active(), r)
             check("  …and the copilot is told", "watch already ended" in bw.dec_changes_section(time.time() - 60, cop))
     ap = [d for d in map(json.loads, open(bw.COP_LOG)) if d.get("ev") == "approve"]
     check("automatic-update approvals are in the log once each (the page doesn't log those)", len(ap) == 6 and all(d["card"].get("wake") for d in ap), len(ap))

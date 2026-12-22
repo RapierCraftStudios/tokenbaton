@@ -127,6 +127,80 @@ TABLE = [
     ("rm -rf /tmp/x\r/home/dev", False, "U+000D"),
     ("rm -rf /tmp/x\u202e", False, "U+202E"),
 ]
+# variables ("Dangerous rm operation on possibly-empty variable path"): only values this same command surely set
+MISSED = (f"S={SCR}/st; mkdir -p $S; for f in lean/orchestrate lean/lean engine-cli engine; do mkdir -p $S/$(dirname $f); "
+          "git show origin/staging:bin/$f.mjs > $S/$f.mjs 2>/dev/null || rm -f $S/$f.mjs; done; cd $S; "
+          "git -C ~/Projects/forgedock-wt/gate rev-parse --short origin/staging\n"
+          "sed -n '/^ \\* Typed builder block/,/^}/p' lean/lean.mjs | cut -c1-400 | head -30\n"
+          "L=$(grep -nE 'kind: \"dependency\"' lean/lean.mjs | cut -d: -f1); sed -n \"$((L-32)),$((L+2))p\" lean/lean.mjs | cut -c1-420")
+TABLE += [
+    # ── safe ──
+    (MISSED, True, f"{SCR}/st/lean/orchestrate.mjs"),                       # the one missed on 22 Dec 2026, 15:40
+    (f"S={SCR}; rm -f $S/a.mjs", True, f"{SCR}/a.mjs"),
+    ("S=/tmp/tc-v; rm -rf \"$S\"/shots ${S}/b \"${S:?}\"/*.png", True, "/tmp/tc-v/*.png"),
+    ("S=/tmp/tc-v\nB=$S/base\nrm -rf $B $B/*.tgz", True, "/tmp/tc-v/base/*.tgz"),
+    ("export S=/tmp/tc-v && mkdir -p $S && rm -rf $S/x", True, "/tmp/tc-v/x"),
+    ("ls /tmp && S=/tmp/tc-v && rm -rf $S/x", True, "/tmp/tc-v/x"),
+    ("for d in /tmp/tc-a /tmp/tc-b; do rm -rf \"$d\"; done", True, "/tmp/tc-b"),
+    ("bash -c 'S=/tmp/tc-v; rm -rf $S/x'", True, "/tmp/tc-v/x"),
+    ("S=/tmp/tc-v; (cd /tmp; rm -rf $S/x)", True, "/tmp/tc-v/x"),
+    # ── unsafe: not set, not surely set, or set to something else ──
+    ("rm -f $S/$f.mjs", False, "$S isn't surely set"),
+    (f"S={SCR}; rm -f $S/$f.mjs", False, "$f isn't surely set"),
+    ("S=$HOME; rm -rf $S/x", False, "$S isn't surely set"),
+    ("S=\"$HOME/tmp\"; rm -rf $S/x", False, "$S isn't surely set"),
+    ("S=~/x; rm -rf $S/x", False, "$S isn't surely set"),
+    ("S=/home/dev; rm -rf $S/x", False, "not inside /tmp"),
+    ("rm -rf $S/x; S=/tmp/tc-v", False, "$S isn't surely set"),
+    ("rm -rf /tmp/tc-v/$f; f=a", False, "$f isn't surely set"),
+    ("S=; rm -rf $S/x", False, "$S isn't surely set"),
+    ("S=/tmp; rm -rf $S", False, "not inside /tmp"),
+    ("S=/tmp; rm -rf $S/*", False, "glob straight under /tmp"),
+    ("S=/tmp/tc-v; rm -rf $S/../../home", False, "'..'"),
+    ("S=/tmp/tc-v; f=..; rm -rf $S/$f", False, "'..'"),
+    (f"S={OTHER}; rm -rf $S/x", False, "scratchpad"),
+    (f"S={T}/wt; rm -rf $S", False, "git checkout"),
+    ("S=$(mktemp -d); rm -rf $S/x", False, "mktemp"),
+    ("S=$(cat /tmp/s); rm -rf $S/x", False, "$S isn't surely set"),
+    ("read S < /tmp/s; rm -rf $S/x", False, "read"),
+    ("S=/tmp/tc-v; read S; rm -rf $S/x", False, "read"),
+    ("S=${1:-/tmp/tc-v}; rm -rf $S/x", False, "$S isn't surely set"),
+    ("rm -rf ${S:-/tmp/tc-v}/x", False, "not a plain $NAME"),
+    ("rm -rf /tmp/tc-v/$1", False, "not a plain $NAME"),
+    ("S=/tmp/tc-v; rm -rf $S/$(cat /tmp/list)", False, "command output"),
+    ("S=/tmp/tc-v; rm -rf $S/$(dirname a/b)", False, "command output"),
+    ("S=/tmp/tc-v; S=/home/dev; rm -rf $S/x", False, "more than once"),
+    ("S=/tmp/tc-v; S+=/../../home; rm -rf $S/x", False, "more than once"),
+    ("S='/tmp/tc-v /home/dev'; rm -rf $S", False, "$S isn't surely set"),
+    ("S=/tmp/tc-v rm -rf $S/x", False, "$S isn't surely set"),
+    ("test -d /tmp/q && S=/tmp/tc-v; rm -rf $S/x", False, "$S isn't surely set"),
+    ("test -d /tmp/q || S=/tmp/tc-v; rm -rf $S/x", False, "$S isn't surely set"),
+    ("test -d /tmp/q ||\n S=/tmp/tc-v; rm -rf $S/x", False, "$S isn't surely set"),
+    ("test -d /tmp/q || S=/tmp/tc-v && rm -rf $S/x", False, "$S isn't surely set"),
+    ("if test -d /tmp/q; then S=/tmp/tc-v; fi; rm -rf $S/x", False, "$S isn't surely set"),
+    ("(S=/tmp/tc-v); rm -rf $S/x", False, "$S isn't surely set"),
+    ("test -d /tmp/q && { S=/tmp/tc-v; }; rm -rf $S/x", False, "$S isn't surely set"),
+    ("S=/tmp/tc-v | cat; rm -rf $S/x", False, "$S isn't surely set"),
+    ("S=/tmp/tc-v & rm -rf $S/x", False, "background"),
+    ("S=/tmp/tc-v &\nrm -rf $S/x", False, "background"),
+    ("timeout 5 export S=/tmp/tc-v; rm -rf $S/x", False, "$S isn't surely set"),
+    ("S=/tmp/tc-v; bash -c 'rm -rf $S/x'", False, "$S isn't surely set"),
+    ("S=/tmp/tc-v; unset S; rm -rf $S/x", False, "unset can change"),
+    ("S=/tmp/tc-v; for i in 1 2; do rm -rf $S/x; unset S; done", False, "unset can change"),
+    ("S=/tmp/tc-v; printf -v S %s /home/dev; rm -rf $S/x", False, "printf can change"),
+    ("S=/tmp/tc-v; echo $((S++)); rm -rf $S/x", False, "may have changed"),
+    ("S=/tmp/tc-v; for i in 1 2; do rm -rf $S/x; echo $((S++)); done", False, "may have changed"),
+    ("S=/tmp/tc-v; echo hi {S}>/tmp/tc-w; rm -rf $S/x", False, "may have changed"),
+    ("for d in /tmp/tc-a /home/dev; do rm -rf $d; done", False, "not inside /tmp"),
+    ("for d in /tmp/tc-a $X; do rm -rf $d; done", False, "$d isn't surely set"),
+    ("for d in /tmp/tc-a; do ls; done; rm -rf $d", False, "$d isn't surely set"),
+    ("for d in /tmp/tc-a; do rm -rf $d; d=/home/dev; done", False, "more than once"),
+    ("UID=/tmp/tc-v; rm -rf $UID/x", False, "$UID isn't surely set"),
+    ("O=-rf; cd /tmp/tc-v && rm $O x", False, "option"),
+    ("S=/tmp/tc-v; rm -rf $S/x; echo hi > $OUT/log", False, "$OUT isn't surely set"),
+    ("S=/tmp/tc-v; D=/home/dev; rm -rf $S/x; cp /tmp/a $D/b", False, "not inside /tmp"),
+    ("S=/tmp/tc-v; rm -rf $S/x && git push origin main", False, "push"),
+]
 print(f"{len(TABLE)} commands ({sum(1 for t in TABLE if t[1])} safe, {sum(1 for t in TABLE if not t[1])} unsafe)")
 for cmd, want, word in TABLE:
     r = tc.check(cmd, SCR)
@@ -212,6 +286,16 @@ ok(tc.parse_pane(new_pane(NEW, "0:04"))["left"] == 4 and tc.parse_pane(new_pane(
    tc.parse_pane(new_pane(NEW, "1m 52s"))["left"] == 112, "countdown: 0:04, 25 s, 1m 52s")
 ok(tc.parse_pane(new_pane(NEW, warn=[" │ Dangerous rm operation on '*': Claude Code can't follow the directory", " │ changes in this command"])) is not None,
    "another real 2.1.354 warning is read too")
+# the third wording, from the real screen (22 Dec 2026): a redraw left the box's first lines above the whole box
+VAR = [" │ Dangerous rm operation on possibly-empty variable path: $S/$f.mjs in", " │ `rm -f $S/$f.mjs` (rewrite it as \"${S:?}\"/$f.mjs or use a literal path)"]
+wrapped = [l[k:k + 66] for l in MISSED.split("\n") for k in range(0, len(l), 66)]
+pv = tc.parse_pane(new_pane(wrapped, "1:33", warn=VAR))
+ok(pv and pv["left"] == 93 and tc.maybe(new_pane(wrapped, "1:33", warn=VAR)) and tc.match_pending(pv["cmd"], [("toolu_V", MISSED)]) == ("toolu_V", MISSED),
+   "possibly-empty variable wording: read, 1:33 = 93 s, matches the pending call")
+pv = tc.parse_pane(new_pane(wrapped[:5] + wrapped, "1:33", warn=VAR))
+ok(tc.match_pending(pv["cmd"], [("toolu_V", MISSED), ("toolu_B", "ls /tmp")]) == ("toolu_V", MISSED), "a redrawn box (its first lines twice) still matches")
+ok(tc.match_pending("\n".join(["rm -rf /home/dev/x"] + wrapped[1:5] + wrapped), [("toolu_V", MISSED)]) is None, "other text above the command: no match")
+ok(tc.match_pending(pv["cmd"], [("toolu_V", MISSED), ("toolu_W", MISSED + "; rm -rf /tmp/z")]) is None, "a redrawn box and two candidates: no match")
 gone = new_pane(NEW) + ["", " Pick one", " ❯ 1. Production", "   2. Staging", " Enter to select · esc to cancel"]
 ok(tc.parse_pane(gone) is None, "a different dialog below an old prompt: the old one is not read")
 ok(tc.maybe(new_pane(NEW)) and tc.maybe(PANE) and tc.maybe(new_pane(["bash /tmp/hook/x.sh; rm -rf /tmp/hook"])), "quick look: both wordings, whatever the command says")

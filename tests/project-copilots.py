@@ -99,6 +99,11 @@ with bw._auto_lock:
     bw.pcop_tag_q()
 check("closing a copilot sends its queued events back to main", all(e.get("cop", "") == "" for e in bw._auto_q if e.get("id") == "%3"))
 S = bw.pcop_open(f"{PROJ}/Studio", "Studio")
+# queued after the loop's last routing, before main's wake takes its events (seen live in tests/projcop 2026-12-22): unmarked
+bw._auto_q[:] = [{"t": NOW, "kind": "move", "id": "%4", "cop": ""}, {"t": NOW, "kind": "move", "id": "%1"}, {"t": NOW, "kind": "move", "id": "%2", "goal": "g1", "cop": ""}]
+took = bw.auto_take_main()
+check("main's wake takes only its own events, not a project session's just queued", [e["id"] for e in took] == ["%4"], took)
+check("that one waits for its copilot; the goal's stays", [(e["id"], e["cop"]) for e in bw._auto_q] == [("%1", A["key"]), ("%2", "")], bw._auto_q)
 bw._auto_q[:] = []
 bw.watches = lambda mut=None: {"watches": []}
 
@@ -433,6 +438,8 @@ with bw.cop_in(A):
 m5 = bw._auto_q[-1]["task"]
 with bw.cop_in(None):
     bw.auto_since()
+    check("folded into the receiver's user turn: on its way until that turn ends", rec(m5).get("status") == "queued", rec(m5))
+    bw.auto_since_done()
 check("folded into the receiver's user turn: delivered", rec(m5).get("status") == "delivered", rec(m5))
 check("the page gets the records with the auto feed", isinstance(bw.auto_feed().get("msgs"), list))
 bw._auto_q[:] = []
