@@ -3728,8 +3728,8 @@ function labsHTML(it, mi, S = labS()) {
 }
 // a copilot-to-copilot message's fate, under the reply that sent it (owner, 2026-12-18: three vanished without a word):
 // on its way, delivered, still waiting and why, or failed and why. The records come with the auto feed (AUTO.feed.msgs).
-function msgLine(id, to) {
-  const m = (AUTO.feed?.msgs || []).find(m => m.id === id) || {id, to, status: "queued"}, who = named(m.to || to || "the other copilot");
+function msgLine(id, to, why) {                   // why: refused at once, as its note says, before its record arrives
+  const m = (AUTO.feed?.msgs || []).find(m => m.id === id) || {id, to, why, status: why ? "failed" : "queued"}, who = named(m.to || to || "the other copilot");
   const hm = t => t ? new Date(t * 1000).toTimeString().slice(0, 5) : "";
   const late = m.status === "queued" && m.t && Date.now() / 1000 - m.t > 600;
   const [cls, t] = m.status === "failed" ? ["bad", `✕ message to ${who} failed: ${m.why || "not delivered"}`]
@@ -3743,8 +3743,8 @@ function msgLine(id, to) {
 function msgsHTML(it) {
   const ids = it.msgs || it.activity?.msgs || [], notes = it.copnotes || it.activity?.copnotes || [];
   const bad = notes.filter(n => /^copilot \S+ failed: /.test(n));
-  const to = id => (notes.map(n => n.match(/^message (\w+) to (.+?) queued/)).find(m => m && m[1] === id) || [])[2];   // before its record arrives
-  return ids.map(id => msgLine(id, to(id))).join("") + bad.map(n => `<div class="cmsg bad" role="status">✕ ${esc(n)}</div>`).join("");
+  const of = id => notes.map(n => n.match(/^message (\w+) to (.+?) (?:queued|failed: (.*))/s)).find(m => m && m[1] === id) || [];   // before its record arrives
+  return ids.map(id => msgLine(id, of(id)[2], of(id)[3])).join("") + bad.map(n => `<div class="cmsg bad" role="status">✕ ${esc(n)}</div>`).join("");
 }
 // a refused track block: its own red line, like a failed card or message (a grey note was easy to miss: pa233-k67, 2026-12-19)
 function trkFailHTML(it) {

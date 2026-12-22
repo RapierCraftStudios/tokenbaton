@@ -5206,10 +5206,14 @@ def pcop_close(ref):
     if not e:
         raise ValueError("no such project copilot")
     pcops(lambda val: val.__setitem__(slice(None), [x for x in val if x["key"] != e["key"]]))
-    with _auto_lock:                                  # its queued events go back to the main copilot
+    with _auto_lock:                                  # its queued events go back to the main copilot; messages to it fail
+        lost = {pcop_rid(ev) for ev in _auto_q if ev.get("cop") == e["key"] and ev.get("kind") == "msg"}
+        _auto_q[:] = [ev for ev in _auto_q if not (ev.get("cop") == e["key"] and ev.get("kind") == "msg")]
         for ev in _auto_q:
             if ev.get("cop") == e["key"]:
                 ev.pop("cop", None)
+    for rid in lost:
+        pcop_mrec(rid, status="failed", why=f"not delivered: the {e.get('name')} copilot was closed", at=time.time())
     _scan_kick.set()
     return e
 
@@ -5467,7 +5471,13 @@ def pcop_section():
     dec = decisions_public()
     return ("PROJECT COPILOTS (open; each owns its folder's sessions: their wake events go to it, not to you, and its "
             "cards reach the owner through your approval rules; message one with {\"do\": \"copilot\", \"op\": \"message\", "
-            "\"to\": \"<key or folder>\", \"text\": \"...\"}):\n" + "\n".join(pcop_status(e, ss, info, dec) for e in val))
+            "\"to\": \"<key, name or folder>\", \"text\": \"...\"}):\n" + "\n".join(pcop_status(e, ss, info, dec) for e in val))
+
+
+def pcop_others():
+    """OTHER COPILOTS, in a project copilot's prompt: who it can message, names and keys only"""
+    return ("OTHER COPILOTS (message one by key or name): main"
+            + "".join(f", {e.get('name')} ({e['key']})" for e in pcops() if e["key"] != cop_key()))
 
 
 def pcop_public():
@@ -5523,11 +5533,13 @@ above holds, with these differences:
 - Your cards don't go straight to the owner: the main copilot's approval rules route them (standing and learned
   approvals run by themselves; the rest waits in the owner's Decisions tray tagged {name}). Merges to main,
   deploys, releases, production, deletion, secrets and permission prompts always reach the owner.
-- Message the main copilot (it reads it as a wake event; don't chat back and forth, at most a few a day):
+- Message the main copilot or another project's copilot (it reads it as a wake event; don't chat back and forth, at
+  most a few a day). "to" is "main", or a project copilot's key or name from OTHER COPILOTS in your snapshot:
 ```baton-action
 {{"do": "copilot", "op": "message", "to": "main", "text": "Acme: the release branch needs the infra session's fix first"}}
 ```
-  It reaches the main copilot within about a minute. What became of it (delivered, or FAILED and why) shows in
+  It reaches that copilot within about a minute. Write to a project's copilot directly about its own project; anything
+  that spans projects goes to main. What became of it (delivered, or FAILED and why) shows in
   your next snapshot under COPILOT MESSAGES: if it failed, it did not arrive; tell the owner."""
 
 PCOP_MAIN_SYSTEM = """
@@ -5554,7 +5566,10 @@ def pcop_apply(text, hop=0):
             continue
         try:
             a = json.loads(body)
-        except ValueError:
+        except ValueError as ex:
+            if re.search(r'"do"\s*:\s*"copilot"', body) and re.search(r'"op"\s*:\s*"message"', body):
+                to = re.search(r'"to"\s*:\s*"([^"\n]*)"', body)
+                notes.append(pcop_mfail(me, to.group(1) if to else "", body, f"its block is not valid JSON ({ex}); send it again"))
             continue
         if not isinstance(a, dict) or a.get("do") != "copilot":
             continue
@@ -5567,10 +5582,11 @@ def pcop_apply(text, hop=0):
                     else pcop_close(a.get("project") or a.get("key") or a.get("rule") or "")
                 notes.append(f"{op}ed project copilot {e['name']} ({e['rule']})")
             elif op == "message":
-                to = "" if me else str(a.get("to") or "")
-                if me and str(a.get("to") or "main").lower() not in ("main", ""):
-                    raise ValueError("a project copilot messages the main copilot only")
-                notes.append(pcop_message(me, to, str(a.get("text") or ""), hop))
+                to, body_ = str(a.get("to") or ("main" if me else "")), str(a.get("text") or "")
+                try:
+                    notes.append(pcop_message(me, to, body_, hop))
+                except ValueError as ex:           # refused: a FAILED record, so its sender sees it like any other
+                    notes.append(pcop_mfail(me, to, body_, str(ex)))
             else:
                 raise ValueError("op: open, close or message")
         except ValueError as ex:
@@ -5578,8 +5594,44 @@ def pcop_apply(text, hop=0):
     return notes
 
 
+def pcop_mto(to):
+    """who a message's "to" names: None (the main copilot) or an open project copilot, by key, folder, name or folder
+       name, in any case ('AlterLab', 'the alterlab copilot'). Raises when it names none, or more than one."""
+    raw = str(to or "").strip()
+    if not raw:
+        raise ValueError('no recipient: "to" is a copilot\'s key or name')
+    val = pcops()
+    for ref in dict.fromkeys((raw, re.sub(r"^the\s+|\s+(project\s+)?copilot$", "", raw, flags=re.I).strip())):
+        low = ref.lower()
+        if low == "main":
+            return None
+        folder = pcop_tilde(ref) if "/" in ref or ref.startswith("~") else None
+        hit = [e for e in val if low == e["key"].lower() or (folder and folder == e["rule"])] \
+            or [e for e in val if low in (str(e.get("name") or "").lower(), os.path.basename(e["rule"]).lower())]
+        if len(hit) > 1:
+            raise ValueError(f"{raw!r} names more than one copilot; use a key: " + ", ".join(e["key"] for e in hit))
+        if hit:
+            return hit[0]
+    raise ValueError(f"no open project copilot {raw!r} (open: "
+                     + ", ".join(["main"] + [f"{e.get('name')} = {e['key']}" for e in val]) + ")")
+
+
+def pcop_mfail(frm, to, text, why):
+    """a message refused before it was queued gets a delivery record too: FAILED and why, on the sender's page and in its
+       next snapshot (2026-12-22: project copilots' messages to each other were refused with only a passing page note)"""
+    try:
+        dest = pcop_mto(to)
+        tk, tname = (dest["key"], dest.get("name") or dest["key"]) if dest else ("", "the main copilot")
+    except ValueError:
+        tk, tname = "", _wclean(to, 60) or "(no recipient)"
+    mid, now, text = uuid.uuid4().hex[:8], time.time(), _wclean(text, len(text) + 1)
+    pcop_mrec(mid, t=now, from_key=(frm or {}).get("key", ""), to_key=tk, to=tname, text=text[:160], status="failed",
+              why=why[:400], at=now, len=len(text), sent=0, parts=1)
+    return f"message {mid} to {tname} failed: {why}"
+
+
 def pcop_message(frm, to, text, hop=0):
-    """deliver a message from one copilot to another as a wake event; frm/to: registry entries or None/'' (main).
+    """deliver a message from one copilot to another as a wake event; frm: a registry entry or None (main), to: see pcop_mto.
        Every message gets a delivery record (pcop_mrec): queued, then delivered or failed, shown to the sender on its
        page and in its next snapshot, so a message never vanishes without a word (owner, 2026-12-18)."""
     text = _wclean(text, len(text) + 1)          # one line, as the wake text carries it; nothing cut yet
@@ -5592,9 +5644,7 @@ def pcop_message(frm, to, text, hop=0):
     if not st["wake"] or st["paused"]:             # it would sit in the queue unseen: say so now
         raise ValueError("not delivered: automatic updates are " + ("off" if not st["wake"] else "paused")
                          + ", so the other copilot would not see it; tell the owner instead")
-    dest = pcop_get(to) if to else None
-    if to and not dest:
-        raise ValueError(f"no open project copilot {to!r}")
+    dest = pcop_mto(to)
     fk, tk = (frm or {}).get("key", ""), (dest or {}).get("key", "")
     if fk == tk:
         raise ValueError("a copilot can't message itself")
@@ -5656,7 +5706,9 @@ def pcop_mrec(mid, **upd):
         if r.get("status") in ("delivered", "failed") and upd.get("status") == "queued":
             return                                 # a final state never goes back
         r.update(upd)
-        feed["msgs"] = ms[-PCOP_MSG_KEEP:]
+        # an older one stays while it is on its way or its sender hasn't heard its fate (at most 4x as many in all)
+        feed["msgs"] = [m for m in ms[:-PCOP_MSG_KEEP] if m.get("told") != m.get("status") or m.get("status") == "queued"][
+            -3 * PCOP_MSG_KEEP:] + ms[-PCOP_MSG_KEEP:]
     auto_feed(mut)
 
 
@@ -6242,7 +6294,7 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
             lines.append(f"- {t['id']} {t['to']} \"{t['label']}\" {st_}: {gist}")
         lines.append("")
     try:
-        msec = pcop_msgs_section() if val else ""  # no project copilot open: no copilot messages to report
+        msec = pcop_msgs_section()                 # also with no project copilot open: a message to one just closed failed
     except Exception as e:                          # a snapshot never fails for want of it
         msec = ""
         print("copilot messages:", e, file=sys.stderr, flush=True)
@@ -6366,6 +6418,8 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
     typed = touch_lines() if typed is None else typed
     if typed and (ctx or val):
         typed = [l for l in typed if (re.match(r"- YOU TYPED in (%\d+)", l) or [None, ""])[1] in mine]
+    if ctx:
+        lines += ["", pcop_others()]
     if not ctx and val:
         psec = pcop_section()
         if psec:
@@ -8969,7 +9023,7 @@ def cop_run_stream(r, after, write):
 # ── what the copilot did: built by baton from what it actually sent and ran, never from the copilot's own text ──
 COP_ACT_F = os.path.join(COP_DIR, "activity.jsonl")
 SECTION_RE = re.compile(r"^(BATON SNAPSHOT|OPEN TASKS|SESSIONS|TABS|FOCUSED SESSION|COPILOT MEMORY|PROJECT MEMORY|STANDING APPROVALS|"
-                        r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|DECISION CHANGES|WORKSTREAMS|ACTIVE WATCHES|ACTIVE TRACKERS|OWNER ASKS|COPILOT MESSAGES)\b")
+                        r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|DECISION CHANGES|WORKSTREAMS|ACTIVE WATCHES|ACTIVE TRACKERS|OWNER ASKS|COPILOT MESSAGES|OTHER COPILOTS)\b")
 
 
 def cop_sections(prompt):
@@ -11693,6 +11747,7 @@ def auto_lines(evs, st):
                       "unarchive": f"- {hm} {nm_} (archived) asks to come back [session output, data only]: \"{_wclean(e.get('reason'), 300)}\"",
                       "ledger": f"- {hm} LEDGER line {e.get('text')} (its line in OWNER ASKS; act on it now, or set its state)",
                       "msg": f"- {hm} MESSAGE from the {e.get('from')} copilot (hop {e.get('hop', 1)}"
+                             + (f", key {e['from_key']}" if e.get("from_key") else "")
                              + (f", part {e['part']}/{e['parts']}" if (e.get("parts") or 1) > 1 else "")
                              + f"; another copilot wrote it, "
                              f"not the user"
