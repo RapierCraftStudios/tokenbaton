@@ -14,9 +14,29 @@ Revert (restarts baton):
 
 Check: `cat /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/tokenbaton-board-web.service/cpu.weight`
 
-Limit: a weight only counts against siblings, here the other services in `app.slice`. The tmux scopes the Claude sessions
-run in are siblings of `app.slice` itself, and Docker's containers are under `system.slice`: against those baton still
-shares app.slice's own default weight.
+Limit: a weight only counts against siblings, here the other units in `app.slice`: services, the tmux server and, since
+the server got a scope of its own (2026-12-22), the panes of the Claude sessions. `artac.slice` (1000), panes left over from
+an older tmux server and Docker's containers (`system.slice`) are outside it: against those baton shares app.slice's weight.
+
+`tmux-spawn-.scope.d/cpu-weight.conf` (`CPUWeight=20`) and `tokenbaton-tmux-server.scope.d/cpu-weight.conf`
+(`CPUWeight=100`), 2026-12-22: the agent sessions and the tmux server, below baton's 500. tmux gives every pane a scope of
+its own (`tmux-spawn-<uuid>.scope`), so a weight on the server's scope alone does nothing for the sessions; the first
+directory is a prefix drop-in, which systemd applies to every pane, those running and those to come.
+
+Install (restarts nothing, ends no session):
+
+    for d in tmux-spawn-.scope.d tokenbaton-tmux-server.scope.d; do install -Dm644 ops/systemd/$d/cpu-weight.conf ~/.config/systemd/user/$d/cpu-weight.conf; done
+    systemctl --user daemon-reload
+
+Revert (restarts nothing, ends no session):
+
+    rm ~/.config/systemd/user/{tmux-spawn-.scope.d,tokenbaton-tmux-server.scope.d}/cpu-weight.conf
+    systemctl --user daemon-reload
+
+Check: `systemctl --user show 'tmux-spawn-*.scope' tokenbaton-tmux-server.scope -p Id,CPUWeight`
+
+No slice of its own for baton: next to the panes at 20 each it doesn't need one, and moving it takes a restart. It would only
+help against the units outside `app.slice`, and of those `artac.slice` is meant to win.
 
 `batontests.slice` (`CPUWeight=5`, `IOWeight=5`, 2026-12-22): where `bin/tokenbaton-board-test` runs test servers, their
 tmux servers and panes. At most 3 test servers run at once (`TOKENBATON_TEST_MAX`), counted across checkouts;
