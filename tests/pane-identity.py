@@ -180,6 +180,20 @@ ok(m.meta_server_check() is False and all(open(f).read() == v for f, v in b.item
 srv[0] = ""
 ok(m.meta_server_check() is False and m._srv[0] == S2, "no tmux server: nothing changes")
 
+# baton and tmux both restarted: the wake queue comes back from its file, with the old server's ids
+ev = lambda t, kind, pid: {"t": t, "kind": kind, "id": pid, "label": "", "eid": f"{kind}{pid}{t}", "text": "x"}
+w8(m.WAKEQ_F, {"q": [ev(now, "ask", "%6"), ev(now, "ledger", "%6")], "fly": [ev(now, "track", "%7")]})
+m._auto_q.clear()
+ok(m.wq_load(now) == 3, "the queue file is read back")
+S3 = f"{int(now)}:44"
+srv[0], m._srv[0] = S3, S2
+m.meta_server_check()
+j = rd(m.WAKEQ_F)["q"]
+S2T = f"@{P.start(S2)}"
+ok(sorted(e["id"] for e in j if e["kind"] != "restart") == ["%6" + S2T, "%7" + S2T] and any(e["kind"] == "restart" for e in j),
+   "a queued wake about an old session never names the new one, on disk too", j)
+m._wq["on"] = False
+
 # 2) the state of 2026-12-22: baton restarted on this version hours after the tmux restart, stores mixing both servers
 srv[0] = S2
 t0, t2 = P.start(S2) - 100, P.start(S2) + 2

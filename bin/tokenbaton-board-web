@@ -634,6 +634,15 @@ def srv_retire(srv, old, prev, names):
             except (OSError, ValueError):
                 continue
 
+    def queue_():                                  # wake events, those a restart of baton brought back too (wq_load)
+        was_ = lambda e: paneid.live(e.get("id")) and (cut is None or e["t"] < cut)
+        with _auto_lock:
+            _auto_q[:] = [e for e in _auto_q if not (was_(e) and e["kind"] in ("ask", "move", "idle", "gstall", "stall"))]
+            for e in _auto_q + _auto_fly:
+                if was_(e):
+                    e["id"] = st(e["id"], e["t"])
+            _wq["sig"] = None                      # saved again: the ids changed, not the events
+
     def memory():
         if cut is not None:                        # this process has only just started
             return
@@ -641,9 +650,6 @@ def srv_retire(srv, old, prev, names):
                   _touch, _grants, _screen, _typed_line, _typed, _idle_seen, _idle_woke, _idle_card, _woke_said, _end_state,
                   _cop_sent, _said_norm, _tc_hold, _limit_cpid, _login_nudge, _dec_panes_c):
             c.clear()
-        with _auto_lock:
-            _auto_q[:] = [{**e, "id": st(e.get("id", ""))} for e in _auto_q
-                          if not (paneid.live(e.get("id")) and e["kind"] in ("ask", "move", "idle", "gstall", "stall"))]
         if TEST_MODE:
             with _test_own_lock, open(TEST_OWN_F, "w") as f:
                 f.write("[]")
@@ -652,7 +658,7 @@ def srv_retire(srv, old, prev, names):
             ("tasks", lambda: cop_tasks(tasks), COP_TASKS_F), ("watches", lambda: watches(watch), WATCH_F),
             ("goals", lambda: goals(goal), GOALS_F), ("questions", lambda: cop_questions(questions), COP_Q_F),
             ("feed", lambda: auto_feed(feed), AUTO_FEED_F), ("artifacts", arts, ART_F), ("tiles", ghts, GHT_OPENS_F),
-            ("layout", layout, WS_F), ("cards", cards, None), ("held sends", sends, None), ("hook notes", hooks, board.PANES),
+            ("layout", layout, WS_F), ("cards", cards, None), ("held sends", sends, None), ("wake queue", queue_, None), ("hook notes", hooks, board.PANES),
             ("memory", memory, None)]
     for what, fn, f in todo:
         if f and not os.path.exists(f):
