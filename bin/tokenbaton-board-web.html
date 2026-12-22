@@ -6447,9 +6447,10 @@ function sqDraw(p, s, at = $(".ph", p)) {     // on a tile under its header; on 
   if (!el) { if (!L.length || !at) return; el = document.createElement("div"); el.className = "sq"; at.after(el); }
   if (el.dataset.sig === sig) return;
   el.dataset.sig = sig;
-  // the first says when it goes, or why it won't by itself; each has Send now (typed at once) and ✕ (taken back)
+  // the next to go says when it goes, or why it won't by itself; each has Send now (typed at once) and ✕ (taken back)
+  const next = L.findIndex(x => !x.stuck);           // a stuck one holds up nothing: the next to go is the first that isn't
   el.innerHTML = L.map((x, i) => `<div class="sqi${x.stuck ? " stuck" : ""}" title="${esc(x.text)}"><span class="sqb">${x.stuck ? "NOT SENT" : "QUEUED"}</span><span class="sqt">${esc(x.text)}</span>`
-    + (i && !x.stuck ? "" : `<span class="sqw" title="${esc(x.why || "")}">${esc(x.stuck ? x.why : "sends when " + sqWhen(x.why))}</span>`)
+    + (i !== next && !x.stuck ? "" : `<span class="sqw" title="${esc(x.why || "")}">${esc(x.stuck ? x.why : "sends when " + sqWhen(x.why))}</span>`)
     + `<button class="ib sqn" data-sqn="${esc(x.q)}" data-sid="${esc(s.id)}" title="Type it into the session now">Send now</button>`
     + `<button class="ib sqx" data-sqx="${esc(x.q)}" data-sid="${esc(s.id)}" title="Cancel: take it back">✕</button></div>`).join("");
 }

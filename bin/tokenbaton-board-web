@@ -3877,6 +3877,9 @@ class SendRefused(ValueError):
     """the pane is not the session the send was meant for: nothing was typed"""
 
 
+NOT_SUBMITTED = "nothing was submitted"      # in an error: no Enter was pressed, so sending it again can't send it twice
+
+
 def type_text(s, text, enter, hold=False, expect=(), confirmed=None):
     """replace whatever is in the session's input box with text; Enter to send it. hold: a page send (typed or
     dictated) that must not go in now if the session can't take it (send_hold): raises SendHold instead.
@@ -3930,7 +3933,7 @@ def _type_text(s, text, enter, hold):
         board.tmux("send-keys", "-t", s.id, *board.lit(text))      # no shared state; typed_in sees it didn't arrive
     if enter and not typed_in(s.id):
         # live 09:39: a paste that never arrived, then Enter on the empty box, still read as 'sent'
-        raise ValueError("not sent: the text never showed up in its input box (nothing was submitted)")
+        raise ValueError(f"not sent: the text never showed up in its input box ({NOT_SUBMITTED})")
     if enter:
         was_busy = s.state == "busy"
         mark = transcript_mark(s.id)       # where its transcript ends now: a user turn after it confirms the send
@@ -4269,9 +4272,14 @@ def _type_run(pid):
 # other text (never overwritten or mixed), while Claude Code isn't running there, and while a Codex or pi session is
 # working; a thread per session delivers it the moment it can take it (it looks twice a second), also when the session
 # is started again in the same pane. Kept on disk: a reload or a restart loses none. One that can't go by itself says
-# why on the page, which offers Send now (typed at once) and ✕; none waits silently.
+# why on the page, which offers Send now (typed at once) and ✕; none waits silently. One that is stuck (typed, not seen
+# to go in) waits alone: later sends pass it. The ledger's own reminders are never worth a hold like that: one that can't
+# be confirmed, or is held for SENDQ_LEDGER_S, is dropped (the ledger reminds again by itself).
 SENDQ_F = os.path.join(ACC, "baton-sendq.json")
 SENDQ_POLL_S = float(os.environ.get("TOKENBATON_SENDQ_POLL_S") or 0.5)
+SENDQ_GONE_S = float(os.environ.get("TOKENBATON_SENDQ_GONE_S") or 30)    # only stuck ones left: how often to look if the session ended
+SENDQ_LEDGER_S = 2 * 3600                                                # a ledger reminder held this long is dropped
+LEDGER_PRE = "BATON LEDGER: "
 _sendq_lock = threading.RLock()
 _sendq = None                 # {pid: [{"q", "text", "t", "why"}]}
 _sendq_run = set()            # panes with a delivery thread
@@ -4376,6 +4384,38 @@ def _sendq_reused(it):
     return _tmux_started() > float(it.get("t") or 0) - 1
 
 
+def _sendq_gone(pid, it, s):
+    """has the session this send was held for ended? s: find(pid) now. A session started again in the same pane is still
+    its session; an empty pane list is a tmux that didn't answer, not a session that ended"""
+    if s:
+        return bool(it.get("ppid")) and str(getattr(s, "ppid", "")) != it["ppid"] and _sendq_reused(it)
+    panes = panes_info()
+    return bool(panes) and pid not in panes or _sendq_reused(it)
+
+
+def _sendq_next(L):
+    """the send to deliver next: the oldest that isn't stuck (a stuck one waits for the owner, and holds up no other)"""
+    return next((x for x in L if not x.get("stuck")), None)
+
+
+def _sendq_drop_reminders(pid):
+    """the ledger's reminders that are stuck, or were held too long: out of the queue, into the ended log"""
+    now = time.time()
+    with _sendq_lock:
+        L = sendq_all().get(pid) or []
+        old = [x for x in L if str(x.get("text", "")).startswith(LEDGER_PRE)
+               and (x.get("stuck") or now - float(x.get("t") or 0) > SENDQ_LEDGER_S)]
+        if not old:
+            return
+        L[:] = [x for x in L if x not in old]
+        if not L:
+            sendq_all().pop(pid, None)
+        _sendq_save()
+        _sendq_log_ended(pid, old, dropped="an old ledger reminder")
+    print(f"sendq: {pid}: dropped {len(old)} old ledger reminder(s); kept in {SENDQ_F}.ended.jsonl", flush=True)
+    sessions_stale()
+
+
 def _sendq_adopt(pid, ppid):
     """the session was started again in the same pane (a new process there): its held sends are for it"""
     with _sendq_lock:
@@ -4396,27 +4436,32 @@ def sendq_kick(pid):
 def _sendq_loop(pid):
     """deliver this session's held sends one at a time, oldest first, each the moment the session can take it: it looks
     twice a second for as long as one is held. One that can't go says why on the page (Send now / ✕), never silently"""
+    look = 0.0
     try:
         while True:
+            _sendq_drop_reminders(pid)
             with _sendq_lock:
                 L = sendq_all().get(pid)
                 if not L:
                     sendq_all().pop(pid, None)
                     _sendq_run.discard(pid)          # under the lock: a send added from now on starts a new thread
                     return
-                it = dict(L[0])
-            if it.get("stuck"):                              # waits for the owner: Send now or ✕ (kick again)
-                return
+                it = dict(_sendq_next(L) or L[0])
+            if it.get("stuck"):                              # only stuck ones: they wait for the owner (Send now or ✕)
+                if time.time() >= look:                      # …unless their session ended
+                    look = time.time() + SENDQ_GONE_S
+                    if _sendq_gone(pid, it, find(pid)):
+                        sendq_ended(pid)
+                        return
+                time.sleep(SENDQ_POLL_S)
+                continue
             s = find(pid)
+            if _sendq_gone(pid, it, s):
+                sendq_ended(pid)                             # the session is gone (or its pane id is another's now)
+                return
             if not s:
-                if pid not in panes_info() or _sendq_reused(it):
-                    sendq_ended(pid)                         # the session is gone (or its pane id is another's now)
-                    return
                 why = "no session is running in that pane"   # Claude restarting in its pane (an account move), or not
             elif it.get("ppid") and str(getattr(s, "ppid", "")) != it["ppid"]:
-                if _sendq_reused(it):
-                    sendq_ended(pid)
-                    return
                 _sendq_adopt(pid, getattr(s, "ppid", ""))   # restarted in the same pane: still its session
                 why = send_hold(s)
             else:
@@ -4428,8 +4473,8 @@ def _sendq_loop(pid):
                 continue
             with _sendq_tlock(pid):
                 with _sendq_lock:                            # cancelled or sent now meanwhile? then not this one
-                    L = sendq_all().get(pid) or []
-                    if not L or L[0]["q"] != it["q"] or L[0].get("stuck"):
+                    nx = _sendq_next(sendq_all().get(pid) or [])
+                    if not nx or nx["q"] != it["q"]:
                         continue
                 try:
                     type_wait(pid, it["text"], True, s=s, hold=True)
@@ -4438,11 +4483,16 @@ def _sendq_loop(pid):
                     time.sleep(SENDQ_POLL_S)
                     continue
                 except ValueError as e:
+                    if NOT_SUBMITTED in str(e) and not it.get("tries"):    # no Enter was pressed: once more, by itself
+                        print(f"sendq: {pid}: {e}; trying once more", flush=True)
+                        _sendq_why(pid, it["q"], "its text didn't arrive; trying once more", tries=1)
+                        time.sleep(SENDQ_POLL_S)
+                        continue
                     # typed but not confirmed: the text may sit in its box. Never typed again by itself (a duplicate):
                     # the page says so, with Send now and ✕
                     print(f"sendq: {pid}: {e}; held for the owner", flush=True)
                     _sendq_why(pid, it["q"], f"typed, but not seen to go in ({e})", stuck=True)
-                    return
+                    continue                                 # the ones after it go on
                 _sendq_pop(pid, it["q"])
             beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(it["text"]), text=it["text"][:300], held=True)
             sessions_stale()
@@ -4502,6 +4552,12 @@ def sendq_now(pid, q):
     return done
 
 
+def _sendq_log_ended(pid, L, **kw):
+    with open(SENDQ_F + ".ended.jsonl", "a") as f:
+        for it in L:
+            f.write(json.dumps({"ended": time.time(), "pid": pid, **it, **kw}, ensure_ascii=False) + "\n")
+
+
 def sendq_ended(pid):
     """the session ended with sends held for it: they leave the queue (never typed into whatever gets its pane id
     next) for a log, text and all"""
@@ -4510,18 +4566,18 @@ def sendq_ended(pid):
         if not L:
             return
         _sendq_save()
-        with open(SENDQ_F + ".ended.jsonl", "a") as f:
-            for it in L:
-                f.write(json.dumps({"ended": time.time(), "pid": pid, **it}, ensure_ascii=False) + "\n")
+        _sendq_log_ended(pid, L)
     print(f"sendq: {pid} ended with {len(L)} held send(s); kept in {SENDQ_F}.ended.jsonl", flush=True)
     sessions_stale()
 
 
-def _sendq_why(pid, q, why, stuck=False):
+def _sendq_why(pid, q, why, stuck=False, tries=0):
     with _sendq_lock:
         it = next((x for x in sendq_all().get(pid, []) if x["q"] == q), None)
         if it:
             it["why"] = str(why)
+            if tries:
+                it["tries"] = tries
             if stuck:
                 it["stuck"] = True
             _sendq_save()
@@ -4535,10 +4591,11 @@ def sendq_start():
 
 
 def page_send(pid, s, text):
-    """a send from the page: typed now if the session can take it, else held behind its earlier held sends.
+    """a send from the page: typed now if the session can take it, else held behind its earlier held sends (a stuck one
+    holds up nothing: its text, if it sits in the box, still holds this one as any text there does).
     Returns {'done': 'sent'} or {'queued': item}"""
     with _sendq_lock:
-        behind = bool(sendq_all().get(pid))
+        behind = bool(_sendq_next(sendq_all().get(pid) or []))
     if not behind:
         try:
             done = type_wait(pid, text, True, s=s, hold=True)
@@ -16185,7 +16242,7 @@ def asks_wake(w):
     line = f"{w['id']} “{w['words']}”: {w['why']}"
     if h.startswith("%") and asks_alive(h):
         try:
-            sendq_add(h, f"BATON LEDGER: your line {line}. Update it with tokenbaton-asks (wait / needs / done {w['id']} PROOF-URL).",
+            sendq_add(h, f"{LEDGER_PRE}your line {line}. Update it with tokenbaton-asks (wait / needs / done {w['id']} PROOF-URL).",
                       "a ledger line woke")
             return
         except Exception as ex:

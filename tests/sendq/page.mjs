@@ -103,6 +103,21 @@ try {
       await until(`${HELD()}.length >= ${kept.length}`, 8000).catch(() => {});
       check(`@${w}: a reload keeps them all on the tile, in order`, JSON.stringify(await ev(HELD())) === JSON.stringify(kept), await ev(HELD()));
     }
+  } else if (phase === "stuck") {          // tests/sendq/stuck.sh: 'arg' is held as NOT SENT; the session is idle again
+    for (const w of [1500, 390]) {
+      await open(w); await show(w === 390 ? "mob" : "tile");
+      await until(`${HELD()}.includes(${JSON.stringify(arg)})`, 8000).catch(() => {});
+      const row = await ev(`(() => { const e = ${HOST}.querySelector(":scope > .sq .sqi.stuck"); return e && {b: e.querySelector(".sqb").textContent, now: !!e.querySelector("[data-sqn]"), x: !!e.querySelector("[data-sqx]")}; })()`);
+      check(`@${w}: the unconfirmed send shows NOT SENT, with Send now and ✕`, row?.b === "NOT SENT" && row.now && row.x, row);
+      await ev(`batonVoiceHost.send({kind: "session", id: ${ID}}, "past the stuck one @${w}").then(() => true)`);
+      check(`@${w}: a new send goes straight in, not behind it`, /Sent to/.test(await ev(TOAST)), await ev(TOAST));
+      check(`@${w}: …and the stuck one is still there`, JSON.stringify(await ev(HELD())) === JSON.stringify([arg]), await ev(HELD()));
+      const sq = await ev(`(() => { const e = ${HOST}.querySelector(":scope > .sq"), r = e.getBoundingClientRect(); return {w: r.width, sw: e.scrollWidth, right: r.right, vw: innerWidth}; })()`);
+      check(`@${w}: the strip fits`, sq.sw <= sq.w + 1 && sq.right <= sq.vw + 1, sq);
+    }
+    await ev(`${HOST}.querySelector(":scope > .sq .sqi.stuck [data-sqn]").click(); true`);
+    await until(`/Sent to|Not sent/.test(${TOAST}) && !${HELD()}.length`, 8000).catch(() => {});
+    check("Send now sends it, and the tile lets it go", (await ev(HELD())).length === 0, [await ev(TOAST), await ev(HELD())]);
   } else if (phase === "cxhold") {
     await open(1500);
     await until(`byId(${ID})?.state === "busy"`, 10000).catch(() => {});

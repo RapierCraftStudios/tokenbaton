@@ -2,7 +2,7 @@
 """A stand-in Claude for tests/sendq.py: draws Claude Code's screen in one of three states, read from $FAKE_CTL
 ({"state": "idle"|"busy"|"ask", "draft": text, "v": n}; a new v puts draft in the box, as if typed by hand) and reads
 keys raw. A bracketed paste goes into the box whole (its newlines kept as ↵, never a submit). Enter with text in the box: 'SUBMIT <text>' in $FAKE_OUT (while busy Claude Code queues it: the same, it is
-delivered). Any key while a permission prompt is on screen: 'PROMPTKEY <key>' (a held send must never cause one)."""
+delivered). "deaf": idle, but no key arrives (a send to it is 'nothing was submitted'). Any key while a permission prompt is on screen: 'PROMPTKEY <key>' (a held send must never cause one)."""
 import json, os, select, sys, termios, tty
 open("/proc/self/comm", "w").write("claude")
 ctl, out = os.environ["FAKE_CTL"], os.environ["FAKE_OUT"]
@@ -49,6 +49,8 @@ try:
         if st.get("state") == "ask":
             for ch in data:
                 note("PROMPTKEY " + repr(ch))
+            continue
+        if st.get("state") == "deaf":              # its box is on screen, but the keys never arrive
             continue
         i = 0
         while i < len(data):
