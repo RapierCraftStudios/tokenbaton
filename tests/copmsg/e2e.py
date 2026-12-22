@@ -15,7 +15,7 @@ def check(name, ok, detail=""):
 def call(path, body=None):
     r = urllib.request.Request(BASE + path, None if body is None else json.dumps(body).encode(),
                                {"Cookie": "bt=" + TOK, "X-Board": "1", "Content-Type": "application/json"})
-    return urllib.request.urlopen(r, timeout=60).read().decode()
+    return urllib.request.urlopen(r, timeout=20).read().decode()
 
 
 def msg(to, text, then=None):
@@ -34,7 +34,7 @@ def turn(cop, text):
     return next((e for e in evs if e.get("t") == "done"), {"error": evs[-3:]})
 
 
-def fate(tag, n=1, s=40):
+def fate(tag, n=1, s=12):
     """the n records whose text starts with this tag, once none is queued"""
     end = time.time() + s
     while True:

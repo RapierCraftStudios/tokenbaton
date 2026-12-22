@@ -1,24 +1,32 @@
 #!/usr/bin/env bash
-# Copilot-to-copilot messages end to end on a test instance of its own (unit tokenbaton-board-test-copmsg, port 7499):
-# main and two project copilots on the stand-in CLI message each other through real wake turns, both ways; refusals
-# reach the sender as FAILED. No browser, no session is touched.   tests/copmsg/e2e.sh
+# Copilot-to-copilot messages end to end: main and two project copilots on the stand-in CLI message each other through
+# real wake turns, both ways; refusals reach the sender as FAILED. Its own server (loopback, port 7499), state folder
+# and tmux socket, all gone at the end; no browser, no systemd unit, no accounts. Best on Legion:
+#   legion-run tests/copmsg/e2e.sh        (here: nice -n19 tests/copmsg/e2e.sh)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-I=copmsg PORT="${COPMSG_PORT:-7499}"
-export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
-export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="copmsg e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
-export TOKENBATON_BOARD_AUTOLABEL=0
+PORT="${COPMSG_PORT:-7499}" S="baton-test-copmsg-$$"
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
 ss -ltn 2>/dev/null | grep -q ":$PORT " && { echo "port $PORT is taken; COPMSG_PORT=<port> to use another" >&2; exit 2; }
-O="$(mktemp -d "$HOME/.cache/copmsg-XXXXXX")"
-trap 'nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; tmux -L "baton-test-$I" kill-server 2>/dev/null; rm -rf "$O"' EXIT
-mkdir -p "$O/Alpha" "$O/Beta" "$O/prompts"
-export TOKENBATON_TEST_PROJECTS="$O"
+mkdir -p "$HOME/.cache"; O="$(mktemp -d "$HOME/.cache/copmsg-XXXXXX")" H="" PID=""
+H="$O/home"
+trap '[[ -n "$PID" ]] && kill "$PID" 2>/dev/null; tmux -L "$S" kill-server 2>/dev/null; wait 2>/dev/null; rm -rf "$O"' EXIT
+trap 'exit 143' TERM INT
+mkdir -p "$O/Alpha" "$O/Beta" "$O/prompts" "$H/panes"
 # the stand-in copilot, keeping every prompt it is given: what each copilot really read
 printf '#!/usr/bin/env bash\ntee "$(mktemp "%s/prompts/XXXXXXXX")" | python3 "%s/tests/tray/fake-cop.py" "$@"\n' "$O" "$PWD" > "$O/cop"
-chmod +x "$O/cop"; export TOKENBATON_COP_FAKE="$O/cop"
-URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start"; exit 1; }
-BASE="${URL%%/?t=*}" up=""
-for i in $(seq 1 40); do curl -sf -m 2 -o /dev/null "$BASE/" && { up=1; break; }; sleep 0.5; done
-[[ -n "$up" ]] || { echo "FAIL the test instance did not answer at $BASE"; exit 1; }
-nice -n19 python3 tests/copmsg/e2e.py "$BASE" "$TOKENBATON_TEST_HOME" "$O"
+chmod +x "$O/cop"
+TOKENBATON_HOME="$H" tmux -L "$S" -f /dev/null new-session -d -s test -x 200 -y 50 -c "$O" || { echo "FAIL no tmux"; exit 1; }
+env TOKENBATON_HOME="$H" TOKENBATON_BOARD_TEST=1 TOKENBATON_TMUX_SOCKET="$S" TOKENBATON_COP_FAKE="$O/cop" \
+  TOKENBATON_TEST_PROJECTS="$O" TOKENBATON_BOARD_AUTOLABEL=0 bin/tokenbaton-board-web --bind 127.0.0.1 --port "$PORT" > "$O/server.log" 2>&1 &
+PID=$!
+BASE="http://127.0.0.1:$PORT" up=""
+# a light call, not the page: a first GET / compresses it, slow on a busy box, and a cut-off one starts over
+for i in $(seq 1 60); do
+  curl -sf -m 5 -o /dev/null -H "Cookie: bt=$(cat "$H/board-web.token" 2>/dev/null)" "$BASE/api/copilot/auto" && { up=1; break; }
+  kill -0 "$PID" 2>/dev/null || break; sleep 0.5
+done
+[[ -n "$up" ]] || { echo "FAIL the test server did not answer at $BASE"; tail -20 "$O/server.log"; exit 1; }
+python3 -u tests/copmsg/e2e.py "$BASE" "$H" "$O"; rc=$?
+[[ $rc == 0 ]] || { echo "--- server log"; tail -20 "$O/server.log"; }
+exit $rc
