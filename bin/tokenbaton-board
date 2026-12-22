@@ -22,7 +22,7 @@ State comes from tokenbaton-hook (Claude Code hooks that claude-go passes with
                          this itself in tmux; TOKENBATON_BOARD=0 turns that off)
   board --count          the status bar's count: "⏳3", or "⏳3 !1" when 1 needs you
 """
-import curses, json, os, re, secrets, subprocess, sys, time, unicodedata
+import curses, functools, json, os, re, secrets, subprocess, sys, time, unicodedata
 import importlib.machinery, importlib.util
 _hl = importlib.machinery.SourceFileLoader("harness", os.path.join(os.path.dirname(os.path.realpath(__file__)), "tokenbaton-harness"))
 harness = importlib.util.module_from_spec(importlib.util.spec_from_loader("harness", _hl))
@@ -253,7 +253,7 @@ def owner_sess(pid, loc, title, acct, ppid, plain, od):
     q = (f"Claude Code stopped on 'This session belongs to another account': {sid[:8] or 'the conversation'} was started "
          f"as {od['started'] or 'another account'}, and this window is logged in as {here}. Esc exits Claude Code; "
          f"tokenbaton then continues it on an account with room and claims it for that account. Exit Claude Code (Esc)?")
-    body = [l for l in plain if not l.strip() or not CHROME_RE.search(l)][-80:]
+    body = [l for l in plain if not l.strip() or not chrome(l)][-80:]
     tp = {"why": "owner", "sid": sid, "typed": "", "acct": n, "at": "", "question": q, "options": OWNER_OPTIONS}
     return Sess(id=pid, loc=loc, title=title, acct=acct, state="ask", ask_from="",
                 since=datetime.fromtimestamp(tb_since(pid, sid or "owner")), body=body + ["", q], draft="", suggest="",
@@ -291,7 +291,7 @@ def tb_sess(pid, loc, cwd, ppid, plain, tp):
         q = f"tokenbaton: Claude Code was closed (/exit). Resume {sid or 'it'} on the next account (Enter), or quit (q)?"
     else:
         q = "tokenbaton: Claude Code ended in this window. " + ask
-    body = [l for l in plain if not l.strip() or not CHROME_RE.search(l)][-80:]
+    body = [l for l in plain if not l.strip() or not chrome(l)][-80:]
     return Sess(id=pid, loc=loc, title=re.sub(r" \(Branch\)$", "", titles[-1]) if titles else cwd,
                 acct=f"account {acct}" if acct else "", state="idle" if tp["why"] in ("exit", "parked") else "ask", ask_from="",
                 since=datetime.fromtimestamp(tb_since(pid, sid)), body=body + ["", q], draft="", suggest="",
@@ -364,8 +364,21 @@ def unlink(lines):
             return url
         return text
     for l in lines:
-        out.append(SGR.sub("", OSC.sub("", OSC8.sub(one, l))))
+        out.append(l if "\x1b" not in l else SGR.sub("", OSC.sub("", OSC8.sub(one, l))) if "\x1b]" in l else _unsgr(l))
     return out
+
+
+# Most lines on screen were there at the last scan: what a line alone decides is kept per line. The chrome search over
+# every line of every pane was two thirds of a scan's CPU (70 of 104 ms for 57 panes, 2026-12-22)
+@functools.lru_cache(maxsize=32768)
+def _unsgr(l):
+    return SGR.sub("", l)
+
+
+@functools.lru_cache(maxsize=32768)
+def chrome(l):
+    """a line of Claude Code's own furniture (tips, notices, file lists), not the conversation"""
+    return bool(CHROME_RE.search(l))
 
 
 # ── tmux ─────────────────────────────────────────────────────────────────────
@@ -967,33 +980,136 @@ SRV_OK = None                             # baton's check that the tmux server i
 _scan_odd = set()                         # panes whose odd list-panes row was logged
 
 
+# One tmux process answers everything a scan asks about the server: its sessions, its panes (with what tells whether a
+# pane's text can have changed), and, for the snapshot, each pane's folder and window and the clients. Every line starts
+# with its kind; a line that doesn't is the rest of the row above it (a newline in a folder's name)
+PANE_KEY = "#{window_activity} #{history_size} #{cursor_x},#{cursor_y} #{pane_width}x#{pane_height} #{pane_in_mode} #{alternate_on}"
+INFO_FMT = "#{pane_id}\t#{pane_current_path}\t#{session_name}\t#{window_name}\t#{window_panes}\t#{alternate_on}\t#{window_width}\t#{window_height}\t#{start_time}:#{pid}"
+CLIENT_FMT = "#{client_tty}\t#{client_width}\t#{client_height}\t#{client_activity}\t#{session_name}"
+
+
+def look(only=None):
+    """{"S": [session], "P": [[key, pane, session, window.pane, folder, pid, server]], "I": [INFO_FMT rows], "C": [CLIENT_FMT rows]}
+    from one tmux call (I and C not for only), or None when tmux doesn't answer that way.
+    tmux gives up on a row after a moment and prints what it has (on a loaded box: a pane's row
+    ended in its cursor, a pid in its third digit, 2026-12-22): each row ends in a mark, and one without it is asked for again"""
+    args = ["list-sessions", "-F", "S\t#{session_name}\t.", ";", "list-panes", "-a", "-F",
+            "P\t" + PANE_KEY + "\t#{pane_id}\t#{session_name}\t#{window_index}.#{pane_index}\t#{b:pane_current_path}\t#{pane_pid}\t#{start_time}:#{pid}\t."]
+    if only is None:
+        args += [";", "list-panes", "-a", "-F", "I\t" + INFO_FMT + "\t.", ";", "list-clients", "-F", "C\t" + CLIENT_FMT + "\t."]
+    for _ in range(3):
+        out, kind, cut = {"S": [], "P": [], "I": [], "C": []}, None, 0
+        lines = tmux(*args).splitlines()
+        for l, after in zip(lines, lines[1:] + ["S\t"]):
+            starts = l[1:2] == "\t" and l[0] in out
+            if starts:
+                kind, l = l[0], l[2:]
+            elif not kind:
+                continue
+            if l.endswith("\t."):
+                l = l[:-2]
+            elif after[1:2] == "\t" and after[0] in out:  # not a folder's newline: tmux stopped here. Never used as it is
+                cut += 1
+                if kind in "SC":
+                    continue
+                l = l.split("\t")[0] if kind == "I" else "\t".join(l.split("\t")[:2])
+            out[kind].append(l if starts or kind != "P" else "\t" + l)
+        if not cut:
+            break
+    out["P"] = [r.split("\t") for r in out["P"]]
+    return out if out["P"] else None
+
+
+class Scan(list):
+    """a scan's sessions, with the look at tmux they came from (.look: None when it was asked piece by piece)"""
+    look = None
+
+
+class _Cap:
+    """one pane's captured text and what follows from the text alone, kept while the text stays the same"""
+    def __init__(self, text):
+        self.text, self.key, self.at, self.same, self.bare, self.memo = text, None, 0.0, False, False, {}
+        self.cap = text.rstrip("\n").split("\n")
+        self.styled_prompt = next((l for l in reversed(self.cap) if "❯" in l), "")
+        self.plain = [l.rstrip() for l in unlink(self.cap)]
+        while self.plain and not self.plain[-1]:
+            self.plain.pop()
+
+    def get(self, k, fn):
+        if k not in self.memo:
+            self.memo[k] = fn()
+        return self.memo[k]
+
+
+_caps = {}                                # pane -> _Cap, from the last scan of every pane
+CAP_AGE = 60.0                            # s: a pane is read again after this long even if tmux says nothing happened in it
+
+
+def pane_caps(rows, keys):
+    """{pane: _Cap}: only panes whose text can have changed are captured. tmux stamps a window with the second of its last
+    output, so a capture made in that same second or before it is never reused; size, scrollback, cursor and mode catch
+    what changes without output (a resize, a cleared history)"""
+    now, out, stale = time.time(), {}, []
+    for pid, _, _, ppid in rows:
+        c, k = _caps.get(pid), keys.get(pid)
+        k = k and (k, ppid)
+        if c and k and c.key == k and int(k[0].split(" ", 1)[0]) < int(c.at) and 0 <= now - c.at < CAP_AGE:
+            c.same = True
+            out[pid] = c
+        else:
+            stale.append((pid, k))
+    texts = capture_panes([p for p, _ in stale]) if len(rows) > 1 else {}
+    for pid, k in stale:
+        t = texts.get(pid)
+        if t is None:
+            t = tmux("capture-pane", "-p", "-e", "-S", "-120", "-t", pid)
+        c = _caps.get(pid)
+        if c is None or c.text != t:
+            c = _Cap(t)
+        c.key, c.at, c.same = k, now, False
+        out[pid] = c
+    return out
+
+
 def scan(only=None):
     """every session; only: just that pane (one capture instead of one per pane)"""
-    out, tb = [], set()
+    out, tb = Scan(), set()
     hooks = hook_states()
-    multi = len(tmux("list-sessions", "-F", "x").split()) > 1
-    fmt = "#{pane_id}\t" + ("#{session_name}:" if multi else "") + \
-          "#{window_index}.#{pane_index}\t#{b:pane_current_path}\t#{pane_pid}\t#{start_time}:#{pid}"
-    rows = [r.split("\t") for r in tmux("list-panes", "-a", "-F", fmt).splitlines()]
+    lk = look(only)
+    if lk:
+        multi = len(" ".join(lk["S"]).split()) > 1
+        rows = [[r[1], (r[2] + ":" if multi else "") + r[3], *r[4:]] if len(r) > 3 else r[1:] or [""] for r in lk["P"]]
+    else:                                 # no panes, or a tmux that didn't take the calls together
+        multi = len(tmux("list-sessions", "-F", "x").split()) > 1
+        fmt = "#{pane_id}\t" + ("#{session_name}:" if multi else "") + \
+              "#{window_index}.#{pane_index}\t#{b:pane_current_path}\t#{pane_pid}\t#{start_time}:#{pid}"
+        rows = [r.split("\t") for r in tmux("list-panes", "-a", "-F", fmt).splitlines()]
     for r in rows:                        # a tab or newline in a folder's name: that row is skipped, never the whole scan
         if len(r) != 5 and r[0] not in _scan_odd and len(_scan_odd) < 200:
             _scan_odd.add(r[0])
             print(f"scan: skipped an odd line from tmux: {str(r)[:200]}", file=sys.stderr, flush=True)
     rows = [r for r in rows if len(r) == 5]
     if rows and SRV_OK and not SRV_OK(rows[0][4]):
-        return []                         # another server, its ids still mean the last one's panes to baton: nothing yet
+        return out                        # another server, its ids still mean the last one's panes to baton: nothing yet
     rows = [r[:4] for r in rows if r[0] != SELF and (only is None or r[0] == only)]
-    caps = capture_panes([r[0] for r in rows]) if len(rows) > 1 else {}
+    if only is None:
+        caps = pane_caps(rows, {r[1]: r[0] for r in lk["P"] if len(r) == 7} if lk else {})
+        _caps.clear()
+        _caps.update(caps)
+        out.look = lk
+    else:
+        caps = {r[0]: _Cap(tmux("capture-pane", "-p", "-e", "-S", "-120", "-t", r[0])) for r in rows}
     for pid, loc, cwd, ppid in rows:
-        cap = caps.get(pid)
-        if cap is None:
-            cap = tmux("capture-pane", "-p", "-e", "-S", "-120", "-t", pid)
-        cap = cap.rstrip("\n").split("\n")
-        styled_prompt = next((l for l in reversed(cap) if "❯" in l), "")
-        plain = [l.rstrip() for l in unlink(cap)]
-        while plain and not plain[-1]:
-            plain.pop()
-        h, hp = agent_of(ppid)
+        c = caps[pid]
+        cap, plain, styled_prompt = c.cap, c.plain, c.styled_prompt
+        # a pane without an agent stays one until something is printed in it: its processes aren't walked again
+        bare = c.same and c.bare
+        h, hp = (None, None) if bare else agent_of(ppid)
+
+        def runs_claude(p, c=c, bare=bare, h=h):       # the module's, asked only where the answer can have changed
+            r = not bare and globals()["runs_claude"](p)
+            c.bare = h is None and not r
+            return r
         if plain and "q to quit:" in plain[-1] or len(plain) > 1 and "q to quit:" in plain[-2] + plain[-1]:
             tp = tb_prompt(plain)
             if tp and h is None and not runs_claude(ppid) and tb_waiting(ppid):
@@ -1008,14 +1124,14 @@ def scan(only=None):
         if h is not None and h.name == "pi":
             out.append(scan_pi(pid, loc, cwd, ppid, hp, cap, plain))
             continue
-        busy, act, bg, foot = screen(plain)
+        busy, act, bg, foot = c.get("screen", lambda: screen(plain))
         hook = hooks.get(pid)
         # a session is a pane running claude; the hook and the footer are only fallbacks, since a menu or a
         # long draft can cover the footer for minutes and the session must not drop out meanwhile
         if not hook and not UI_RE.search(foot) and not runs_claude(ppid):
             continue
         acct = (re.search(r"account \d+", foot) or [""])[0]
-        titles = [m.group(1) for l in plain[-40:] if (m := BORDER_TITLE_RE.match(l))]
+        titles = c.get("titles", lambda: [m.group(1) for l in plain[-40:] if (m := BORDER_TITLE_RE.match(l))])
         title = re.sub(r" \(Branch\)$", "", titles[-1]) if titles else cwd
         if (od := owner_dialog(plain)) and runs_claude(ppid):
             tb.add(pid)
@@ -1041,7 +1157,7 @@ def scan(only=None):
         if busy or (hook and hook[0] == "busy"):        # the screen's working line wins over a stale hook
             _asked.pop(pid, None)
             out.append(Sess(id=pid, loc=loc, title=title, acct=acct, state="busy",
-                            since=None, body=[l for l in plain[:-6] if not CHROME_RE.search(l)] + [act],
+                            since=None, body=c.get(("busy", act), lambda: [l for l in plain[:-6] if not chrome(l)] + [act]),
                             draft="", suggest="", bg=bg, foot=foot, ppid=ppid))
             continue
         state = "ask" if screen_ask else "idle"
@@ -1056,16 +1172,19 @@ def scan(only=None):
             # A prompt's identity is its pane and since: a fresh since every scan made it a new prompt every scan and
             # every key card for it expired at once as 'typed in the terminal' (live 2026-12-19 11:15, %344)
             since = datetime.fromtimestamp(_asked.setdefault(pid, time.time()))
-        elif since is None and (m := [m for l in plain if (m := DONE_RE.search(l))]):
+        elif since is None and (m := c.get("done", lambda: [m for l in plain if (m := DONE_RE.search(l))])):
             t = datetime.strptime(m[-1].group(1), "%I:%M %p").time()
             since = datetime.combine(datetime.now().date(), t)
             if since > datetime.now() + timedelta(minutes=1):
                 since -= timedelta(days=1)
-        last = max((i for i, l in enumerate(plain) if l.startswith("❯")), default=len(plain))
-        body = plain[: max(0, last - 1)] if state == "idle" else plain[:pr["end"] + 1] if pr else plain[:-4]
-        body = [l for l in body if not l.strip() or not CHROME_RE.search(l)]
-        while body and not body[0].strip():
-            body.pop(0)
+        def body_of():
+            last = max((i for i, l in enumerate(plain) if l.startswith("❯")), default=len(plain))
+            body = plain[: max(0, last - 1)] if state == "idle" else plain[:pr["end"] + 1] if pr else plain[:-4]
+            body = [l for l in body if not l.strip() or not chrome(l)]
+            while body and not body[0].strip():
+                body.pop(0)
+            return body
+        body = c.get(("idle",) if state == "idle" else ("ask", pr and pr["end"]), body_of)
         # a draft is text you typed in the box; Claude's own suggestion is dim
         after = styled_prompt.split("❯", 1)[-1]
         text = unlink([after])[0].strip()

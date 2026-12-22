@@ -19,7 +19,7 @@ yourself; delete the token file to sign every device out.
 TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 """
 import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
-import collections, datetime, functools, glob, gzip, hashlib, queue, signal, socket, struct, sys, tempfile, threading, time, uuid
+import collections, datetime, functools, glob, gzip, hashlib, queue, signal, socket, struct, sys, tempfile, threading, time, uuid, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 try:
     from compression import zstd             # Python 3.14+
@@ -398,6 +398,23 @@ def host_names(bind, port):
 
 # ── names, groups and tags (per tmux pane) ──────────────────────────────────
 _meta_lock = threading.Lock()
+
+
+_ro_was = {}                              # path -> ((inode, mtime, size), what it holds)
+
+
+def json_ro(path, default):
+    """a JSON file baton replaces whole when it writes: parsed once per version. Shared: read only, never change it"""
+    try:
+        st = os.stat(path)
+        k = (st.st_ino, st.st_mtime_ns, st.st_size)
+        w = _ro_was.get(path)
+        if not w or w[0] != k:
+            with open(path) as f:
+                w = _ro_was[path] = (k, json.load(f))
+        return w[1]
+    except (OSError, ValueError):
+        return default
 
 
 def meta_load():
@@ -1118,7 +1135,7 @@ def _rescan():
         except Exception as e:            # noqa: BLE001  a meter must never break the scan
             print("harness meters failed:", e, file=sys.stderr)
         try:
-            frag = _snap_build(ss)
+            frag = _snap_build(ss, getattr(ss, "look", None))
         except Exception as e:            # the request path falls back to building it itself
             print("sessions snapshot build failed:", e, file=sys.stderr)
             frag = None
@@ -1128,9 +1145,19 @@ def _rescan():
         return ss
 
 
-def _snap_build(ss):
-    """'"sessions": [...], "clients": ..., ...' (no braces): every client poll shares it until the next scan"""
-    return json.dumps(_snap_part(ss), ensure_ascii=False)[1:-1]
+_ser_was = {}                             # pane -> (what ser() gave, its JSON): an unchanged session isn't serialized again
+
+
+def _snap_build(ss, look=None):
+    """'"sessions": [...], "clients": ..., ...' (no braces): every client poll shares it until the next scan. look: the
+    scan's own look at tmux, so the snapshot asks it nothing more"""
+    part, js = _snap_part(ss, look), {}
+    for x in part.pop("sessions"):
+        w = _ser_was.get(x["id"])
+        js[x["id"]] = w if w and w[0] == x else (x, json.dumps(x, ensure_ascii=False))
+    _ser_was.clear()
+    _ser_was.update(js)
+    return '"sessions": [' + ", ".join(t for _, t in js.values()) + "], " + json.dumps(part, ensure_ascii=False)[1:-1]
 
 
 _hx = {"t": 0.0, "v": []}
@@ -1169,13 +1196,18 @@ def harness_choices(now=None):
     return out
 
 
-def _snap_part(ss):
-    info, meta = panes_info(), meta_load()["panes"]
+_panes_seen = (0.0, {})                   # when the last scan saw every pane's row, and the rows
+
+
+def _snap_part(ss, look=None):
+    global _panes_seen
+    info, meta = panes_info(look and look["I"]), meta_load()["panes"]
+    _panes_seen = (time.time(), info)
     autolabel_new(ss)
-    return {"sessions": [ser(s, info, meta) for s in ss], "clients": clients(), "harnesses": harness_choices(),
+    return {"sessions": [ser(s, info, meta) for s in ss], "clients": clients(look and look["C"]), "harnesses": harness_choices(),
             "groups": sorted({e.get("group") for e in meta.values() if e.get("group")}),
             "tags": sorted({t for e in meta.values() for t in e.get("tags", [])}),
-            "dirs": recent_dirs(info), "tmux": board.tmux("list-sessions", "-F", "#{session_name}").split()}
+            "dirs": recent_dirs(info), "tmux": (" ".join(look["S"]) if look else board.tmux("list-sessions", "-F", "#{session_name}")).split()}
 
 
 # The whole /api/sessions reply, built by one thread and shared by every poll: serialized, gzipped, with an ETag.
@@ -1184,6 +1216,29 @@ SNAP_F = os.path.join(ACC, "board-snapshot.json.gz")
 SCAN_GAP = float(os.environ.get("TOKENBATON_SCAN_GAP") or 2.0)   # seconds between scans while someone watches
 _body = {"raw": None, "gz": None, "etag": "", "t": 0.0}
 _body_ready, _viewer_t, _builder = threading.Event(), [0.0], []
+
+
+_gz_was = {}                              # piece of the body -> its compressed form, from the last build
+
+
+def _gz(raw):
+    """raw, gzipped; pieces unchanged since the last build aren't compressed again (31 ms for 835 KB, most of it the same,
+    2026-12-22). Cut between list items where the next item's first bytes say so: a change moves only the cuts beside it.
+    One ordinary gzip member: each piece ends in a full flush, so none refers back to another"""
+    cuts = [0] + [m.start() for m in re.finditer(rb'\{"id": ', raw) if not hash(raw[m.start():m.start() + 32]) & 31] + [len(raw)]
+    now = {}
+    out = [b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"]
+    for a, b in zip(cuts, cuts[1:]):
+        piece = raw[a:b]
+        z = now.get(piece) or _gz_was.get(piece)
+        if z is None:
+            co = zlib.compressobj(6, zlib.DEFLATED, -15)
+            z = co.compress(piece) + co.flush(zlib.Z_FULL_FLUSH)
+        now[piece] = z
+        out.append(z)
+    _gz_was.clear()
+    _gz_was.update(now)
+    return b"".join(out) + b"\x03\x00" + (zlib.crc32(raw)).to_bytes(4, "little") + (len(raw) & 0xffffffff).to_bytes(4, "little")
 
 
 def _body_build():
@@ -1205,7 +1260,7 @@ def _body_build():
     if etag == _body["etag"] and now - _body["t"] < 5:
         return False
     raw = tail.encode()
-    _body = {"raw": raw, "gz": gzip.compress(raw, 5), "etag": etag, "t": now}
+    _body = {"raw": raw, "gz": _gz(raw), "etag": etag, "t": now}
     _delta_note(strs, frag, now)
     _body_ready.set()
     return True
@@ -1345,13 +1400,14 @@ def sessions_stale():
 _panes_last, _panes_odd = {}, set()      # each pane's last good row; the panes whose odd row was logged
 
 
-def panes_info():
+def panes_info(rows=None):
     """every pane's folder, window and size. A row tmux gave oddly (no size while its window closes, a tab or newline in a
-    folder's name) is skipped and logged once per pane; a pane read before keeps its last row, so a live one never looks gone"""
+    folder's name) is skipped and logged once per pane; a pane read before keeps its last row, so a live one never looks gone.
+    rows: a look at tmux just taken (board.look)"""
     global _panes_last
-    fmt = "#{pane_id}\t#{pane_current_path}\t#{session_name}\t#{window_name}\t#{window_panes}\t#{alternate_on}\t#{window_width}\t#{window_height}\t" + paneid.FMT
     out = {}
-    rows = board.tmux("list-panes", "-a", "-F", fmt).splitlines()
+    if rows is None:
+        rows = board.tmux("list-panes", "-a", "-F", board.INFO_FMT).splitlines()
     if rows and not srv_known(rows[0].rsplit("\t", 1)[-1]):
         return {}                                 # a new tmux server, before the ids of the last one are retired
     for row in rows:
@@ -1385,6 +1441,19 @@ def options(s):
     return out
 
 
+_paras_was = {}                           # pane -> (body, its paragraphs)
+
+
+def _paras(s):
+    """the session's text for the page; the same list as long as its body is the same"""
+    w = _paras_was.get(s.id)
+    if not w or w[0] != s.body:
+        if len(_paras_was) > 300:
+            _paras_was.clear()
+        w = _paras_was[s.id] = (s.body, board.reflow(s.body)[-300:])
+    return w[1]
+
+
 def ser(s, info, meta):
     i, e = info.get(s.id, {}), meta.get(s.id, {})
     cwd = i.get("cwd", "")
@@ -1392,7 +1461,7 @@ def ser(s, info, meta):
         "id": s.id, "loc": s.loc, "title": s.title, "acct": s.acct, "state": s.state,
         "since": int(s.since.timestamp()) if s.since else None,
         "draft": s.draft, "suggest": s.suggest, "options": options(s), "ask_from": getattr(s, "ask_from", ""),
-        "paras": board.reflow(s.body)[-300:],
+        "paras": _paras(s),
         "cwd": cwd.replace(HOME, "~", 1), "dir": os.path.basename(cwd), "tmux": i.get("session", ""),
         "label": e.get("label", ""), "group": e.get("group", ""), "tags": e.get("tags", []),
         "auto": e.get("auto", False), "labeling": s.id in _labeling,
@@ -1404,10 +1473,9 @@ def ser(s, info, meta):
     }
 
 
-def clients():
-    fmt = "#{client_tty}\t#{client_width}\t#{client_height}\t#{client_activity}\t#{session_name}"
+def clients(rows=None):
     out = []
-    for row in board.tmux("list-clients", "-F", fmt).splitlines():
+    for row in board.tmux("list-clients", "-F", board.CLIENT_FMT).splitlines() if rows is None else rows:
         tty, w, h, act, sess = row.split("\t")
         out.append({"tty": tty, "size": f"{w}×{h}", "width": int(w), "activity": int(act), "session": sess})
     return out
@@ -1994,7 +2062,7 @@ def cop_tasks_public():
     """open tasks, plus the ones closed in the last two hours, for the page"""
     keep = lambda t: t["state"] in ("asked", "answered") or time.time() - t.get("tc", t["t"]) < 7200
     return [{k: t.get(k) for k in ("id", "to", "label", "q", "why", "user", "t", "state", "answer", "ta", "tc", "waiting")}
-            for t in cop_tasks() if keep(t)][-30:]
+            for t in json_ro(COP_TASKS_F, []) if keep(t)][-30:]
 
 
 # ── attachments: files dropped, pasted or picked in a reply box; the session reads them by path ──
@@ -15098,7 +15166,7 @@ def watches_public():
     now = time.time()
     keep = ("id", "kind", "target", "until", "why", "source", "since", "expires", "state", "status", "outcome", "text",
             "ended", "script", "every", "turn")
-    return [{k: w.get(k) for k in keep} for w in watches()["watches"]
+    return [{k: w.get(k) for k in keep} for w in json_ro(WATCH_F, {"watches": []})["watches"]
             if w["state"] == "active" or now - w.get("ended", now) < 3600]
 
 
@@ -17066,7 +17134,7 @@ def trackers_public():
     lines = {x["id"]: x for x in ASKS.load()["lines"]}
     names = None
     out = []
-    for k in trackers()["trackers"]:
+    for k in json_ro(TRACK_F, {"trackers": []})["trackers"]:
         r = {**{x: k.get(x) for x in ("id", "title", "stages", "stage", "status", "eta", "eta_t", "note", "upd", "upd_by",
                                       "since", "ended", "links")},
              "blocked_by": (k.get("auto_block") or {}).get("why", ""), "hist": k.get("hist", [])[-20:]}
@@ -17713,8 +17781,8 @@ def git_own_unsaved(d):
         return f"couldn't check git ({ex})"
 
 
-def goal_usage(g):
-    panes = panes_info()
+def goal_usage(g, panes=None):
+    panes = panes_info() if panes is None else panes
     live = [s for s in g["sessions"] if not s.get("gone") and s["pid"] in panes]
     spent = sum(s.get("cost", 0) for s in g["sessions"]) + g.get("cop_cost", 0)
     hours = (time.time() - g.get("started", time.time())) / 3600
@@ -18270,11 +18338,13 @@ def goals_section():
 
 
 def goals_public():
-    names = {s.id: (meta_load()["panes"].get(s.id, {}).get("label") or s.title) for s in sessions()}
+    meta = meta_load()["panes"]
+    names = {s.id: (meta.get(s.id, {}).get("label") or s.title) for s in sessions()}
+    seen = _panes_seen[1] if time.time() - _panes_seen[0] < 5 else None
     st = {s.id: s.state for s in sessions()}
     out = []
-    for g in goals()["goals"][-8:]:
-        u = goal_usage(g)
+    for g in json_ro(GOALS_F, {"goals": []})["goals"][-8:]:
+        u = goal_usage(g, seen)
         out.append({**{k: g.get(k) for k in ("id", "title", "text", "status", "paused_why", "limits", "started", "ended", "report")},
                     "usage": u, "log": g.get("log", [])[-8:],
                     "tasks": [{**t, "owner_name": names.get(t.get("owner"), "")} for t in g["tasks"]],
