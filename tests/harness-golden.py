@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude sessions look exactly as they did before the harness layer: the /api/sessions sessions part, built from real
 pane captures (tests/fixtures/panes) shown by stand-in `claude` processes in a private tmux server, compared byte for
-byte with tests/fixtures/golden/sessions.json (recorded from the code before the harness layer, 40a2035).
+byte with tests/fixtures/golden/sessions.json (recorded from the code before the harness layer, 40a2035; re-recorded 2026-12-22 for one intended change, the "sendq" field of 2186138).
 Panes of other harnesses (a stand-in `codex`, a stand-in pi) may be listed too, but never change a Claude pane's entry.
    python3 tests/harness-golden.py            check
    python3 tests/harness-golden.py --record   rewrite the golden file (only when a Claude change is intended)"""
