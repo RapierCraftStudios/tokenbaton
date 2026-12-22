@@ -1942,7 +1942,7 @@ def report_inject(body, nkey=""):
         return body
     m = re.search(rb"<head\b[^>]*>", body[:20000], re.I) or re.search(rb"<html\b[^>]*>", body[:20000], re.I)
     i = m.end() if m else 0
-    return body[:i] + REPORT_FRAMES_JS % nkey.encode() + REPORT_GH_JS + body[i:]
+    return body[:i] + REPORT_GH_JS + REPORT_FRAMES_JS % nkey.encode() + body[i:]
 
 
 def rkey():
