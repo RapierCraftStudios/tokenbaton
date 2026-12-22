@@ -120,7 +120,7 @@ ok(m._ght[PR.lower()]["view"]["final"], "merged with checks done: stopped")
 # ── auto-open ──
 m.trackers(lambda d: d["trackers"].append({"id": "k1", "title": "deploy", "stages": [], "stage": "", "status": "on track", "note": "",
             "links": {"sessions": ["%5"], "tasks": [], "watches": [], "prs": ["https://github.com/acme/shop/pull/88"], "runs": ["https://github.com/acme/shop/actions/runs/7001"], "urls": []},
-            "since": 1, "upd": 1, "upd_by": "copilot", "hist": []}))
+            "since": 1, "upd": time.time(), "upd_by": "copilot", "hist": []}))
 m.panes_info = lambda: {"%5": {"cwd": os.environ["HOME"]}}
 st0 = m.ght_stamp()
 a = m.ght_on_track("run", "acme/shop#7001", None, {"status": "in_progress", "conclusion": "", "name": "Deploy to Production (Blue-Green)", "attempt": 1}, {"k1"})

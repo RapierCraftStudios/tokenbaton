@@ -1234,6 +1234,42 @@ def headless(ua):
     return bool(re.search(r"Headless|HeadlessChrome|PhantomJS|Playwright|Puppeteer", ua or ""))
 
 
+_ws_lock = threading.Lock()
+
+
+def ws_save(ws, dev=""):
+    """write the shared layout, keeping what it replaces in WS_HIST; returns its stamp. One save at a time (requests run
+    in threads), each through a tmp file of its own: two devices saving at once shared one tmp path, and the second
+    os.replace failed because the first had already moved it (2026-12-22)"""
+    with _ws_lock:
+        t = time.time()
+        try:                                   # keep what this replaces, so any bad write can be undone
+            with open(WS_F) as f:
+                prev = f.read().strip()
+            if prev:
+                with open(WS_HIST, "a") as f:
+                    f.write(prev.replace("\n", " ") + "\n")
+                if os.path.getsize(WS_HIST) > 4 << 20:
+                    with open(WS_HIST) as f:
+                        lines = f.readlines()[-200:]
+                    with open(WS_HIST, "w") as f:
+                        f.writelines(lines)
+        except OSError:
+            pass
+        tmp = f"{WS_F}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with open(tmp, "w") as f:
+                json.dump({"ws": ws, "t": t, "dev": str(dev)[:40]}, f)
+            os.replace(tmp, WS_F)
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+        return t
+
+
 def ws_stamp():
     """{t, dev} of the saved layout, cheap enough for every poll"""
     try:
@@ -14276,8 +14312,10 @@ def _track_hook(fn, *a):
 
 # ── trackers keep themselves current from GitHub: the PRs and Actions runs a tracker links are polled in the background
 # (one GraphQL call for every linked PR, one REST call per run; a link shared by trackers is fetched once), every
-# TRACK_GH_MIN s, backing off to TRACK_GH_MAX while nothing changes; finished runs and merged or closed PRs only every
-# TRACK_GH_DONE s (a rerun, a reopen). A change of state writes a tracker note (PR open, checks green or red, merged or
+# TRACK_GH_MIN s, backing off to TRACK_GH_MAX while nothing changes. A merged or closed PR and a finished run
+# are not polled again once that state is recorded (a later rerun or reopen is not heard), except once when another
+# tracker links them; links only held by done, failed or stale trackers are not polled; a link GitHub says does not
+# exist (404; an issue linked as a PR) is asked for less and less often, down to once a day. A change of state writes a tracker note (PR open, checks green or red, merged or
 # closed; run finished with its conclusion); red blocking checks (track_gh_checks) or a failed run → blocked (the previous status back when green
 # again), a PR closed without merging → failed when it is all the tracker links. A tracker that links a PR or run
 # already known gets its current state once. Snapshots live in their own file; trackers.json is written only with a
@@ -14285,7 +14323,7 @@ def _track_hook(fn, *a):
 TRACK_GH_F = os.path.join(COP_DIR, "tracker-gh.json")
 TRACK_GH_MIN = float(os.environ.get("TOKENBATON_TRACK_GH_MIN") or 120)
 TRACK_GH_MAX = float(os.environ.get("TOKENBATON_TRACK_GH_MAX") or 300)
-TRACK_GH_DONE = float(os.environ.get("TOKENBATON_TRACK_GH_DONE") or 1800)
+TRACK_GH_GONE = 86400          # the longest wait between two looks at a link GitHub says does not exist
 TRACK_GH_TICK = float(os.environ.get("TOKENBATON_TRACK_GH_TICK") or 20)
 TRACK_GH_BATCH = 40            # PRs per GraphQL call
 # which red checks block: those required on the PR's base branch (isRequired, asked in the same GraphQL call); where
@@ -14353,23 +14391,83 @@ def _tgh_links(k):
     return out
 
 
-def track_gh_keys(d=None):
-    """{('pr'|'run', 'owner/repo#n' lowercased): ('pr'|'run', 'Owner/Repo#N' as linked)} for open trackers"""
+def _tgh_active(k, now=None):
+    """a tracker whose links are polled: open and not stale"""
+    return k["status"] not in TRACK_CLOSED and not track_stale(k, now)
+
+
+def _tgh_final(kind, snap):
+    """nothing left to hear: a merged or closed PR, a finished run"""
+    return bool(snap) and (snap.get("state") in ("MERGED", "CLOSED") if kind == "pr" else snap.get("status") == "completed")
+
+
+def track_gh_keys(d=None, now=None):
+    """{('pr'|'run', 'owner/repo#n' lowercased): ('pr'|'run', 'Owner/Repo#N' as linked)} for open trackers, stale ones aside"""
     out = {}
     for k in (d or trackers())["trackers"]:
-        if k["status"] not in TRACK_CLOSED:
+        if _tgh_active(k, now):
             for kind, key in _tgh_links(k):
                 out.setdefault((kind, key.lower()), (kind, key))
     return out
 
 
+TGH_MISSING = {"missing": True}    # instead of a snapshot: GitHub answered that there is no such PR or run
+_tgh_log = collections.deque(maxlen=5000)      # (when, failed) of each gh call, for /api/perf
+
+
+class TghError(RuntimeError):
+    """gh failed; body is the JSON it still printed (a GraphQL answer with errors carries the data it could read)"""
+    def __init__(self, msg, body=None):
+        super().__init__(msg)
+        self.body = body
+
+
+def track_gh_stats(now=None):
+    """the tracker poller's gh calls over the last 10 minutes, for /api/perf"""
+    now = now or time.time()
+    c = [bad for t, bad in list(_tgh_log) if now - t < 600]
+    return {"calls_10m": len(c), "failed_10m": sum(c)}
+
+
 def _tgh_call(args, timeout=30):
-    """gh, niced and non-interactive; the parsed JSON (tests replace this)"""
+    """gh, counted; the parsed JSON (tests replace this)"""
+    t, bad = time.time(), True
+    try:
+        j = _tgh_run(args, timeout)
+        bad = False
+        return j
+    finally:
+        _tgh_log.append((t, bad))
+
+
+def _tgh_run(args, timeout):
+    """gh, niced and non-interactive"""
     r = subprocess.run(["nice", "-n10", "gh", *args], capture_output=True, text=True, timeout=timeout,
                        env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
     if r.returncode:
-        raise RuntimeError("gh: " + (r.stderr.strip().splitlines() or ["failed"])[-1][:200])
+        try:
+            body = json.loads(r.stdout)
+        except ValueError:
+            body = None
+        raise TghError("gh: " + (r.stderr.strip().splitlines() or ["failed"])[-1][:200], body)
     return json.loads(r.stdout)
+
+
+def _tgh_partial(ex, n):
+    """a GraphQL answer where some of the n PRs failed → (the answer, {indexes GitHub says don't exist}), without the PRs
+    that failed for another reason; None when the errors can't be told apart per PR"""
+    j = getattr(ex, "body", None)
+    if not isinstance(j, dict) or not isinstance(j.get("data"), dict) or not j.get("errors"):
+        return None
+    data, gone = dict(j["data"]), set()
+    for e in j["errors"]:
+        al = str((e.get("path") or [""])[0])
+        if not re.fullmatch(r"p\d+", al) or int(al[1:]) >= n:
+            return None
+        if e.get("type") == "NOT_FOUND" and len(e["path"]) <= 2:
+            gone.add(int(al[1:]))
+        data[al] = None
+    return {"data": data}, gone
 
 
 _TGH_PR_Q = ("p{i}: repository(owner: {o}, name: {n}) {{ pullRequest(number: {num}) {{ state title isDraft "
@@ -14400,11 +14498,12 @@ def track_gh_checks(ctx):
 
 
 def track_gh_fetch_prs(keys, _one=False):
-    """{key: snapshot} for PR keys 'owner/repo#N', in one GraphQL call per TRACK_GH_BATCH; a PR gh can't see is left out"""
+    """{key: snapshot} for PR keys 'owner/repo#N', in one GraphQL call per TRACK_GH_BATCH. A PR GitHub says
+    does not exist is TGH_MISSING; one that could not be read is left out"""
     out = {}
     keys = sorted(keys)
     for b in range(0, len(keys), TRACK_GH_BATCH):
-        part = keys[b:b + TRACK_GH_BATCH]
+        part, gone = keys[b:b + TRACK_GH_BATCH], set()
         q = lambda: "query { " + " ".join(_TGH_PR_Q.format(
             i=i, o=json.dumps(k.split("#")[0].split("/")[0]), n=json.dumps(k.split("#")[0].split("/")[1]), num=int(k.split("#")[1]),
             req="" if _tgh_noreq[0] else f" isRequired(pullRequestNumber: {int(k.split('#')[1])})") for i, k in enumerate(part)) + " }"
@@ -14417,16 +14516,25 @@ def track_gh_fetch_prs(keys, _one=False):
                 _tgh_noreq[0] = True           # this GitHub can't say what is required: all checks but the ignore list
                 j = _tgh_call(["api", "graphql", "-f", f"query={q()}"])
         except Exception as ex:
-            if _one or len(part) == 1 or re.search(r"rate limit|timed? ?out|auth", str(ex), re.I):
+            p = _tgh_partial(ex, len(part))
+            if p:                              # the others came in the same answer: no call of their own
+                j, gone = p
+                print("tracker gh:", ex, f"({len(gone)} of {len(part)} PRs not found)", file=sys.stderr, flush=True)
+            elif _one or len(part) == 1 or re.search(r"rate limit|timed? ?out|auth", str(ex), re.I):
                 print("tracker gh:", ex, file=sys.stderr, flush=True)
+                if len(part) == 1 and "Could not resolve to a" in str(ex):
+                    out[part[0]] = TGH_MISSING
                 continue
-            for k in part:                 # one PR gh can't see fails the whole call: ask for each alone
-                out.update(track_gh_fetch_prs([k], True))
-            continue
+            else:
+                for k in part:             # one PR gh can't see failed the whole call: ask for each alone
+                    out.update(track_gh_fetch_prs([k], True))
+                continue
         data = (j or {}).get("data") or {}
         for i, k in enumerate(part):
             pr = ((data.get(f"p{i}") or {}).get("pullRequest")) or None
             if not pr:
+                if i in gone:
+                    out[k] = TGH_MISSING
                 continue
             nodes = (pr.get("commits") or {}).get("nodes") or []
             roll = ((nodes[0].get("commit") or {}).get("statusCheckRollup") if nodes else None) or {}
@@ -14543,7 +14651,18 @@ def track_gh_tick(now=None):
         except (OSError, ValueError):
             st = {}
         d = trackers()
-        keys = track_gh_keys(d)                                 # (kind, lower) -> (kind, as linked)
+        keys = track_gh_keys(d, now)                            # (kind, lower) -> (kind, as linked)
+        linkers = {x: set() for x in keys}                      # (kind, lower) -> ids of the active trackers linking it
+        for t in d["trackers"]:
+            if _tgh_active(t, now):
+                for a, b in _tgh_links(t):
+                    linkers[(a, b.lower())].add(t["id"])
+
+        def is_due(x):
+            e = st.get(f"{x[0]}:{x[1]}", {})
+            if _tgh_final(x[0], e.get("snap")):                 # over: asked once more only for a tracker new to it
+                return bool(linkers[x] - set(e.get("told", [])))
+            return now >= e.get("next", 0)
         live = {f"{k}:{v}" for k, v in keys}
         dirty = False
         for x in list(st):
@@ -14552,7 +14671,7 @@ def track_gh_tick(now=None):
             elif now - st[x].setdefault("gone", now) > TRACK_GH_FORGET:
                 del st[x]
                 dirty = True
-        due = sorted(keys[x] for x in keys if now >= st.get(f"{x[0]}:{x[1]}", {}).get("next", 0))
+        due = sorted(keys[x] for x in keys if is_due(x))
         calls, snaps = 0, {}
         prs = [v for k, v in due if k == "pr"]
         if prs:
@@ -14564,19 +14683,20 @@ def track_gh_tick(now=None):
                 try:
                     snaps[("run", v)] = track_gh_fetch_run(v)
                 except Exception as ex:
+                    if "HTTP 404" in str(ex):
+                        snaps[("run", v)] = TGH_MISSING
                     print("tracker gh:", ex, file=sys.stderr, flush=True)
         for k, v in due:
             e = st.setdefault(f"{k}:{v.lower()}", {})
             new = snaps.get((k, v))
             gap = e.get("gap", TRACK_GH_MIN)
             dirty = True                                        # the poller's own file; trackers.json only with a note
-            if new is None:                                     # gh failed or can't see it: try again later, less often
-                gap = min(gap * 2, TRACK_GH_MAX * 2)
+            if new is None or new is TGH_MISSING:               # not there: down to once a day; gh failed: every 10 min
+                gap = min(gap * 2, TRACK_GH_GONE) if new else max(gap, min(gap * 2, TRACK_GH_MAX * 2))
                 e.update(next=now + gap, gap=gap, err=e.get("err", 0) + 1)
                 continue
             old = e.get("snap")
-            linked = sorted(x["id"] for x in d["trackers"] if x["status"] not in TRACK_CLOSED
-                            and (k, v.lower()) in {(a, b.lower()) for a, b in _tgh_links(x)})
+            linked = sorted(linkers[(k, v.lower())])
             told = set(e.get("told", []))
             if new != old:
                 for text, eff in track_gh_events(k, v, old, new):
@@ -14587,16 +14707,12 @@ def track_gh_tick(now=None):
                 told = set(linked)
             else:
                 gap = min(gap * 1.5, TRACK_GH_MAX)
-            if (k == "pr" and new["state"] in ("MERGED", "CLOSED")) or (k == "run" and new["status"] == "completed"):
-                gap = max(gap, TRACK_GH_DONE)                   # finished: only a rerun or a reopen is left to hear
             e.update(next=now + gap, gap=gap, err=0, told=sorted(told))
         for x, (k, v) in keys.items():                         # a tracker newly linking a known PR or run: its state, once
             e = st.get(f"{x[0]}:{x[1]}")
             if not e or not e.get("snap"):
                 continue
-            linked = {t["id"] for t in d["trackers"] if t["status"] not in TRACK_CLOSED
-                      and x in {(a, b.lower()) for a, b in _tgh_links(t)}}
-            fresh = linked - set(e.get("told", []))
+            fresh = linkers[x] - set(e.get("told", []))
             if fresh:
                 for text, eff in track_gh_events(k, v, None, e["snap"]):
                     _track_hook(track_on_gh, (k, v), text, eff, now, fresh)
@@ -18036,22 +18152,7 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/ws":
                 if not isinstance(req.get("ws"), dict):
                     raise ValueError("bad layout")
-                t = time.time()
-                try:                                   # keep what this replaces, so any bad write can be undone
-                    prev = open(WS_F).read().strip()
-                    if prev:
-                        with open(WS_HIST, "a") as f:
-                            f.write(prev.replace("\n", " ") + "\n")
-                        if os.path.getsize(WS_HIST) > 4 << 20:
-                            lines = open(WS_HIST).readlines()[-200:]
-                            with open(WS_HIST, "w") as f:
-                                f.writelines(lines)
-                except OSError:
-                    pass
-                with open(WS_F + ".tmp", "w") as f:
-                    json.dump({"ws": req["ws"], "t": t, "dev": str(req.get("dev", ""))[:40]}, f)
-                os.replace(WS_F + ".tmp", WS_F)
-                return self.json({"ok": True, "t": t})
+                return self.json({"ok": True, "t": ws_save(req["ws"], req.get("dev", ""))})
             if path == "/api/copilot/memory":
                 if req.get("old") and mem_slug(req["old"]) != mem_slug(req.get("name", "")):
                     mem_delete(req["old"])
@@ -18686,7 +18787,7 @@ def perf_report():
         e["app"] = (APPS_SEEN.get(ip) or {}).get("version", "")
     r.update(now=now, budget=bperf.BUDGET_MS, load=perf_load(), cpus=os.cpu_count(), pid=os.getpid(),
              starts=bperf.starts_summary(_perf_starts, now), sessions=len(_cache), tests=perf_tests(),
-             quiet_wakes={"n": _quiet["n"], "t": _quiet["t"], "last": _quiet["last"][-5:]},
+             tracker_gh=track_gh_stats(now), quiet_wakes={"n": _quiet["n"], "t": _quiet["t"], "last": _quiet["last"][-5:]},
              recent={"sessions": s1, "aborts": len(PERF.aborts(now, 60))}, test=TEST_MODE)
     _perf_cache.update(t=now, r=r)
     return r

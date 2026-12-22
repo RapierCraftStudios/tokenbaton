@@ -17,7 +17,7 @@ PORT="${TRACKERSGH_PORT:-7497}" H="$TOKENBATON_TEST_HOME"
 G="$(mktemp -d)"; mkdir -p "$G/bin"
 cp tests/trackersgh/gh "$G/bin/gh"; G="$G/bin"
 export PATH="$G:$PATH"                       # the instance inherits it: the fake gh first
-export TOKENBATON_TRACK_GH_MIN=1 TOKENBATON_TRACK_GH_MAX=3 TOKENBATON_TRACK_GH_TICK=0.5 TOKENBATON_TRACK_GH_DONE=3600
+export TOKENBATON_TRACK_GH_MIN=1 TOKENBATON_TRACK_GH_MAX=3 TOKENBATON_TRACK_GH_TICK=0.5
 N="nice -n19 ionice -c3"
 stop() { bin/tokenbaton-board-test stop >/dev/null 2>&1 || true; }
 trap 'stop; rm -rf "$(dirname "$G")"' EXIT

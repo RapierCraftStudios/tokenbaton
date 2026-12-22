@@ -70,7 +70,7 @@ def fake(args, timeout=30):
         return {"data": data}
     repo, n = args[1].split("/actions/runs/"); r = RUN[repo[len("repos/"):] + "#" + n]
     return dict(r)
-m._tgh_call = fake
+REAL_CALL, m._tgh_call = m._tgh_call, fake
 notes = lambda i: [h["text"] for h in K(i)["hist"] if h["by"] == "baton"]
 
 # a second tracker links the same PR: fetched once
@@ -112,13 +112,15 @@ ok("was merged" in K("k2")["note"] and K("k2")["status"] == "on track", "merged 
 calls.clear(); m.track_gh_tick(t + 600)
 ok("repos/RapierCraftStudios/AlterLab/actions/runs/555" not in calls, "a finished run is not polled at the usual pace")
 ok(calls == ["graphql"], "only the open PR 44038 still polled")
-st = json.load(open(m.TRACK_GH_F)); ok(st["run:rapiercraftstudios/alterlab#555"]["gap"] == 1800, "finished run: checked every 30 min (reruns)")
-RUN["RapierCraftStudios/AlterLab#555"].update(status="queued", run_attempt=2)
-m.track_gh_tick(t + 2200)
-ok(any("running again (attempt 2)" in x for x in notes("k1")), "a rerun is noticed")
-RUN["RapierCraftStudios/AlterLab#555"].update(status="completed", conclusion="success")
-m.track_gh_tick(t + 2400)
-ok(any("finished: success (attempt 2)" in x for x in notes("k1")) and K("k1")["status"] == "on track", "rerun green → previous status back")
+calls.clear(); m.track_gh_tick(t + 19_000)
+ok(calls == ["graphql"], "hours later: the merged PR and the finished run are still not polled")
+RUN["RapierCraftStudios/AlterLab#555"].update(status="completed", conclusion="success", run_attempt=2)
+m.track_apply(blk({"do": "track", "id": "k8", "title": "Rerun", "links": {"runs": ["RapierCraftStudios/AlterLab#555"]}}))
+calls.clear(); m.track_gh_tick(t + 19_010)
+ok(calls == ["repos/RapierCraftStudios/AlterLab/actions/runs/555"] and "finished: success (attempt 2)" in K("k8")["note"]
+   and K("k1")["status"] == "on track", "a tracker newly linking a finished run: asked once more, so it hears the state as it is now")
+calls.clear(); m.track_gh_tick(t + 19_020); ok(not calls, "and then never again")
+m.track_apply(blk({"do": "untrack", "id": "k8"}))
 
 # restart: snapshots persist, nothing re-announced
 n1 = len(K("k1")["hist"]); m.track_gh_tick(t + 20_000); ok(len(K("k1")["hist"]) == n1, "no change after a pass: no new notes")
@@ -157,8 +159,54 @@ m.track_gh_tick(t + 50_000)
 ok(any("Org/app#1 is open (draft): App" in x for x in notes("k3")), "one bad PR: the batch is retried one by one, the others still come")
 st = json.load(open(m.TRACK_GH_F)); ok(st["pr:gone/repo#2"]["err"] == 1 and st["pr:gone/repo#2"]["gap"] == 240, "the unseen PR backs off")
 ok("Gone/repo#2" not in json.dumps([h for h in K("k3")["hist"] if h["by"] == "baton"]), "no note for a PR gh can't see")
+g, tg = [], t + 50_000
+for i in range(9):
+    tg += (g[-1] if g else 240) + 1
+    m.track_gh_tick(tg); g.append(json.load(open(m.TRACK_GH_F))["pr:gone/repo#2"]["gap"])
+ok(g == [480, 960, 1920, 3840, 7680, 15360, 30720, 61440, 86400], f"a PR that does not exist: the wait doubles, up to a day {g}")
 m.track_apply(blk({"do": "untrack", "id": "k3"})); m.track_gh_tick(t + 60_000)
 ok("pr:org/app#1" in json.load(open(m.TRACK_GH_F)), "untracked link kept a day (no repeat notes if tracked again)")
+
+# the real answer of `gh api graphql` with a PR that does not exist (an issue number): exit 1, the other PRs' data on stdout
+real_run = m.subprocess.run
+class R: pass
+def gh_run(args, **kw):
+    if "gh" not in args[:3]:
+        return real_run(args, **kw)
+    r = R(); ghcalls.append(args)
+    if args[4] == "graphql":
+        j = fake(["api", "graphql", "-f", args[6]]); al = [a for a, v in j["data"].items() if v is None]
+        for a in al: j["data"][a] = {"pullRequest": None}
+        j["errors"] = [{"type": "NOT_FOUND", "path": [a, "pullRequest"], "message": "Could not resolve to a PullRequest"} for a in al]
+        if FLAKY: j["errors"].append({"type": "INTERNAL", "path": [FLAKY[0], "pullRequest", "commits"], "message": "Something went wrong"})
+        r.stdout, r.stderr, r.returncode = json.dumps(j), "gh: Could not resolve to a PullRequest with the number of 3.", 1
+    else:
+        r.stdout, r.stderr, r.returncode = '{"message": "Not Found"}', "gh: Not Found (HTTP 404)", 1
+    return r
+ghcalls, FLAKY = [], []
+m.subprocess.run, m._tgh_call = gh_run, REAL_CALL
+r_ = m.track_gh_fetch_prs(["Org/app#1", "Org/none#2", "Org/none#3"])
+ok(len(ghcalls) == 1 and r_["Org/app#1"]["title"] == "App" and r_["Org/none#2"] is m.TGH_MISSING and r_["Org/none#3"] is m.TGH_MISSING,
+   "missing PRs in a batch: one call, the others read from the same answer")
+FLAKY[:] = ["p0"]; r_ = m.track_gh_fetch_prs(["Org/app#1", "Org/none#2"]); FLAKY.clear()
+ok("Org/app#1" not in r_ and r_["Org/none#2"] is m.TGH_MISSING, "a PR read with another error is left out, not taken half-read")
+s_ = m.track_gh_stats(); ok(s_ == {"calls_10m": 2, "failed_10m": 2}, f"gh calls counted for /api/perf {s_}")
+m.track_apply(blk({"do": "track", "id": "k9", "title": "Run gone", "links": {"runs": ["Org/none#77"]}}))
+now = time.time()
+for x in (0, 1000, 2000, 4000): m.track_gh_tick(now + x)
+ok(json.load(open(m.TRACK_GH_F))["run:org/none#77"]["gap"] == 1920, "a run answering 404 backs off past the 10 min cap")
+m.subprocess.run, m._tgh_call = real_run, fake
+m.track_apply(blk({"do": "untrack", "id": "k9"}))
+
+# stale trackers: their links are not polled
+PR["Org/back#4"] = {"state": "OPEN", "title": "Back", "isDraft": False, "roll": None, "ctx": []}
+m.track_apply(blk({"do": "track", "id": "k10", "title": "Old", "links": {"prs": ["Org/back#4"]}}))
+def age(d): next(k for k in d["trackers"] if k["id"] == "k10").update(upd=time.time() - 8 * 86400)
+m.trackers(age); calls.clear(); m.track_gh_tick(time.time())
+ok(not calls and not m.track_gh_keys(), "a stale tracker's links are not polled")
+m.track_apply(blk({"do": "track", "id": "k10", "note": "back"})); m.track_gh_tick(time.time())
+ok(calls == ["graphql"], "updated again: polled again"); m.track_apply(blk({"do": "untrack", "id": "k10"}))
+
 # ── which red checks block: required ones on the base branch; else all but the ignore list ──
 CR = lambda n, c, req=None, st="COMPLETED": {"__typename": "CheckRun", "name": n, "conclusion": c, "status": st, **({} if req is None else {"isRequired": req})}
 SC = lambda n, s_, req=None: {"__typename": "StatusContext", "context": n, "state": s_, **({} if req is None else {"isRequired": req})}
