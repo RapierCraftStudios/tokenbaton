@@ -16078,6 +16078,8 @@ def asks_look(kind, key):
             r = _asks_gh(["api", f"repos/{repo}"])
             cmp_ = _asks_gh(["api", f"repos/{repo}/compare/{r.get('default_branch') or 'main'}...{sha}"])
             j = {"exists": True, "on_default": cmp_.get("status") in ("identical", "behind")}
+        elif kind == "local":                       # a repository with no GitHub remote: asked on this machine
+            j = askstore.local_commit(key)
         elif kind == "page":
             j = {"code": _asks_http(key)}
         elif kind == "host":

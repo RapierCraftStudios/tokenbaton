@@ -4720,13 +4720,17 @@ function akMeta() {
 }
 const akWhere = w => !w ? "" : w.kind === "copilot" ? (w.cop ? `${w.name || w.cop} copilot` : "copilot") : w.kind === "filed" ? `filed by ${named(w.by || "")}` : `${named(w.pid || "")} ${w.kind === "terminal" ? "terminal" : "reply box"}`;
 const akDay = t => { const d = new Date(t * 1000); return (Date.now() - d < 86400e3 && d.getDate() === new Date().getDate() ? "" : d.toLocaleDateString([], {day: "numeric", month: "short"}) + " ") + ghm(t); };
+// a proof's link; a commit in a repository with no GitHub remote ("local:/folder@sha") has no page: plain text
+const akA = (p, mark = "") => { const l = /^local:(.*)@([0-9a-f]{7,40})$/.exec(p.url), why = esc(p.why || p.status);
+  return l ? `<span title="${why}">${mark}${esc(l[1].split("/").pop())}@${l[2].slice(0, 7)} (local)</span>`
+    : `<a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer" title="${why}">${mark}${esc(tkLink(p.url))}</a>`; };
 function akRow(x) {
   const open = AK.x.has(x.id), st = AKST[x.state] || x.state, pr = (x.proof || []).slice(-1)[0];
   const until = x.state === "waiting" && x.until ? ` · ${esc(x.until.text)}${x.until.kind === "text" ? " (no check)" : ""}` : "";
-  const proof = pr ? ` · <a href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer" title="${esc(pr.why || pr.status)}">${pr.status === "ok" ? "✓" : pr.status === "failed" || pr.status === "stale" ? "✕" : "…"} ${esc(tkLink(pr.url))}</a>` : "";
+  const proof = pr ? ` · ${akA(pr, `${pr.status === "ok" ? "✓" : pr.status === "failed" || pr.status === "stale" ? "✕" : "…"} `)}` : "";
   const words = x.part ? `${x.part} — “${x.words}”` : x.words;
   const body = !open ? "" : `<div class="akb">${x.note ? `<div class="akp">${esc(named(x.note))}</div>` : ""}
-      ${(x.proof || []).length > 1 ? `<div class="akp">${x.proof.map(p => `<a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(tkLink(p.url))}</a> ${esc(p.why || p.status)}`).join("<br>")}</div>` : ""}
+      ${(x.proof || []).length > 1 ? `<div class="akp">${x.proof.map(p => `${akA(p)} ${esc(p.why || p.status)}`).join("<br>")}</div>` : ""}
       <div class="tkhist">${(x.hist || []).slice().reverse().map(h => `<div><small>${ghm(h.t)}</small>${esc(named(h.text))} <em>· ${esc(named(h.by))}</em></div>`).join("")}</div>
       <div class="akbtn">${String(x.holder || "").startsWith("%") && byId(x.holder) ? `<button class="btn" data-cto="${esc(x.holder)}">Open ${esc(named(x.holder))}</button>` : ""}
         ${akOpen(x) ? `<button class="btn" data-akop="noask" data-id="${esc(x.id)}">Not an ask</button>` : `<button class="btn" data-akop="reopen" data-id="${esc(x.id)}">Reopen</button>`}

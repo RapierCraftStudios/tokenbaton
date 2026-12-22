@@ -169,6 +169,27 @@ try:
     ok(False, "no repo: refused")
 except ValueError as ex:
     ok("can't tell which repo" in str(ex) and "owner/repo@SHA" in str(ex), "no repo to resolve in: refused, saying how to write it")
+# a82 / a241 / a271 replay: a commit of a repository with no GitHub remote was looked up in tokenbaton, and not found
+NOTES = os.path.join(os.environ["T"], "notes")
+g = lambda *a: subprocess.run(["git", "-C", NOTES, "-c", "user.name=t", "-c", "user.email=t@t", *a], capture_output=True, text=True, check=True).stdout.strip()
+os.mkdir(NOTES); g("init", "-q", "-b", "main"); g("commit", "-q", "--allow-empty", "-m", "one"); N1 = g("rev-parse", "HEAD")
+g("checkout", "-q", "-b", "side"); g("commit", "-q", "--allow-empty", "-m", "two"); N2 = g("rev-parse", "HEAD")
+dirs = lambda x, by: [APP, NOTES, "."]
+res = lambda p: A.resolve_proof(p, {}, "copilot", dirs)
+ok(res(N1[:8]) == f"local:{NOTES}@{N1}", "a commit only a local repository has: that one, not the first GitHub checkout")
+ok(res(APP_SHA[:8]) == f"https://github.com/Org/app/commit/{APP_SHA}", "a commit the GitHub checkout has: its URL")
+try:
+    res("deadbeefdeadbeef"); ok(False, "a commit no checkout has: refused")
+except ValueError as ex:
+    ok("Org/app" in str(ex) and "owner/repo@SHA" in str(ex), f"a commit no checkout has: refused, naming where it looked ({ex})")
+v = A.proof_verdict({"url": res(N1)}, m.asks_look)
+ok(v[0] == "ok" and "local" in v[1] and "main branch" in v[1], f"on its main branch: proof, marked local ({v[1]})")
+v = A.proof_verdict({"url": res(N2)}, m.asks_look)
+ok(v[0] == "failed" and "not on its main branch" in v[1], "on a side branch only: no proof")
+ok(A.proof_verdict({"url": f"local:{NOTES}@{'0' * 40}"}, m.asks_look)[0] == "failed", "a local commit that isn't there: no proof")
+A.apply(L, {"id": "a13", "state": "done", "proof": N1}, "copilot", repo_dirs=dirs)
+A.tick(L, lambda k, key: m.asks_look(k, key) if k == "local" else None, now + 60)      # no network
+ok(L.get("a13")["state"] == "done" and L.get("a13")["proof"][-1]["kind"] == "local", "the line closes on a local commit")
 v = A.proof_verdict({"url": "https://github.com/Org/app/commit/" + APP_SHA}, lambda k, key: {"exists": True, "on_default": True} if k == "commit" and key == "Org/app@" + APP_SHA else None)
 ok(v[0] == "ok" and "on the default branch" in v[1], "a resolved commit is checked against the default branch")
 ok("proof forms:" in m.COP_SYSTEM and "until forms:" in m.COP_SYSTEM and "owner/repo@SHA" in m.COP_SYSTEM, "the prompt lists proof and until forms")

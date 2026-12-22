@@ -12,7 +12,8 @@
   tokenbaton-asks done aN PROOF             closes once baton has checked the proof (PR merged, run green, commit on the
                                             default branch, issue exists, page answers 200); no proof, no close.
                                             PROOF: a URL, owner/repo#N, owner/repo@SHA, or commit:SHA / SHA (this
-                                            session's repo, else tokenbaton)
+                                            session's repo, else tokenbaton: the first that has the commit; one with
+                                            no GitHub remote counts too, checked on its main branch)
   tokenbaton-asks note aN TEXT              a progress note (keeps the line fresh)
   tokenbaton-asks new TEXT [--take]         file a work line yourself (marked as filed by this session, not the owner)
 
@@ -63,8 +64,11 @@ def is_go_ahead(text):
 # ── links and conditions ──
 def gh_key(s):
     """('pr'|'run'|'issue'|'commit', 'owner/repo#N' or 'owner/repo@sha') from a github.com URL, owner/repo#N or
-    owner/repo@sha"""
+    owner/repo@sha; ('local', '/folder@sha') from local:/folder@sha, a commit in a repository with no GitHub remote"""
     s = str(s or "").strip()
+    m = re.fullmatch(r"local:(/.+@[0-9a-f]{7,40})", s)
+    if m:
+        return "local", m.group(1)
     m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)", s)
     if m:
         return "pr", f"{m.group(1)}#{m.group(2)}"
@@ -103,27 +107,33 @@ def remote_repo(url):
     return m.group(1) if m else None
 
 
-def git_repo(path):
-    """(owner/repo, top dir) of the git checkout holding path (its origin remote), else (None, None)"""
-    if not path or not os.path.isdir(path):
-        return None, None
+def _git(top, *args):
     try:
-        r = subprocess.run(["git", "-C", path, "remote", "get-url", "origin"], capture_output=True, text=True, timeout=5)
-        t = subprocess.run(["git", "-C", path, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=5)
+        r = subprocess.run(["git", "-C", top, *args], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() if r.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
-        return None, None
-    repo = remote_repo(r.stdout) if r.returncode == 0 else None
-    return (repo, t.stdout.strip() or path) if repo else (None, None)
+        return None
+
+
+def git_repo(path):
+    """(owner/repo, top dir) of the git checkout holding path; owner/repo is None when its origin is not on GitHub (or it
+    has none), both are None outside a checkout"""
+    top = _git(path, "rev-parse", "--show-toplevel") if path and os.path.isdir(path) else None
+    return (remote_repo(_git(top, "remote", "get-url", "origin")), top) if top else (None, None)
 
 
 def full_sha(top, sha):
-    """the full sha from a local checkout when it has the commit, else sha as given"""
-    try:
-        r = subprocess.run(["git", "-C", top, "rev-parse", "--verify", "--quiet", sha + "^{commit}"],
-                           capture_output=True, text=True, timeout=5)
-        return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else sha
-    except (OSError, subprocess.TimeoutExpired):
-        return sha
+    """the full sha of a commit the checkout has, else None"""
+    return _git(top, "rev-parse", "--verify", "--quiet", sha + "^{commit}") or None
+
+
+def local_commit(key):
+    """'/folder@sha' in a local-only repository → {"exists", "on_default"}: is it on its main (or master) branch"""
+    top, sha = key.rsplit("@", 1)
+    full = full_sha(top, sha)
+    main = next((b for b in ("main", "master") if _git(top, "rev-parse", "--verify", "--quiet", "refs/heads/" + b)), None)
+    return {"exists": bool(full), "on_default": bool(full and main) and
+            _git(top, "merge-base", "--is-ancestor", full, "refs/heads/" + main) is not None}
 
 
 def own_repo_dir():
@@ -152,8 +162,8 @@ def default_repo_dirs(x, by):
 
 
 def resolve_proof(proof, x, by, repo_dirs=None):
-    """a proof as written → its URL (raises ValueError with the accepted forms). A bare sha or commit:SHA is looked up
-    in the first of repo_dirs(x, by) that is a GitHub checkout"""
+    """a proof as written → its URL (raises ValueError with the accepted forms). A bare sha or commit:SHA is taken from
+    the first of repo_dirs(x, by) that has the commit; one with no GitHub remote gives local:/folder@sha"""
     if re.match(r"https?://[^\s\"'<>]+$", proof):
         return proof
     k, key = gh_key(proof)
@@ -162,14 +172,21 @@ def resolve_proof(proof, x, by, repo_dirs=None):
     sha = bare_sha(proof)
     if not sha:
         raise ValueError(f"proof {proof[:80]!r} is not one I can check; give {PROOF_FORMS}")
+    seen = []
     for d in (repo_dirs or default_repo_dirs)(x, by):
         repo, top = git_repo(d)
-        if repo:
-            return gh_url("commit", f"{repo}@{full_sha(top, sha)}")
-    raise ValueError(f"proof {proof[:80]!r}: can't tell which repo that commit is in; write it as owner/repo@SHA")
+        full = full_sha(top, sha) if top else None
+        if full:
+            return gh_url("commit", f"{repo}@{full}") if repo else gh_url("local", f"{top}@{full}")
+        if top and (repo or top) not in seen:
+            seen.append(repo or top)
+    raise ValueError(f"proof {proof[:80]!r}: can't tell which repo that commit is in"
+                     + (f" (not in {', '.join(seen)} here)" if seen else "") + "; write it as owner/repo@SHA")
 
 
 def gh_url(kind, key):
+    if kind == "local":
+        return "local:" + key
     if kind == "commit":
         repo, sha = key.split("@")
         return f"https://github.com/{repo}/commit/{sha}"
@@ -549,7 +566,7 @@ def baton_set(L, lid, fn_x, text, now=None, touch=True):
 def proof_verdict(p, look):
     """one proof link → ("ok"|"pending"|"failed"|"stale", why, extra). look(kind, key_or_url) gives GitHub/HTTP facts:
       pr  {"state": OPEN|MERGED|CLOSED}       run {"status", "conclusion", "newer": run id or None}
-      issue {"state"}  commit {"on_default": bool}  page {"code": int}"""
+      issue {"state"}  commit, local {"exists", "on_default": bool}  page {"code": int}"""
     k, key = gh_key(p["url"])
     if k == "pr":
         j = look("pr", key)
@@ -572,6 +589,12 @@ def proof_verdict(p, look):
     if k == "issue":
         j = look("issue", key) or {}
         return ("ok", f"issue {key} filed", None) if j.get("state") else ("failed", f"issue {key} not found", None)
+    if k == "local":
+        j = look("local", key) or {}
+        where = f"commit {key.rsplit('@', 1)[1][:12]} (local, {key.rsplit('@', 1)[0]})"
+        if j.get("on_default"):
+            return "ok", f"{where} on its main branch", None
+        return "failed", f"{where} " + ("is not on its main branch" if j.get("exists") else "not found"), None
     if k == "commit":
         j = look("commit", key) or {}
         if j.get("on_default"):

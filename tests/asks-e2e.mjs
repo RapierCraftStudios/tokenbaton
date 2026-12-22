@@ -31,6 +31,10 @@ try {
   check("a row opens to its history and its buttons", await until(`!!document.querySelector('#copasks .ak.open [data-akop="noask"]')`, 3000));
   check("its words are the owner's, verbatim", await ev(`(() => { const x = D.asks.lines.find(x => x.id === "${id}"); return document.querySelector('#copasks .ak.open .akw').textContent === x.words; })()`));
   await shot("desktop-open");
+  const lp = await ev(`(() => { const d = document.createElement("div"), sha = "0123456789abcdef0123456789abcdef01234567";
+    const row = url => { d.innerHTML = akRow({...D.asks.lines[0], proof: [{url, status: "ok", why: "x"}]}); return {a: d.querySelectorAll("a").length, t: d.textContent}; };
+    return {local: row("local:/home/dev/notes@" + sha), pr: row("https://github.com/Org/app/pull/5")}; })()`);
+  check("a local commit's proof is plain text marked local; a PR's stays a link", lp.local.a === 0 && lp.local.t.includes("✓ notes@0123456 (local)") && lp.pr.a === 1, lp);
   await ev(`document.querySelector('#copasks .ak.open [data-akop="noask"]').click()`);
   check("'Not an ask' changes the line on the server", await until(`D.asks.lines.find(x => x.id === "${id}")?.state === "noask"`, 8000));
   check("the server marked the owner's look", await ev(`D.asks.seen > Date.now() / 1000 - 120`));
