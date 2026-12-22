@@ -19,7 +19,7 @@ yourself; delete the token file to sign every device out.
 TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 """
 import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
-import collections, datetime, functools, glob, gzip, hashlib, queue, socket, struct, sys, tempfile, threading, time, uuid
+import collections, datetime, functools, glob, gzip, hashlib, queue, signal, socket, struct, sys, tempfile, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 try:
     from compression import zstd             # Python 3.14+
@@ -4861,14 +4861,52 @@ def card_run_started(rec):
     return True
 
 
+def card_cut(cid):
+    """was this card's run cut short by a restart, with nothing to show that it ran? (one that did run is settled here)"""
+    with _claims_lock:
+        _claims_load()
+        e = _claims.get(cid) if cid else None
+    if e is None or not e.get("cut"):
+        return False
+    try:
+        it = ds().get(cid)
+    except Exception as ex:                        # noqa: BLE001  no record: nobody can tell
+        print("decisions:", ex, file=sys.stderr, flush=True)
+        it = None
+    return not (it and card_run_started(it))
+
+
+def cards_settle_cut():
+    """at start: a card the restart cut short, but that can be seen to have run, is recorded as run and leaves the tray.
+    The others still wait there for the owner, whose approval looks once more (card_cut_run)"""
+    with _claims_lock:
+        _claims_load()
+        cut = [k for k, e in _claims.items() if e.get("cut")]
+    left = []
+    for k in list(cut):
+        try:
+            if (ds().get(k) or {}).get("status") != "pending":     # handled since, or never in the tray
+                cut.remove(k)
+            elif card_cut(k):
+                left.append(k)
+        except Exception as ex:                    # noqa: BLE001  one card's look never stops the others'
+            print("cards:", ex, file=sys.stderr, flush=True)
+    if cut:
+        print(f"cards: {len(cut)} still waiting were cut short by a restart, {len(cut) - len(left)} of them had run", flush=True)
+    return left
+
+
 def card_run_once(cid, fn, wait=90.0, item=""):
     """(fn(), False) the first time this card id is claimed; (the first run's result, True) for every later or
     concurrent claim. A run that raises gives the id back (its error goes to whoever waited on it). No id: just fn().
     item: the card's id in the decision store, for a card whose run-once id the store doesn't know"""
     if item and (g := dec_guard_card(item)):
         raise ValueError("not run: " + g)
+    if _stopping.is_set() and not getattr(_claims_local, "batch", False):      # not claimed: it still waits, whole, after the restart
+        raise BatonStopping("not run: baton is restarting: approve it again in a few seconds")
     if not cid:
-        return fn(), False
+        with busy("card"):
+            return fn(), False
     held = getattr(_claims_local, "held", None)
     if held is None:
         held = _claims_local.held = set()
@@ -4987,6 +5025,15 @@ def _card_run_claimed(cid, fn, wait, mine, e):
         _claim_settle(cid, e)
         return e["res"], True
     held.add(cid)
+    here = busy("card")                            # a stop waits for it, and for its result to be on disk
+    here.__enter__()
+    try:
+        return _card_run_mine(cid, fn, e, held)
+    finally:
+        here.__exit__()
+
+
+def _card_run_mine(cid, fn, e, held):
     try:
         res = fn()
     except BaseException as ex:
@@ -5138,6 +5185,7 @@ def batch_run(cards, emit):
             return turns[0]
 
     def work(cs):
+        _claims_local.batch = True                     # approved before a stop began: its cards still run (batch_run is busy)
         seen, books = None, []
         for c in cs:
             bid = str(c.get("bid") or "")[:40]
@@ -5176,11 +5224,14 @@ def batch_run(cards, emit):
                     cop_log_card("approve", card, c.get("wake"), c.get("wi"), turns=log_turns(), task=not c.get("cop"))
             except Exception as ex:                    # noqa: BLE001 — bookkeeping never fails the card
                 print("batch log:", ex, file=sys.stderr, flush=True)
+    if _stopping.is_set():
+        raise BatonStopping("not run: baton is restarting: approve them again in a few seconds")
     th = [threading.Thread(target=work, args=(cs,), daemon=True) for cs in groups.values()]
-    for t in th:
-        t.start()
-    for t in th:
-        t.join(120)
+    with busy("batch"):
+        for t in th:
+            t.start()
+        for t in th:
+            t.join(120)
     sessions_stale()
 
 
@@ -6029,13 +6080,13 @@ def pcop_mdone(evs, error=""):
 
 def pcop_mcheck(st, now=None):
     """a queued message that can't be delivered fails now, visibly (automatic updates turned off or paused, the daily
-       cap, its copilot closed with nowhere to go); one queued since before a restart failed with it. Runs in the
-       auto loop, off the request path."""
+       cap, its copilot closed with nowhere to go). One queued before a restart comes back with the queue (wq_load); one
+       that didn't (its file was lost) fails. Runs in the auto loop, off the request path."""
     now = now or time.time()
     with _auto_lock:
         pcop_tag_q()
         q = list(_auto_q)
-    live = {pcop_rid(e) for e in q if e.get("kind") == "msg"}
+        live = {pcop_rid(e) for e in q + _auto_fly if e.get("kind") == "msg"}      # queued, or in a turn running now
     if not live and pcop_mcheck.booted:
         return
     fail = []
@@ -6056,7 +6107,7 @@ def pcop_mcheck(st, now=None):
             _auto_q[:] = [e for e in _auto_q if id(e) not in gone]
         for rid, why in dict((pcop_rid(e), why) for e, why in fail).items():
             pcop_mrec(rid, status="failed", why=f"not delivered: {why}", at=now)
-    if not pcop_mcheck.booted:                     # once: queued before this process started = lost with the restart
+    if not pcop_mcheck.booted:                     # once: queued before this process started, and not in the queue it left
         pcop_mcheck.booted = True
         for m in auto_feed().get("msgs", []):
             if m.get("status") == "queued" and (m.get("t") or now) < _PCOP_BOOT and m.get("id") not in live:
@@ -10906,6 +10957,8 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     rec["sketches"], sk_done = [], set()
     sk_emit = sketch_streamer(emit, rec["id"], rec["sketches"], sk_done)
     while rnd < 4:
+        if _stopping.is_set():
+            raise BatonStopping()
         sid = st.get("sid")
         cmd = [PROFILE, str(acct), "-p", "--setting-sources", "project", *cop_tool_flags(), "--strict-mcp-config",
                "--disable-slash-commands", "--output-format", "stream-json", "--verbose",
@@ -10933,6 +10986,8 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
             cs = cop_read_stream(p, prompt, sid, sk_emit, imgs, rec["tools"])
             text, new_sid, err = cs.text, cs.sid, cs.err
             p.wait(timeout=30)
+            if stop_cut(p.returncode):           # half an answer is no answer, and the conversation isn't broken: no fresh one
+                raise BatonStopping("baton restarted before the answer was finished: send it again")
         except BaseException:                    # the page went away mid-answer (emit raised), or claude hung: no stray process
             p.kill()
             p.wait()
@@ -11362,7 +11417,169 @@ def screen_risky(s, rx=None):
 
 AUTO_RISKY_SCREEN = re.compile(r"deploy|\brelease\b|force[- ]?push|production|\bprod\b|drop table|rm -rf|secret|"
                                r"merg\w* (in)?to (main|master)|migrat", re.I)
-_auto_lock = threading.Lock()
+
+
+# ── the wake queue survives a restart (baton-bugs-2026-12-22 #2: messages between copilots and wake events lived in
+# memory only, so every restart lost what was queued and what a running wake turn carried) ──
+# wakeq.json holds the queue ("q") and what turns running now carry ("fly"). It is written before _auto_lock is let go,
+# whenever either changed: what is said to be queued is on disk. An event leaves the file only once the turn that
+# carried it ended (wq_done), so after a restart, clean or not, it is delivered again: at least once. Every event has an
+# id ("eid"); one the feed already shows as delivered, or that is there twice, is dropped when the file is read.
+WAKEQ_F = os.path.join(COP_DIR, "wakeq.json")
+WAKEQ_KEEP_S = 86400          # an event older than this is no news after a restart; a copilot's message never gets too old
+WAKEQ_TRIES = 5               # restarts in the middle of its turn before an event is given up (it may be what kills baton)
+_auto_fly = []                # events a turn running now carries (under _auto_lock)
+_wq = {"on": False, "sig": None}      # on: wq_load ran (the server itself; a test or tool that imports this file never writes)
+
+
+class _QueueLock:
+    """_auto_lock: saves the wake queue on the way out when it changed. Not reentrant, like the Lock it holds"""
+    def __init__(self):
+        self.lk = threading.Lock()
+
+    def __enter__(self):
+        self.lk.acquire()
+
+    def __exit__(self, *a):
+        try:
+            if _wq["on"]:
+                wq_save()
+        finally:
+            self.lk.release()
+
+
+def wq_save():
+    """under _auto_lock: the queue and what is in flight, to disk, if either changed since the last write"""
+    for e in _auto_q + _auto_fly:
+        if "eid" not in e:
+            e["eid"] = e["task"] if e.get("kind") == "msg" and e.get("task") else uuid.uuid4().hex[:12]
+    sig = [[(e["eid"], e.get("cop")) for e in x] for x in (_auto_q, _auto_fly)]
+    if sig == _wq["sig"]:
+        return
+    try:
+        os.makedirs(COP_DIR, exist_ok=True)
+        with open(WAKEQ_F + ".tmp", "w") as f:
+            json.dump({"q": _auto_q, "fly": _auto_fly}, f, default=str)
+        os.replace(WAKEQ_F + ".tmp", WAKEQ_F)
+        _wq["sig"] = sig
+    except (OSError, ValueError, TypeError, RuntimeError) as ex:      # still queued in memory; the next change tries again
+        print("wake queue not saved:", ex, file=sys.stderr, flush=True)
+
+
+def wq_load(now=None):
+    """once, at start, before anything queues: what the last run hadn't delivered goes back in the queue, first what its
+    turns were carrying (marked 'again': the copilot may have seen it). Returns how many events came back"""
+    now, back, gone, seen = now or time.time(), [], [], set()
+    try:
+        d = json.load(open(WAKEQ_F))
+        d = d if isinstance(d, dict) else {}
+    except FileNotFoundError:
+        d = {}
+    except (OSError, ValueError) as ex:
+        print("wake queue not read:", ex, file=sys.stderr, flush=True)
+        d = {}
+    feed = auto_feed()
+    told = {e.get("eid") for w in feed["wakes"] for e in w.get("events") or [] if isinstance(e, dict)}
+    final = {m.get("id") for m in feed.get("msgs", []) if m.get("status") in ("delivered", "failed")}
+    for k in ("fly", "q"):
+        for e in d.get(k) or []:
+            if not isinstance(e, dict) or not e.get("eid") or not e.get("kind") or not isinstance(e.get("t"), (int, float)):
+                continue
+            msg = e["kind"] == "msg"
+            if e["eid"] in seen or e["eid"] in told or (msg and pcop_rid(e) in final) or (not msg and now - e["t"] > WAKEQ_KEEP_S):
+                continue
+            seen.add(e["eid"])
+            for x in ("said", "skey", "quiet"):       # looked up again: a text's hash means nothing to another process
+                e.pop(x, None)
+            if k == "fly":
+                e["again"] = int(e.get("again") or 0) + 1
+                if e["again"] > WAKEQ_TRIES:
+                    gone.append(e)
+                    continue
+            back.append(e)
+    with _auto_lock:
+        _auto_q[:0] = back
+        _wq.update(on=True, sig=None)
+    for rid in {pcop_rid(e) for e in gone if e["kind"] == "msg"}:
+        pcop_mrec(rid, status="failed", why=f"not delivered: baton stopped {WAKEQ_TRIES} times while it was being delivered", at=now)
+    if back or gone:
+        print(f"wake queue: {len(back)} events from before the restart ({sum(e['kind'] == 'msg' for e in back)} copilot messages, "
+              f"{sum(bool(e.get('again')) for e in back)} cut short in their turn)" + (f", {len(gone)} given up" if gone else ""), flush=True)
+    return len(back)
+
+
+def wq_take(take):
+    """under _auto_lock: the queued events take(e) picks, for a turn that starts now; wq_done(them) when it has ended"""
+    evs = [e for e in _auto_q if take(e)]
+    _auto_q[:] = [e for e in _auto_q if not take(e)]
+    if _wq["on"]:
+        _auto_fly.extend(evs)
+    return evs
+
+
+def wq_done(evs):
+    """the turn that carried these ended (or there was nothing in them to say): they don't come back after a restart"""
+    ids = {id(e) for e in evs}
+    with _auto_lock:
+        _auto_fly[:] = [e for e in _auto_fly if id(e) not in ids]
+
+
+# ── stopping (SIGTERM: systemctl stop or restart): nothing new starts, what runs gets STOP_S to finish ──
+STOP_S = float(os.environ.get("TOKENBATON_STOP_S") or 25)      # systemd kills after TimeoutStopSec (90 s)
+_stopping = threading.Event()
+_busy, _busy_cv = {}, threading.Condition()                    # what a stop waits for: {key: "card" | "turn"}
+
+
+class BatonStopping(ValueError):
+    """baton is stopping: this didn't start, or was cut short before it was delivered"""
+    def __init__(self, m="baton is restarting: try again in a few seconds"):
+        super().__init__(m)
+
+
+class busy:
+    """with busy("card"): a stop waits for this block to end"""
+    def __init__(self, what):
+        self.what = what
+
+    def __enter__(self):
+        with _busy_cv:
+            _busy[id(self)] = self.what
+
+    def __exit__(self, *a):
+        with _busy_cv:
+            _busy.pop(id(self), None)
+            _busy_cv.notify_all()
+
+
+def stop_drain(secs=None):
+    """wait for the running cards and turns, at most secs; what is still running then (its record on disk says so)"""
+    with _busy_cv:
+        _busy_cv.wait_for(lambda: not _busy, timeout=STOP_S if secs is None else secs)
+        return sorted(_busy.values())
+
+
+def stop_cut(rc):
+    """did a stop end this process (rc)? systemd signals baton and its children together: the child can be seen to die first"""
+    return bool(rc) and (_stopping.is_set() or (rc in (-15, 143) and _stopping.wait(1)))
+
+
+def stop_on_term(exit_=os._exit):
+    """SIGTERM: stop gracefully. The server keeps answering meanwhile, so pages get their cards' results"""
+    def end():
+        t0 = time.time()
+        left = stop_drain()
+        time.sleep(0.3)                            # the last answers reach their pages
+        print(f"baton stopped after {time.time() - t0:.1f} s" + (f"; still running: {', '.join(left)}" if left else ""), flush=True)
+        exit_(0)
+
+    def on(*_):
+        if not _stopping.is_set():                 # a second one changes nothing: the first is still waiting
+            _stopping.set()
+            threading.Thread(target=end, name="stop", daemon=True).start()
+    signal.signal(signal.SIGTERM, on)
+
+
+_auto_lock = _QueueLock()
 _auto_kick = threading.Event()                       # look at the queue now (a 'needs you', or the copilot came free)
 _auto_q, _auto_runs, _auto_acts = [], [], []        # queued events; times of wake turns; (time, pid) of auto-actions
 _auto_last = 0.0
@@ -11905,11 +12122,22 @@ def auto_execute():
     due = [(w["id"], i) for w in feed["wakes"] for i, c in enumerate(w.get("actions", []))
            if c.get("auto") == "queued" and c.get("due", 0) <= now]
     for wid, i in due:
+        if _stopping.is_set():                     # it stays queued, and runs after the restart
+            return
         c = next(w for w in auto_feed()["wakes"] if w["id"] == wid)["actions"][i]
         if c.get("auto") != "queued":              # undone in the meantime
             continue
         if c.get("tc"):                            # before the claim check: its own timer may be pressing right now
             tc_finish(wid, i)
+            continue
+        if card_cut(card_cid(c, wid, i)):          # a restart cut its run short and it can't be seen that it ran: the owner's
+            def cutback(feed, wid=wid, i=i):
+                for w in feed["wakes"]:
+                    if w["id"] == wid and w["actions"][i].get("auto") == "queued":
+                        w["actions"][i].update(auto="needs you", why_not="baton restarted while it ran: approve it to run it")
+            auto_feed(cutback)
+            if c.get("dec"):
+                learn_unretire(c)
             continue
         first = card_claimed(card_cid(c, wid, i))
         if first is not None:                      # a click, another page or the tray ran it first: it is done
@@ -11944,6 +12172,8 @@ def auto_execute():
                     cop_log(ev="approve", card={**c, "done": res}, auto=True)
                 if isaa and not dup:
                     aa_audit(ev="run", card=aa_fields(c), to=c.get("to", ""), wake=wid, result=res, by="server")
+        except BatonStopping:                      # it stays queued, and runs after the restart
+            return
         except Exception as ex:
             res, state = str(ex)[:200], "failed"
         if why and isaa:
@@ -12198,6 +12428,9 @@ def auto_mark_said(evs):
                 _woke_said[e["id"]] = e["skey"]
 
 
+WAKE_AGAIN = " (sent again: baton restarted during the update that first carried it. If you already acted on it, don't repeat it)"
+
+
 def auto_lines(evs, st):
     """(events kept, one line each) for a batch of queued events"""
     tasked = {e["id"] for e in evs if e["kind"] == "task"}          # an answered task already says its session finished
@@ -12250,7 +12483,8 @@ def auto_lines(evs, st):
                              + f"; another copilot wrote it, "
                              f"not the user"
                              + ("; its parts follow in order: read them as one message" if e.get("part") == 1 and (e.get("parts") or 1) > 1 else "")
-                             + f"): \"{_wclean(e.get('text'), max(PCOP_MSG_MAX, len(str(e.get('text') or ''))))}\""}[e["kind"]])
+                             + f"): \"{_wclean(e.get('text'), max(PCOP_MSG_MAX, len(str(e.get('text') or ''))))}\""}[e["kind"]]
+                     + (WAKE_AGAIN if e.get("again") else ""))
     return evs, lines
 
 
@@ -12260,28 +12494,42 @@ def auto_since():
     me = cop_key()
     with _auto_lock:
         pcop_tag_q()
-        take = lambda e: not e.get("goal") and e["kind"] != "ask" and e.get("cop", "") == me
-        evs = [e for e in _auto_q if take(e)]
-        _auto_q[:] = [e for e in _auto_q if not take(e)]
+        evs = wq_take(lambda e: not e.get("goal") and e["kind"] != "ask" and e.get("cop", "") == me)
+    _cop_tls.since = evs                           # until the turn has ended: auto_since_done
     if not evs:
         return ""
-    pcop_mdone(evs)                                # a message folded into the user's turn reaches its copilot there
     evs, lines = auto_lines(evs, auto_settings())
     return ("SINCE YOUR LAST MESSAGE (automatic updates folded into this turn; answer the user first, then mention "
             "what needs them):\n" + "\n".join(lines)) if lines else ""
+
+
+def auto_since_done(error=""):
+    """the user's turn that took the queued events ended: a message folded into it reached its copilot there. Not called
+       for a turn that baton's own stop cut short: they come back after the restart"""
+    evs, _cop_tls.since = getattr(_cop_tls, "since", None) or [], []
+    if evs:
+        pcop_mdone(evs, error)
+        wq_done(evs)
 
 
 def auto_wake(evs):
     """one copilot turn for a batch of events, run without the user; pages watching /api/copilot/live see it as
     it is written, and 'end' once the feed has it (its cards and their automatic state)"""
     _wake_ids.update(e["id"] for e in evs if e.get("id"))     # its cards aren't in the log yet: idle wakes wait
-    err = "the wake turn crashed"
+    err, cut = "the wake turn crashed", False
     try:
-        err = _auto_wake(evs) or ""
+        with busy("turn"):
+            if _stopping.is_set():
+                raise BatonStopping()
+            err = _auto_wake(evs) or ""
+    except BatonStopping:                          # its events stay on disk: the next start delivers them again
+        cut = True
     finally:
         _wake_ids.clear()
         try:
-            pcop_mdone(evs, err)                   # its copilot messages: delivered, or failed with the turn
+            if not cut:
+                pcop_mdone(evs, err)               # its copilot messages: delivered, or failed with the turn
+                wq_done(evs)
         except Exception as ex:
             print("copilot message status:", ex, file=sys.stderr, flush=True)
         live_emit({"t": "end"})
@@ -12323,6 +12571,8 @@ def _auto_wake(evs):
     try:
         cop_turn(msg, focus, ids[:8], emit, standing=standing)
     except Exception as ex:
+        if _stopping.is_set() and not out.get("text"):     # cut short by baton's own stop: not this update's failure
+            raise BatonStopping() from ex
         out["error"] = str(ex)[:300]
     spent = max(0.0, cop_cost() - c0)
     if gids and spent:                             # the copilot's own turns count against the goals they were for
@@ -12393,15 +12643,14 @@ def auto_take_main():
        routed is still unmarked, and a project session's would go to the main copilot"""
     with _auto_lock:
         pcop_tag_q()
-        evs = [e for e in _auto_q if not e.get("goal") and not e.get("cop")]
-        _auto_q[:] = [e for e in _auto_q if e.get("goal") or e.get("cop")]
+        evs = wq_take(lambda e: not e.get("goal") and not e.get("cop"))
     return evs
 
 
 def auto_loop():
     global _auto_last
     last_stall = 0
-    while True:
+    while not _stopping.is_set():
         try:
             st, now = auto_settings(), time.time()
             if now - last_stall > 60 * (st.get("scale", 1.0) if TEST_MODE else 1.0):
@@ -12442,9 +12691,9 @@ def auto_loop():
                                   and len(_goal_runs) < GOAL_T["per_hour"])
                 if ready:
                     with _auto_lock:
-                        evs = [e for e in _auto_q if e in ok_q]
-                        _auto_q[:] = [e for e in _auto_q if e not in evs]
+                        evs = wq_take(lambda e: e in ok_q)
                     if not auto_new_turns(evs):            # only final messages already reported
+                        wq_done(evs)
                         _cop_lock.release()
                         continue
                     auto_loop._glast = now
@@ -12468,6 +12717,7 @@ def auto_loop():
                 if due is not None and now >= due and _cop_lock.acquire(blocking=False):
                     evs = auto_take_main()
                     if not auto_new_turns(evs):            # only final messages already reported: no turn, no slot used
+                        wq_done(evs)
                         _cop_lock.release()
                         continue
                     _auto_last = now
@@ -12506,9 +12756,9 @@ def pcop_loop_tick(st, now, q):
         if due is None or now < due or not lk.acquire(blocking=False):
             continue
         with _auto_lock:
-            evs = [e for e in _auto_q if e.get("cop") == key and not e.get("goal")]
-            _auto_q[:] = [e for e in _auto_q if not (e.get("cop") == key and not e.get("goal"))]
+            evs = wq_take(lambda e: e.get("cop") == key and not e.get("goal"))
         if not auto_new_turns(evs):
+            wq_done(evs)
             lk.release()
             continue
         w["last"] = now
@@ -13693,6 +13943,8 @@ def tc_timer(wid, i, due):
 
 def tc_finish(wid, i):
     """run one queued cleanup card, once, and write down what became of it"""
+    if _stopping.is_set():                         # it stays queued: auto_execute takes it up after the restart
+        return
     with _tc_run_lock:
         if (wid, i) in _tc_running:
             return
@@ -18477,24 +18729,37 @@ class H(BaseHTTPRequestHandler):
                     cop_run_emit(r, {"t": "end"})
                     return
                 _cop_tls.run = r
+                here = busy("turn")
+                here.__enter__()
+                why = ""
                 try:
                     if r["stop"]:
                         raise TurnStopped()
+                    if _stopping.is_set():
+                        raise BatonStopping()
                     tabs = req.get("tabs") if isinstance(req.get("tabs"), list) else None
                     cop_turn(msg, str(req.get("focus", "")), [str(x) for x in req.get("tiles", [])][:12], emit, tabs,
                              images=[str(x) for x in req.get("images", []) if isinstance(x, str)][:8], since=auto_since())
                 except TurnStopped:
                     emit({"t": "error", "text": "stopped", "stopped": True})
                 except ValueError as e:
-                    emit({"t": "error", "text": str(e)})
+                    why = str(e)
+                    emit({"t": "error", "text": why})
                 except Exception as e:         # never leave the page waiting on an answer that won't come
                     print("copilot:", repr(e), file=sys.stderr, flush=True)
-                    emit({"t": "error", "text": f"copilot failed: {type(e).__name__}: {str(e)[:200]}"})
+                    why = f"{type(e).__name__}: {str(e)[:200]}"
+                    emit({"t": "error", "text": f"copilot failed: {why}"})
                 finally:
                     _cop_tls.run = None
                     try:
+                        if not (why and _stopping.is_set()):     # cut by baton's own stop: the events folded in come back
+                            auto_since_done(why)
+                    except Exception as ex:    # noqa: BLE001
+                        print("copilot message status:", ex, file=sys.stderr, flush=True)
+                    try:
                         cop_run_emit(r, {"t": "end"})
                     finally:
+                        here.__exit__()
                         lk.release()
                         _auto_kick.set()           # a 'needs you' that waited on this turn gets its own wake now
             threading.Thread(target=run, name="copilot-turn", daemon=True).start()
@@ -19625,7 +19890,9 @@ def main():
                      "so its sessions can never show up in the real baton")
     HOSTS.update(host_names(bind, port))
     token()
+    stop_on_term()
     events_load()
+    wq_load()                               # before anything queues: what the last run hadn't delivered
     try:                                    # first start with the decision store: today's tray, questions and cards into it
         t0 = time.time()
         n = dec_migrate()
@@ -19645,6 +19912,7 @@ def main():
     threading.Thread(target=monitor, daemon=True).start()
     threading.Thread(target=tc_loop, daemon=True).start()
     sendq_start()                           # held sends from before a restart: delivered as their sessions free up
+    threading.Thread(target=cards_settle_cut, name="cut-cards", daemon=True).start()
     threading.Thread(target=auto_loop, daemon=True).start()
     threading.Thread(target=learn_loop, name="learner", daemon=True).start()
     threading.Thread(target=perf_loop, name="perf", daemon=True).start()

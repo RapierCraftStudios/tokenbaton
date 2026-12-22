@@ -438,6 +438,8 @@ with bw.cop_in(A):
 m5 = bw._auto_q[-1]["task"]
 with bw.cop_in(None):
     bw.auto_since()
+    check("folded into the receiver's user turn: on its way until that turn ends", rec(m5).get("status") == "queued", rec(m5))
+    bw.auto_since_done()
 check("folded into the receiver's user turn: delivered", rec(m5).get("status") == "delivered", rec(m5))
 check("the page gets the records with the auto feed", isinstance(bw.auto_feed().get("msgs"), list))
 bw._auto_q[:] = []
