@@ -63,8 +63,10 @@ button{border:0;background:none;cursor:pointer;padding:0}
 .cnt .d.job.none{animation:none}
 @keyframes jobspin{to{transform:rotate(1turn)}}
 .d{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
-.d.ask{background:var(--ask);box-shadow:0 0 0 3px oklch(from var(--ask) l c h / 0.15)} .d.idle{background:var(--idle)} .d.busy{background:var(--busy);animation:breathe 2s infinite} .d.job{background:var(--busy)} .d.gone{background:var(--faint)}
-@keyframes breathe{50%{opacity:.35}}
+.d.ask{background:var(--ask);box-shadow:0 0 0 3px oklch(from var(--ask) l c h / 0.15)} .d.idle{background:var(--idle)} .d.busy{background:var(--busy);animation:breathe 2s steps(2) infinite} .d.job{background:var(--busy)} .d.gone{background:var(--faint)}
+/* status pulses move in steps on the main thread, which wakes only at a step: outline-offset (no outline is drawn) keeps them off the
+   compositor, which would tick, and for a smooth fade resend the whole page to the GPU process, 60 times a second (tests/idle) */
+@keyframes breathe{50%{opacity:.35;outline-offset:1px}}
 .sp{flex:1}
 .cmdk{display:flex;align-items:center;gap:10px;white-space:nowrap;height:32px;padding:0 10px 0 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line);
   color:var(--dim);min-width:200px;font-size:13px}
@@ -711,7 +713,7 @@ body.ptdrag .ptf,body.resizing .ptf{pointer-events:none}
 .cm{font-size:12.5px;line-height:1.5;color:var(--body);overflow-wrap:anywhere}
 .cm.you{align-self:flex-end;max-width:90%;background:var(--panel2);border:1px solid var(--line2);padding:6px 9px;white-space:pre-wrap;color:var(--text)}
 .cm.ai .ctext{white-space:pre-wrap} .card .ch span:empty{display:none} .cm.ai p{margin:0 0 6px} .cm.ai ul,.cm.ai ol{margin:2px 0 6px;padding-left:18px} .cm.ai em{color:var(--dim)}
-.cstat{color:var(--dim);font-size:11.5px;animation:blink 1.2s infinite} @keyframes blink{50%{opacity:.4}}
+.cstat{color:var(--dim);font-size:11.5px;animation:blink 1.2s infinite} @keyframes blink{50%{opacity:.4;outline-offset:1px}}
 .ccur{display:inline-block;width:.5em;height:1.05em;margin-left:1px;vertical-align:text-bottom;background:var(--dim);animation:ccur 1s steps(1) infinite} @keyframes ccur{50%{opacity:0}}
 .cprep{display:inline-block;color:var(--faint);font-size:11.5px;border:1px dashed var(--line2);border-radius:6px;padding:2px 8px;animation:blink 1.2s infinite}
 .ctool{color:var(--faint);font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:2px 0} .ctool:before{content:"▸ "} .ctool.bad{color:var(--ask)}
