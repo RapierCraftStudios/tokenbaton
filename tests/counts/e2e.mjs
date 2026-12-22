@@ -66,7 +66,7 @@ try {
   check("a poll of every state + archived shows 2 need you · 3 your move · 1 working · 4 running jobs", same(await ev(HEAD), W1), await ev(HEAD));
   console.log(`      (on screen ${Date.now() - t0} ms after the fixture was served; routine poll every 2.5 s)`);
   check("the running-jobs dot is its own icon (a ring, not the working dot)", await ev(`(() => { const c = getComputedStyle(document.querySelector("#counts .d.job")), b = getComputedStyle(document.querySelector("#counts .d.busy"));
-    return c.backgroundImage === "none" && c.backgroundColor !== b.backgroundColor && c.boxShadow.includes("inset") && c.animationName === "jobspin"; })()`));
+    return c.backgroundImage === "none" && c.backgroundColor !== b.backgroundColor && c.boxShadow.includes("inset") && c.animationName === "none" && [..."0123"].map(n => { document.documentElement.dataset.beat = n; return getComputedStyle(document.querySelector("#counts .d.job")).transform; }).every((t, i, l) => l.indexOf(t) === i); })()`));
   if (process.env.SHOT) { const r = await ev(`(() => { const b = document.querySelector("#counts").getBoundingClientRect(); return {x: b.x - 4, y: b.y - 4, width: b.width + 8, height: b.height + 8, scale: 2}; })()`);
     writeFileSync(process.env.SHOT, Buffer.from((await cdp("Page.captureScreenshot", {format: "png", clip: r})).data, "base64")); }
 
