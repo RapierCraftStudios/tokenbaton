@@ -67,7 +67,13 @@ try {
   const put = await P.ev(`(async () => { snapV = ""; snapT = 0; const t = performance.now(); snapSave(true); const ms = performance.now() - t; await new Promise(r => setTimeout(r, 500)); const s = await IDB.get("snap"); return {ms, kb: JSON.stringify(s).length / 1024, ls: localStorage.getItem("baton.snap"), n: s.col.sessions.o.length}; })()`);
   check(`kept in IndexedDB, trimmed: ${Math.round(put.kb)} kB, ${put.ms.toFixed(1)} ms; nothing in localStorage`, put.kb < 250 && put.ms < 50 && put.ls === null && put.n >= 30, put);
   await P.ev(`localStorage.setItem("baton.snap", "{}"), 1`);
-  await P.cdp("Page.addScriptToEvaluateOnNewDocument", {source: `window.__cut = !sessionStorage.getItem("uncut"); window.__t = 0; const tk = () => { if (document.querySelector(".wll .wr .wsu")) __t = performance.now(); else requestAnimationFrame(tk); }; requestAnimationFrame(tk);`});
+  await P.cdp("Page.addScriptToEvaluateOnNewDocument", {source: `window.__cut = !sessionStorage.getItem("uncut"); window.__t = 0; const tk = () => { if (document.querySelector(".wll .wr .wsu")) __t = performance.now(); else requestAnimationFrame(tk); }; requestAnimationFrame(tk);
+    if (sessionStorage.getItem("slowidb")) { const o = IDBFactory.prototype.open; IDBFactory.prototype.open = function (...a) { const q = o.apply(this, a), f = {get result() { return q.result; }, get error() { return q.error; }};
+      q.onupgradeneeded = () => f.onupgradeneeded?.(); q.onerror = () => f.onerror?.(); q.onsuccess = () => setTimeout(() => f.onsuccess?.(), 900); return f; }; }`});
+  // the store slow to open (a busy machine, a phone waking up): the copy comes late and still shows, as no answer came first
+  await P.ev(`sessionStorage.setItem("slowidb", "1"), 1`); await P.cdp("Page.reload");
+  check("a fresh page shows the kept copy also when the device is slow to read it", await P.until(`!booted && $$(".wll .wr.idle .wsu").length > 5 && $("#live").classList.contains("off")`, 8000) && await P.ev("__t > 900"), await P.ev("[booted, SY.e, __t]"));
+  await P.ev(`sessionStorage.removeItem("slowidb"), localStorage.setItem("baton.snap", "{}"), 1`);
   await P.cdp("Page.reload");
   check("a fresh page with no answer shows the kept state, offline", await P.until(`!booted && $$(".wll .wr.idle .wsu").length > 5 && $$(".wll .wr.idle .wsu").every(x => x.textContent.trim()) && $("#live").classList.contains("off")`, 8000), await P.ev("[booted, SY.e, $$('.wll .wr').length]"));
   console.log(`     (${w}px: rows ${Math.round(await P.ev("__t"))} ms into the page)`); check("the old copy in localStorage is gone", await P.ev(`localStorage.getItem("baton.snap") === null`));

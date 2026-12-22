@@ -2405,6 +2405,7 @@ function skDraw(warm) {
   const r = $("#bodyel").getBoundingClientRect(); el.style.top = Math.max(0, r.top) + "px"; el.style.bottom = Math.max(0, innerHeight - r.bottom) + "px";
   if (!$("#skframe")) {
     el.innerHTML = `<div class="skh" id="skhead"></div><div class="skerr hidden" id="skerr"></div><iframe id="skframe" name="skpanel" src="/sketch/view.html" title="Sketch"></iframe>`;
+    const f = $("#skframe"); f.addEventListener("load", () => skfLoaded(f));
     $("#skhead").addEventListener("click", e => {
       if (e.target.closest("#skx")) skClose();
       else if (e.target.closest("#skpng")) skPost({t: "png", name: SK.cur?.title || SK.id});
@@ -2419,6 +2420,7 @@ window.addEventListener("message", e => {
   const tf = [...SKF.by.values(), ...SKF.pool].find(f => f.contentWindow === e.source);
   if (tf) {                                // a sketch tile's frame (or the one waiting for the next sketch)
     const id = tf._id, m = e.data;
+    if (m.t === "ready") { if (tf._bad !== "part") tf._tries = 0; } else if (m.t === "broken") { skfBroken(tf, m.late); return; }
     // the frame waiting for the next sketch: once Excalidraw is loaded, mounted and laid out, it goes to sleep (view.js)
     if (!id) { if (m.t === "ready") setTimeout(() => { if (SKF.pool.includes(tf) && !tf._id) skfSleep(tf, true); }, 1500); return; }
     const er = $(`#ws > .panel[data-key="${CSS.escape(id)}"] .pterr`);
@@ -2429,6 +2431,7 @@ window.addEventListener("message", e => {
     return;
   }
   const m = e.data, er = $("#skerr");
+  if (m.t === "broken") { skfBroken($("#skframe"), m.late); return; }
   if (m.t === "ready") { SK.ready = true; if (SK.cur && SK.open) skPost({t: "show", sketch: SK.cur, edit: SK.edit, theme: skTheme()});
     else setTimeout(() => { if (!SK.open) skPost({t: "sleep", on: true}); }, 1500); skPredraw(); }   // made ahead: asleep once mounted and laid out
   else if (m.t === "shown") { SK.inFrame = SK.edit ? null : {id: m.id, v: m.v, n: m.n, theme: skTheme()};
@@ -2578,7 +2581,39 @@ const SKF = {pool: [], by: new Map(), layer: null, raf: 0};
 function skfNew() {
   SKF.layer ||= document.body.appendChild(Object.assign(document.createElement("div"), {id: "ptlayer"}));
   const f = Object.assign(document.createElement("iframe"), {className: "ptf skf", src: "/sketch/view.html", title: "Sketch"});
+  f.addEventListener("load", () => skfLoaded(f));
   f.style.display = "none"; SKF.layer.appendChild(f); return f;
+}
+// A frame whose files didn't all arrive (the network dropped, or baton restarted, while it loaded) never draws, and
+// a browser doesn't try again: it is marked, its tile or the panel says so, and it is loaded again once baton answers
+// (liveOn), less and less often if that keeps failing. Never while it is being edited (edits live only in the frame).
+const skfTile = f => f._id && ws.mode === "term" && !phone() && $(`#ws > .panel.ptile[data-key="${CSS.escape(f._id)}"]`);
+function skfLoaded(f) {                            // its page, script and stylesheet: view.js marks the window as it starts
+  let ok = false; try { ok = !!f.contentWindow.batonSketch && [...f.contentDocument.querySelectorAll("link[rel=stylesheet]")].every(l => l.sheet?.cssRules.length); } catch (e) {}
+  if (!ok) skfBroken(f);
+}
+function skfBroken(f, late) {                      // late: only a part Excalidraw loads later is missing; what it drew still stands
+  if (f._bad) { if (!late) f._bad = "all"; return; }
+  f._bad = late ? "part" : "all"; f._tries = (f._tries || 0) + 1; f._next = Date.now() + (f._tries < 2 ? 0 : Math.min(60000, 1000 * 2 ** f._tries));
+  skfSay(f);
+  setTimeout(() => { if (!$("#live").classList.contains("off")) skfRetry(); }, 1500);      // baton may be back already
+}
+function skfSay(f) {
+  if (f._bad !== "all") return;
+  const er = f.id === "skframe" ? $("#skerr") : f._id && $(`#ws > .panel[data-key="${CSS.escape(f._id)}"] .pterr`);
+  if (er) { er.textContent = "the sketch didn't load: trying again once baton answers"; er.classList.remove("hidden"); }
+}
+function skfRetry() {
+  for (const f of [...SKF.pool, ...SKF.by.values(), $("#skframe")]) {
+    if (!f) continue;
+    if (f._noData) { f._noData = false; skTileLoad(f._id, f._v || 0); }
+    if (!f._bad || Date.now() < f._next) continue;
+    const panel = f.id === "skframe";
+    if (f._bad === "part" && (panel ? SK.edit || SK.open && SK.shown : f._id && (PT.edit[f._id] || PT.shown[f._id] && skfTile(f)))) continue;   // later, once it's off screen
+    f._bad = ""; f._sleep = undefined;
+    if (panel) { SK.ready = false; SK.inFrame = null; } else if (f._id) delete PT.shown[f._id];
+    f.src = "/sketch/view.html";
+  }
 }
 function skfFor(id) {
   let f = SKF.by.get(id);
@@ -2613,9 +2648,9 @@ function skTilePost(id) {
 async function skTileLoad(id, v = 0) {
   const sp = ptSpec(id); if (!sp) return;
   let j; try { j = await skGet(sp.target, v); }
-  catch (e) { const f = SKF.by.get(id); if (f) f._err = true; skfSoon();
-    $$(`#ws > .panel[data-key="${CSS.escape(id)}"] .pterr`).forEach(x => { x.textContent = "no such sketch: " + sp.target; x.classList.remove("hidden"); }); return; }
-  PT.sk[id] = {cur: j, v};
+  catch (e) { const f = SKF.by.get(id), gone = /no such sketch/.test(e.message); if (f) { f._err = true; f._noData = !gone; f._v = v; } skfSoon();   // not reached: asked again once baton answers
+    $$(`#ws > .panel[data-key="${CSS.escape(id)}"] .pterr`).forEach(x => { x.textContent = gone ? "no such sketch: " + sp.target : "the sketch didn't load: trying again once baton answers"; x.classList.remove("hidden"); }); return; }
+  PT.sk[id] = {cur: j, v}; skfSoon();
   if (j.title && sp.title !== j.title) { sp.title = j.title; saveWs(); }
   skTilePost(id); skTileHead(id);
 }
@@ -2642,7 +2677,7 @@ ptRegister("sketch", {
     <button class="ib" data-pact="png" title="Download as PNG">⤓</button>
     <button class="ib" data-pact="panel" title="Open in the Sketch panel">▤</button>`,
   body: () => `<div class="pterr hidden"></div>`,
-  mount: (p, sp, id) => { skfFor(id); if (PT.sk[id]?.cur) { skTileHead(id); skTilePost(id); } else skTileLoad(id); skfSoon(); },
+  mount: (p, sp, id) => { const f = skfFor(id); setTimeout(() => skfSay(f));      /* a waiting frame may have been lost before this tile took it */ if (PT.sk[id]?.cur) { skTileHead(id); skTilePost(id); } else skTileLoad(id); skfSoon(); },
   act(act, p, sp, id) {
     if (act === "board") ptToBoard(id);
     else if (act === "panel") skOpen(sp.target, PT.sk[id]?.v || 0);
@@ -5587,10 +5622,11 @@ function sySub(force) {
   if (TTY.up && TTY.ws?.readyState === 1) { PUSH.sent = key; TTY.ws.send(JSON.stringify(key === "off" ? {t: "sub", off: 1} : {t: "sub", e: SY.e, v: SY.v, w: syAsk(w), on})); }
   else if (PUSH.asked !== key && w.some(g => !SY.hv[g])) { PUSH.asked = key; poll(); }      // no socket yet
 }
+const liveOn = () => { $("#live").classList.remove("off"); skfRetry(); };      // baton answered
 function syPushed(m, bytes) {                   // {"t": "d"}: from the socket
   PUSH.t = Date.now(); PUSH.n++; PUSH.bytes += bytes;
   if (m.big) { PUSH.on = false; poll(); return; }        // too big for the socket: fetched, compressed; then subscribed again
-  PUSH.on = true; $("#live").classList.remove("off");
+  PUSH.on = true; liveOn();
   if (m.same) { syClock(m); return; }
   if (syTake(m) === "gap") { PUSH.on = false; poll(); }
 }
@@ -5625,7 +5661,7 @@ async function poll1(anew) {
       if (!r.ok) throw new Error("HTTP " + r.status);
       const txt = await r.text();
       if (!/^\{"now": [\d.]+, "e": "/.test(txt)) { syOld = true; took(txt, r.headers.get("Date") || ""); return; }
-      $("#live").classList.remove("off");
+      liveOn();
       if (syTake(JSON.parse(txt), anew) !== "gap") { if (!PUSH.on) sySub(true); return; }
     }
   } catch (e) { $("#live").classList.add("off"); if (e.name !== "AbortError" && !/fetch|network|load failed|HTTP|locked/i.test(e.message)) console.warn("sessions", e); }
@@ -5635,7 +5671,7 @@ function took(txt, date) {                      // an answer without versions: t
   try {
     // the build time and the artifacts stamp (its file is rewritten on every scan) aren't news; artCheck looks at the stamp
     const sig = txt.replace(/^\{"now": [\d.]+, /, "").replace(/"arts": [\d.]+/, ""), hd = Date.parse(date || "");
-    $("#live").classList.remove("off");
+    liveOn();
     if (booted && sig === pollSig && Date.now() - pollDrawn < 15000) {
       now = Math.max(now, +(txt.match(/^\{"now": ([\d.]+)/) || [])[1] || 0, hd ? Math.floor(hd / 1000) : 0);
       const arts = txt.match(/"arts": ([\d.]+)/); if (arts) artCheck(+arts[1]);
@@ -5700,7 +5736,11 @@ function snapSave(force) {
 document.addEventListener("visibilitychange", () => { if (document.hidden) snapSave(true); });
 addEventListener("pagehide", () => snapSave(true));
 async function snapBoot() {
-  let s = await Promise.race([SNAP0, new Promise(r => setTimeout(r, 150))]);
+  const late = {}, s = await Promise.race([SNAP0, new Promise(r => setTimeout(r, 150, late))]);
+  if (s === late) { SNAP0.then(snapShow).catch(() => {}); return; }     // a busy machine: the first request doesn't wait for it, and it still shows if it's here first
+  snapShow(s);
+}
+function snapShow(s) {
   if (!booted && !SY.e && s?.e && s.col?.sessions) SY = s;
   else {
     let j = null; if (!booted && !s) try { j = JSON.parse(localStorage.getItem("baton.snap") || "null"); } catch (e) {}    // kept there until 2026-12-22

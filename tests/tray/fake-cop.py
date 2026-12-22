@@ -5,7 +5,7 @@ is answered with those cards as baton-action blocks (an "ask" card becomes a pen
 import base64, json, re, sys, uuid
 args = sys.argv[1:]
 sid = args[args.index("--resume") + 1] if "--resume" in args else (args[args.index("--session-id") + 1] if "--session-id" in args else str(uuid.uuid4()))
-prompt = sys.stdin.read()
+prompt = sys.stdin.read().rpartition("\nUSER: ")[2]      # the message itself: the snapshot above it quotes earlier ones (the asks list)
 partial = "--include-partial-messages" in args
 def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
 m = re.findall(r"\[sflow:([A-Za-z0-9+/=]+)\]", prompt)

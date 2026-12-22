@@ -18,12 +18,13 @@ ok() { if eval "$1"; then echo "PASS  $2"; else echo "FAIL  $2"; fails=$((fails+
 CK="Cookie: bt=$(cat "$H/board-web.token" 2>/dev/null)"
 for i in $(seq 1 60); do curl -sf -o /dev/null -H "Cookie: bt=$(cat "$H/board-web.token" 2>/dev/null)" "$BASE/api/sessions" && break; sleep 0.5; done
 CK="Cookie: bt=$(cat "$H/board-web.token")"
+export ANSWERED_UP="$(curl -sf -H "$CK" "$BASE/api/perf" | python3 -c 'import json,sys; print(json.load(sys.stdin)["starts"]["up"])')"      # how old the instance was when it first answered
 J="$(curl -sf -H "$CK" "$BASE/api/perf")"
 ok 'python3 -c "import json,sys; r=json.loads(sys.argv[1]); assert r[\"test\"] and \"/api/sessions\" in r[\"endpoints\"] and r[\"starts\"][\"today\"]>=1 and len(r[\"load\"])==3" "$J"' "/api/perf answers with timings, load and starts"
 
 OUT="$(mktemp)"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 node tests/perfwatch/e2e.mjs "$URL" > "$OUT" || fails=$((fails+1))
-else timeout 300 legion-run nice -n19 node tests/perfwatch/e2e.mjs "$URL" > "$OUT" || fails=$((fails+1)); fi
+else timeout 300 legion-run env ANSWERED_UP="$ANSWERED_UP" nice -n19 node tests/perfwatch/e2e.mjs "$URL" > "$OUT" || fails=$((fails+1)); fi
 grep -v '^SHOT ' "$OUT" || true
 if [[ -n "$SHOTS" ]]; then mkdir -p "$SHOTS"
   grep '^SHOT ' "$OUT" | while read -r _ n b; do base64 -d <<< "$b" > "$SHOTS/$n.png"; echo "shot $SHOTS/$n.png"; done; fi

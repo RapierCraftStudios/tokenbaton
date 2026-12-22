@@ -1,0 +1,9 @@
+# baton's test servers, their tmux servers and panes, and what `tokenbaton-board-test run` starts (owner 2026-12-22).
+# Next to user@1000.service's other slices and scopes: a weight of 5 against their 100 each (artac.slice: 1000), so a test
+# gets the cores nobody else wants, and next to nothing while the live baton, a call or a session needs them.
+[Unit]
+Description=baton's test servers: only the CPU nobody else wants
+
+[Slice]
+CPUWeight=5
+IOWeight=5

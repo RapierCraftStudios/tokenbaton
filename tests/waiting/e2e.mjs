@@ -2,7 +2,7 @@
 //   node tests/waiting/e2e.mjs <sign-in url> [shots dir]
 // laptop 1440×900: groups in order, every waiting row on screen without scrolling, summaries, option buttons press
 // their key, a row opens on click and keeps its typed reply across polls, a reply reaches the session, filter, j/k,
-// archive (then undone), open goes to the terminal; phone 360×740: nothing overflows, every row's buttons are on screen.
+// archive (then undone), open goes to the terminal; phone 360×740 and 390×844: nothing overflows, every row's buttons are on screen.
 import {spawn} from "node:child_process";
 import {existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -123,25 +123,27 @@ try {
   await ev(`setMode("inbox"), 1`);
   ok(await until(`document.querySelectorAll(".wll > .wr").length >= 10 && document.getElementById("ws").classList.contains("wl")`), "back to the list from the terminals");
 
-  // ── phone ──
-  await load(360, 740, true);
+  // ── phone: a small one and the owner's ──
+  for (const [w, h] of [[360, 740], [390, 844]]) {
+  await load(w, h, true);
   const P = await ev(`(() => { const W = innerWidth, rows = [...document.querySelectorAll(".wll > .wr")];
     return {over: document.documentElement.scrollWidth - W, rows: rows.length,
       cut: rows.flatMap(r => [...r.querySelectorAll(".wi")].filter(b => { const x = b.getBoundingClientRect(); return x.right > W + 0.5 || x.left < 0; }).map(() => r.querySelector(".wn b").textContent)),
       small: [...document.querySelectorAll(".wo,.wi")].filter(b => b.getBoundingClientRect().height < 32).length,
       onScreen: rows.filter(r => r.classList.contains("ask") && r.getBoundingClientRect().bottom <= innerHeight).length,
       rail: getComputedStyle(document.querySelector(".rail")).display}; })()`);
-  ok(P.over <= 0, `phone: nothing wider than the screen (${P.over}px over)`);
-  ok(P.cut.length === 0, "phone: every row's reply/open/archive buttons are on screen" + (P.cut.length ? " — cut: " + P.cut : ""));
-  ok(P.small === 0, "phone: buttons are at least 32px tall");
-  ok(P.onScreen >= 3, `phone: ${P.onScreen} needs-you rows on the first screen`);
-  await shot("phone");
+  ok(P.over <= 0, `@${w}: nothing wider than the screen (${P.over}px over)`);
+  ok(P.cut.length === 0, `@${w}: every row's reply/open/archive buttons are on screen` + (P.cut.length ? " — cut: " + P.cut : ""));
+  ok(P.small === 0, `@${w}: buttons are at least 32px tall`);
+  ok(P.onScreen >= 3, `@${w}: ${P.onScreen} needs-you rows on the first screen`);
+  await shot(`phone-${w}`);
   await ev(`${row("Agent-ready launch ad")}.querySelector('[data-wx="open"]').click(), 1`);
-  ok(await until(`mobId && document.querySelector("#ws .panel.mob") && getComputedStyle(document.getElementById("ws")).position === "fixed"`), "phone: open shows the chat view");
-  await shot("phone-open");
+  ok(await until(`mobId && document.querySelector("#ws .panel.mob") && getComputedStyle(document.getElementById("ws")).position === "fixed"`), `@${w}: open shows the chat view`);
+  await shot(`phone-open-${w}`);
   await ev(`history.back(), 1`);
-  ok(await until(`!mobId && document.querySelectorAll(".wll > .wr").length >= 10`), "phone: back returns to the list");
-  await shot("phone-back");
+  ok(await until(`!mobId && document.querySelectorAll(".wll > .wr").length >= 10`), `@${w}: back returns to the list`);
+  await shot(`phone-back-${w}`);
+  }
 } catch (e) { console.log("FAIL " + e.message); fails++; }
 finally { proc.kill(); await sleep(800); try { rmSync(prof, {recursive: true, force: true, maxRetries: 5}); } catch (e) {} }
 console.log(fails ? `${fails} FAILED` : "all passed");

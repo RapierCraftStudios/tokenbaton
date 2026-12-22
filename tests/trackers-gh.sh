@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-TOKENBATON_HOME="$T/home" TOKENBATON_COPILOT_HOME="$T/copilot" TOKENBATON_BOARD_TEST=1 TOKENBATON_TMUX_SOCKET=track-gh-none \
+TOKENBATON_HOME="$T/home" TOKENBATON_COPILOT_HOME="$T/copilot" TOKENBATON_BOARD_TEST=1 TOKENBATON_TMUX_SOCKET=track-gh-none TOKENBATON_GH_CACHE="$T/gh" \
 TOKENBATON_TRACK_GH_MIN=120 TOKENBATON_TRACK_GH_MAX=300 python3 - <<'PY'
 import importlib.machinery, importlib.util, json, os, time
 L = importlib.machinery.SourceFileLoader("bw", "bin/tokenbaton-board-web")

@@ -25,5 +25,7 @@ export async function browser() {
     P.close = () => { ws.close(); return fetch(`http://127.0.0.1:${port}/json/close/${t.id}`).catch(() => {}); };
     return P;
   };
-  return {page, close: async () => { proc.kill(); await sleep(300); rmSync(prof, {recursive: true, force: true, maxRetries: 5}); }};
+  return {page, close: async () => { const gone = new Promise(r => proc.once("exit", r)); proc.kill(); await Promise.race([gone, sleep(10000)]);
+    for (let i = 0; i < 20; i++) { try { rmSync(prof, {recursive: true, force: true}); break; } catch (e) { await sleep(250); } }      // its helpers write a moment longer
+  }};
 }

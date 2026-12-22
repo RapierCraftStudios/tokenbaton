@@ -16,6 +16,9 @@ function sleep(on) {
 const err = m => { document.getElementById("err").textContent = m || ""; };
 let X, view, api, elements = [], edit = false, theme = "dark", want = null, drawn = null, mounted = "";
 const post = m => parent.postMessage({src: "baton-sketch", ...m}, location.origin);
+window.batonSketch = 1;                   // this script arrived; the page looks for it once the frame has loaded
+// a part Excalidraw fetches later didn't arrive: it keeps the failed import for good, so the page loads this frame again
+window.addEventListener("unhandledrejection", e => { if (/dynamically imported module|importing a module script/i.test(e.reason?.message || "")) { e.preventDefault(); post({t: "broken", late: true, error: e.reason.message}); } });
 
 function props() {
   return {initialData: {elements, appState: {viewBackgroundColor: "#ffffff", theme}, scrollToContent: true},
@@ -75,4 +78,4 @@ try {
   view = X.mount(document.getElementById("app"), props()); mounted = "ro " + theme;
   fonts();                                  // a frame made ahead of time has its fonts ready too: the first draw doesn't wait
   post({t: "ready"});
-} catch (e) { err("Excalidraw didn't load: " + e.message); post({t: "error", error: e.message}); }
+} catch (e) { err("Excalidraw didn't load: " + e.message); post({t: "broken", error: e.message}); }
