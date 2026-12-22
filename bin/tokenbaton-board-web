@@ -1745,10 +1745,6 @@ def monitor():
             except Exception as ex:
                 print("unarchive scan:", ex, file=sys.stderr, flush=True)
             try:
-                tc_scan(ss)
-            except Exception as ex:
-                print("temp cleanup:", ex, file=sys.stderr, flush=True)
-            try:
                 art_scan(ss)
             except Exception as ex:
                 print("artifact scan:", ex, file=sys.stderr, flush=True)
@@ -10735,8 +10731,8 @@ AUTO_CLASSES = {"status": "status questions to a session",
                 "steer": "steering: any message to a session idle in 'your move' (not if it touches merges, deploys, "
                          "production, deletion or secrets, or you typed into it in the last 2 min)",
                 "label": "renaming / regrouping a session", "archive": "archiving a session",
-                "tempclean": "safe temp cleanup: press 1 on Claude Code's “runs rm and could not be checked” when every rm only "
-                             "clears /tmp or the session's own scratchpad and nothing else is risky (20 s to undo)"}
+                "tempclean": "safe temp cleanup: press 1 when Claude Code can't rule out a dangerous rm and every rm only "
+                             "clears /tmp or the session's own scratchpad and nothing else is risky (8 s to undo)"}
 # every task answer and every "your move" reaches the copilot within a minute: events gather for 20 s (15 s when a
 # session needs you) into one update, updates are at least 40 s apart; the caps are only a runaway guard
 AUTO_T = {"goal_debounce": 60, "goal_gap": 120, "debounce": 20, "debounce_ask": 15, "gap": 40, "gap_ask": 40, "per_hour": 90, "per_day": 400,
@@ -11402,21 +11398,15 @@ def auto_execute():
         c = next(w for w in auto_feed()["wakes"] if w["id"] == wid)["actions"][i]
         if c.get("auto") != "queued":              # undone in the meantime
             continue
+        if c.get("tc"):                            # before the claim check: its own timer may be pressing right now
+            tc_finish(wid, i)
+            continue
         first = card_claimed(card_cid(c, wid, i))
         if first is not None:                      # a click, another page or the tray ran it first: it is done
             def upd(feed, wid=wid, i=i, res=claim_done(first)):
                 for w in feed["wakes"]:
                     if w["id"] == wid and w["actions"][i].get("auto") == "queued":
                         w["actions"][i].update(auto="done", why_not="", done=res + " (already run)")
-            auto_feed(upd)
-            continue
-        if c.get("tc"):
-            res, state = tc_execute(c, wid)
-
-            def upd(feed, wid=wid, i=i, res=res, state=state):
-                for w in feed["wakes"]:
-                    if w["id"] == wid and w["actions"][i].get("auto") == "queued":
-                        w["actions"][i].update(auto=state, why_not=res if state != "done" else "", done=res if state == "done" else "")
             auto_feed(upd)
             continue
         isaa = (c.get("aa") or {}).get("decision") == "approve"
@@ -11853,7 +11843,7 @@ def _auto_wake(evs):
             continue
         why = auto_block(c, st)
         if not why and n < AUTO_T["acts_per_turn"]:
-            c.update(auto="queued", due=time.time() + (TC_UNDO if c.get("tc") else auto_t("undo", st)))
+            c.update(auto="queued", due=tc_due(c["tc"]) if c.get("tc") else time.time() + auto_t("undo", st))
             n += 1
             if c.get("tc"):
                 _tc_hold[c["to"]] = c["tc"]["tool"]
@@ -11883,6 +11873,9 @@ def _auto_wake(evs):
         feed["seq"] = max(feed.get("seq", 0), wid)
         feed["wakes"].append(entry)
     auto_feed(add)
+    for i, c in enumerate(acts):
+        if c.get("tc") and c.get("auto") == "queued":
+            tc_timer(wid, i, c["due"])
     cop_log(ev="wake", id=wid, events=evs, actions=acts, error=out.get("error", ""))
     return out.get("error", "")
 
@@ -12936,16 +12929,23 @@ def learn_loop():
 
 
 # ── safe temp cleanup ──
-# Claude Code stops on "This shell -c script runs rm and could not be checked" and blocks the call by itself after
-# ~90 s. When the command only clears /tmp (or the session's own scratchpad) and nothing else in it is destructive or
-# outward (bin/tokenbaton-tempclean decides, deny by default), baton presses 1 after a 20 s undo window. The command
-# checked is the session's pending Bash call from its transcript (exact text), and it must match what the pane shows.
-# Right before pressing, everything is checked again on the live screen. Every decision, run, hold and undo goes to
-# the auto-mode audit log (autoapprove.jsonl) with the command, the session and the reason; queued cleanups show in
-# the copilot panel as automatic updates. Standing approval "tempclean": on by default, off in the ⚡ panel.
-TC_UNDO = 20             # s: the owner's undo window (Claude Code's own block comes at ~90 s)
+# Claude Code stops on a Bash command when it can't rule out a dangerous rm, and blocks the call by itself when the
+# countdown on the prompt runs out (from 2:00 in 2.1.354, but baton may first see it late). bin/tokenbaton-tempclean
+# reads the prompt by its structure, not its wording. When the command only clears /tmp (or the session's own
+# scratchpad) and nothing else in it is destructive or outward (it decides, deny by default), baton presses 1 after an
+# 8 s undo window, cut shorter when the countdown on screen leaves less, on a timer of its own so a slow automatic-mode
+# loop can't miss it. The command checked is the session's pending Bash call from its transcript (exact text), and it
+# must match what the pane shows. Right before pressing, everything is checked again on the live screen. Every
+# decision, run, hold and undo goes to the auto-mode audit log (autoapprove.jsonl) with the command, the session and
+# the reason; queued cleanups show in the copilot panel as automatic updates. Standing approval "tempclean": on by
+# default, off in the ⚡ panel.
+TC_UNDO = 8              # s: the owner's undo window
+TC_SPARE = 5             # s: press at least this long before Claude Code's own block
+TC_LAST = 2              # s: with less than this left, don't press: the key could land on whatever comes next
 TC_RETRY = 12            # s: a prompt whose call isn't in the transcript yet is looked at again for this long
 _tc_seen = {}            # pid -> {"fp", "t0", "done"}: the prompt on screen and whether it was decided
+_tc_run_lock = threading.Lock()
+_tc_running = set()      # (wake id, index) being pressed now: its timer and auto_execute never both run it, others don't wait
 _tc_hold = {}            # pid -> tool id of a queued cleanup (its ask event doesn't wake the copilot)
 _wid_lock = threading.Lock()
 _wid_hi = 0
@@ -12981,10 +12981,8 @@ def tc_transcripts(sid):
     """the session's transcript (the test instance may use its own), then its subagents' active in the last 30 min"""
     if not sid or not re.fullmatch(r"[0-9a-f-]{36}", sid):
         return []
-    path = transcript_path(sid)
-    if TEST_MODE:
-        f = os.path.join(ACC, "test-transcripts", sid + ".jsonl")
-        path = f if os.path.exists(f) else path
+    f = os.path.join(ACC, "test-transcripts", sid + ".jsonl")
+    path = f if TEST_MODE and os.path.exists(f) else transcript_path(sid)
     if not path:
         return []
     out, now = [path], time.time()
@@ -13031,8 +13029,8 @@ def tc_pending(sid, tail=4 << 20):
 
 
 def tc_look(s, cap=None):
-    """None when the session isn't on that exact prompt; else what baton reads there:
-    {fp, shown, sid, ok, reason[, tool, cmd, scratch][, retry]}"""
+    """None when the session isn't on that prompt, or its command has no rm; else what baton reads there:
+    {fp, shown, sid, left, at, ok, reason[, tool, cmd, scratch][, retry]}"""
     if not s or s.state != "ask":
         return None
     if cap is None:
@@ -13040,23 +13038,75 @@ def tc_look(s, cap=None):
     pp = tempclean.parse_pane(cap.split("\n"))
     if not pp:
         return None
-    out = {"fp": str(hash(pp["cmd"])), "shown": pp["cmd"][-4000:], "sid": session_id_for(s.id) or ""}
+    out = {"fp": str(hash(pp["cmd"])), "shown": pp["cmd"][-4000:], "sid": session_id_for(s.id) or "", "left": pp["left"], "at": time.time()}
     if not out["sid"]:
         return {**out, "ok": False, "reason": "baton can't find this session's transcript", "retry": True}
     pend, scratch = tc_pending(out["sid"])
     m = tempclean.match_pending(pp["cmd"], pend)
     if not m:
         return {**out, "ok": False, "reason": "what the screen shows doesn't match exactly one pending command in the session's transcript", "retry": True}
+    if not tempclean.has_rm(m[1]):                 # Claude Code shows the same warning on commands with no rm at all
+        return None
     r = tempclean.check(m[1], scratch)
     return {**out, "tool": m[0], "cmd": m[1], "scratch": scratch or "", "ok": r["ok"], "reason": r["reason"]}
 
 
 def tc_card_info(look):
-    return {k: look.get(k, "") for k in ("tool", "cmd", "reason", "sid", "scratch", "fp")}
+    return {k: look.get(k, "") for k in ("tool", "cmd", "reason", "sid", "scratch", "fp", "left", "at")}
+
+
+def tc_window(left):
+    """seconds to undo: TC_UNDO, less when the countdown on screen (None: none shown) wouldn't leave TC_SPARE"""
+    return TC_UNDO if left is None else max(0, min(TC_UNDO, left - TC_SPARE))
+
+
+def tc_due(t):
+    """when to press, counted from the moment the countdown was read"""
+    return t["at"] + tc_window(t.get("left"))
+
+
+def tc_timer(wid, i, due):
+    """press on time whatever auto_loop is busy with; after a restart auto_execute picks it up"""
+    def go():
+        try:
+            tc_finish(wid, i)
+        except Exception as ex:
+            print("temp cleanup:", ex, file=sys.stderr, flush=True)
+    t = threading.Timer(max(0, due - time.time()), go)
+    t.daemon = True
+    t.start()
+
+
+def tc_finish(wid, i):
+    """run one queued cleanup card, once, and write down what became of it"""
+    with _tc_run_lock:
+        if (wid, i) in _tc_running:
+            return
+        _tc_running.add((wid, i))
+    try:
+        w = next((w for w in auto_feed()["wakes"] if w["id"] == wid), None)
+        c = w["actions"][i] if w and i < len(w["actions"]) else {}
+        if c.get("auto") != "queued" or not c.get("tc") or c.get("due", 0) > time.time() + 0.5:
+            return
+        first = card_claimed(card_cid(c, wid, i))
+        if first is not None:                      # the owner's click ran it first
+            _tc_hold.pop(c.get("to"), None)
+            res, state = claim_done(first) + " (already run)", "done"
+        else:
+            res, state = tc_execute(c, wid)
+
+        def upd(feed):
+            for w in feed["wakes"]:
+                if w["id"] == wid and w["actions"][i].get("auto") == "queued":
+                    w["actions"][i].update(auto=state, why_not=res if state != "done" else "", done=res if state == "done" else "")
+        auto_feed(upd)
+    finally:
+        with _tc_run_lock:
+            _tc_running.discard((wid, i))
 
 
 def tc_name(pid):
-    s = find(pid)
+    s = next((x for x in sessions_last() if x.id == pid), None)    # only a name: no fresh look at the pane for it
     return (meta_load()["panes"].get(pid, {}).get("label") or (s.title if s else "") or pid)[:80]
 
 
@@ -13068,7 +13118,7 @@ def tc_audit(c):
 
 
 def tc_scan(ss):
-    """every few seconds (from the monitor): sessions on the prompt get looked at once per prompt"""
+    """every second or two (tc_loop): sessions on the prompt get looked at once per prompt"""
     now = time.time()
     for s in ss:
         if s.state != "ask":
@@ -13076,7 +13126,7 @@ def tc_scan(ss):
             continue
         if TEST_MODE and s.id not in test_own():
             continue
-        if not any("could not be checked" in l for l in s.body[-60:]):
+        if not tempclean.maybe(s.body[-60:]):
             continue
         cap = board.tmux("capture-pane", "-p", "-S", "-300", "-t", s.id)
         pp = tempclean.parse_pane(cap.split("\n"))
@@ -13088,10 +13138,23 @@ def tc_scan(ss):
         if not seen or seen["fp"] != fp:
             seen = _tc_seen[s.id] = {"fp": fp, "t0": now, "done": False}
         look = tc_look(s, cap)
-        if look is None or (look.get("retry") and now - seen["t0"] <= TC_RETRY):
+        if look and look.get("retry") and now - seen["t0"] <= TC_RETRY:
             continue
         seen["done"] = True
+        if look is None:                           # no rm in it: not a cleanup, nothing to log
+            continue
         tc_decide(s, look)
+
+
+def tc_loop():
+    """a loop of its own: a prompt with a countdown shouldn't also wait for the monitor's slower checks. It reads
+    the last session scan and starts none, so with nobody on a prompt it costs nothing"""
+    while True:
+        try:
+            tc_scan(sessions_last())
+        except Exception as ex:
+            print("temp cleanup:", ex, file=sys.stderr, flush=True)
+        time.sleep(1.5)
 
 
 def tc_decide(s, look):
@@ -13108,16 +13171,16 @@ def tc_decide(s, look):
 
 
 def tc_queue(s, c):
-    """an automatic-update entry with one key card: shows in the copilot panel, runs after TC_UNDO unless undone"""
+    """an automatic-update entry with one key card: shows in the copilot panel, runs after tc_window unless undone"""
     t = c["tc"]
     wid, now, name = auto_newid(), time.time(), tc_name(s.id)
-    c.update(why="safe temp cleanup: " + t["reason"], auto="queued", due=now + TC_UNDO)
+    c.update(why="safe temp cleanup: " + t["reason"], auto="queued", due=tc_due(t))
     c.setdefault("cid", f"w{wid}.0")
     cmd = t["cmd"] if len(t["cmd"]) <= 1500 else t["cmd"][:1500] + "\n…"
-    text = (f"**Safe temp cleanup** · {s.id} stopped on Claude Code's “runs rm and could not be checked”. "
-            f"Baton presses 1 (Yes) in {TC_UNDO} s unless you undo it.\n\nWhy it passes: {t['reason']}.\n\n```\n{cmd.replace('```', '` ` `')}\n```")
+    text = (f"**Safe temp cleanup** · {s.id} stopped because Claude Code can't rule out a dangerous rm. "
+            f"Baton presses 1 (Yes) in {max(0, round(c['due'] - now))} s unless you undo it.\n\nWhy it passes: {t['reason']}.\n\n```\n{cmd.replace('```', '` ` `')}\n```")
     entry = {"id": wid, "t": now, "kind": "tempclean", "events": [],
-             "lines": [f"- {time.strftime('%H:%M', time.localtime(now))} {s.id} \"{name}\" stopped on “runs rm and could not be checked”: safe temp cleanup"],
+             "lines": [f"- {time.strftime('%H:%M', time.localtime(now))} {s.id} \"{name}\" stopped on Claude Code's rm check: safe temp cleanup"],
              "actions": [c], "text": text, "error": ""}
 
     def add(feed):
@@ -13125,7 +13188,8 @@ def tc_queue(s, c):
         feed["wakes"].append(entry)
     _tc_hold[s.id] = t["tool"]
     auto_feed(add)
-    aa_audit(ev="decide", decision="approve", wake=wid, by="baton", reason=t["reason"], due=round(now + TC_UNDO), **tc_audit(c))
+    aa_audit(ev="decide", decision="approve", wake=wid, by="baton", reason=t["reason"], due=round(c["due"]), left=t.get("left"), **tc_audit(c))
+    tc_timer(wid, 0, c["due"])
     with _auto_lock:                               # the ask event already queued for it needn't wake the copilot
         _auto_q[:] = [e for e in _auto_q if not (e.get("kind") == "ask" and e.get("id") == s.id and not e.get("goal"))]
     return wid
@@ -13150,6 +13214,8 @@ def tc_recheck(c):
         return "a different command is on screen now"
     if not look["ok"]:
         return "it no longer passes: " + look["reason"]
+    if look["left"] is not None and look["left"] < TC_LAST:
+        return "Claude Code is about to block it by itself"
     return ""
 
 
@@ -18705,6 +18771,7 @@ def main():
     _scan_kick.set()
     print(f"sessions snapshot: {'served from disk until the first scan' if warm else 'none on disk, first scan running'}", flush=True)
     threading.Thread(target=monitor, daemon=True).start()
+    threading.Thread(target=tc_loop, daemon=True).start()
     sendq_start()                           # held sends from before a restart: delivered as their sessions free up
     threading.Thread(target=auto_loop, daemon=True).start()
     threading.Thread(target=learn_loop, name="learner", daemon=True).start()

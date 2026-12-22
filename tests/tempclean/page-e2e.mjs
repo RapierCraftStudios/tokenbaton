@@ -1,7 +1,7 @@
 // safe temp cleanup in a real browser, against a TEST instance only (never :7461/:7465 or live).
 //   BATON_TEST_TOKEN=<token> node tests/tempclean/page-e2e.mjs http://100.105.62.23:<test port> [shots dir]
 // Started by tests/tempclean/e2e.sh (PAGE=1) before it creates a stand-in session on the prompt: the copilot panel
-// must show the cleanup as it happens (countdown + Undo), then as pressed; the ⚡ panel lists the switch, on.
+// must show the cleanup as it happens (a chip counting down, its Undo one click away in Decisions), then as pressed; the ⚡ panel lists the switch, on.
 import {spawn} from "node:child_process";
 import {mkdtempSync, mkdirSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -25,9 +25,9 @@ let ok = true;
 const check = (name, cond, info) => { if (!cond) ok = false; console.log(`${cond ? "PASS" : "FAIL"}  ${name}${info ? "  · " + info : ""}`); };
 const size = (w, h, mobile) => cdp("Emulation.setDeviceMetricsOverride", {width: w, height: h, deviceScaleFactor: mobile ? 2 : 1, mobile: !!mobile});
 const shot = async name => { const r = await cdp("Page.captureScreenshot", {format: "png"}); writeFileSync(join(shots, name + ".png"), Buffer.from(r.data, "base64")); console.log("   shot", name); };
-const CARD = `(() => { const w = [...document.querySelectorAll("#cop .cm.wake")].filter(e => /safe temp cleanup/.test(e.textContent)).pop(); if (!w) return null;
-  let n = w.nextElementSibling; while (n && !n.querySelector(".card")) n = n.nextElementSibling; const c = n && n.querySelector(".card"); if (!c) return null;
-  return {head: w.textContent, card: c.textContent, undo: !!c.querySelector('[data-cx="undo"]'), text: n.textContent}; })()`;
+const CHIP = `(() => { const w = [...document.querySelectorAll("#cop .cm.wake")].filter(e => /safe temp cleanup/.test(e.textContent)).pop(), n = w && w.nextElementSibling, c = n && n.querySelector(".clab");
+  return c ? {head: w.textContent, chip: c.textContent, title: c.title, due: !!c.querySelector("[data-due]"), text: n.textContent} : null; })()`;
+const UNDO = `[...document.querySelectorAll('[data-cx="undo"]')].some(b => b.offsetParent && !b.disabled)`;
 
 try {
   let list;
@@ -43,13 +43,16 @@ try {
   await ev(`COP.open || document.querySelector("#copbtn").click(); 1`);
   await until(`Array.isArray(COP.items)`, 10000);
   console.log("READY");                                   // e2e.sh starts the session now
-  const q = await until(`(() => { const c = ${CARD}; return c && c.undo ? c : null; })()`, 60000);
-  check("the cleanup shows in the copilot panel as it happens", /safe temp cleanup/.test(q.head) && /Answer prompt/.test(q.card), q.head.slice(0, 90));
-  check("countdown and Undo while queued", /runs by itself in \d+ s/.test(q.card) && q.undo, q.card.slice(0, 160));
-  check("the command and why it passes are shown", /rm -rf \/tmp\/dec-shots/.test(q.text) && /Why it passes: every rm target/.test(q.text));
+  const q = await until(`(() => { const c = ${CHIP}; return c && c.due ? c : null; })()`, 60000, 100);
+  await ev(`[...document.querySelectorAll("#cop .clab [data-due]")].pop().closest(".clab").click(); 1`);
+  const undo = await until(UNDO, 3000, 100).catch(() => false);
   await shot("queued-desktop");
-  const d = await until(`(() => { const c = ${CARD}; return c && /pressed 1 \\(Yes\\) automatically/.test(c.card) ? c : null; })()`, 45000);
-  check("then reads as pressed by baton", !d.undo, d.card.slice(0, 120));
+  check("the cleanup shows in the copilot panel as it happens", /safe temp cleanup/.test(q.head) && /^press 1/.test(q.chip), q.head.slice(0, 90));
+  check("its chip counts down", /auto in \d+ s/.test(q.chip), q.chip.slice(0, 160));
+  check("a click on it shows Undo in Decisions, inside the window", undo);
+  check("the command and why it passes are shown", /rm -rf \/tmp\/dec-shots/.test(q.text) && /Why it passes: every rm target/.test(q.text));
+  const d = await until(`(() => { const c = ${CHIP}; return c && /pressed 1 \\(Yes\\)/.test(c.title) ? c : null; })()`, 45000);
+  check("then reads as pressed by baton, no Undo left", !d.due && !(await ev(UNDO)), d.title.slice(0, 120));
   await shot("done-desktop");
   await size(360, 780, true); await sleep(600);
   const over = await ev(`(() => { const c = document.querySelector("#cop"); return c.scrollWidth - c.clientWidth; })()`);
@@ -61,7 +64,11 @@ try {
   const sw = await until(`(() => { const i = document.querySelector('[data-ac="tempclean"]'); return i ? {on: i.checked, label: i.closest("label").textContent} : null; })()`, 8000);
   check("⚡ panel: 'safe temp cleanup' standing approval, on", sw.on && /safe temp cleanup/.test(sw.label), sw.label.slice(0, 80));
   await shot("switch");
-} catch (e) { ok = false; console.log("FAIL  " + e.message); }
+} catch (e) {
+  ok = false; console.log("FAIL  " + e.message.split("\n")[0].slice(0, 160));
+  console.log("   panel:", await ev(`JSON.stringify({items: (COP.items || []).map(i => [i.k, i.kind, (i.acts || []).map(c => c.do + ":" + c.auto)]), cur: COP.cur, seq: AUTO.seq, v: AUTO.v, busy: COP.busy, html: (document.querySelector("#cop .cm.wake") || {parentElement: document.querySelector("#cop")}).parentElement.innerHTML.slice(-2500)})`).catch(x => x.message));
+  await shot("failed").catch(() => {});
+}
 finally { try { proc.kill(); } catch (e) {} await sleep(300); rmSync(prof, {recursive: true, force: true}); }
 console.log(ok ? "page: all passed" : "page: FAILED");
 process.exit(ok ? 0 : 1);

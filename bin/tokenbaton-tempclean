@@ -1,6 +1,8 @@
 #!/usr/bin/python3 -I
-"""Safe temp cleanup: may baton press 1 for the owner on Claude Code's prompt
-"This shell -c script runs rm and could not be checked"?
+"""Safe temp cleanup: may baton press 1 for the owner when Claude Code stops on a Bash command because it can't rule
+out a dangerous rm? The prompt is read by its structure (see parse_pane), never by one exact sentence: Claude Code
+rewords it ("This shell -c script runs rm and could not be checked", "Claude Code can't be sure it read this command
+the way the shell will, so it can't rule out a dangerous removal...").
 
   tokenbaton-tempclean check '<command>' [--scratch DIR]   PASS or ASK, and why
   tokenbaton-tempclean pane FILE                           the prompt and the command a pane capture shows
@@ -17,8 +19,6 @@ A command passes only when
 Anything it can't read the same way bash would asks. Each "ask" names the first thing that failed.
 """
 import glob as _glob, json, os, re, sys
-
-PROMPT = "This shell -c script runs rm and could not be checked"
 
 
 class Ask(Exception):
@@ -436,6 +436,8 @@ def check_write(w, cwd, ctx, what="write"):
 # ── the checker ──
 RISKY_RAW = re.compile(r"\bdeploy|\breleas(e|ing)\b|\bpublish|\bproduction\b|\bprod\b|tokenbaton-live|:7461\b|\bmarcode|"
                        r"\bmigrat|\brollback\b|\bcutover\b", re.I)
+# the prompt can mean "the shell may read this differently than it was parsed": nothing a reader can't see passes
+ODD_CHARS = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\xa0\\xad\\u1680\\u180e\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff]")
 RISKY_SCRIPT = re.compile(r"deploy|releas|publish|\bprod|production|migrat|rollback|cutover|push|\blive\b|-live|marcode|"
                           r"secret|wipe|purge|\bdrop\b|delet|clean|reset|destroy|uninstall", re.I)
 DANGER_ENV = re.compile(r"^(PATH|LD_\w+|BASH_ENV|ENV|BASH_FUNC_\w+|IFS|PS4|PROMPT_COMMAND|SHELLOPTS|BASHOPTS|CDPATH|HOME|"
@@ -469,6 +471,9 @@ def check(cmd, scratch=None):
     """{'ok': bool, 'reason': str, 'deletes': [...], 'scripts': [...], 'hops': [...]}"""
     rep = {"deletes": [], "scripts": [], "hops": []}
     try:
+        m = ODD_CHARS.search(cmd)
+        if m:
+            raise Ask(f"an invisible or control character (U+{ord(m.group(0)):04X}) in it")
         m = RISKY_RAW.search(cmd)
         if m:
             raise Ask(f"mentions “{m.group(0)}”")
@@ -1195,36 +1200,79 @@ def _interp(name, args, ctx, cwd, rep):
 
 
 # ── the pane: Claude Code's prompt and the command it shows ──
-PROMPT_RE = re.compile(r"^\s*" + re.escape(PROMPT) + r"\s*$")
+PROCEED_RE = re.compile(r"^\s*Do you want to proceed\?\s*$")
 SEP_RE = re.compile(r"^\s*[╌─┄┈━]{8,}\s*$")
 BOX_RE = re.compile(r"^\s*│ ?(.*?)\s*$")
 OPT_RE = re.compile(r"^\s*(?:❯\s*)?(\d+)\.\s+(.*?)\s*$")
+# what the prompt says about the command: something about removing ...
+REMOVAL_RE = re.compile(r"\brm\b|\bremov(?:e|es|al|als|ing)\b|\bdelet(?:e|es|ion|ions|ing)\b", re.I)
+# ... that Claude Code couldn't check or calls dangerous
+UNSURE_RE = re.compile(r"\b(?:can|could|was|is)(?:n['’]t|not)\b|\bcan['’]t\b|\b(?:could|was|is) not\b|\bunable\b|\bunsure\b|"
+                       r"\bdangerous\b|\bunchecked\b|\bunverified\b", re.I)
+# the auto-block countdown: "will automatically block this request in 1:52" (also "in 25 s", "in 1m 52s")
+COUNT_RE = re.compile(r"\bauto(?:matically|-)?\s*(?:block|den[yi]|reject|refus|declin|cancel|dismiss)\w*\b.{0,60}?\bin\s+(?=\d)"
+                      r"(?:(?P<m>\d+):(?P<s>\d\d)\b|(?:(?P<m2>\d+)\s*m(?:in(?:ute)?s?)?\b\s*)?(?:(?P<s2>\d+)\s*s(?:ec(?:ond)?s?)?\b)?)", re.I)
+# somebody's rule stopped the command, not a doubt about rm: never baton's to answer
+RULE_RE = re.compile(r"\bpermission rule|\bden(?:y|ies|ied)\b|\bhooks?\b|\bpolicy\b|\badministrator|\borgani[sz]ation", re.I)
+RM_RE = re.compile(r"(?<![\w.-])(?:rm|rmdir|unlink)(?![\w-])")
+
+
+def has_rm(cmd):
+    return bool(RM_RE.search(cmd or ""))
+
+
+def _countdown(text):
+    """seconds left before Claude Code blocks the call by itself, else None"""
+    m = COUNT_RE.search(text)
+    if not m or not any(m.groups()):
+        return None
+    return int(m["m"] or m["m2"] or 0) * 60 + int(m["s"] or m["s2"] or 0)
+
+
+def _about_rm(text):
+    """is this explanation the doubt about a removal (whatever its wording), or at least a prompt with the countdown?"""
+    if RULE_RE.search(text):
+        return False
+    return bool(REMOVAL_RE.search(text) and UNSURE_RE.search(text)) or COUNT_RE.search(text) is not None
+
+
+def maybe(lines):
+    """a cheap look at the last lines of a session that is on a prompt (command and all; the options may be cut off):
+    worth a full read?"""
+    t = " ".join(l.strip().lstrip("│").strip() for l in lines)
+    return bool(REMOVAL_RE.search(t) or COUNT_RE.search(t))
 
 
 def parse_pane(lines):
-    """{'cmd', 'complete', 'options'} for the last prompt of that exact kind on screen, else None"""
-    lines = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", l).rstrip() for l in lines]
-    idx = next((k for k in range(len(lines) - 1, -1, -1) if PROMPT_RE.match(lines[k])), None)
+    """{'cmd', 'complete', 'options', 'why', 'left'} for the prompt on screen when it is a doubt about a removal, else
+    None. By structure, from the bottom: options exactly 1. Yes / 2. No under "Do you want to proceed?"; above it the
+    explanation (plain or in a │ box, with or without the countdown) up to a ╌ line; above that the command's │ box.
+    why: the explanation; left: the countdown in seconds, or None when none is shown."""
+    lines = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", l).rstrip() if "\x1b" in l else l.rstrip() for l in lines]
+    idx = next((k for k in range(len(lines) - 1, -1, -1) if PROCEED_RE.match(lines[k])), None)
     if idx is None:
         return None
-    after, opts, proceed, truncated = lines[idx + 1:idx + 14], [], False, False
-    for l in after:
-        if re.match(r"^\s*Do you want to proceed\?\s*$", l):
-            proceed = True
-            continue
+    opts, truncated, end = [], False, None
+    for n, l in enumerate(lines[idx + 1:idx + 14], idx + 1):
         m = OPT_RE.match(l)
-        if m and proceed:
+        if m:
             opts.append((m.group(1), m.group(2)))
         if "esc to cancel" in l:
+            end = n
             break
         if re.search(r"↑ \d+ more lines?|… \+\d+ lines", l):
             truncated = True
-    if not proceed or [o[0] for o in opts] != ["1", "2"] or opts[0][1] != "Yes" or opts[1][1] != "No":
+    if [o[0] for o in opts] != ["1", "2"] or opts[0][1] != "Yes" or opts[1][1] != "No":
         return None
+    if any("esc to cancel" in l or re.match(r"^\s*❯\s*\d+\.", l) for l in lines[(end or idx + 13) + 1:]):
+        return None                                # another dialog below it is the live one
     k = idx - 1
-    while k >= 0 and not lines[k].strip():
+    while k >= 0 and idx - k <= 40 and not SEP_RE.match(lines[k]):
         k -= 1
     if k < 0 or not SEP_RE.match(lines[k]):
+        return None
+    why = " ".join(t for t in (re.sub(r"^\s*│", "", l).strip() for l in lines[k + 1:idx]) if t)
+    if not _about_rm(why):
         return None
     k -= 1
     block = []
@@ -1234,9 +1282,9 @@ def parse_pane(lines):
     block.reverse()
     if not block:
         return None
-    top = lines[k] if k >= 0 else ""
+    top = "\n".join(lines[max(0, k - 4):k + 1] if k >= 0 and SEP_RE.match(lines[k]) else lines[k:k + 1] if k >= 0 else [])
     complete = not truncated and bool(re.search(r"[╭┌]|Bash command|Bash\(", top))
-    return {"cmd": "\n".join(block), "complete": complete, "options": opts, "line": idx}
+    return {"cmd": "\n".join(block), "complete": complete, "options": opts, "line": idx, "why": why, "left": _countdown(why)}
 
 
 def squash(s):

@@ -106,6 +106,26 @@ TABLE = [
     ("rm -rf /tmp/x && git -c core.sshCommand=evil fetch", False, "git -c"),
     ("rm -rf /tmp/x; f() { rm -rf ~; }; f", False, "function"),
     ("echo hi", False, "no rm"),
+    ("rm -rf /tmp/../home", False, "'..'"),
+    ("rm -rf /tmp/x/../../home/dev", False, "'..'"),
+    ("rm -rf /tmp/./x", False, "'.'"),
+    ("rm -rf //tmp/../etc", False, "'..'"),
+    ("rm -rf $HOME/tmp", False, "variable"),
+    ("rm -rf \"$HOME/tmp/x\"", False, "variable"),
+    ("rm -rf ${TMPDIR:-/tmp}/x", False, "variable"),
+    ("rm -rf /tmpfoo/x", False, "not inside /tmp"),
+    ("rm -rf /tmp/x /home/dev/y", False, "not inside /tmp"),
+    ("rm -rf /tmp/x*", False, "glob straight under /tmp"),
+    ("rm -rf /tmp/?", False, "glob straight under /tmp"),
+    ("rm -rf /tmp/[a-z]*/x", False, "glob straight under /tmp"),
+    ("rm -rf /tmp/tc-none/.*", False, "hidden-file glob"),
+    ("rm -rf *", False, "relative"),
+    ("cd /tmp/x; rm -rf *", False, "relative"),
+    ("rm -rf /tmp/x && mv /home/dev/notes.txt /tmp/x", False, "mv source"),
+    ("rm -rf /tmp/x && mv /tmp/x.log /home/dev/", False, "mv destination"),
+    ("rm -rf /tmp/x\u00a0/home/dev", False, "U+00A0"),
+    ("rm -rf /tmp/x\r/home/dev", False, "U+000D"),
+    ("rm -rf /tmp/x\u202e", False, "U+202E"),
 ]
 print(f"{len(TABLE)} commands ({sum(1 for t in TABLE if t[1])} safe, {sum(1 for t in TABLE if not t[1])} unsafe)")
 for cmd, want, word in TABLE:
@@ -161,8 +181,48 @@ three = [l.replace("1. Yes", "1. Yes, and don't ask again") if "1. Yes" in l els
 ok(tc.parse_pane(three) is None, "pane: option 1 isn't plain Yes -> not this prompt")
 ok(tc.parse_pane(PANE[:-4] + ["   3. Something else", " tab to amend · esc to cancel", ""]) is None or
    tc.parse_pane(PANE[:-5] + ["   1. Yes", " ❯ 2. No", "   3. Maybe", " esc to cancel"]) is None, "pane: a third option -> not this prompt")
-other = [l.replace("This shell -c script runs rm and could not be checked", "This command could not be checked for dangerous rm operations") for l in PANE]
-ok(tc.parse_pane(other) is None, "pane: a different prompt title -> ignored")
+OLD = "This shell -c script runs rm and could not be checked"
+retitle = lambda t: [l.replace(OLD, t) for l in PANE]
+ok(pp["left"] is None and pp["why"] == OLD, "pane: old wording, no countdown shown")
+for t in ("This command could not be checked for dangerous rm operations", "Dangerous rm operation on '*': can't tell what that would remove",
+          "We were unable to verify what this deletes", "Something new. Claude Code will automatically reject this call in 25 seconds"):
+    ok(tc.parse_pane(retitle(t)) is not None, f"pane: another wording is read by structure ({t[:50]})")
+for t in ("Claude wants to run this command", "This command requires approval", "Removes the old build folder",
+          "A permission rule denies a command inside this shell -c script, so Claude Code could not check it for dangerous removals.",
+          "A hook asked for confirmation: rm could not be checked"):
+    ok(tc.parse_pane(retitle(t)) is None, f"pane: not a doubt about rm, or somebody's rule -> ignored ({t[:50]})")
+
+# the 2.1.354 layout, from real screens: title and description above the box, the warning in a box of its own, a
+# countdown that wraps, Yes preselected
+def new_pane(cmd_lines, left="1:52", wrap=True, warn=None):
+    warn = warn or [" │ Claude Code can't be sure it read this command the way the shell", " │ will, so it can't rule out a dangerous removal. Read the command, and",
+                    " │ don't go ahead if you can't tell what it does."]
+    cd = [f" ⚠ Claude Code will automatically block this request in {left}, to avoid", " holding up an unattended session"] if wrap else \
+         [" ⚠ Claude Code will automatically block this request", f" in {left}, to avoid holding up an unattended session"]
+    return ["● Bash(rm …)", "  ⎿  Waiting…", "", "─" * 70, " Bash command", " Run shell command", "╌" * 70] + [" │ " + l for l in cmd_lines] + \
+           ["╌" * 70] + warn + cd + ["", "", " Do you want to proceed?", " ❯ 1. Yes", "   2. No", " ↑ 9 more lines",
+           " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"]
+NEW = ["rm -rf /tmp/dec-shots /tmp/trk-shots && mkdir -p", " /tmp/dec-shots/p2"]
+NCMD = "rm -rf /tmp/dec-shots /tmp/trk-shots && mkdir -p /tmp/dec-shots/p2"
+pn = tc.parse_pane(new_pane(NEW))
+ok(pn and pn["cmd"] == "\n".join(NEW) and pn["left"] == 112, "new wording: command box read, not the warning's; 1:52 = 112 s")
+ok(tc.match_pending(pn["cmd"], [("toolu_N", NCMD)]) == ("toolu_N", NCMD) and tc.check(NCMD, SCR)["ok"], "new wording: matches the pending call, and it passes")
+ok(tc.parse_pane(new_pane(NEW, "0:25", wrap=False))["left"] == 25, "new wording: 0:25 on the next line = 25 s")
+ok(tc.parse_pane(new_pane(NEW, "0:04"))["left"] == 4 and tc.parse_pane(new_pane(NEW, "25 s"))["left"] == 25 and
+   tc.parse_pane(new_pane(NEW, "1m 52s"))["left"] == 112, "countdown: 0:04, 25 s, 1m 52s")
+ok(tc.parse_pane(new_pane(NEW, warn=[" │ Dangerous rm operation on '*': Claude Code can't follow the directory", " │ changes in this command"])) is not None,
+   "another real 2.1.354 warning is read too")
+gone = new_pane(NEW) + ["", " Pick one", " ❯ 1. Production", "   2. Staging", " Enter to select · esc to cancel"]
+ok(tc.parse_pane(gone) is None, "a different dialog below an old prompt: the old one is not read")
+ok(tc.maybe(new_pane(NEW)) and tc.maybe(PANE) and tc.maybe(new_pane(["bash /tmp/hook/x.sh; rm -rf /tmp/hook"])), "quick look: both wordings, whatever the command says")
+ok(tc.maybe(new_pane(NEW)[:-6]) and not tc.maybe([" Edit file", " Do you want to make this edit to a.py?"]), "quick look: options cut off is fine; other prompts aren't read")
+ok(tc.has_rm("cd /tmp/x && rm -rf y") and tc.has_rm("/bin/rm x") and not tc.has_rm("git log --format=%H; npm-rm x; ls form"), "has_rm")
+import time
+big = new_pane([f"echo line {n} of a long script that wraps" for n in range(280)] + NEW); ts = []
+for _ in range(50):
+    t0 = time.perf_counter(); tc.maybe(big[-60:]); tc.parse_pane(big); ts.append((time.perf_counter() - t0) * 1000)
+ms = min(ts)                                       # the best of 50: the machine's load isn't what is measured
+ok(ms < 10, f"reading a 300-line screen stays fast ({ms:.2f} ms)")
 desc = PANE[:2] + [" │ Run the suites and screenshots"] + PANE[2:]
 pd = tc.parse_pane(desc)
 ok(pd and tc.match_pending(pd["cmd"], [("toolu_A", REAL)]) == ("toolu_A", REAL), "a description line in the box is dropped when matching")
