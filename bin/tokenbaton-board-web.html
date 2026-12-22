@@ -5736,7 +5736,11 @@ function snapSave(force) {
 document.addEventListener("visibilitychange", () => { if (document.hidden) snapSave(true); });
 addEventListener("pagehide", () => snapSave(true));
 async function snapBoot() {
-  let s = await Promise.race([SNAP0, new Promise(r => setTimeout(r, 150))]);
+  const late = {}, s = await Promise.race([SNAP0, new Promise(r => setTimeout(r, 150, late))]);
+  if (s === late) { SNAP0.then(snapShow).catch(() => {}); return; }     // a busy machine: the first request doesn't wait for it, and it still shows if it's here first
+  snapShow(s);
+}
+function snapShow(s) {
   if (!booted && !SY.e && s?.e && s.col?.sessions) SY = s;
   else {
     let j = null; if (!booted && !s) try { j = JSON.parse(localStorage.getItem("baton.snap") || "null"); } catch (e) {}    // kept there until 2026-12-22
