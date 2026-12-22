@@ -8281,6 +8281,27 @@ def dec_prompt_sig_of(s):
     return dec_prompt_sig(dec_question_text(s), options(s), getattr(s, "body", ()) or ())
 
 
+def dec_prompt_ctx(s):
+    """what Claude Code's prompt is about, above its options: its dialog from the rule (or box) on top: the tool, the command
+    or the edit. "Do you want to proceed? Yes / No" is the same question for every command, so this tells them apart.
+    Without spaces and box lines (a resized pane wraps them anew) and the auto-block countdown; "" when no dialog is read"""
+    if getattr(s, "tb_prompt", None) or getattr(s, "harness", "claude") != "claude" or s.state != "ask":
+        return ""
+    body = getattr(s, "body", None) or []
+    first = next((i for i in range(len(body) - 1, max(-1, len(body) - 21), -1) if (m := OPT_RE.match(body[i])) and m.group(1) == "1"), None)
+    if first is None:                                  # (the last "1.": an answered dialog may still be right above)
+        return ""
+    for i in range(first - 1, max(-1, first - 200), -1):
+        l = body[i].lstrip()
+        if l.startswith("❯"):
+            return ""
+        if l.startswith(("─" * 8, "╭─")):
+            t = tempclean.COUNT_RE.sub("", " ".join(x.strip(" │") for x in body[i + 1:first]))
+            t = re.sub(r"[\s─╌╭╮╰╯│]+", "", t)
+            return hashlib.sha1(t.encode()).hexdigest()[:12] if t else ""
+    return ""
+
+
 def dec_prompt_still_on(it, s):
     """the prompt this item was raised for is still on its pane's screen, word for word (the pane itself, never
     another pane on the same host, session or conversation)"""
@@ -8288,7 +8309,10 @@ def dec_prompt_still_on(it, s):
         return False
     b = it["body"] if isinstance(it.get("body"), dict) else {}
     sig = b.get("sig") or dec_prompt_sig(b.get("question", ""), b.get("options", []))
-    return sig == dec_prompt_sig_of(s)
+    if sig != dec_prompt_sig_of(s):
+        return False
+    a, c = b.get("ctx"), dec_prompt_ctx(s)             # an item from before there was a ctx, or no dialog read: the question decides
+    return not a or not c or a == c
 
 
 def dec_prompt_id(base, s):
@@ -8330,7 +8354,7 @@ def dec_prompts_sync(ss, now=None):
                 continue
             q = dec_question_text(s)
             S.raise_item(iid, "prompt", ref=s.id, session=s.id, title=q or "a permission prompt or question is on screen",
-                         body={"options": [list(o) for o in options(s)], "question": q, "sig": dec_prompt_sig_of(s),
+                         body={"options": [list(o) for o in options(s)], "question": q, "sig": dec_prompt_sig_of(s), "ctx": dec_prompt_ctx(s),
                                "label": (meta.get(s.id, {}).get("label") or s.title)[:60]},
                          t=s.since.timestamp() if s.since and "." not in iid else now, by="session")
     left = [(iid, it) for iid, it in list(pend.items()) + list(dec.items()) if iid not in on and iid not in held]
@@ -8611,7 +8635,7 @@ def _decisions_build(sessions_now, now):
     ss = sessions_now if sessions_now is not None else _cache
     meta = meta_load()["panes"]
     live = {s.id: s for s in ss}
-    asking = tuple((s.id, s.state, int(s.since.timestamp()) if s.since else 0, tuple(options(s)), dec_prompt_sig_of(s))
+    asking = tuple((s.id, s.state, int(s.since.timestamp()) if s.since else 0, tuple(options(s)), dec_prompt_sig_of(s), dec_prompt_ctx(s))
                    for s in ss if s.state == "ask" and not meta.get(s.id, {}).get("archived"))
     alive = tuple(sorted(live))
     closed = goals_closed()

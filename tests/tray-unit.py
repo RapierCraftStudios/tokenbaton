@@ -180,6 +180,37 @@ ask("db.py")
 check("back to the first text: shown again", shown(t0 + 4) == [(base + ".3", "Do you want to make this edit to db.py?")], shown(t0 + 4))
 bw.decisions_act("dismiss", base + ".3")
 check("dismissed, it stays away", not shown(t0 + 5))
+# two Bash prompts ask the same question with the same options: the command above tells them apart
+def bash(cmd, w=70, left="", opts=(" ❯ 1. Yes", "   2. No")):
+    box = [cmd[i:i + w - 4] for i in range(0, len(cmd), w - 4)]
+    warn = [f" ⚠ Claude Code will automatically block this request in {left}, to avoid", " holding up an unattended session"] if left else []
+    s40.body = ["● On it.", "", "─" * w, " Bash command", "", *("   " + x for x in box), *warn, "", " Do you want to proceed?", *opts]
+
+
+now5 = lambda: [x["id"] for x in tray(now=t0 + 6)["items"] if x["kind"] == "session"]
+READ, MERGE = "gh pr checks 12 --repo example/app --watch --interval 30 && echo done", "gh pr merge 12 --squash"
+bash(READ, left="1:52")
+p1 = now5()
+log(ev="turn", msg="k", actions=[{"do": "key", "to": "%40", "key": "1", "why": "it only reads"}])
+check("a Bash prompt is shown, with its key card", len(p1) == 1 and key3() is False and any(x["card"].get("key") == "1" for x in tray(now=t0 + 6)["items"] if x["kind"] == "approval"), p1)
+bash(READ, w=50, left="0:09")
+s40.since = datetime.datetime.fromtimestamp(now - 3)
+check("resized, its countdown lower, its since moved: the same prompt", now5() == p1, (p1, now5()))
+bw.decisions_act("dismiss", p1[0])
+check("dismissed: hidden", not now5())
+bash(MERGE)
+p2 = now5()
+check("another command under the same question: a new prompt, not hidden with the dismissed one", len(p2) == 1 and p2 != p1, (p1, p2))
+check("…and the key card for the first command can't answer it", not any(x["card"].get("key") == "1" for x in tray(now=t0 + 6)["items"] if x["kind"] == "approval"))
+above = list(s40.body)
+bash("gh pr close 9")
+last = bw.dec_prompt_ctx(s40)
+s40.body = above + s40.body
+check("an answered dialog still above it: the one at the bottom is read", last and bw.dec_prompt_ctx(s40) == last)
+s40.body = above
+old = bw.ds().get(p2[0])
+bw.ds().update_body(p2[0], {k: v for k, v in old["body"].items() if k != "ctx"}, old["title"])
+check("an open prompt stored before this change stays the same prompt", now5() == p2, (p2, now5()))
 s40.state = "busy"
 check("answered (no longer asking) → gone", not ids("session"))
 check("a key card for a prompt that is gone expires", not any(x["card"]["do"] == "key" for x in tray()["items"] if x["kind"] == "approval"))

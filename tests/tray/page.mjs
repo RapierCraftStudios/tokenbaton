@@ -180,6 +180,20 @@ try {
   check("no per-card /api/key or /api/send requests", !reqs(/POST \/api\/(key|send)\b/).length, requests);
   check("the approvals are gone", await until(`!document.querySelector(${Q(SEL.item + '[data-kind="approval"]')})`, 15000));
   await shot("tray-after-all");
+
+  // dismissed, then another command under the same question ("Do you want to proceed?"): it shows, as an item of its own
+  const PR = `${SEL.item}[data-kind="session"]:not(.later)`, now = () => ev(`document.querySelector(${Q(PR)})?.dataset.id || ""`);
+  for (const [w, h, m, cmd] of [[1440, 900, false, "gh pr merge 45001"], [390, 844, true, "gh pr merge 45002"]]) {
+    await b.viewport(w, h, m); await b.goto();
+    if (m) { await until(`!!document.querySelector(${Q(SEL.badge)})`, 15000); await click(SEL.badge); }
+    else await ev(`copToggle(true), 1`);
+    await until(`!!document.querySelector(${Q(PR)})`, 15000);
+    const was = await now();
+    await click(`${ITEM(was)} ${SEL.b("dismiss")}`);
+    check(`@${w}: a dismissed prompt leaves the tray`, was && await gone(was), was);
+    const r = await ev(`api("/api/input", {id: ${Q(cfg.ask)}, keys: [{key: "Enter"}, {text: ${Q("CMD " + cmd)}}, {key: "Enter"}]}).then(() => "ok", e => String(e))`);
+    check(`@${w}: the next command's prompt shows, with the same question`, r === "ok" && await until(`(() => { const e = document.querySelector(${Q(PR)}); return !!e && e.dataset.id !== ${Q(was)} && e.getBoundingClientRect().height > 8; })()`, 20000), [r, was, await now()]);
+  }
 } catch (e) { check("page run", false, String(e && e.stack || e)); }
 b.close();
 process.exit(ok() ? 0 : 1);

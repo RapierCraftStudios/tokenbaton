@@ -187,11 +187,27 @@ ok(s["id"] not in ids() and all(x["id"] != s["id"] for x in dec()["later"]), "an
 sock_path = P["sockpath"]; pane = A.lstrip("%")
 def setstate(stn, t):
     with open(os.path.join(home, "panes", pane), "w") as f: f.write(f"{stn} {int(t)} fake-ask {sock_path}\n")
+def screen(**kw):                                  # what the pane shows: the screen decides, not only the hook's word
+    sp = {**json.load(open(os.path.join(out, "ask.json"))), **kw}
+    f = os.path.join(out, "next.json"); json.dump(sp, open(f, "w"))
+    seed.tmux(sock, "respawn-pane", "-k", "-t", A, f"python3 {seed.REPO}/tests/waiting/fake-pane.py {f}")
+    time.sleep(1)
+on_ask = lambda: find(dec(), "session", lambda i: i["to"] == A)
+setstate("ask", time.time() - 5)
+time.sleep(3)
+ok(not on_ask(), "the same prompt, its since moved: stays dismissed")
+screen(cmd="gh pr merge 44038 --squash")
+s1 = wait(on_ask)
+ok(s1 and s1["id"] != s["id"], f"another command, asked with the same question and options, is a new item ({s1 and s1['id']} vs {s['id']})")
+act("dismiss", s1["id"]) if s1 else None
+screen(state="idle")
 setstate("idle", time.time() - 20)
 ok(wait(lambda: not find(dec(), "session", lambda i: i["to"] == A)), "once answered (idle) it is no longer an item")
-setstate("ask", time.time() - 5)
+time.sleep(2)
+screen(cmd="gh pr merge 44038 --squash")
+setstate("ask", time.time())
 s2 = wait(lambda: find(dec(), "session", lambda i: i["to"] == A))
-ok(s2 and s2["id"] != s["id"], f"its next prompt comes back as a new item ({s2 and s2['id']} vs {s['id']})")
+ok(s2 and s2["id"] not in (s["id"], s1 and s1["id"]), f"its next prompt, once that one was answered, is a new item even with the same text ({s2 and s2['id']} vs {s1 and s1['id']})")
 
 
 print("== updatable items (turns through the stand-in copilot, the path a real turn takes)")

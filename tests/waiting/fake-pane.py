@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A stand-in Claude session for the Waiting view tests: draws one screen the way Claude Code does and waits.
    fake-pane.py <spec.json>   spec: {"state": "ask"|"idle"|"busy", "said": [paragraphs], "question": str,
-   "options": [str], "title": str, "acct": n}. A line sent to it shows up as your message, the way Claude shows it."""
+   "options": [str], "title": str, "acct": n}. A line sent to it shows up as your message, the way Claude shows it;
+   "CMD <command>" puts the same prompt on screen for another command."""
 import json, sys, time
 
 sp = json.load(open(sys.argv[1]))
@@ -28,11 +29,14 @@ def draw():
     else:
         out += ["", "─" * (W - 20) + f" {sp.get('title', 'session')} ─", "❯ ", "─" * W,
                 f"  account {sp.get('acct', 1)} · 5h 20% · 7d 41%", "  ⏵⏵ bypass permissions on (shift+tab to cycle)"]
-    print("\x1b[2J\x1b[H" + "\n".join(out), end="", flush=True)
+    print("\x1b[2J\x1b[3J\x1b[H" + "\n".join(out), end="", flush=True)
 
 
 draw()
 for line in sys.stdin:                     # a reply from baton: shown above the prompt, as Claude shows what you sent
-    sp.setdefault("got", []).append("GOT " + line.rstrip())
+    if line.startswith("CMD "):
+        sp["cmd"] = line[4:].strip()
+    else:
+        sp.setdefault("got", []).append("GOT " + line.rstrip())
     draw()
 time.sleep(1e9)
