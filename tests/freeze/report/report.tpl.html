@@ -1,0 +1,50 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Why the baton desktop app freezes</title><style>
+:root{--bg:#fff;--ink:#191919;--ink2:#666;--grid:#e7e7e7;--s1:#257de0;--s2:#d95926;--note:#f5f5f3}
+@media(prefers-color-scheme:dark){:root{--bg:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;--s1:#3987e5;--s2:#d95926;--note:#242424}}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif;max-width:860px;margin:0 auto;padding:32px 16px 64px}h1{font-size:28px;line-height:1.2;margin:0 0 8px}h2{font-size:20px;margin:36px 0 8px}
+table{border-collapse:collapse;width:100%;font-size:14.5px;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:7px 12px 7px 0;border-bottom:1px solid var(--grid);vertical-align:top}th{color:var(--ink2);font-weight:500}
+.wrap{overflow-x:auto}.note{background:var(--note);padding:12px 14px;border-radius:6px}.sub{color:var(--ink2);font-size:14px;margin:0 0 6px}code{font-size:.9em}.lg{display:flex;gap:16px;font-size:13.5px;color:var(--ink2)}.lg i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:6px}
+svg{display:block;width:100%;height:auto;outline-offset:4px}svg text{fill:var(--ink2);font-size:12px}#tip{position:fixed;pointer-events:none;background:var(--bg);color:var(--ink);border:1px solid var(--grid);border-radius:6px;padding:6px 10px;font-size:13px;display:none}a{color:var(--s1)}</style></head><body>
+<h1>Why the baton desktop app freezes</h1>
+<p class="sub">22 December 2026 · owner's PC (traces), Legion (reproduction and 2-hour runs)</p>
+@@STATUS@@
+<p><b>Windows Voice Access is the trigger.</b> While it runs, Chromium keeps a copy of the whole page for it inside baton's main process. Each terminal redraw replaces hundreds of pieces of text, and Windows is told about every one, one call at a time, on the thread that also answers clicks. When that queue is long, the window stops responding.</p>
+<h2>Before and after</h2>
+<p class="sub">29 sessions, 12 working; main window plus one pop-out; views, tabs and chats switched every 6 s; an accessibility client attached that behaves as Voice Access did in the trace. "After" is @@AFTER@@.</p>
+<div class="wrap"><table><tr><th></th><th>Before</th><th>After</th></tr>@@TABLE@@</table></div>
+<p class="sub">Not counted: up to three blocks of about a second in each run, made by the test's own heap snapshots.</p>
+<h3>Seconds blocked in each minute</h3><div class="lg"><span><i style="background:var(--s2)"></i>Before</span><span><i style="background:var(--s1)"></i>After</span></div><svg id="c1" viewBox="0 0 820 230" tabindex="0" role="img" aria-label="Seconds blocked per minute, before and after"></svg>
+<h3>Main process memory, MB</h3><svg id="c2" viewBox="0 0 820 230" tabindex="0" role="img" aria-label="Main process private memory over time, before and after"></svg>
+@@SNAP@@
+<h2>The page fix without the setting</h2>@@ARIA@@
+<h2>Evidence from the owner's PC</h2>
+<p>A Windows performance trace, 13:39:45, while baton was in use. In the first 52 seconds the main thread was busy with gaps of under 5 ms. Share of its samples:</p>
+<div class="wrap"><table><tr><th>What the main thread was doing</th><th>Share</th></tr>
+<tr><td>Applying page changes to the accessibility copy (<code>HandleAXEvents</code>)</td><td>99.6 %</td></tr><tr><td>…of which telling Windows a piece of text is gone (<code>NotifyWinEvent</code>)</td><td>90.5 %</td></tr>
+<tr><td>BroadcastChannel between windows</td><td>0.08 %</td></tr><tr><td>File writes</td><td>under 0.01 %</td></tr><tr><td>localStorage, console messages</td><td>none seen</td></tr><tr><td>Waiting on the GPU process, or on anything else, for over 200 ms</td><td>never</td></tr></table></div>
+<p>The main process was at 1,459 MB, 37 minutes after a restart. An earlier trace at 12:56, with baton unused, shows no hang; it used 0.3 s of CPU in 83 s.</p>
+<h2>Each suspect on its own</h2>
+<p class="sub">Legion, no accessibility client, 8 s each, pushed far harder than baton does. None caused a block over 200 ms.</p>
+<div class="wrap"><table><tr><th>Suspect</th><th>Load</th><th>Main process CPU, one core</th></tr><tr><td>Nothing extra</td><td></td><td>1 %</td></tr><tr><td>localStorage writes</td><td>1.6 MB, about 4 a second</td><td>4 %</td></tr><tr><td>BroadcastChannel</td><td>800 KB, about 9 a second</td><td>1 %</td></tr><tr><td>Console messages</td><td>about 900 a second</td><td>5 %</td></tr><tr><td>Pop-out windows</td><td>one opened and closed every 2 s</td><td>10 %</td></tr></table></div>
+<h2>The same page outside baton</h2>
+<p class="sub">Old page, 35 s, main window only, the same accessibility client.</p>
+<div class="wrap"><table><tr><th></th><th>Stalls over 200 ms</th><th>Longest</th><th>Main process CPU</th></tr><tr><td>Microsoft Edge</td><td>36</td><td>1.0 s</td><td>23.1 s</td></tr><tr><td>Bare Electron window (4 lines of code)</td><td>46</td><td>0.8 s</td><td>20.4 s</td></tr></table></div>
+<p>So it is not baton's own app code. Any Chromium window showing this page does it while an accessibility client is attached.</p>
+<h2>Decision</h2><p>Owner, 14:35: the page fix goes first and accessibility stays on. The setting comes back to them only if the 2-hour run still shows blocks over 200 ms with <code>8c81da3</code> live.</p><h2>What changed</h2>
+<ul><li><b>Page</b> (<code>8c81da3</code>): terminal text is left out of the accessibility copy. Buttons, session names and typing boxes stay. This also helps the app already installed, and browsers, once the server is updated. Screen readers can no longer read terminal text.</li>
+<li><b>App 0.6.2</b>, not installed: a watchdog logs every main-process block over 200 ms, with what was running, to <code>%APPDATA%\baton\diag\diag.jsonl</code>; a block over 1 s records a 20 s trace, twice per run at most; Ctrl+Shift+F10 records one on demand, with a heap snapshot.</li>
+<li><b>App 0.6.2</b>: <code>"accessibility": "off"</code> in <code>config.json</code> stops the copying completely. It is not on by default, because Voice Access and screen readers then can't see any of baton's buttons.</li></ul>
+<h2>Limits of these tests</h2>
+<ul><li>The 2-hour runs were on Legion with a stand-in for Voice Access, not on the owner's PC with the real one.</li><li>Legion's test windows were drawn without its graphics card.</li><li>The "before" run started 24 minutes earlier. Between about minute 4 and minute 21, other test suites were also loading Legion, and its longest blocks fall in that time. The "after" run did not have that load.</li><li>The terminals are generated output, not real sessions.</li></ul>
+<h2>Files</h2><ul><li><a href="evidence/owner-pc-trace-report.txt">Owner's PC trace, analysed</a> and its <a href="evidence/owner-pc-stacks.folded.txt">main-thread stacks</a></li><li><a href="evidence/owner-pc-idle-report.txt">Earlier trace, baton unused</a></li><li>Watchdog logs: <a href="evidence/diag-before.jsonl">before</a>, <a href="evidence/diag-after.jsonl">after</a></li></ul>
+<div id="tip"></div><script>
+const R=@@DATA@@,NS="http://www.w3.org/2000/svg",tip=document.getElementById("tip");
+function chart(id,get,unit){const s=document.getElementById(id),W=820,H=230,L=44,B=26,T=12,Rr=64,b=get(R.before),a=get(R.after),xm=Math.max(10,...b.map(p=>p[0]),...a.map(p=>p[0])),raw=Math.max(1,...b.map(p=>p[1]),...a.map(p=>p[1])),st=[1,2,5,10,20,50,100,200,500].find(v=>raw/v<=5)||1000,ym=Math.ceil(raw/st)*st;
+const X=v=>L+v/xm*(W-L-Rr),Y=v=>H-B-v/ym*(H-B-T),el=(n,at,t)=>{const e=document.createElementNS(NS,n);for(const k in at)e.setAttribute(k,at[k]);if(t!=null)e.textContent=t;s.appendChild(e);return e};
+for(let v=0;v<=ym;v+=st){el("line",{x1:L,x2:W-Rr,y1:Y(v),y2:Y(v),stroke:"var(--grid)"});el("text",{x:L-8,y:Y(v)+4,"text-anchor":"end"},v)}
+const xs=xm>60?30:xm>20?10:5;for(let v=0;v<=xm;v+=xs)el("text",{x:X(v),y:H-6,"text-anchor":"middle"},v+" min");
+for(const[d,c,n]of[[b,"var(--s2)","Before"],[a,"var(--s1)","After"]]){if(!d.length)continue;el("polyline",{points:d.map(p=>X(p[0])+","+Y(p[1])).join(" "),fill:"none",stroke:c,"stroke-width":2,"stroke-linejoin":"round"});const e=d[d.length-1];el("text",{x:X(e[0])+8,y:Y(e[1])+4},n)}
+const cr=el("line",{y1:T,y2:H-B,stroke:"var(--ink2)","stroke-width":1,visibility:"hidden"});let at=0;const near=(d,x)=>d.reduce((m,p)=>Math.abs(p[0]-x)<Math.abs(m[0]-x)?p:m,d[0]);
+const show=(x,cx,cy)=>{const p=near(b.length>a.length?b:a,x);at=p[0];cr.setAttribute("x1",X(p[0]));cr.setAttribute("x2",X(p[0]));cr.setAttribute("visibility","visible");tip.textContent=`minute ${Math.round(p[0])} · before ${near(b,p[0])[1]} ${unit} · after ${near(a,p[0])[1]} ${unit}`;tip.style.display="block";tip.style.left=Math.min(cx+12,innerWidth-tip.offsetWidth-8)+"px";tip.style.top=cy+14+"px"},hide=()=>{tip.style.display="none";cr.setAttribute("visibility","hidden")};
+s.onpointermove=e=>{const r=s.getBoundingClientRect();show(((e.clientX-r.left)/r.width*W-L)/(W-L-Rr)*xm,e.clientX,e.clientY)};s.onpointerleave=hide;s.onblur=hide;const key=()=>{const r=s.getBoundingClientRect();show(at,r.left+X(at)/W*r.width,r.top+40)};s.onfocus=key;s.onkeydown=e=>{if(e.key==="ArrowRight")at++;else if(e.key==="ArrowLeft")at--;else return;e.preventDefault();at=Math.max(0,Math.min(xm,at));key()}}
+chart("c1",r=>r.per.map((v,i)=>[i,v]),"s");chart("c2",r=>r.mem,"MB");</script></body></html>
