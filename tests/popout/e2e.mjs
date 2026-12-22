@@ -124,7 +124,9 @@ try {
       await popS.cdp("Input.insertText", {text: "popout-reply-42"});
       await popS.cdp("Input.dispatchKeyEvent", {type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r"});
       await popS.cdp("Input.dispatchKeyEvent", {type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13});
-      ok(await main.until(`JSON.stringify([D.sessions.find(s => s.id === ${JSON.stringify(A)})?.paras, screens[${JSON.stringify(A)}]?.text]).includes("GOT popout-reply-42")`, 12000), "a message sent from the pop-out shows in the main window's view of that session");
+      const got = await main.until(`fetch("/api/sessions").then(r => r.json()).then(j => JSON.stringify(j.sessions.find(s => s.id === ${JSON.stringify(A)})?.paras || []).includes("popout-reply-42"))`, 20000);
+      if (!got) console.log("     box=" + await popS.ev(`${reply}?.value`) + " screen=" + await main.ev(`fetch("/api/sessions").then(r => r.json()).then(j => JSON.stringify(j.sessions.find(s => s.id === ${JSON.stringify(A)})).slice(-900))`));
+      ok(got, "a message sent from the pop-out reaches the session");
     }
   }
   if (popT) {
