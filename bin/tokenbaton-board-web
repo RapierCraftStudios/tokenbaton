@@ -19,7 +19,7 @@ yourself; delete the token file to sign every device out.
 TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 """
 import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
-import collections, datetime, glob, gzip, hashlib, socket, struct, sys, tempfile, threading, time, uuid
+import collections, datetime, functools, glob, gzip, hashlib, socket, struct, sys, tempfile, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 try:
     from compression import zstd             # Python 3.14+
@@ -668,7 +668,9 @@ def bg_tasks(path):
 
 def claude_proc(ppid, depth=4):
     """the claude process in this pane's tree: (pid, start epoch) or (None, 0)"""
-    _h, p = harness.find_proc(ppid, depth, only="claude")
+    h, p = board.agent_of(ppid)            # what the scan just found, checked with one read
+    if not h or h.name != "claude":
+        _h, p = harness.find_proc(ppid, depth, only="claude")
     t = proc_start(p) if p else 0
     return (p, t) if t else (None, 0)
 
@@ -6834,6 +6836,11 @@ OK_WORDS = {"y", "yes", "ok", "okay", "k", "go", "continue", "proceed", "do it",
 
 
 def send_kind(text):
+    return _send_kind(str(text))
+
+
+@functools.lru_cache(maxsize=8192)        # the same month of cards is asked about on every copilot wake
+def _send_kind(text):
     t = re.sub(r"\s+", " ", str(text)).strip().lower().rstrip(".!")
     if t in OK_WORDS or len(t) <= 3:
         return "go-ahead"
@@ -6848,13 +6855,34 @@ def beh_log(**kw):
         f.write(json.dumps({"t": time.time(), **kw}) + "\n")
 
 
-def _group(pid):
-    return meta_load()["panes"].get(pid, {}).get("group", "") or "no group"
+def _group(pid, panes=None):
+    """panes: meta_load()["panes"], read once by a caller with many cards"""
+    return (meta_load()["panes"] if panes is None else panes).get(pid, {}).get("group", "") or "no group"
+
+
+JSONL_SLACK = 60.0                        # s: lines are appended in time order, but two writers may swap by a moment
+
+
+def _jsonl_seek(f, since):
+    """move f (a log appended in time order) to a line start before every line of `since` or later, by bisection"""
+    lo, hi = 0, os.fstat(f.fileno()).st_size
+    while since > 0 and hi - lo > 1 << 16:
+        mid = (lo + hi) // 2
+        f.seek(mid)
+        f.readline()
+        pos, line = f.tell(), f.readline()
+        try:
+            old = pos < hi and json.loads(line)["t"] < since - JSONL_SLACK
+        except (ValueError, KeyError, TypeError):      # not a line with a time: start earlier
+            old = False
+        lo, hi = (pos, hi) if old else (lo, mid)
+    f.seek(lo)
 
 
 def _jsonl(path, since):
     try:
-        with open(path) as f:
+        with open(path, "rb") as f:
+            _jsonl_seek(f, since)
             for line in f:
                 try:
                     d = json.loads(line)
@@ -7176,11 +7204,42 @@ def card_key(c):
     return do
 
 
+_cpl = {"key": None, "off": 0, "recs": []}
+_cpl_lock = threading.Lock()
+
+
+def _pattern_log(since):
+    """the copilot log's cards and what became of them, for cop_patterns: only new lines are parsed. Every copilot wake
+    parsed the whole log (22 MB, 0.5 s holding the GIL, 2026-12-22). The records are shared: read only"""
+    keep = ("t", "ev", "actions", "card", "auto", "auto_undo", "edited", "diff", "pick")
+    with _cpl_lock:
+        try:
+            with open(COP_LOG, "rb") as f:
+                st = os.fstat(f.fileno())
+                if _cpl["key"] != (COP_LOG, st.st_ino) or st.st_size < _cpl["off"]:
+                    _cpl.update(key=(COP_LOG, st.st_ino), off=0, recs=[])
+                f.seek(_cpl["off"])
+                for line in f:
+                    if not line.endswith(b"\n"):          # still being written
+                        break
+                    _cpl["off"] += len(line)
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    if d.get("ev") in ("approve", "dismiss") or d.get("ev") == "turn" and d.get("actions"):
+                        _cpl["recs"].append({k: d[k] for k in keep if k in d})
+        except OSError:
+            return []
+        _cpl["recs"] = [d for d in _cpl["recs"] if d.get("t", 0) >= since]
+        return _cpl["recs"]
+
+
 def cop_patterns(days=30):
-    since = time.time() - days * 86400
+    since, panes = time.time() - days * 86400, meta_load()["panes"]
     stats, edits, turns = {}, [], []
     seen = set()
-    for d in _jsonl(COP_LOG, since):
+    for d in _pattern_log(since):
         ev = d.get("ev")
         if ev == "turn":
             for a in d.get("actions") or []:
@@ -7193,7 +7252,7 @@ def cop_patterns(days=30):
             if c.get("q") or "pick" in d:                 # an ask's option cards: picked or not, the answer decides
                 seen.add((c.get("do"), c.get("to") or c.get("id"), c.get("why", "")))
                 continue
-            k = (card_key(c), _group(c.get("to") or c.get("id") or ""))
+            k = (card_key(c), _group(c.get("to") or c.get("id") or "", panes))
             st = stats.setdefault(k, {"proposed": 0, "as-is": 0, "edited": 0, "dismissed": 0, "ignored": 0})
             if ev == "dismiss":
                 st["dismissed"] += 1
@@ -7207,12 +7266,14 @@ def cop_patterns(days=30):
     uniq = {}
     for t, a in turns:                            # the same card proposed again in a later turn counts once
         uniq[(a.get("do"), a.get("to") or a.get("id"), a.get("why", ""), a.get("text") or a.get("name") or a.get("rule") or "")] = (t, a)
+    if uniq:
+        decisions_public()                        # once for all the cards below
     for t, a in uniq.values():
-        k = (card_key(a), _group(a.get("to") or a.get("id") or ""))
+        k = (card_key(a), _group(a.get("to") or a.get("id") or "", panes))
         st = stats.setdefault(k, {"proposed": 0, "as-is": 0, "edited": 0, "dismissed": 0, "ignored": 0})
         st["proposed"] += 1
         if (a.get("do"), a.get("to") or a.get("id"), a.get("why", "")) not in seen and time.time() - t > 3600 \
-                and not str(dec_card_status(t, a) or "").startswith(("pending", "snoozed")):    # still in the tray
+                and not str(dec_card_status(t, a, sync=False) or "").startswith(("pending", "snoozed")):    # still in the tray
             st["ignored"] += 1
     lines = []
     for (k, g), st in sorted(stats.items(), key=lambda kv: -kv[1]["proposed"]):
@@ -8633,10 +8694,11 @@ def decisions_public():
         return {"items": [], "later": [], "n": 0}
 
 
-def dec_card_status(t, a):
+def dec_card_status(t, a, sync=True):
     """what became of a card, live from the store: 'pending', 'approved 07:25 by you · ran: pressed 1' (None: the store
-    has no record of it)"""
-    decisions_public()                           # its expiry checks are written first
+    has no record of it). sync=False: a caller with many cards has just called decisions_public() itself"""
+    if sync:
+        decisions_public()                       # its expiry checks are written first
     it = ds().get(dec_cid(t, a))
     return decstore.status_line(it) if it else None
 
