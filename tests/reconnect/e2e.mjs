@@ -68,6 +68,12 @@ async function caughtUp(vp, what, since) {
   if (got) console.log(`   ${vp}: ${what}: caught up in ${Date.now() - t0} ms (tick ${since} -> ${got})`);
   const dup = await ev(`(() => { const s = ${SBK}, seen = new Set(), d = []; for (const m of s.matchAll(/^(?:line|tick) \\d+$/gm)) { if (seen.has(m[0])) d.push(m[0]); seen.add(m[0]); } return {d: d.slice(0, 5), first: s.includes("line 1\\n") || s.startsWith("line 1")}; })()`);
   check(`${vp}: ${what}: each history line shows once, the oldest still there`, !dup.d.length && dup.first, dup);
+  // the sketch frames the page makes ahead (not on a phone) load during all this: whatever they missed, they end up whole
+  if (vp === "desktop") {
+    const fr = `[...document.querySelectorAll("#skframe, #ptlayer iframe.skf")].map(f => { let up = false; try { up = !!f.contentDocument.querySelector(".excalidraw canvas"); } catch (e) {} return {f: f.id || f.name || "waiting", up, bad: f._bad || ""}; })`;
+    const whole = await until(`(l => l.length > 1 && l.every(f => f.up && !f.bad))(${fr})`, 40000).catch(() => false);
+    check(`${vp}: ${what}: every sketch frame is loaded`, whole, await ev(fr));
+  }
   check(`${vp}: ${what}: no request with have= anything but a number`, !badHave().length, badHave().slice(0, 3));
 }
 
