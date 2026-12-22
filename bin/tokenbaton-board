@@ -963,6 +963,9 @@ def capture_panes(pids):
     return {p: "\n".join(ls) for p, ls in out.items() if ls}
 
 
+_scan_odd = set()                         # panes whose odd list-panes row was logged
+
+
 def scan(only=None):
     """every session; only: just that pane (one capture instead of one per pane)"""
     out, tb = [], set()
@@ -971,7 +974,11 @@ def scan(only=None):
     fmt = "#{pane_id}\t" + ("#{session_name}:" if multi else "") + \
           "#{window_index}.#{pane_index}\t#{b:pane_current_path}\t#{pane_pid}"
     rows = [r.split("\t") for r in tmux("list-panes", "-a", "-F", fmt).splitlines()]
-    rows = [r for r in rows if r[0] != SELF and (only is None or r[0] == only)]
+    for r in rows:                        # a tab or newline in a folder's name: that row is skipped, never the whole scan
+        if len(r) != 4 and r[0] not in _scan_odd and len(_scan_odd) < 200:
+            _scan_odd.add(r[0])
+            print(f"scan: skipped an odd line from tmux: {str(r)[:200]}", file=sys.stderr, flush=True)
+    rows = [r for r in rows if len(r) == 4 and r[0] != SELF and (only is None or r[0] == only)]
     caps = capture_panes([r[0] for r in rows]) if len(rows) > 1 else {}
     for pid, loc, cwd, ppid in rows:
         cap = caps.get(pid)

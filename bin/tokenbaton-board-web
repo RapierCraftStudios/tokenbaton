@@ -1009,12 +1009,27 @@ def sessions_stale():
     _scan_kick.set()                      # start the rescan now so the page's next poll sees the change
 
 
+_panes_last, _panes_odd = {}, set()      # each pane's last good row; the panes whose odd row was logged
+
+
 def panes_info():
+    """every pane's folder, window and size. A row tmux gave oddly (no size while its window closes, a tab or newline in a
+    folder's name) is skipped and logged once per pane; a pane read before keeps its last row, so a live one never looks gone"""
+    global _panes_last
     fmt = "#{pane_id}\t#{pane_current_path}\t#{session_name}\t#{window_name}\t#{window_panes}\t#{alternate_on}\t#{window_width}\t#{window_height}"
     out = {}
     for row in board.tmux("list-panes", "-a", "-F", fmt).splitlines():
-        pid, cwd, sess, win, n, alt, ww, wh = row.split("\t")
-        out[pid] = {"cwd": cwd, "session": sess, "window": win, "npanes": int(n), "alt": alt == "1", "size": (int(ww), int(wh))}
+        try:
+            pid, cwd, sess, win, n, alt, ww, wh = row.split("\t")
+            out[pid] = {"cwd": cwd, "session": sess, "window": win, "npanes": int(n), "alt": alt == "1", "size": (int(ww), int(wh))}
+        except ValueError as ex:
+            pid = row.split("\t")[0][:80]
+            if pid in _panes_last:
+                out[pid] = _panes_last[pid]
+            if pid not in _panes_odd and len(_panes_odd) < 200:
+                _panes_odd.add(pid)
+                print(f"panes: skipped an odd line from tmux: {row[:200]!r} ({ex})", file=sys.stderr, flush=True)
+    _panes_last = out
     return out
 
 
@@ -2960,9 +2975,12 @@ def fit_release(tok):
 
 
 def _fit_release_late(pid):
-    with _fit_lock:
-        if pid not in FITS:
-            _fit_apply(pid)
+    try:
+        with _fit_lock:
+            if pid not in FITS:
+                _fit_apply(pid)
+    except Exception as ex:                  # a timer thread: say it in one line
+        print("fit release:", pid, ex, file=sys.stderr, flush=True)
 
 
 def parse_term_ids(raw):
