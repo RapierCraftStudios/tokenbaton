@@ -86,6 +86,7 @@ async function run(dev, phone) {
   check(pre + "the reply's height unchanged", await ev(`document.querySelector("#coplog").children[${MI}].offsetHeight`) === reply0);
   await shot(`${dev}-handled`);
   // 5. a new turn: nothing above it moves
+  await until(`!COP.busy && !!COP.items.at(-1)?.activity`, 20000, 50);      // the answer's own turn is over: its reply has its last line
   const pos = i => ev(`(() => { const l = document.querySelector("#coplog"), n = l.children[${i}]; return {h: n.offsetHeight, top: Math.round(n.getBoundingClientRect().top - l.getBoundingClientRect().top + l.scrollTop)}; })()`);   // inside the log: a bar above the log moving it is not the chat shifting
   const last = await ev(`COP.items.length - 1`), prev = await pos(last), hs = () => ev(`[...document.querySelector("#coplog").children].map(n => n.offsetHeight)`), hs0 = await hs();
   await ev(`window.__cls = 0, 1`);
