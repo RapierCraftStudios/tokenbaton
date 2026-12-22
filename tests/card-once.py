@@ -157,10 +157,88 @@ with open(bw._claims_f(), "a") as f:
     f.write(json.dumps({"cid": "t7.old", "t": time.time() - 4 * 86400, "st": "done", "res": {"done": "x"}}) + "\n")
 reset()
 ran = []
-r, dup = bw.card_run_once("t7.crash", lambda: ran.append(1))
-check("a run cut short by a crash is not run again", not ran and dup, (ran, r))
+with bw.dec_as("auto", "standing approval"):
+    r, dup = bw.card_run_once("t7.crash", lambda: ran.append(1))
+check("a run cut short by a crash is not run again by itself", not ran and dup, (ran, r))
 r, dup = bw.card_run_once("t7.old", lambda: {"done": "fresh"})
 check("claims older than 3 days are forgotten", not dup and r["done"] == "fresh")
+
+# (7b) the owner approves a card a restart cut short (2026-12-22 12:40:57: 7 cards of an approve-all, "already run" and
+# back in the tray on every later approve-all): what it did is looked up; it runs if it hadn't
+NOW = time.time()
+
+
+def cut(cid, body, status=None):
+    """a card in the store, its claim left 'running' (or done, its item never settled) by a restart"""
+    bw.ds().raise_item("c:" + cid, "card", title=cid, body={**body, "cid": cid}, t=NOW - 600)
+    bw.ds().alias(cid, "c:" + cid)
+    with open(bw._claims_f(), "a") as f:
+        f.write(json.dumps({"cid": cid, "t": NOW - 500, "st": status or "running", **({"res": {"done": "sent"}} if status else {})}) + "\n")
+
+
+def tryit(cid, by=None):
+    ran = []
+    try:
+        if by:
+            with bw.dec_as(by, "learned approval"):
+                r, dup = bw.card_run_once(cid, lambda: ran.append(1) or {"done": "ran now"})
+        else:
+            r, dup = bw.card_run_once(cid, lambda: ran.append(1) or {"done": "ran now"})
+    except ValueError as ex:
+        r, dup = str(ex), None
+    return len(ran), r, dup, bw.ds().get(cid)["status"]
+
+
+tr = os.path.join(bw.COP_DIR, "transcript.jsonl")
+stamp = lambda t: bw.datetime.datetime.fromtimestamp(t, bw.datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+with open(tr, "w") as f:
+    for t, text in ((NOW - 900, "go on"), (NOW - 499, "the hotfix goes first")):
+        f.write(json.dumps({"type": "user", "timestamp": stamp(t), "message": {"content": text}}) + "\n")
+proj = tempfile.mkdtemp(prefix="cutproj-", dir=bw.HOME)
+os.rmdir(proj)
+os.makedirs(proj)
+keep_ = {k: getattr(bw, k) for k in ("session_id_for", "transcript_path", "panes_info", "meta_load", "pane_bare")}
+bw.session_id_for = lambda pid: {"%5": "sid"}.get(pid)
+bw.transcript_path = lambda sid: tr if sid == "sid" else None
+bw.panes_info = lambda: {"%71": {"cwd": proj + "-wt/cut-one", "window": "cut one"}, "%72": {"cwd": proj + "-wt/cut-bare", "window": "cut bare"},
+                         "%73": {"cwd": proj + "-wt/cut-typed", "window": "cut typed"}, "%74": {"cwd": bw.HOME + "/other", "window": "cut two"}}
+bw.meta_load = lambda: {"panes": {"%71": {"label": "Cut one"}, "%74": {"label": "cut two"}}}
+bw.pane_bare = lambda pid: pid == "%72"
+new = {"do": "new", "dir": proj, "prompt": "p"}
+cut("c.sent", {"do": "send", "to": "%5", "text": "the hotfix goes first"})
+cut("c.unsent", {"do": "send", "to": "%5", "text": "go on"})
+cut("c.blind", {"do": "send", "to": "%6", "text": "go on"})
+cut("c.key", {"do": "key", "to": "%5", "key": "1"})
+cut("c.started", {**new, "name": "cut one"})
+cut("c.fresh", {**new, "name": "cut two"})
+cut("c.bare", {**new, "name": "cut bare"})
+cut("c.typed", {**new, "name": "cut typed"})
+cut("c.auto", {"do": "send", "to": "%5", "text": "go on"})
+cut("c.unsettled", {"do": "send", "to": "%5", "text": "x"}, "done")
+reset()
+n_, r, dup, st = tryit("c.sent")
+check("cut short, and its transcript has the text: not typed again, settled as sent", (n_, r["done"], st) == (0, "sent", "executed"), (n_, r, st))
+n_, r, dup, st = tryit("c.unsent")
+check("…its text is only there from before the card: it runs now", (n_, dup, st) == (1, False, "executed"), (n_, r, dup, st))
+check("…and once only", tryit("c.unsent")[:1] == (0,))
+for c in ("c.blind", "c.key", "c.typed"):
+    n_, r, dup, st = tryit(c)
+    check(f"{c}: nobody can tell: it fails and says so", n_ == 0 and dup is None and "can't tell" in r and st == "failed", (n_, r, st))
+    check("…one more approval runs it", tryit(c)[0] == 1)
+n_, r, dup, st = tryit("c.started")
+check("a 'new' card whose session is up: that session, no second one", (n_, r.get("id"), st) == (0, "%71", "executed"), (n_, r, st))
+check("a 'new' card with no session of its name in that project starts now", tryit("c.fresh")[0] == 1)
+check("…also when only its empty window was opened", tryit("c.bare")[0] == 1)
+n_, r, dup, st = tryit("c.auto", "learned:send")
+check("an automatic run never takes up a cut-short card: it stays for the owner", (n_, dup, st) == (0, True, "pending"), (n_, dup, st))
+check("the pages' first look (card_claimed) lets the owner's approval through", bw.card_claimed("c.auto") is None)
+out = together(5, lambda: bw.card_run_once("c.auto", lambda: time.sleep(0.2) or {"done": "ran now"}))
+check("…5 approvals of it at once: one runs", sum(1 for o in out if o[1] is False) == 1 and all(o[0]["done"] == "ran now" for o in out), out)
+n_, r, dup, st = tryit("c.unsettled")
+check("a card that ran just before the restart, its item still waiting: settled, not run", (n_, dup, st) == (0, True, "executed"), (n_, dup, st))
+for k, v in keep_.items():
+    setattr(bw, k, v)
+os.rmdir(proj)
 
 # (8) ids: stamped cid first, else an automatic update's place; nested runs of one card in one thread don't wait
 check("card_cid: the stamped id wins over wake/wi", bw.card_cid({"cid": "abc.1", "wake": 3, "wi": 0}) == "abc.1")

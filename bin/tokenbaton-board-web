@@ -4054,16 +4054,17 @@ def transcript_mark(pid):
         return None
 
 
-def sent_in_transcript(mark, sent):
+def sent_in_transcript(mark, sent, since=0, limit=8 << 20):
     """does the transcript record, after the mark, a user turn, or Claude Code queueing the text (a send to a working
-    session: a queue-operation enqueue at once, a queued_command when it is injected), that carries the text sent? The screen can't always tell (no input box while it works); the transcript can"""
+    session: a queue-operation enqueue at once, a queued_command when it is injected), that carries the text sent? The screen can't always tell (no input box while it works); the transcript can.
+    since: only what it recorded from then on (epoch)"""
     if not mark or not _norm(sent):
         return False
     path, off = mark
     try:
         with open(path, "rb") as fh:
             fh.seek(off)
-            data = fh.read(8 << 20)
+            data = fh.read(limit)
     except OSError:
         return False
     want = task_norm(sent)[:80]
@@ -4076,6 +4077,12 @@ def sent_in_transcript(mark, sent):
             continue
         if d.get("isSidechain") or d.get("isMeta"):
             continue
+        if since:
+            try:
+                if datetime.datetime.fromisoformat(str(d.get("timestamp")).replace("Z", "+00:00")).timestamp() < since:
+                    continue
+            except ValueError:
+                continue
         if d.get("type") == "queue-operation":         # Claude Code queued it (a send to a working session), at once
             if d.get("operation") != "enqueue":
                 continue
@@ -4747,7 +4754,8 @@ def card_cid(c, wake=None, wi=None):
 
 def _claims_load():
     """once per process, under _claims_lock: what ran before (a restart never runs a card twice); a claim left
-    'running' by a crash counts as run, since nobody knows how far it got"""
+    'running' by a restart is "cut": nothing automatic runs it again, since nobody knows how far it got; the owner's
+    next approval looks at what it did (card_cut_run)"""
     if _claims_loaded[0]:
         return
     _claims_loaded[0] = True
@@ -4766,7 +4774,7 @@ def _claims_load():
                     _claims.pop(d["cid"], None)
                 else:
                     ev = threading.Event(); ev.set()
-                    _claims[d["cid"]] = {"st": "done", "t": d["t"], "ev": ev,
+                    _claims[d["cid"]] = {"st": "done", "t": d["t"], "ev": ev, "disk": True, "cut": d.get("st") != "done",
                                          "res": d.get("res", {"done": "ran before baton restarted"}) if d.get("st") == "done"
                                          else {"done": "started before baton restarted"}}
     except OSError:
@@ -4838,19 +4846,93 @@ def card_run_once(cid, fn, wait=90.0):
         mine, e = _card_claim(cid)
     finally:
         _card_gate.release()
+    if mine and e.get("was_cut"):
+        run = fn
+        fn = lambda: card_cut_run(cid, run)      # noqa: E731
     return _card_run_claimed(cid, fn, wait, mine, e)
+
+
+def card_cut_run(cid, run):
+    """the owner approves a card whose run a baton restart cut short (2026-12-22: a restart 6 s after an approve-all left
+    7 cards 'running'; each later approval got "already run", ran nothing, and the cards came back to the tray). What it
+    did is looked up first: it ran: that is its result; it didn't: it runs now; nobody can tell: it fails, saying so,
+    and one more approval runs it"""
+    try:
+        it = ds().get(cid)
+    except Exception as ex:                        # noqa: BLE001  no record of the card: nothing to look up
+        print("decisions:", ex, file=sys.stderr, flush=True)
+        it = None
+    ran = card_cut_look((it or {}).get("body") or {}, (it or {}).get("raised_at") or 0)
+    print(f"card {cid}: cut short by a restart, approved again: {'ran' if ran else 'had not run, runs now'}", flush=True)
+    return ran or run()
+
+
+def card_cut_look(c, since):
+    """what a cut-short card did: its result when it ran, None when it didn't (or when doing it again changes nothing);
+    raises when that can't be told"""
+    do, to = c.get("do"), str(c.get("to") or "")
+    unsure = "baton restarted while this ran, and it can't tell whether it went through: check, then approve it again to run it"
+    if do in ("draft", "label", "archive", "unarchive", "exit"):     # the same again, or (exit) with its own checks
+        return None
+    if do == "send":
+        sids = {str((c.get("ident") or {}).get("sid") or ""), session_id_for(to) or ""} - {""}
+        paths = [p for p in map(transcript_path, sids) if p and not is_harness_path(p)]
+        if not paths:
+            raise ValueError(unsure)
+        for p in paths:
+            if sent_in_transcript((p, max(0, os.path.getsize(p) - (64 << 20))), c.get("text"), since=since, limit=64 << 20):
+                return {"done": "sent"}
+        return None
+    if do == "new":
+        name, d = _new_key(c)[0], os.path.realpath(os.path.expanduser(str(c.get("dir") or "~/Projects").strip()))
+        if not name:
+            raise ValueError(unsure)
+        meta, maybe = meta_load()["panes"], ""
+        for pid, i in panes_info().items():
+            if not any(proj_takes(x, i["cwd"]) for x in (d, proj_root(d)) if x):
+                continue
+            if _new_key({"name": meta.get(pid, {}).get("label")})[0] == name[:48] and not c.get("again"):   # labelled once its command was typed
+                return {"done": f"started ({pid})", "id": pid}
+            if name[:24] in (i["window"].casefold(), str(meta.get(pid, {}).get("label") or "").casefold()[:24]):
+                if meta.get(pid, {}).get("label") or not pane_bare(pid):       # a window opened, nothing typed yet: it didn't start
+                    maybe = pid
+        if maybe:
+            raise ValueError(f"{unsure} ({maybe} has its name)")
+        return None
+    raise ValueError(unsure)
+
+
+def pane_bare(pid):
+    """a pane with only its shell: nothing runs in it"""
+    try:
+        root = board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip()
+        return os.path.basename(open(f"/proc/{root}/comm").read().strip()) in SHELLS and not open(f"/proc/{root}/task/{root}/children").read().split()
+    except (OSError, ValueError):
+        return False
+
+
+def _claim_settle(cid, e):
+    """a card that ran just before a restart, its item still waiting in the tray: the run is recorded now"""
+    if e.get("disk") and not e.get("cut"):
+        try:
+            it = ds().get(cid)
+        except Exception:                          # noqa: BLE001  the store is the record, not the action
+            return
+        if it and it["status"] == "pending":
+            dec_ran(None, e["res"], cid=cid)
 
 
 def _card_claim(cid):
     with _claims_lock:
         _claims_load()
         e = _claims.get(cid)
-        if e is None:
+        cut = bool(e and e.get("cut") and dec_who()[0] == "owner")     # only the owner's approval takes up a cut-short run
+        if e is None or cut:
             if len(_claims) > 20000:                # a long-running process: forget what is past keeping
                 old = time.time() - CLAIM_KEEP_S
                 for k in [k for k, v in _claims.items() if v["t"] < old and v["st"] == "done"]:
                     del _claims[k]
-            e = _claims[cid] = {"st": "running", "t": time.time(), "ev": threading.Event()}
+            e = _claims[cid] = {"st": "running", "t": time.time(), "ev": threading.Event(), "was_cut": cut}
             _claims_append({"cid": cid, "t": e["t"], "st": "running"})
             mine = True
         else:
@@ -4866,6 +4948,7 @@ def _card_run_claimed(cid, fn, wait, mine, e):
             raise ValueError(e["err"])
         if e["st"] != "done":                      # still running after the wait: says so, never runs it again
             return {"done": "already running"}, True
+        _claim_settle(cid, e)
         return e["res"], True
     held.add(cid)
     try:
@@ -4951,7 +5034,10 @@ def card_claimed(cid):
     with _claims_lock:
         _claims_load()
         e = _claims.get(cid)
-    return e["res"] if e is not None and e["st"] == "done" else None
+    if e is None or e["st"] != "done" or (e.get("cut") and dec_who()[0] == "owner"):     # cut short: card_run_once looks what it did
+        return None
+    _claim_settle(cid, e)
+    return e["res"]
 
 
 # an ask's option cards left unrun because the owner answered in their own words: superseded, not dismissed (it says
