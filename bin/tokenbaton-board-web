@@ -2742,6 +2742,9 @@ def tool_line(b):
     return b.get("name", "tool") + (": " + arg[:160] if arg else "")
 
 
+_TR_KEEP = re.compile(r'"type":"(?:user|assistant|system)"')
+
+
 def transcript_items(path):
     """[{k: you|ai|tool|meta, t, ts}] from a Claude Code transcript, cached by size (Codex and pi: harness_items)"""
     if is_harness_path(path):
@@ -2753,6 +2756,8 @@ def transcript_items(path):
     items = []
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
+            if '"type":"' in line and not _TR_KEEP.search(line):     # half a transcript's bytes: queue, request and cost records
+                continue
             try:
                 d = json.loads(line)
             except ValueError:
@@ -9324,17 +9329,23 @@ def cop_outcomes(rec, log_tail=None, feed=None):
 
 
 def cop_log_tail(n=4000):
+    """the approvals and dismissals among the log's last n lines, for cop_outcomes (which reads nothing else): the turns,
+    most of the log, aren't parsed"""
     try:
-        with open(COP_LOG) as f:
+        with open(COP_LOG, "rb") as f:
             lines = f.readlines()[-n:]
     except OSError:
         return []
     out = []
     for l in lines:
+        if b'"approve"' not in l and b'"dismiss"' not in l:
+            continue
         try:
-            out.append(json.loads(l))
+            d = json.loads(l)
         except ValueError:
-            pass
+            continue
+        if d.get("ev") in ("approve", "dismiss"):
+            out.append(d)
     return out
 
 
@@ -12476,8 +12487,12 @@ def aa_history(days=60):
     return sorted(ans, key=lambda x: x[0])
 
 
+_aa_types_lock = threading.Lock()
+
+
 def aa_types(fresh=False):
     """{card type: {n, as-is, edited, dismissed, ignored, pct, default}} (cached until the log changes, 5 min at most)"""
+    asked = time.time()
     v, t = _aa_cache["types"]
     try:
         mt = os.path.getmtime(COP_LOG)
@@ -12485,6 +12500,13 @@ def aa_types(fresh=False):
         mt = 0
     if v is not None and not fresh and time.time() - t < 300 and _aa_cache.get("mtime") == mt:
         return v
+    with _aa_types_lock:                               # the page asks twice at once: the second waits for the first's answer
+        if _aa_cache["types"][0] is not None and _aa_cache["types"][1] > asked and _aa_cache.get("mtime") == mt:
+            return _aa_cache["types"][0]
+        return _aa_types_build(mt)
+
+
+def _aa_types_build(mt):
     _aa_cache["mtime"] = mt
     out = {}
     for _, c, o in aa_history():
@@ -18957,11 +18979,39 @@ def app_bundle():
 
 GZ_MIN = 1400
 GZ_TYPES = {"application/json", "text/html", "text/plain", "text/javascript", "text/css", "application/manifest+json", "image/svg+xml"}
-_static = {}
+STATIC_DIR = os.path.join(ACC, "static-cache")            # compressed page and scripts, by content: a restart reuses them
+_static, _static_lock = {}, threading.Lock()
+
+
+def _static_put(name, sha, data):
+    """keep a compressed body for the next start; older versions of the same file go"""
+    try:
+        os.makedirs(STATIC_DIR, exist_ok=True)
+        f = os.path.join(STATIC_DIR, f"{name}.{sha}.br")
+        with open(f + ".tmp", "wb") as fh:
+            fh.write(data)
+        os.replace(f + ".tmp", f)
+        for o in os.listdir(STATIC_DIR):
+            if re.fullmatch(re.escape(name) + r"\.[0-9a-f]{20}\.br", o) and o != os.path.basename(f):
+                os.unlink(os.path.join(STATIC_DIR, o))
+    except OSError as ex:
+        print("static cache:", ex, file=sys.stderr, flush=True)
+
+
+def _static_br(v, name, sha):
+    """brotli -11, off the request: 11 s for the page on this box under load (2026-12-22)"""
+    try:
+        r = subprocess.run(["nice", "-n19", "brotli", "-c", "-q", "11"], input=v["raw"], capture_output=True, timeout=300)
+    except (OSError, subprocess.SubprocessError):
+        return
+    if r.returncode == 0 and r.stdout:
+        v["br"] = r.stdout
+        _static_put(name, sha, r.stdout)
 
 
 def static_variants(path):
-    """{raw, gzip, br?, etag} for one of baton's files, rebuilt when it changes on disk"""
+    """{raw, gzip, br?, etag} for one of baton's files, rebuilt when it changes on disk. No request waits for brotli: a
+    new version goes out gzipped until its brotli body is ready, made once, in the background"""
     try:
         st = os.stat(path)
     except OSError:
@@ -18970,17 +19020,21 @@ def static_variants(path):
     v = _static.get(path)
     if v and v["key"] == key:
         return v
-    raw = open(path, "rb").read()
-    v = {"key": key, "raw": raw, "gzip": gzip.compress(raw, 9, mtime=0),
-         "etag": '"%s"' % hashlib.sha256(raw).hexdigest()[:20]}
-    try:      # brotli is ~20% smaller than gzip; browsers ask for it over HTTPS only
-        r = subprocess.run(["brotli", "-c", "-q", "11"], input=raw, capture_output=True, timeout=20)
-        if r.returncode == 0 and r.stdout:
-            v["br"] = r.stdout
-    except (OSError, subprocess.SubprocessError):
-        pass
-    _static[path] = v
-    return v
+    with _static_lock:                       # one build for all who ask at once
+        v = _static.get(path)
+        if v and v["key"] == key:
+            return v
+        with open(path, "rb") as f:
+            raw = f.read()
+        sha, name = hashlib.sha256(raw).hexdigest()[:20], os.path.basename(path)
+        v = {"key": key, "raw": raw, "gzip": gzip.compress(raw, 9, mtime=0), "etag": f'"{sha}"'}
+        try:      # brotli is ~20% smaller than gzip; browsers ask for it over HTTPS only
+            with open(os.path.join(STATIC_DIR, f"{name}.{sha}.br"), "rb") as f:
+                v["br"] = f.read()
+        except OSError:
+            threading.Thread(target=_static_br, args=(v, name, sha), name="brotli", daemon=True).start()
+        _static[path] = v
+        return v
 
 
 # ── perf: baton's speed, measured (GET /api/perf, the top bar's readout, the copilot's PERF line) ──
@@ -19222,6 +19276,8 @@ def main():
     except Exception as ex:
         print("decision store migration:", ex, file=sys.stderr, flush=True)
     _perf_starts[:] = bperf.record_start(PERF_STARTS_F) or [time.time()]
+    for f in ("tokenbaton-board-web.html", "voice/voice.js"):   # what a page load asks for first: gzipped before the threads below compete
+        static_variants(os.path.join(HERE, f))
     warm = _body_load()                     # serve the last snapshot at once; the builder replaces it within seconds
     _ensure_builder()
     _scan_kick.set()
@@ -19249,7 +19305,6 @@ def main():
     threading.Thread(target=lambda: [time.sleep(600) or meta_prune(set(panes_info())) for _ in iter(int, 1)],
                      daemon=True).start()
     threading.Thread(target=work_cached, daemon=True).start()     # warm the Work view so its first open is instant
-    threading.Thread(target=lambda: static_variants(os.path.join(HERE, "tokenbaton-board-web.html")), daemon=True).start()   # the page, compressed before anyone asks
     threading.Thread(target=usage_loop, daemon=True).start()     # token use and spend, scanned in its own niced process
     threading.Thread(target=stt_fetch_kick, name="stt-fetch", daemon=True).start()   # voice files models.json lists but this box lacks
     if "--https-front" in args:

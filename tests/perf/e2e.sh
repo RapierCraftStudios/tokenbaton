@@ -23,6 +23,8 @@ fails=0 C=(-H "Cookie: bt=$(cat "$H/board-web.token")")
 ok() { if eval "$1"; then echo "ok   $2"; else echo "FAIL $2"; fails=$((fails+1)); fi; }
 hdr() { curl -s -o /dev/null -D - "${C[@]}" "$@" | tr -d '\r'; }
 size() { curl -s -o /dev/null -w '%{size_download}' "${C[@]}" "$@"; }
+# brotli is made in the background: the first answers are gzip
+for i in $(seq 1 60); do hdr -H "Accept-Encoding: br, gzip" "$BASE/" | grep -qi "^content-encoding: br" && break; sleep 1; done
 raw="$(size "$BASE/")"; gz="$(size -H 'Accept-Encoding: gzip' "$BASE/")"; br="$(size -H 'Accept-Encoding: br, gzip' "$BASE/")"
 ok '(( gz * 3 < raw && br < gz ))' "the page: $((raw / 1024)) kB raw, $((gz / 1024)) kB gzip, $((br / 1024)) kB brotli"
 etag="$(hdr "$BASE/" | sed -n 's/^[Ee][Tt]ag: //p')"

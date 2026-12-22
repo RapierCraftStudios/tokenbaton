@@ -1946,7 +1946,8 @@ async function copLoad(keep) {      // keep: what's on screen stays until the se
     COP.items = h.items.map(it => ({k: it.k, t: it.t, id: it.id, lines: it.k === "wake" ? wakeLines(it.t) : undefined, acts: [], activity: it.activity, at: it.at, corr: it.corr}));
     COP.items.forEach((it, i) => { if (it.k === "ai" && COP.items[i + 1]?.corr) it.corrected = true; }); var run = h.run; } catch (e) {}
   copQsLoad();
-  await Promise.all([copAutoSync(true, true), aaLoad()]);
+  aaLoad().then(() => { if (COP.cur === k0 && !COP.loading) copDraw(); });      // auto mode's numbers fill in: the conversation doesn't wait for them
+  await copAutoSync(true, true);
   if (COP.cur !== k0) return;
   COP.loading = false; copJoin(run); copDraw(); copLiveSync();
   const d = draftFor();
@@ -3546,6 +3547,7 @@ function aaSet(c, a) {
 const aaLog = (ev, c, result) => api("/api/copilot/aa/log", Object.assign({ev, card: c, result: result || ""}, c.wake ? {wake: c.wake, i: c.wi} : {})).catch(() => {});
 async function aaRun(mi, ci) {
   const c = COP.items[mi].acts[ci]; if (c.aauto !== "queued") return;
+  if (!AA.data) { c.aauto = "checking"; await aaLoad(); if (c.aauto !== "checking") return; c.aauto = "queued"; }   // is auto mode on? never run on the default
   if (!AA.on) { c.aauto = "off"; if (c.wake) aaLog("held", c, "auto mode was switched off"); return copDraw(); }
   c.aauto = "checking"; copDraw();
   let why = ""; try { why = (await api("/api/copilot/aa/check", {card: c})).why; } catch (e) { why = e.message; }
