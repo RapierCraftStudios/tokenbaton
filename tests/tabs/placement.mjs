@@ -16,10 +16,13 @@ const src = [
   grab(/const artTab = [^\n]+/),
   grab(/const tabFits = [^\n]+/),
   grab(/function roomTab\([\s\S]*?\n}\n/),
+  grab(/const fullNote = [^\n]+/),
+  grab(/const fullSaid = [^\n]+/),
+  grab(/function moveToTab\([\s\S]*?\n}\n/),
   grab(/function artHome\([\s\S]*?\n}\n/),
   grab(/function newHome\([\s\S]*?\n}\n/),
 ].join("\n");
-const {newHome, roomTab, artHome, artTab, inProj, tabMatch} = new Function(src + "\nreturn {newHome, roomTab, artHome, artTab, inProj, tabMatch};")();
+const {newHome, roomTab, moveToTab, fullNote, fullSaid, artHome, artTab, inProj, tabMatch} = new Function("ws", src + "\nreturn {newHome, roomTab, moveToTab, fullNote, fullSaid, artHome, artTab, inProj, tabMatch};")({tabs: [1, 2]});
 const MAX_TILES_V = () => +grab(/const MAX_TILES = (\d+);/).match(/\d+/)[0];
 
 let fails = 0;
@@ -52,6 +55,19 @@ const board = tab("board", {board: 1, slots: sl("@sketch:b", "%3")});
   check("that one full too: another after it, never a name in use", o2.name === "AlterLab 4" && names() === "alterlab 3,AlterLab,AlterLab 2,AlterLab 4,Z", names());
   check("…and what the first already shows stays there", roomTab(T, A, "@web:n", mk) === o);
   check("a tab in a fixed layout replaces a tile, as before", (t => roomTab(T, t, "%1", mk) === t)(tab("G", {layout: "2x2", slots: fill(N)})));
+  const say = "moved" + fullNote({name: "Main"}, {name: "Main 2"}, 1, "to"), had = "opened" + fullNote({name: "Main"}, {name: "Main 2"}, 2);
+  check("the card says where it went and why", say === "moved to a new tab Main 2: Main is full" && had === "opened in tab Main 2: Main is full", [say, had]);
+  check("…its label too, without what else the card noted", fullSaid(say) === say && fullSaid(had + " (it had changed: was working, now idle)") === had);
+  check("…any other result keeps its short word", !fullSaid("moved") && !fullSaid("opened in tab Main") && !fullSaid("sent"));
+  // a "move to tab" card: the same, and the session leaves its other manual tabs only
+  const P = t => t.slots.map(x => x.pin), F = tab("Main", {slots: fill(N)}), Src = tab("Src", {slots: sl("%1", "%2")}), Pj = tab("Pj", {kind: "project", slots: sl("%1")}), R = tab("Room");
+  T.splice(0, T.length, F, Src, Pj, R);
+  check("move into a tab with room: that tab, out of the old one", moveToTab(T, R, "%1", mk) === R && P(R).join() === "%1" && P(Src).join() === "%2" && T.length === 4);
+  check("…a project tab keeps showing it", P(Pj).join() === "%1");
+  const m = moveToTab(T, F, "%1", mk);
+  check("move into a full tab: a new one next to it takes it", m.name === "Main 2" && names() === "Main,Main 2,Src,Pj,Room" && P(m).join() === "%1" && !P(R).length && F.slots.length === N, names());
+  check("the next move there goes to the same tab", moveToTab(T, F, "%2", mk) === m && P(m).join() === "%1,%2" && !P(Src).length && T.length === 5, names());
+  check("one the full tab already holds stays, out of the other", (m.slots.push({pin: "%100"}), moveToTab(T, F, "%100", mk) === F) && F.slots.length === N && P(m).join() === "%1,%2", P(m));
 }
 
 // the owner's case: a manual artifact tab on screen, a project tab whose rule takes the session

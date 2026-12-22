@@ -66,6 +66,15 @@ try {
   await ev(`switchTab(tabByName("After").id); true`);
   r = await run({do: "open", to: x, why: "e2e"});
   check("with room nothing changes: the tab on screen", /^opened( \(|$)/.test(r.done) && await onTab() === "After" && (await pins("After")).includes(x), r);
+  // a "move to tab" card: the same; the view stays where it was
+  // the card's label in the chat: its text, and whether all of it can be read inside the screen
+  const shown = () => ev(`(() => { const e = [...document.querySelectorAll(".clab .cls")].pop(); if (!e) return null; e.scrollIntoView({block: "center"}); const r = e.getBoundingClientRect(); return {t: e.textContent, fits: r.height > 8 && r.left >= 0 && r.right <= innerWidth + 1 && e.scrollWidth <= e.clientWidth + 1}; })()`);
+  r = await run({do: "tab", op: "move", id: x, tab: "Full", why: "e2e"});
+  check("a session moved to the full tab goes to the one next to it, and the card says so", r.done === "moved to tab Full 2: Full is full" && !r.stale && (l => l?.t === r.done && l.fits)(await shown()), [r, await shown()]);
+  check("…it is there, out of its old tab, and the full one is as it was", (await pins("Full 2")).includes(x) && !(await pins("After")).includes(x) && (await pins("Full")).length === 12, [await pins("Full 2"), await pins("After")]);
+  check("…the view stays", await onTab() === "After", await onTab());
+  r = await run({do: "tab", op: "move", id: x, tab: "After", why: "e2e"});
+  check("a move to a tab with room: as before", r.done === "moved" && (await pins("After")).includes(x) && !(await pins("Full 2")).includes(x), r);
   await sleep(1500);                              // the layout is saved
   // 4. a phone
   await cdp("Emulation.setDeviceMetricsOverride", {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
@@ -78,6 +87,10 @@ try {
   check("@390: …over everything, as any page on a phone", !!await until(`document.querySelector(".webfull")`, 5000).catch(() => null));
   r = await run({do: "open", to: x, why: "e2e"});
   check("@390: a session opens as before", /^opened( \(|$)/.test(r.done), r);
+  await ev(`(() => { const t = tabByName("Full 2"); while (t.slots.length < 12) { const n = t.slots.length, id = "@web:x" + n; ws.panels[id] = {kind: "web", target: ${JSON.stringify(page("y"))} + n}; t.slots.push({pin: id, cur: id}); } saveWs(); return true; })()`);
+  r = await run({do: "tab", op: "move", id: x, tab: "Full", why: "e2e"});
+  check("@390: a move with both tabs full makes a third next to them, and the card says so", r.done === "moved to a new tab Full 3: Full is full" && !r.stale && /Full,Full 2,Full 3,After/.test(await order()) && (await pins("Full 3")).includes(x), [r, await order()]);
+  check("@390: …all of it readable on the card's label", (l => l?.t === r.done && l.fits)(await shown()), await shown());
 } catch (e) { ok = false; console.log("FAIL  " + e.message); }
 finally { try { ws?.close(); } catch (e) {} proc.kill(); await sleep(1000); try { rmSync(prof, {recursive: true, force: true, maxRetries: 5}); } catch (e) {} }
 console.log(ok ? "\nall passed" : "\nFAILED"); process.exit(ok ? 0 : 1);

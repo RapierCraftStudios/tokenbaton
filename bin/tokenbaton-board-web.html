@@ -1471,11 +1471,12 @@ header.top :focus-visible,#hmenu :focus-visible{outline:2px solid var(--text);ou
 del.dstale{color:var(--faint);text-decoration-color:var(--dim)}
 .clab:hover{border-color:var(--focus)}.clab:focus-visible{outline:2px solid var(--text2);outline-offset:1px}.clab.hl{border-color:var(--text2)}
 .clab.busy{color:var(--text2)}.clab.done{border-color:transparent;color:var(--faint)}.clab.done .cls{color:var(--faint)}.clab.cold{opacity:.55}
+.clab.said{height:auto;min-height:26px;flex-wrap:wrap}.clab.said .cls{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .cnotes{margin-top:6px;font-size:var(--cs);color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cmsg{margin-top:6px;font-size:var(--cs);color:var(--faint);overflow-wrap:anywhere}.cmsg.bad{color:var(--ask)}.cnotes.bad{color:var(--ask)}.cmsg.warn{color:var(--text2)}
 .deci.labhl{outline:1px solid var(--text2);outline-offset:-1px}.deci:focus{outline:none}.deci.labhl:focus{outline:1px solid var(--text2)}
 .deci.local>.card,.deci.local>.dq{margin:0;border:0!important;padding:0!important;background:none!important}
-@media (max-width:699px),(pointer:coarse){.clab{height:44px;font-size:15px;padding:0 12px}.cnotes,.cmsg{font-size:13px}}
+@media (max-width:699px),(pointer:coarse){.clab{height:44px;font-size:15px;padding:0 12px}.clab.said{height:auto;min-height:44px}.cnotes,.cmsg{font-size:13px}}
 @media (prefers-reduced-motion:reduce){.clab{transition:none}}
 /* Workspace controls stay reachable with the keyboard up. */
 #decsheetb{overflow-anchor:none}
@@ -2383,6 +2384,14 @@ function roomTab(tabs, t, id, make) {
   tabs.splice(tabs.indexOf(made), 1);                         // next to the full one, after those already there
   tabs.splice(Math.max(tabs.indexOf(t), ...over.map(x => tabs.indexOf(x))) + 1, 0, made);
   return made;
+}
+// a session into manual tab t, or into the tab next to it when t is full (roomTab), out of every other manual tab;
+// returns the tab that took it
+function moveToTab(tabs, t, id, make) {
+  const to = roomTab(tabs, t, id, make);
+  if (!to.slots.some(sl => sl.pin === id)) to.slots.push({pin: id, cur: id});
+  for (const o of tabs) if (o !== to && o.kind === "manual") o.slots = o.slots.filter(sl => sl.pin !== id);
+  return to;
 }
 const cardTab = (t, id) => roomTab(ws.tabs, t, id, ptNewTab);
 // open a panel tile: o.tab (a tab's name: that tab, made if missing, with o.tabSpec), else the tab on screen.
@@ -3717,8 +3726,8 @@ function labInfo(c, mi, it, S) {  // {head, st, cls, due}: cls open (waits on yo
   if (c.auto === "undone") return {head, st: "undone", cls: "done"};
   if (c.dismissed) return {head, st: c.superseded ? "superseded" : "dismissed", more: c.superseded || undefined, cls: "done"};
   if (c.done) { const run = /…$/.test(c.done) || c.done === "approved · queued";
-    const st = run ? c.done.replace(" · queued", "") : LAB_DONE[c.do] || String(c.done).split(" (")[0];
-    return {head, st, more: run || st === c.done ? "" : named(c.done), cls: run ? "busy" : "done"}; }
+    const st = run ? c.done.replace(" · queued", "") : fullSaid(c.done) || LAB_DONE[c.do] || String(c.done).split(" (")[0];
+    return {head, st, more: run || st === c.done ? "" : named(c.done), cls: run ? "busy" : fullSaid(c.done) ? "done said" : "done"}; }
   if (c.aauto === "queued") return {head, st: "auto in ", due: c.adue, cls: "busy"};
   if (c.auto === "queued" || c.auto === "page") return {head, st: "auto in ", due: c.due, cls: "busy"};
   if (aaBusy(c)) return {head, st: "auto-running…", cls: "busy"};
@@ -4103,7 +4112,8 @@ async function copApproveAll(mi, allBtn) {
   for (const x of batch) if (!got.has(x.i)) { const c = acts[x.i]; c.done = ""; c.stale = "didn't go through: try again"; }   // no answer: Approve again
   copDraw(); setTimeout(poll, 300);
 }
-const fullNote = (t, to, had) => ` in ${ws.tabs.length > had ? "a new tab" : "tab"} ${to.name}: ${t.name} is full`;
+const fullNote = (t, to, had, prep = "in") => ` ${prep} ${ws.tabs.length > had ? "a new tab" : "tab"} ${to.name}: ${t.name} is full`;
+const fullSaid = done => (String(done).match(/^\w+ (?:in|to) (?:a new )?tab .+: .+ is full(?= \(|$)/) || [""])[0];   // …as the card's label says it
 const tabGone = n => Object.assign(new Error(`no tab called ${n} any more`), {moot: true});
 async function copApprove(mi, ci, btn, pick) {
   const c = COP.items[mi].acts[ci], s = c.to ? byId(c.to) : null;
@@ -4194,10 +4204,8 @@ async function copApprove(mi, ci, btn, pick) {
         const t = tabByName(c.tab); if (!t) throw tabGone(c.tab);
         if (c.op === "move") {
           if (t.kind !== "manual") throw new Error("that tab fills itself; it can't take a session by hand");
-          if (t.slots.length >= MAX_TILES) throw new Error("that tab is full");
-          if (!t.slots.some(sl => sl.pin === c.id)) t.slots.push({pin: c.id, cur: c.id});
-          for (const o of ws.tabs) if (o !== t && o.kind === "manual") o.slots = o.slots.filter(sl => sl.pin !== c.id);
-          saveWs(); render(true); c.done = "moved";
+          const had = ws.tabs.length, to = moveToTab(ws.tabs, t, c.id, ptNewTab);
+          saveWs(); render(true); c.done = "moved" + (to !== t ? fullNote(t, to, had, "to") : "");
         } else if (c.op === "remove") { tabRemove(t, c.id); c.done = "removed from tab (still running)"; }
         else if (c.op === "rename") { t.name = c.name || t.name; saveWs(); renderTabs(); c.done = "renamed"; }
         else if (c.op === "close") { if (ws.tabs.length < 2) throw new Error("can't close the last tab"); closeTab(t.id); c.done = "closed"; }
