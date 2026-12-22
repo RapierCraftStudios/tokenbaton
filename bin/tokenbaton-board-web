@@ -18946,7 +18946,9 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"ok": True, "done": claim_done(res), **({"dup": True} if dup else {})})
             if path == "/api/watch/approve":             # the user approved a watch or unwatch card
                 c = req.get("card") if isinstance(req.get("card"), dict) else {}
-                if g := dec_guard_card(card_cid(c, req.get("wake"), req.get("i"))) or dec_guard_card(card_item(c)):
+                g = dec_guard_card(card_cid(c, req.get("wake"), req.get("i"))) or dec_guard_card(card_item(c))
+                on = watches_active()
+                if g and not (c.get("do") == "unwatch" and on is not None and str(c.get("id", "")) not in on):   # its watch ended: nothing to run
                     raise ValueError("not run: " + g)
                 if c.get("do") == "watch":
                     w = watch_add(c, "copilot")
