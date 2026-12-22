@@ -14412,7 +14412,8 @@ def track_gh_keys(d=None, now=None):
 
 
 TGH_MISSING = {"missing": True}    # instead of a snapshot: GitHub answered that there is no such PR or run
-_tgh_log = collections.deque(maxlen=5000)      # (when, failed) of each gh call, for /api/perf
+_tgh_log = collections.deque(maxlen=5000)      # (when, failed, whose) of each gh call, for /api/perf
+_tgh_who = threading.local()       # .v: "trackers" on the poller's thread; any other caller is the asks ledger
 
 
 class TghError(RuntimeError):
@@ -14423,10 +14424,10 @@ class TghError(RuntimeError):
 
 
 def track_gh_stats(now=None):
-    """the tracker poller's gh calls over the last 10 minutes, for /api/perf"""
+    """gh calls over the last 10 minutes, the tracker poller's and the asks ledger's apart, for /api/perf"""
     now = now or time.time()
-    c = [bad for t, bad in list(_tgh_log) if now - t < 600]
-    return {"calls_10m": len(c), "failed_10m": sum(c)}
+    c = [(bad, who) for t, bad, who in list(_tgh_log) if now - t < 600]
+    return {w: {"calls_10m": sum(1 for _, x in c if x == w), "failed_10m": sum(b for b, x in c if x == w)} for w in ("trackers", "asks")}
 
 
 def _tgh_call(args, timeout=30):
@@ -14437,7 +14438,7 @@ def _tgh_call(args, timeout=30):
         bad = False
         return j
     finally:
-        _tgh_log.append((t, bad))
+        _tgh_log.append((t, bad, getattr(_tgh_who, "v", "asks")))
 
 
 def _tgh_run(args, timeout):
@@ -14727,7 +14728,7 @@ def track_gh_tick(now=None):
 
 
 def track_gh_loop():
-    n = 0
+    n, _tgh_who.v = 0, "trackers"
     while True:
         try:
             if n % 15 == 0:
@@ -15921,6 +15922,7 @@ def asks_look(kind, key):
     try:
         if kind == "pr":
             j = track_gh_fetch_prs([key]).get(key)
+            j = None if j is TGH_MISSING else j        # no such PR: no facts, as for one that can't be read
         elif kind == "run":
             repo, n = key.split("#")
             r = _asks_gh(["api", f"repos/{repo}/actions/runs/{n}"])
@@ -18787,7 +18789,7 @@ def perf_report():
         e["app"] = (APPS_SEEN.get(ip) or {}).get("version", "")
     r.update(now=now, budget=bperf.BUDGET_MS, load=perf_load(), cpus=os.cpu_count(), pid=os.getpid(),
              starts=bperf.starts_summary(_perf_starts, now), sessions=len(_cache), tests=perf_tests(),
-             tracker_gh=track_gh_stats(now), quiet_wakes={"n": _quiet["n"], "t": _quiet["t"], "last": _quiet["last"][-5:]},
+             gh_calls=track_gh_stats(now), quiet_wakes={"n": _quiet["n"], "t": _quiet["t"], "last": _quiet["last"][-5:]},
              recent={"sessions": s1, "aborts": len(PERF.aborts(now, 60))}, test=TEST_MODE)
     _perf_cache.update(t=now, r=r)
     return r

@@ -190,7 +190,10 @@ ok(len(ghcalls) == 1 and r_["Org/app#1"]["title"] == "App" and r_["Org/none#2"] 
    "missing PRs in a batch: one call, the others read from the same answer")
 FLAKY[:] = ["p0"]; r_ = m.track_gh_fetch_prs(["Org/app#1", "Org/none#2"]); FLAKY.clear()
 ok("Org/app#1" not in r_ and r_["Org/none#2"] is m.TGH_MISSING, "a PR read with another error is left out, not taken half-read")
-s_ = m.track_gh_stats(); ok(s_ == {"calls_10m": 2, "failed_10m": 2}, f"gh calls counted for /api/perf {s_}")
+ok(m.asks_look("pr", "Org/none#2") is None, "the asks ledger's look at a PR that does not exist: no facts")
+m._tgh_who.v = "trackers"; m.track_gh_fetch_prs(["Org/none#2"]); del m._tgh_who.v
+s_ = m.track_gh_stats()
+ok(s_ == {"trackers": {"calls_10m": 1, "failed_10m": 1}, "asks": {"calls_10m": 3, "failed_10m": 3}}, f"gh calls counted per caller for /api/perf {s_}")
 m.track_apply(blk({"do": "track", "id": "k9", "title": "Run gone", "links": {"runs": ["Org/none#77"]}}))
 now = time.time()
 for x in (0, 1000, 2000, 4000): m.track_gh_tick(now + x)
