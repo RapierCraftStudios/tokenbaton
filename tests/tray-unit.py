@@ -159,8 +159,11 @@ check("dismissed question → gone and closed", "q:q18" not in ids() and next(q 
 sid = f"s:%40:{int(s40.since.timestamp())}"
 bw.decisions_act("dismiss", sid)
 check("session prompt dismissed → gone", sid not in ids())
-s40.since = datetime.datetime.fromtimestamp(now - 5)
-check("the session's next prompt shows again", f"s:%40:{int(now - 5)}" in ids("session"))
+s40.since = datetime.datetime.fromtimestamp(now - 5)      # since 8e6b6ff the text on screen tells prompts apart, not since
+check("the same prompt with a moved since stays dismissed", not ids("session"))
+check("…and its key card stays", any(x["card"]["do"] == "key" for x in tray()["items"] if x["kind"] == "approval"))
+s40.body, s40.since = [ask_body[0].replace("app.py", "db.py")] + ask_body[1:], datetime.datetime.fromtimestamp(now - 4)
+check("the session's next prompt shows again", f"s:%40:{int(now - 4)}" in ids("session"))
 s40.state = "busy"
 check("answered (no longer asking) → gone", not ids("session"))
 check("a key card for a prompt that is gone expires", not any(x["card"]["do"] == "key" for x in tray()["items"] if x["kind"] == "approval"))
