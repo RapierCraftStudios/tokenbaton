@@ -80,6 +80,33 @@ rows = [U("one"), {"type": "queue-operation", "content": "one"}, A, {"type": "sy
 open(tr, "w").write("".join(json.dumps(x, separators=(",", ":")) + "\n" for x in rows) + json.dumps(U("two")) + "\n")   # the last one with spaces
 check("a transcript reads the same without its other records", [(i["k"], i["t"]) for i in bw.transcript_items(tr)] ==
       [("you", "one"), ("ai", "yes"), ("meta", "context compacted"), ("you", "two")], bw.transcript_items(tr))
+old = bw.transcript_items(tr)
+snap = json.dumps(old)
+T = lambda n: {"type": "assistant", "timestamp": "", "message": {"content": [{"type": "tool_use", "name": n, "input": {}}]}}
+for more in ([T("A")], [T("B"), T("C")], [A, T("D")]):       # grown in steps: the same as one read of the whole file
+    with open(tr, "a") as f:
+        f.write("".join(json.dumps(x) + "\n" for x in more))
+    grown = bw.transcript_items(tr)
+    bw._hist_cache.clear()
+    whole = bw.transcript_items(tr)
+    check("a transcript read as it grows is the same as read whole", grown == whole, (grown, whole))
+check("... and the list handed out before didn't change", json.dumps(old) == snap)
+sid = "00000000-0000-4000-8000-000000000001"
+bw.transcript_path = lambda s: tr
+bw.cop_state({"sid": sid})
+bw.os.utime(tr, (time.time() - 60,) * 2)
+want = bw.cop_history()
+check("a quiet conversation is kept, once", bw.hist_keep() and not bw.hist_keep() and len(want) > 2)
+check("a warm server doesn't use the kept copy", bw.hist_saved() is None)
+bw._hist_cache.clear()
+bw._hist_kept.clear()
+check("after a restart it is served as it was, without parsing", json.dumps(bw.hist_saved()) == json.dumps(want) and not bw._hist_cache)
+check("... and isn't written again", not bw.hist_keep())
+check("... readable by its owner only", os.stat(os.path.join(bw.HIST_DIR, "main.json")).st_mode & 0o77 == 0)
+with open(tr, "a") as f:
+    f.write(json.dumps(U("new")) + "\n")
+check("a conversation that moved on is never served from the copy", bw.hist_saved() is None)
+check("one still being written is left for later", not bw.hist_keep())
 n = []
 real = bw.aa_history
 bw.aa_history = lambda *a: (n.append(1), time.sleep(0.5), real())[2]

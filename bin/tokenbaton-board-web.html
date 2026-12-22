@@ -1944,7 +1944,7 @@ async function copLoad(keep) {      // keep: what's on screen stays until the se
   if (!keep || !COP.items) COP.items = []; COP.loading = true; COP.stale = false; const k0 = COP.cur;
   try { const h = await api("/api/copilot/history" + copQ()); if (COP.cur !== k0) return;   // switched meanwhile: that load wins
     COP.items = h.items.map(it => ({k: it.k, t: it.t, id: it.id, lines: it.k === "wake" ? wakeLines(it.t) : undefined, acts: [], activity: it.activity, at: it.at, corr: it.corr}));
-    COP.items.forEach((it, i) => { if (it.k === "ai" && COP.items[i + 1]?.corr) it.corrected = true; }); var run = h.run; } catch (e) {}
+    COP.items.forEach((it, i) => { if (it.k === "ai" && COP.items[i + 1]?.corr) it.corrected = true; }); var run = h.run, partial = h.partial; } catch (e) {}
   copQsLoad();
   aaLoad().then(() => { if (COP.cur === k0 && !COP.loading) copDraw(); });      // auto mode's numbers fill in: the conversation doesn't wait for them
   await copAutoSync(true, true);
@@ -1953,6 +1953,14 @@ async function copLoad(keep) {      // keep: what's on screen stays until the se
   const d = draftFor();
   if (d.top != null && !run) { $("#coplog").scrollTop = d.top; d.top = null; copScrolled($("#coplog")); }
   if (COP.cur) migLoad();
+  if (partial) copFill(k0);
+}
+async function copFill(k0) {        // just after a baton restart: the conversation came from its kept copy; what became of its cards since
+  let h; try { h = await api("/api/copilot/history?full=1" + copQ("&")); } catch (e) { return; }
+  if (COP.cur !== k0 || !COP.items) return;
+  const by = new Map(h.items.filter(x => x.activity).map(x => [x.activity.id, x.activity]));
+  COP.items.forEach(it => { if (it.activity && by.has(it.activity.id)) it.activity = by.get(it.activity.id); });
+  copDraw();
 }
 // ── automatic mode: wake turns arrive from the server; their cards keep their automatic state ──
 const AUTO = {seq: LS("baton.autoseen", 0), v: -1, feed: null, open: false};

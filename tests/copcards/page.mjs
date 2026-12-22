@@ -101,10 +101,29 @@ async function run(dev, phone) {
   check(pre + "new turn: layout shift under 0.01", cls < 0.01, cls);
   check(pre + "no page errors", (await ev(`window.__errs`)).length === 0, await ev(`window.__errs`));
 }
+// just after a restart: the kept conversation shows at once, then its cards' outcomes fill in; the conversation stays
+async function kept() {
+  await ev(`(() => { const real = api, act = o => ({id: "h1", t: 1, sections: [], reads: [], tools: [], watches: [], mem: [], cards: [{do: "send", to: "%1", what: "x"}], outcomes: [o]});
+    window.__calls = []; window.__go = null; window.__real = real;
+    const items = o => [{k: "you", t: "kept question"}, {k: "ai", t: "kept answer", activity: act(o)}];
+    api = async (p, ...r) => { if (!p.startsWith("/api/copilot/history")) return real(p, ...r); __calls.push(p);
+      if (!p.includes("full=1")) return {partial: true, items: items("open")};
+      await new Promise(f => window.__go = f); return {items: items("approved")}; };
+    copLoad(); return 1; })()`);
+  const out = () => ev(`COP.items.map(i => [i.t, i.activity?.outcomes?.[0] || ""])`);
+  check("kept: the conversation shows while the full answer is still being made", await until(`!COP.loading && !!window.__go && /kept answer/.test(document.querySelector("#coplog").textContent)`, 8000, 50), await out());
+  check("kept: with the outcomes as they were", (await out())[1][1] === "open", await out());
+  await ev(`COP.items.push({k: "you", t: "typed meanwhile", acts: []}), __go(), 1`);
+  check("kept: then the outcomes fill in", await until(`COP.items[1]?.activity?.outcomes[0] === "approved"`, 5000, 50), await out());
+  check("kept: and what was said meanwhile stays", (await out()).map(x => x[0]).join() === "kept question,kept answer,typed meanwhile", await out());
+  check("kept: two calls in all", (await ev(`__calls`)).length === 2, await ev(`__calls`));
+  await ev(`api = __real, 1`);
+}
 try {
   if (!P1 || !P2) throw new Error("CFG needs two panes");
   await run("desktop", false);
   await run("phone", true);
+  await kept();
 } catch (e) { check("ran without an exception", false, String(e.stack || e)); }
 B.close();
 process.exit(ok() ? 0 : 1);

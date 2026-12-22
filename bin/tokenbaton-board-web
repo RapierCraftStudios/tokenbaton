@@ -2746,16 +2746,26 @@ _TR_KEEP = re.compile(r'"type":"(?:user|assistant|system)"')
 
 
 def transcript_items(path):
-    """[{k: you|ai|tool|meta, t, ts}] from a Claude Code transcript, cached by size (Codex and pi: harness_items)"""
+    """[{k: you|ai|tool|meta, t, ts}] from a Claude Code transcript, cached by size (Codex and pi: harness_items). A transcript
+    only grows: after the first read, just its new lines are parsed"""
     if is_harness_path(path):
         return harness_items(path)
     st = os.stat(path)
     c = _hist_cache.get(path)
     if c and c[0] == (st.st_size, st.st_mtime):
         return c[1]
-    items = []
-    with open(path, encoding="utf-8", errors="replace") as fh:
+    items, out, off = [], [], 0
+    if c and len(c) > 2 and c[2][0] == st.st_ino and c[0][0] < st.st_size:
+        out, off = list(c[1]), c[2][1]
+        if out and out[-1]["k"] == "tool":              # it may gain lines below: whoever holds the old list keeps theirs
+            out[-1] = {**out[-1], **({"more": list(out[-1]["more"])} if "more" in out[-1] else {})}
+    with open(path, "rb") as fh:
+        fh.seek(off)
         for line in fh:
+            if not line.endswith(b"\n"):                # still being written: next time
+                break
+            off += len(line)
+            line = line.decode("utf-8", "replace")
             if '"type":"' in line and not _TR_KEEP.search(line):     # half a transcript's bytes: queue, request and cost records
                 continue
             try:
@@ -2790,13 +2800,12 @@ def transcript_items(path):
                 elif bt == "tool_use" and ty == "assistant":
                     items.append({"k": "tool", "t": tool_line(b), "ts": ts})
     # fold runs of tool calls into one line each so the story reads well
-    out = []
     for it in items:
         if it["k"] == "tool" and out and out[-1]["k"] == "tool":
             out[-1].setdefault("more", []).append(it["t"])
         else:
             out.append(it)
-    _hist_cache[path] = ((st.st_size, st.st_mtime), out)
+    _hist_cache[path] = ((st.st_size, st.st_mtime), out, (st.st_ino, off))
     if len(_hist_cache) > 24:
         _hist_cache.pop(next(iter(_hist_cache)))
     return out
@@ -10990,6 +10999,75 @@ def cop_history():
     return out
 
 
+# The conversation as the page shows it, kept on disk per copilot after its turns: right after a restart a page gets it at
+# once instead of waiting 10-18 s for 0.6 s of parsing in the start's rush (2026-12-22). Used only while the transcript is
+# byte for byte the one it was made from; what became of its cards may have moved on, so the page asks again (?full=1).
+HIST_DIR = os.path.join(COP_DIR, "history")
+
+
+def _hist_key():
+    """(copilot's file, [transcript, size, mtime]) of the copilot in context, or (.., None)"""
+    f, sid = os.path.join(HIST_DIR, (cop_key() or "main") + ".json"), cop_state().get("sid")
+    path = transcript_path(sid) if sid else None
+    try:
+        st = os.stat(path) if path else None
+    except OSError:
+        st = None
+    return f, [path, st.st_size, st.st_mtime_ns] if st else None
+
+
+def hist_saved():
+    """this copilot's kept conversation when its transcript isn't parsed yet and hasn't changed since; else None"""
+    f, key = _hist_key()
+    if not key or key[0] in _hist_cache:
+        return None
+    try:
+        with open(f) as fh:
+            d = json.load(fh)
+        return d["items"] if d["key"] == key else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def hist_keep(settle=3.0):
+    """keep the conversation of the copilot in context, if its transcript changed and has been quiet for a moment"""
+    f, key = _hist_key()
+    if not key or _hist_kept.get(f) == key or time.time() - key[2] / 1e9 < settle:
+        return False
+    if f not in _hist_kept:                             # the first look after a start: the file may be current
+        try:
+            with open(f) as fh:
+                if json.load(fh)["key"] == key:
+                    _hist_kept[f] = key
+                    return False
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    items = cop_history()
+    if _hist_key()[1] != key:                           # a turn wrote meanwhile: next time
+        return False
+    os.makedirs(HIST_DIR, exist_ok=True)
+    with open(os.open(f + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
+        json.dump({"key": key, "items": items}, fh, ensure_ascii=False)
+    os.replace(f + ".tmp", f)
+    _hist_kept[f] = key
+    return True
+
+
+_hist_kept = {}                           # file -> the key it was written for
+
+
+def hist_loop():
+    time.sleep(45)                                       # not in the start's rush
+    while True:
+        for ctx in [None] + list(pcops()):
+            try:
+                with cop_in(ctx):
+                    hist_keep()
+            except Exception as ex:                      # noqa: BLE001  a kept copy is never worth an error
+                print("history copy:", ex, file=sys.stderr, flush=True)
+        time.sleep(15)
+
+
 # ── automatic mode: wake turns, digest, standing approvals ──
 # Events (a task answered, a session needing you or finishing its turn, a stalled task) are queued and debounced into
 # one copilot turn; cards of the classes the user switched on run after a 60 s undo window; everything else waits.
@@ -18013,7 +18091,8 @@ class H(BaseHTTPRequestHandler):
                 if u.path == "/api/copilot/draft":
                     return self.json(cop_draft())
                 ar = cop_run_active(cop_key())       # a turn running now: the page joins it (GET /api/copilot/run)
-                return self.json({"items": cop_history(), **({"run": {"id": ar["id"], "msg": ar["msg"]}} if ar else {})})
+                kept = hist_saved() if (q.get("full") or [""])[0] != "1" else None
+                return self.json({"items": cop_history() if kept is None else kept, **({"partial": True} if kept is not None else {}), **({"run": {"id": ar["id"], "msg": ar["msg"]}} if ar else {})})
         if u.path == "/api/copilots":
             ck = (q.get("cop") or [""])[0]
             e = pcop_get(ck)
@@ -19312,6 +19391,7 @@ def main():
     threading.Thread(target=auto_loop, daemon=True).start()
     threading.Thread(target=learn_loop, name="learner", daemon=True).start()
     threading.Thread(target=perf_loop, name="perf", daemon=True).start()
+    threading.Thread(target=hist_loop, name="history", daemon=True).start()
     threading.Thread(target=watch_loop, daemon=True).start()
     if os.environ.get("TOKENBATON_TRACK_GH", "1") != "0":
         threading.Thread(target=track_gh_loop, name="tracker-gh", daemon=True).start()
