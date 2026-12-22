@@ -123,10 +123,17 @@ try:
     b.tmux = cutter(99, 4)
     lk = b.look()
     p3 = good["P"][3][1]
-    ok(len(tries) == 3 and [len(r) for r in lk["P"]].count(6) == len(good["P"]) - 1, "cut every time: that row is left out, the others stand")
+    ok(len(tries) == 3 and [len(r) for r in lk["P"]].count(7) == len(good["P"]) - 1, "cut every time: that row is left out, the others stand")
     m.panes_info(good["I"])
     ok(m.panes_info(lk["I"]) == m.panes_info(good["I"]), "... and the snapshot keeps the pane's last folder and size")
     b.tmux = full
+
+    # another tmux server than the one the stored pane ids belong to: nothing is read from it until baton says so
+    asked, b.SRV_OK = [], lambda srv: (asked.append(srv), False)[1]
+    held = b.scan()
+    b.SRV_OK = None
+    ok(held == [] and held.look is None and asked == [real("display-message", "-p", "#{start_time}:#{pid}").strip()], f"a new tmux server's panes wait for baton's word ({asked})")
+    ok(len(b.scan()) > 0, "... and show at the next scan after it")
 
     # a pane without an agent: its processes are walked again only once something is printed in it
     bare = real("new-window", "-d", "-P", "-F", "#{pane_id}", "printf 'just a shell\\n'; exec sleep 300").strip()
