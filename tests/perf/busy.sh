@@ -47,7 +47,7 @@ def gh_poller():
             try: m._tgh_call(["api", "graphql"])
             except RuntimeError: pass
 
-def slow_type(s, text, enter, hold=False):
+def slow_type(s, text, enter, hold=False, **_):
     time.sleep(4)                                         # typing into a pane that is slow to echo
 m.type_text = slow_type
 sess = types.SimpleNamespace(id="%9", state="idle", harness="claude")
