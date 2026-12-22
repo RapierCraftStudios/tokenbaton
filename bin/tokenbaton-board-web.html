@@ -225,6 +225,14 @@ pre.scr .cur{background:var(--tfg);color:var(--term);animation:blink 1.1s steps(
 .panel.tile .ph .tl,.panel.ptile .ph .tl{font-size:13px}
 .tl .ms{font-weight:500;font-size:11.5px;color:var(--dim);white-space:nowrap;flex:none}
 .panel:not(.tile) .tl .ms{display:none}
+/* a session's name comes first in a narrow tile (sizes inside its frame and padding, 16 px less than the tile). Under 528 px
+   the state word and the typing badge go: the dot and the line show the state (its words are in the header's tooltip), the
+   blue header the typing. Under 360 px chat and pop-out go too: they are under ⋯ (menu()). Under 264 px the project's icon.
+   Never on a phone */
+@media (min-width:821px){.panel.tile .ph{container:tilehead/inline-size}}
+@container tilehead (max-width:511.9px){.panel.tile .tl .ms,.panel.tile .tl .typ{display:none}}
+@container tilehead (max-width:343.9px){.panel.tile .ph [data-act="chat"],.panel.tile .ph .popb{display:none} .panel.tile .ph .tl{gap:4px} .panel.tile .ph .ti{margin-right:-4px}}
+@container tilehead (max-width:247.9px){.panel.tile .tl .picw{display:none}}
 .panel.tile:not(:hover) .hint{opacity:0}
 .fsz{display:flex;align-items:center;gap:1px;padding:3px;border-radius:9px;background:var(--panel);border:1px solid var(--line)}
 .fsz button{width:26px;height:26px;border-radius:6px;color:var(--dim);font-weight:700;font-size:12px}
@@ -6730,7 +6738,7 @@ function patchHead(p, s, sl) {
   else if (ph.dataset.st !== s.state || ph.dataset.tw !== String(wp)) { ph.dataset.st = s.state; ph.dataset.tw = wp; ph.style.setProperty("--tw", wp + "%"); }
   sqDraw(p, s);
   const ms = $(".tl .ms", p); if (ms) { const t = `${TAG[s.state]}${s.since && s.state !== "busy" ? " · " + age(s.since) : ""}${qh(s)}`; if (ms.textContent !== t) { ms.textContent = t; ms.className = "ms st " + s.state + (s.hung || s.stuck ? " hung" : ""); } }
-  $(".ph", p).title = [s.group || s.dir, s.loc, s.acct].filter(Boolean).join(" · ");
+  $(".ph", p).title = [TAG[s.state] + qh(s), s.group || s.dir, s.loc, s.acct].filter(Boolean).join(" · ");
   $(".sub", p).innerHTML = `<span class="st ${s.state}">${TAG[s.state]}</span>${s.since && s.state !== "busy" ? " · " + age(s.since) : ""}${esc(qh(s))}`
     + ` · ${esc(s.group || s.dir)} · ${esc(s.loc)}${s.acct ? " · " + esc(s.acct.replace("account ", "acct ")) : ""}`;
   const noPin = isAuto() || ws.mode === "term";      // tabs own their sessions: pinning only matters in Waiting
@@ -8092,7 +8100,9 @@ function newSession(preset) {
   drawH();
   load();
 }
-function menu(s) {
+function openAs(id, act) { setMode(act === "chat" ? "inbox" : "term"); if (!phone()) place(id, W().focus); else openMobile(id); }
+function menu(s, p) {                       // p: the panel it was opened from; a narrow tile's header has no chat button, so it is here
+  const cb = p && $('.ph [data-act="chat"]', p), noChat = cb && !cb.offsetWidth;
   const cl = [...D.clients].sort((a, b) => b.activity - a.activity);
   overlay(`<div class="form" style="padding-bottom:6px"><h2>${esc(nm(s))}</h2><p class="hint2">${esc(s.cwd)} · tmux ${esc(s.tmux)}:${esc(s.loc)}${s.acct ? " · " + esc(s.acct) : ""}</p>
       <div class="fld"><label>Name</label><input id="ml" value="${esc(s.label)}" placeholder="${esc(s.title)}"></div>
@@ -8101,6 +8111,7 @@ function menu(s) {
       <div class="acts"><button class="btn pri" id="msave">Save</button></div></div>
     <div class="menu"><hr>
       <button id="mauto" title="Haiku names and groups it">✨ Label it for me</button>
+      ${noChat ? `<button id="mchat">${ICON.chat} Open as chat</button>` : ""}
       ${POP ? "" : `<button id="mpop" title="Its own window, to put on another monitor (or drag its bar out of baton)">⧉ Pop out into its own window</button>`}
       ${s.fullscreen ? `<button id="mrestart" title="exits and resumes the same conversation">↻ Restart with full scrollback</button>` : ""}
       ${cl.map(c => `<button data-tty="${esc(c.tty)}">${c.width < 90 ? "📱" : "🖥"} Show in tmux on ${esc(c.tty)} <small>${esc(c.size)}${c === cl[0] ? " · active last" : ""}</small></button>`).join("")}
@@ -8112,7 +8123,8 @@ function menu(s) {
         await api("/api/meta", {id: s.id, label: $("#ml").value, group: $("#mg").value, tags: $("#mt").value.split(",").map(t => t.trim()).filter(Boolean)});
         closeOv(); toast("Saved"); poll();
       } else if (b.id === "mrestart") { closeOv(); restart([s.id]); }
-      else if (b.id === "mpop") { closeOv(); popOut("session:" + s.id); }
+      else if (b.id === "mpop") { closeOv(); popOut("session:" + s.id, popRect(p)); }
+      else if (b.id === "mchat") { closeOv(); openAs(s.id, "chat"); }
       else if (b.id === "march") { closeOv(); archive(s.id, !s.archived); }
       else if (b.id === "mauto") { await api("/api/autolabel", {id: s.id}); closeOv(); toast("Labelling…"); setTimeout(poll, 3500); }
       else if (b.dataset.tty) { await api("/api/open", {id: s.id, client: b.dataset.tty}); closeOv(); toast("Shown in tmux"); }
@@ -8232,11 +8244,11 @@ ws_.addEventListener("click", e => {
     if (!s) return;
     if (act === "pin") { const w = W(); if (w.slots[i].pin) { w.slots[i].pin = null; toast("Unpinned: this panel is automatic again"); } else { w.slots[i].pin = s.id; toast("Pinned here"); } saveWs(); render(); }
     if (act === "max") { const w = W(); w.max = w.max === i ? null : i; saveWs(); render(); setTimeout(() => { placeGutters(); redrawAll(); }, 30); }
-    if (act === "menu") menu(s);
+    if (act === "menu") menu(s, p);
     if (act === "popout") popOut("session:" + s.id, popRect(p));
     if (act === "untile") { const mt = manTab(); if (mt) tabRemove(mt, s.id); else untile(i); }
     if (act === "keys") { p.dataset.keys = p.dataset.keys === "1" ? "" : "1"; a.classList.toggle("on"); render(); }
-    if (act === "chat" || act === "term") { const id = s.id; setMode(act === "chat" ? "inbox" : "term"); if (!phone()) place(id, W().focus); else openMobile(id); }
+    if (act === "chat" || act === "term") openAs(s.id, act);
     return;
   }
   if (e.target.closest("[data-restart]") && s) { restart([s.id]); return; }
