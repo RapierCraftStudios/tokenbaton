@@ -491,6 +491,77 @@ check("a multi-part message that can't go fails as one record", sum(1 for m in b
 bw._auto_q[:] = []
 bw._pcop_msgs[:] = []
 
+# ── 6d. project copilots message each other (live 2026-12-22 04:57 and 09:18: alterlab and tokenbaton copilots' messages
+#        to each other were refused in code, with no record: never delivered, never FAILED) ──
+def say(who, to, text="hello", hop=0, raw=None):
+    """one message block from a copilot: (note, its record, the events it queued)"""
+    n0 = len(bw._auto_q)
+    with bw.cop_in(who):
+        note = bw.pcop_apply("```baton-action\n" + (raw or json.dumps({"do": "copilot", "op": "message", "to": to, "text": text})) + "\n```", hop)
+    return note[0], rec(note[0].split()[1]), bw._auto_q[n0:]
+
+
+def snap_of(who):
+    with bw.cop_in(who):
+        return bw.cop_snapshot("", [], tabs=None)
+
+
+for to in (S["key"], "Studio", "studio", "the Studio copilot", "~/Projects/Studio", S["key"].upper()):
+    bw._pcop_msgs[:] = []
+    note, r, evs = say(A, to)
+    check(f"project → project by {to!r}: queued for it", "queued" in note and len(evs) == 1 and evs[0]["cop"] == S["key"]
+          and evs[0]["from_key"] == A["key"] and r.get("to_key") == S["key"] and r.get("status") == "queued", (note, r))
+due, why = bw.auto_next(evs, dict(bw.auto_settings(), quiet_from="00:00", quiet_to="23:59"), time.time() + 60)
+check("... quiet hours don't hold it", due is not None and why != "quiet hours", why)
+_, lines = bw.auto_lines([dict(evs[0])], bw.auto_settings())
+check("... the wake line names the sender and the key to answer", f"MESSAGE from the Acme copilot (hop 1, key {A['key']};" in lines[0], lines)
+bw.pcop_mdone([dict(e) for e in bw._auto_q])
+sn = snap_of(A)
+check("... its sender's snapshot says delivered", r["id"] in sn and "- delivered: your" in sn, sn[-400:])
+check("... and lists who it can message, not itself", f"OTHER COPILOTS (message one by key or name): main, Studio ({S['key']})" in sn, sn[-400:])
+check("... the receiver isn't told about it as its own", r["id"] not in snap_of(S))
+bw._auto_q[:] = []
+note, r, evs = say(S, "acme", hop=1)
+check("and back, one hop further", evs and evs[0]["cop"] == A["key"] and evs[0]["hop"] == 2, note)
+bw._auto_q[:] = []
+bw.pcop_mdone(evs)
+for name, args, want in (
+        ("an unknown target", (A, "Nowhere"), "no open project copilot 'Nowhere'"),
+        ("itself", (A, "Acme"), "can't message itself"),
+        ("the hop limit", (A, "Studio", "again", bw.PCOP_HOPS), "messages in a row"),
+        ("main to an unknown target", (None, "Nowhere"), "no open project copilot"),
+        ("main to itself", (None, "main"), "can't message itself"),
+        ("main with no target", (None, ""), "no recipient"),
+        ("an empty message", (A, "Studio", ""), "empty message"),
+        ("a broken JSON block", (A, "", "", 0, '{"do": "copilot", "op": "message", "to": "Studio", "text": "a "b" c"}'), "not valid JSON")):
+    note, r, evs = say(*args)
+    sn = snap_of(args[0])
+    check(f"{name}: refused with a FAILED record and why, and nothing queued",
+          "failed: " in note and want in note and r.get("status") == "failed" and want in r.get("why", "") and not evs, (note, r))
+    check("... and its sender's snapshot says FAILED", f"message {r.get('id')} to" in sn and "- FAILED: your" in sn, sn[-400:])
+bw._pcop_msgs[:] = []
+out = [say(A, "Studio", f"n{i}") for i in range(bw.PCOP_MSG_HOUR + 1)]
+check("the hourly cap holds between project copilots, visibly", [o[1]["status"] for o in out] == ["queued"] * bw.PCOP_MSG_HOUR + ["failed"], out[-1])
+bw._auto_q[:] = []
+bw._pcop_msgs[:] = []
+T1 = bw.pcop_open("~/Projects/Other", "Studio")                 # two copilots with one name
+note, r, evs = say(A, "studio")
+check("a name two copilots carry: refused, naming both keys", not evs and S["key"] in r["why"] and T1["key"] in r["why"], r)
+note, r, evs = say(A, T1["key"])
+check("... its key still works", evs and evs[0]["cop"] == T1["key"], note)
+bw.pcop_close(T1["key"])
+check("its copilot closes before it goes out: failed, not handed to main", rec(r["id"])["status"] == "failed" and "closed" in rec(r["id"])["why"] and not bw._auto_q, rec(r["id"]))
+note, r, evs = say(A, "Studio", "still on its way")
+for i in range(bw.PCOP_MSG_KEEP + 5):
+    bw.pcop_mrec(f"told{i:04d}", t=NOW, from_key="", to_key="", to="x", text="", status="delivered", told="delivered")
+check("many later messages don't push out a record still on its way", rec(r["id"]).get("from_key") == A["key"])
+bw.pcop_mdone(evs)
+snap_of(A)
+bw.pcop_mrec("told9999", t=NOW, from_key="", to="x", text="", status="delivered", told="delivered")
+check("... it goes once its sender has heard", not rec(r["id"]) and len(bw.auto_feed()["msgs"]) <= 2 * bw.PCOP_MSG_KEEP, len(bw.auto_feed()["msgs"]))
+bw._auto_q[:] = []
+bw._pcop_msgs[:] = []
+
 # ── 7. ids never collide ──
 with bw.cop_in(A):
     q = bw.cop_ask({"do": "ask", "id": "q1", "title": "Free the disk?", "options": ["Yes", "No"]}, {})[0]

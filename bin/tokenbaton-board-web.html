@@ -3944,7 +3944,7 @@ function copTurnEvent(a, ev) {
   if (ev.t === "error" && ev.stopped) return;           // stopped to steer: the page says so itself
   copEvent(a, ev);
   if (ev.t === "sketch") { (a.sk = a.sk || []).push(ev); skArrived(ev); }
-  if (ev.t === "done" && ev.copnotes?.length) { toast(ev.copnotes.join(" · ")); poll(); }
+  if (ev.t === "done" && ev.copnotes?.length) { const n = ev.copnotes.filter(n => !/^message \w+ to .+ failed: /s.test(n)); if (n.length) toast(n.join(" · ")); poll(); }   // a failed message toasts from its record (copAutoSync), once
   if (ev.t === "done") { a.live = false; a.doneAt = Date.now(); a.acts = ev.actions || []; a.mem = ev.memory || []; a.copnotes = ev.copnotes || []; a.msgs = ev.msgs || []; if (a.msgs.length) setTimeout(() => copAutoSync(false, true), 300); a.trk = ev.trackers || []; a.asks = ev.asks || []; a.ret = ev.retired || []; if (a.trk.length || a.ret.length || a.asks.length) poll(); a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
   else if (ev.t === "aa") { const c = (a.acts || [])[ev.i]; if (c) aaSet(c, ev.aa); }
 }
