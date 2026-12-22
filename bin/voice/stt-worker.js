@@ -63,7 +63,7 @@ async function prefetch(key, as) {
     for (;;) {
       const before = got[u];
       try {
-        const r = await fetch(u, got[u] ? {headers: {Range: `bytes=${got[u]}-`}} : {});
+        const r = await fetch(u, {cache: u.startsWith("/stt/vendor/") ? "no-cache" : "default", ...(got[u] ? {headers: {Range: `bytes=${got[u]}-`}} : {})});    // (a runtime keeps its name across versions)
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         if (got[u] && r.status !== 206) { parts.length = 0; got[u] = 0; }          // the server sent it whole: start over
         if (!sizes[u]) sizes[u] = got[u] + +(r.headers.get("content-length") || 0);

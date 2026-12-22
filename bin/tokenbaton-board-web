@@ -19026,7 +19026,7 @@ def voice_files():
     if _vf.get("mt") == mt:
         return _vf["map"]
     conf = json.load(open(mf))
-    m = {f"/voice/{n}": os.path.join(VOICE_DIR, n) for n in ("voice.js", "vocab.js", "keys.js", "stt-worker.js", "stream-worker.js", "sherpa-worker.js", "capture-worklet.js", "models.json", "bench.html", "bench.js", "clips/jfk.wav")}
+    m = {f"/voice/{n}": os.path.join(VOICE_DIR, n) for n in ("voice.js", "vocab.js", "keys.js", "cache.js", "stt-worker.js", "stream-worker.js", "sherpa-worker.js", "capture-worklet.js", "models.json", "bench.html", "bench.js", "clips/jfk.wav")}
     for v in conf["vendor"].values():
         for dst in v["files"].values():
             m[f"/stt/vendor/{dst}"] = os.path.join(STT_DIR, "vendor", dst)
@@ -19092,7 +19092,7 @@ def ui_version():
     """changes whenever the page or this server changes on disk"""
     try:
         return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web", "tokenbaton-delta",
-                                                                                   "voice/voice.js", "voice/vocab.js", "voice/keys.js", "voice/stt-worker.js", "voice/stream-worker.js",
+                                                                                   "voice/voice.js", "voice/vocab.js", "voice/keys.js", "voice/cache.js", "voice/stt-worker.js", "voice/stream-worker.js",
                                                                                    "voice/capture-worklet.js", "voice/models.json")) * 1000)
     except OSError:
         return "0"

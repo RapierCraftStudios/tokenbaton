@@ -3,6 +3,7 @@
 // On Legion, live text comes from a GPU speech server on the same machine (127.0.0.1, bin/voice/gpu) when it runs.
 // Audio never leaves the device and nothing is stored. Settings are this device's only (localStorage "baton.voice").
 import {correct, autoTerms} from "/voice/vocab.js";
+import {prune, stamp} from "/voice/cache.js";
 import {isApple, settings, stored, holdToTalk, isModifier} from "/voice/keys.js";
 
 const H = window.batonVoiceHost;                // the page's side: targets, composers, send, toast (tokenbaton-board-web.html)
@@ -64,7 +65,7 @@ function W(kind = "whisper") {
     if (m.t === "gpuload") { gpuLoading = !!m.on; pill(); if (rec) strip(); return; }
     if (m.t === "phase") { (window.batonVoicePhases ??= []).push([m.key, m.phase, m.ms]); return; }
     if (m.t === "fallback") { console.warn(`voice: ${m.key} can't run on the GPU here (${m.msg}); using ${m.to}`); for (const k in progress[m.key] || {}) delete progress[m.key][k]; }    // the CPU build: counts again from 0
-    if (m.t === "ready") { ready[m.key] = m; delete loadErr[m.key]; drawerUpdate(); pill(); if (rec) { strip(); armGuard(rec); } }
+    if (m.t === "ready") { ready[m.key] = m; stamp(m.key); tidySoon(); delete loadErr[m.key]; drawerUpdate(); pill(); if (rec) { strip(); armGuard(rec); } }
     if (m.t === "error" && !m.id && m.key) {      // the model didn't load (download, WebGPU, memory): never silently
       loadErr[m.key] = m.msg; drawerUpdate(); pill(); console.warn(`voice: ${m.key} didn't load: ${m.msg}`);
       missingNote(m.key).then(note => {                // baton itself lacks the files: say which, not a raw importScripts/404 error
@@ -111,11 +112,21 @@ function loadPct(key) {
   t = Math.max(t, (sizeMb[key] || 0) * 1e6);       // the whole model, not only the files that have started
   return t ? Math.min(99, Math.floor(l / t * 100)) : 0;
 }
+// a while after a model is ready: the ones this device no longer uses leave its storage (cache.js)
+let tidyT = 0;
+function tidySoon() {
+  clearTimeout(tidyT);
+  tidyT = setTimeout(() => {
+    if (rec || Object.keys(progress).some(k => !ready[k] && !loadErr[k])) return tidySoon();
+    const act = [curKey, ...Object.keys(ready), ...(S.twoPass ? ["balanced-cpu"] : [])].filter(Boolean);
+    prune(act).then(n => { if (n) console.info(`voice: ${Math.round(n / 1e6)} MB of unused speech models removed from this device`); }).catch(e => console.warn("voice: tidying the models failed: " + e.message));
+  }, 20000);
+}
 // "voice model 37%" next to the mic from the moment the page opens until the model is ready; Retry if it failed
 let curKey = "";
 let gpuLoading = false;                          // the GPU speech server is loading its model (on demand, after it idled)
 function warmUp() {
-  modelKey().then(k => { curKey = k; delete loadErr[k]; WK(k).postMessage({t: "load", key: k, gpu: S.localGpu}); pill(); })
+  modelKey().then(k => { curKey = k; stamp(k); delete loadErr[k]; WK(k).postMessage({t: "load", key: k, gpu: S.localGpu}); pill(); })
     .catch(e => { curKey = ""; pill(String(e.message || e)); });
 }
 function pill(err) {
