@@ -70,7 +70,9 @@ m.test_own = lambda add=None: {"%1"}
 seen = []
 def fake(reply, cost=0.0004):
     def f(prompt):
-        seen.append(prompt); return reply, cost
+        seen.append(prompt)
+        n = prompt.count("\nCARD NUMBER ")             # several cards in one call: the same answer for each
+        return ("[" + ", ".join(reply.replace("{", '{"card": %d, ' % (i + 1), 1) for i in range(n)) + "]" if n else reply), cost
     return f
 def boom(prompt):
     raise TimeoutError("took too long")
@@ -95,7 +97,7 @@ m.aa_settings({"types": {"label": None}})
 acts = [card(), {"do": "send", "to": "%1", "text": "deploy now"}]; evs = []
 m.aa_annotate(acts, evs.append, fake('{"decision": "approve", "reason": "fine", "confidence": 0.9}'))
 ok(acts[0]["aa"]["decision"] == "approve" and acts[0]["aa"]["due"] - time.time() > 8 and acts[1]["aa"]["decision"] == "ask"
-   and [e["i"] for e in evs] == [0, 1], "annotate: one event per card, 10 s undo on approvals")
+   and [e["i"] for e in evs] == [1, 0], "annotate: one event per card (the one a rule settles first), 10 s undo on approvals")
 ok(m.aa_recheck(acts[0]) == "", "recheck passes while nothing changed")
 sess.body = ["now running the production deploy"]; ok(m.aa_recheck(acts[0]).startswith("always asks"), "recheck catches risk that appeared during the undo window")
 aud = [json.loads(l) for l in open(m.AA_LOG)]
@@ -106,6 +108,7 @@ menu_s = S("ask", ["Which layout do you prefer?", "❯ 1. Grid", "  2. List"], t
 m.find = lambda pid: menu_s if pid == "%1" else None
 m.sessions = lambda fresh=False: [menu_s]
 m.cop_cost = lambda: 0.0
+m.aa_haiku_real = m.aa_haiku
 m.aa_haiku = fake('{"decision": "approve", "reason": "routine menu pick", "confidence": 0.9}')
 m.goal_block = lambda c, st, manual=False: "hourly limit of automatic actions for this goal" if m.goal_tag(c) == "g1" else ""
 m.aa_settings({"on": True, "types": {"key": True, "tab create": True}})
@@ -167,7 +170,61 @@ m._auto_acts[:] = [(time.time(), None)] * 10
 ok(m.aa_limits(watch) == "hourly limit of automatic actions" and lim({"do": "send", "to": "%1"}) == "hourly limit of automatic actions", "ten in all: everything waits, saying so")
 m._auto_acts[:] = []
 
+# 6) a turn's cards: one classifier call for all of them, made once more when it fails (audit 2026-12-22, #12)
+import re
+sess.body = ["tests passed"]
+m.find = lambda pid: sess if pid == "%1" else None
+m.aa_settings({"on": True, "types": {"tab close": True, "label": None}})
+tabs = lambda n: [{"do": "tab", "op": "close", "tab": f"Old {i}", "why": f"empty tab {i}"} for i in range(1, n + 1)]
+prompts = []
+def many(*answers):
+    """a classifier giving these answers in turn: an exception, or f(card numbers it was shown) -> the list it answers"""
+    left = list(answers); prompts.clear()
+    def f(prompt):
+        prompts.append(prompt); a = left.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        nums = [int(x) for x in re.findall(r"^CARD NUMBER (\d+)$", prompt, re.M)]
+        return "Here:\n" + json.dumps(a(nums) if nums else a([1])[0]), 0.007
+    return f
+yes = lambda nums: [{"card": n, "decision": "approve", "reason": f"empty {n}", "confidence": 0.9} for n in nums]
+got = lambda A: [c["aa"]["decision"] for c in A]
+A = tabs(7) + [{"do": "send", "to": "%1", "text": "deploy now"}]; evs = []
+m.aa_annotate(A, evs.append, many(yes))
+ok(len(prompts) == 1 and got(A) == ["approve"] * 7 + ["ask"], "seven tab closes: one call, all approved; the hard rule's card never shown")
+ok([e["i"] for e in evs] == [7, 0, 1, 2, 3, 4, 5, 6] and [c["aa"]["reason"] for c in A[:7]] == [f"empty {n}" for n in range(1, 8)]
+   and "deploy now" not in prompts[0] and all(f'"tab": "Old {i}"' in prompts[0] for i in range(1, 8)), "each card gets its own answer")
+aud = [a for a in map(json.loads, open(m.AA_LOG)) if a.get("batch") == 7]
+ok(len(aud) == 7 and abs(sum(a["cost"] for a in aud) - 0.007) < 1e-4, "the audit log has each card, the cost shared out")
+A = tabs(3); m.aa_annotate(A, None, many(TimeoutError("slow"), yes)); ok(len(prompts) == 2 and got(A) == ["approve"] * 3, "a timeout: called once more")
+A = tabs(3); m.aa_annotate(A, None, many(TimeoutError("slow"), TimeoutError("slow"), yes))
+ok(len(prompts) == 2 and got(A) == ["ask"] * 3 and A[0]["aa"]["reason"] == "classifier failed (TimeoutError): asks", "twice: asks, no third call")
+A = tabs(3); m.aa_annotate(A, None, many(lambda n: yes(n)[:2], yes)); ok(len(prompts) == 2 and got(A) == ["approve"] * 3 and "CARD NUMBER" not in prompts[1] and "Old 3" in prompts[1], "one card left out: only that one asked again")
+twice = lambda n: yes(n) + [{"card": 2, "decision": "ask", "reason": "x", "confidence": 1}, {"card": 9, "decision": "approve", "reason": "x", "confidence": 1}]
+A = tabs(3); m.aa_annotate(A, None, many(twice, lambda n: [{"decision": "ask", "reason": "no", "confidence": 1}])); ok(got(A) == ["approve", "ask", "approve"], "a card answered twice isn't trusted; a number that isn't there is ignored")
+A = tabs(3); m.aa_annotate(A, None, many(lambda n: [dict(x, decision=("approve", "ask", "approve")[x["card"] - 1], confidence=(0.9, 0.9, 0.5)[x["card"] - 1]) for x in yes(n)]))
+ok(got(A) == ["approve", "ask", "ask"] and A[2]["aa"]["reason"].startswith("unsure"), "approve, ask and unsure in one answer")
+# the real call path with a stand-in for claude: too slow the first time, killed, asked again
+import stat
+P = os.path.join(os.environ["TOKENBATON_HOME"], "fake-profile")
+open(P, "w").write("""#!/usr/bin/env python3
+import json, os, re, sys, time
+n = sys.stdin.read(); c = sys.argv[0] + ".calls"; open(c, "a").write("x")
+if os.path.getsize(c) == 1: time.sleep(30)
+print(json.dumps({"result": json.dumps([{"card": int(x), "decision": "approve", "reason": "ok", "confidence": 0.95} for x in re.findall(r"^CARD NUMBER (\\d+)$", n, re.M)]), "total_cost_usd": 0.001}))
+""")
+os.chmod(P, 0o755)
+ok(m.AA_TIMEOUT == 25, "the check has 25 s")
+real_haiku, keep = m.__dict__["aa_haiku_real"], (m.PROFILE, m.AA_TIMEOUT, m.aa_acct)
+m.aa_haiku, m.PROFILE, m.AA_TIMEOUT, m.aa_acct = real_haiku, P, 2, lambda: "1"
+t0 = time.time(); A = tabs(7); m.aa_annotate(A)
+ok(got(A) == ["approve"] * 7 and os.path.getsize(P + ".calls") == 2 and time.time() - t0 < 10, f"seven cards, a slow process: two processes in all, not seven ({time.time() - t0:.1f} s)")
+m.PROFILE, m.AA_TIMEOUT, m.aa_acct = keep
+
 if os.environ.get("AA_REAL") == "1":
+    m.aa_settings({"on": True, "types": {"tab close": True, "label": True}})
+    A = tabs(7); t0 = time.time(); m.aa_annotate(A); print("   real, 7 cards:", [(c["aa"]["decision"], c["aa"]["conf"], c["aa"]["rule"]) for c in A], f"{time.time() - t0:.1f}s")
+    ok(all(c["aa"]["rule"] != "classifier failed" and c["aa"]["reason"] for c in A), "real classifier: one call answers seven cards")
     sess.body = ["tests passed"]
     t0 = time.time(); r = m.aa_decide(card()); print("   real:", json.dumps(r), f"{time.time() - t0:.1f}s")
     ok(r["model"] == m.AA_MODEL and r["rule"] != "classifier failed", "real classifier call answered")
