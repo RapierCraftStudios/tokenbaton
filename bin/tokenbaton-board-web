@@ -11684,13 +11684,19 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
             print("auto mode:", ex, file=sys.stderr, flush=True)
 
 
-def cop_history():
-    """the visible copilot conversation from its transcript, for a page reload"""
+def cop_transcript():
+    """the transcript of the conversation the copilot in context is in, or None"""
     sid = cop_state().get("sid")
     path = transcript_path(sid) if sid else None
     if TEST_MODE and sid:                    # a stand-in copilot may keep its transcript in the test home
         f = os.path.join(ACC, "test-transcripts", sid + ".jsonl")
         path = f if os.path.exists(f) else path
+    return path
+
+
+def cop_history():
+    """the visible copilot conversation from its transcript, for a page reload"""
+    path = cop_transcript()
     if not path:
         return []
     out, acts, ai_ = [], cop_acts_load(cop=cop_key()), 0
@@ -11742,8 +11748,7 @@ HIST_DIR = os.path.join(COP_DIR, "history")
 
 def _hist_key():
     """(copilot's file, [transcript, size, mtime]) of the copilot in context, or (.., None)"""
-    f, sid = os.path.join(HIST_DIR, (cop_key() or "main") + ".json"), cop_state().get("sid")
-    path = transcript_path(sid) if sid else None
+    f, path = os.path.join(HIST_DIR, (cop_key() or "main") + ".json"), cop_transcript()
     try:
         st = os.stat(path) if path else None
     except OSError:
