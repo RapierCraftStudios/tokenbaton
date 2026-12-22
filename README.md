@@ -184,6 +184,10 @@ One restart per 10 minutes at most, counted from the server's last start (`--for
 go live without one. Never move that checkout or restart `tokenbaton-board-web` by hand, and never restart it to measure
 something: `tests/perf/regress.sh` times a restart on a test instance. Test: `tests/deploy.py`.
 
+Speed suite: `tests/perf/all.sh`, before going live with a change to the scan, the replies, the page's idle work or a cache.
+Its `tests/perf/regress.sh` (a minute, on Legion) runs 30 stand-in sessions and fails when a scan's CPU, what a page is sent,
+the frames an idle page draws, the server's memory growth or the first answer after a restart goes over its budget.
+
 ## Keep the sessions alive across logouts
 
 A tmux server started from a terminal lives in that login's (or the desktop's) session scope, and tmux makes every
