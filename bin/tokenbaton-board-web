@@ -4132,13 +4132,113 @@ def exit_session(pid):
 
 
 def clear_input(pid, draft=""):
-    """empty Claude's input box, however many lines are in it: end of line, delete to its start, join the line above"""
-    rounds = max(3, draft.count("\n") + 3, len(draft) // 100 + 3)
-    args = []
-    for _ in range(min(rounds, 40)):
-        args += ["send-keys", "-t", pid, "C-e", ";", "send-keys", "-t", pid, "C-u", ";", "send-keys", "-t", pid, "BSpace", ";"]
-    board.tmux(*args[:-1])
-    time.sleep(0.12)
+    """empty Claude's input box, however much is in it, and see it empty: end of line, delete to its start, join the line
+    above, in small batches with a look after each. C-u takes one line as drawn (a wrapped text has many), and draft is
+    only the box's first line, so a count worked out from it left most of a long text there and the next send was typed
+    onto its end (live 2026-12-22 15:45, %22). One big batch is no way out: Claude Code reads a long burst of keys as a
+    paste and drops them all. Raises when the box won't empty. A screen that shows no Claude box (busy without one,
+    Codex, pi) gets the counted rounds, as before"""
+    up, down = ("C-e", "C-u", "BSpace"), ("C-k", "DC")
+    blind = -(-min(40, max(3, draft.count("\n") + 3, len(draft) // 100 + 3)) // CLEAR_BATCH)
+    end, last, same, n = time.time() + CLEAR_WAIT_S, None, 0, 0
+    while True:
+        args = []
+        for k in (up + (down if same >= 2 else ())) * CLEAR_BATCH:      # no progress: what is left is below the cursor
+            args += ["send-keys", "-t", pid, k, ";"]
+        board.tmux(*args[:-1])
+        n += 1
+        time.sleep(0.12)
+        box = claude_box(pid)
+        if box == "" or (box is None and n >= max(blind, CLEAR_BLIND if last else 0)):
+            return
+        same = same + 1 if box is not None and box == last else 0
+        last = box if box is not None else last
+        if time.time() >= end:
+            raise ValueError(f"not sent: {STAYED}: what was in it couldn't be cleared ({NOT_SUBMITTED})")
+
+
+CLEAR_BATCH, CLEAR_BLIND = 3, 8            # rounds per batch; batches when a box that was on screen went off it
+CLEAR_WAIT_S = float(os.environ.get("TOKENBATON_CLEAR_WAIT_S") or 10)
+STAYED = "text stayed in the input box"
+
+
+def claude_box(pid):
+    """all the text in Claude's input box, its wrapped lines joined: '' when it is empty or shows only a dim hint; None
+    when no Claude box is on screen (or it can't be read). send_look gives only the box's first line"""
+    try:
+        cap = board.tmux("capture-pane", "-p", "-e", "-t", pid).rstrip("\n").split("\n")
+    except Exception:                  # noqa: BLE001
+        return None
+    plain = [l.rstrip() for l in board.unlink(cap)]
+    while plain and not plain[-1]:
+        plain.pop()
+    if not plain or board.pi_prompt(plain) or board.codex_box(plain) or not board.input_box(plain):
+        return None
+    i = max(k for k, l in enumerate(plain) if l.startswith("❯"))
+    if "\x1b[2m" in cap[i] or "\x1b[0;2m" in cap[i]:
+        return ""
+    out = [plain[i][1:]]
+    for l in plain[i + 1:]:
+        if l.lstrip().startswith("─" * 8):
+            break
+        out.append(l)
+    return "\n".join(out).strip()
+
+
+def _squash(t):
+    return "".join(c for c in str(t or "") if c.isprintable() and not c.isspace())
+
+
+FOLDED_RE = re.compile(r"\[Pastedtext#\d+(?:\+\d+lines?)?\]")
+
+
+def box_holds(box, sent):
+    """what Claude's box (claude_box) holds, against the text of a send: '' empty; 'sent': that text and nothing before
+    it, or all of it folded as one '[Pasted text #N]'; 'mixed': that text together with other text; 'other'"""
+    b, t = _squash(box), _squash(sent)
+    if not b:
+        return ""
+    if not t or FOLDED_RE.fullmatch(b) or t.startswith(b) or b.startswith(t) or b[:16] == t[:16]:
+        return "sent"
+    return "mixed" if FOLDED_RE.search(b) or t[:24] in b or t[-24:] in b else "other"
+
+
+def box_arrived(pid, sent):
+    """before Enter: is the box holding the text and only it? Waits until the end of the text is there: an Enter that
+    comes while Claude still takes in a long burst is read as a new line in it. True also when no box can be seen;
+    else what is wrong: 'empty', 'mixed', 'other'"""
+    t0, tail = time.time(), _squash(sent)[-12:]
+    while True:
+        box = claude_box(pid)
+        if box is None:
+            return True
+        st = box_holds(box, sent)
+        b = _squash(box)
+        if st == "sent" and (tail in b or FOLDED_RE.fullmatch(b)):
+            return True
+        if time.time() - t0 >= TYPED_WAIT_S * (4 if st == "sent" else 1):
+            return True if st == "sent" else st or "empty"
+        time.sleep(0.04)
+
+
+def shown_prompts(pid, sent):
+    """how many times the conversation on screen, above the input box, shows this text as a prompt sent ('❯ …')"""
+    try:
+        plain = [l.rstrip() for l in board.unlink(board.tmux("capture-pane", "-p", "-e", "-t", pid).split("\n"))]
+    except Exception:                  # noqa: BLE001
+        return 0
+    t, at = _squash(sent), [i for i, l in enumerate(plain) if l.startswith("❯")]
+    n = 0
+    for i in at[:-1] if board.input_box([l for l in plain if l]) else ():
+        b = _squash(plain[i][1:])
+        n += bool(b) and (b[:24] == t[:24] or (len(b) >= min(len(t), 8) and t.startswith(b)))
+    return n
+
+
+def hook_turn(pid, since):
+    """tokenbaton-hook noted this pane going to work at or after since (UserPromptSubmit): a turn started"""
+    st = board.hook_states().get(pid)
+    return bool(st and st[0] == "busy" and st[1].timestamp() >= int(since))
 
 
 # ── delivering a send (2026-12-19, the 09:39 crossed sends): one at a time per pane, the whole step (clear the box,
@@ -4286,24 +4386,37 @@ def _type_text(s, text, enter, hold):
         if codex:                      # Codex takes an option's number as its key; an Enter after it would be typed on
             board.tmux("send-keys", "-t", s.id, text.strip()); kick(s.id); return
         board.send(s, text); kick(s.id); return
-    clear_input(s.id, s.draft or "x")
-    if "\n" in text:                   # paste, so newlines don't submit early
-        board.paste(s.id, text)        # its own buffer; raises if it didn't go in (it used to fail silently)
-        time.sleep(0.15)
-    else:
-        board.tmux("send-keys", "-t", s.id, *board.lit(text))      # no shared state; typed_in sees it didn't arrive
-    if enter and not typed_in(s.id):
-        # live 09:39: a paste that never arrived, then Enter on the empty box, still read as 'sent'
-        raise ValueError(f"not sent: the text never showed up in its input box ({NOT_SUBMITTED})")
+    for again in (False, True):
+        clear_input(s.id, s.draft or "x")
+        if "\n" in text:               # paste, so newlines don't submit early
+            board.paste(s.id, text)    # its own buffer; raises if it didn't go in (it used to fail silently)
+            time.sleep(0.15)
+        else:
+            board.tmux("send-keys", "-t", s.id, *board.lit(text))      # no shared state; typed_in sees it didn't arrive
+        if not enter:
+            break
+        got = box_arrived(s.id, text) if not codex else True if typed_in(s.id) else "empty"
+        if got is True:
+            break
+        if got == "empty":
+            # live 09:39: a paste that never arrived, then Enter on the empty box, still read as 'sent'
+            raise ValueError(f"not sent: the text never showed up in its input box ({NOT_SUBMITTED})")
+        # other text is in the box with it (keys a stalled Claude took in only now): never submit the mix
+        if again:
+            raise ValueError(f"not sent: {STAYED}: other text is still there with it ({NOT_SUBMITTED})")
+        print(f"type: {s.id}: its box holds other text too ({got}); clearing it and typing once more", flush=True)
     if enter:
         was_busy = s.state == "busy"
         mark = transcript_mark(s.id)       # where its transcript ends now: a user turn after it confirms the send
+        # a prompt to Claude counts as sent once its turn started (or it was queued in a running one). Not a slash
+        # command, which may start none, nor Codex and pi, whose box emptying is the sign. Taken before Enter
+        turn = None if codex or text.lstrip()[:1] in "/!#" else (time.time(), shown_prompts(s.id, text))
         # Codex reads an Enter that comes right after fast typing as part of a paste, a new line instead of a send
         # (seen live on 0.177.4): it gets a pause first
         time.sleep(CODEX_ENTER_S if codex else 0.05)
         board.tmux("send-keys", "-t", s.id, "Enter")
         ends = text.strip().split(" ")[0] in EXIT_CMDS
-        if not send_confirmed(s.id, was_busy, EXIT_CONFIRM_S if ends else None, ends, sent=text, mark=mark):
+        if not send_confirmed(s.id, was_busy, EXIT_CONFIRM_S if ends else None, ends, sent=text, mark=mark, turn=turn):
             # live 2026-12-14: a send card said 'sent' while its text sat in the box unsubmitted (the Enter was lost)
             if not claude_here(s.id):
                 # Claude exited between the look and now: what follows it in the pane (tokenbaton's "[Enter] continue
@@ -4315,24 +4428,30 @@ def _type_text(s, text, enter, hold):
             # and 18 background tasks: no box drawn, the card failed while the prompt had gone in): look again, with
             # backoff, for up to SEND_UNKNOWN_S, and say 'unconfirmed' if nothing settles it
             box, busy_now = _send_look_safe(s.id)
-            if busy_now or not still_in_box(box, text):
+            held = _still_held(s.id, box, text, turn)
+            if busy_now or not held:
                 why = _not_settled(box, busy_now)
                 print(f"type: {s.id}: not confirmed yet and {why}: no second Enter; looking again "
                       f"(up to {SEND_UNKNOWN_S:g}s)", flush=True)
-                end = time.time() + SEND_UNKNOWN_S
+                # an idle, empty box says the text left it: its turn shows at once or not at all
+                unknown = min(SEND_UNKNOWN_S, SEND_RECHECK_S) if box == "" and not busy_now else SEND_UNKNOWN_S
+                end = time.time() + unknown
                 step = SEND_RECHECK_S
                 while True:
-                    if send_confirmed(s.id, was_busy, min(step, max(0.0, end - time.time())), ends, sent=text, mark=mark):
+                    if send_confirmed(s.id, was_busy, min(step, max(0.0, end - time.time())), ends, sent=text, mark=mark,
+                                      turn=turn):
                         kick(s.id); return
                     if not claude_here(s.id):
                         kick(s.id); return
                     box, busy_now = _send_look_safe(s.id)
-                    if box is not None and not busy_now and still_in_box(box, text):
+                    if box is not None and not busy_now and _still_held(s.id, box, text, turn):
                         break              # an idle box still holding the text: the Enter was lost after all
                     why = _not_settled(box, busy_now)
                     if time.time() >= end:
+                        if send_confirmed(s.id, was_busy, 0, ends, sent=text, mark=mark, turn=turn):
+                            kick(s.id); return     # it went in while this last look ran (a slow machine)
                         kick(s.id)
-                        raise ValueError(f"unconfirmed: typed and Enter pressed once, but in {SEND_UNKNOWN_S:g}s "
+                        raise ValueError(f"unconfirmed: typed and Enter pressed once, but in {unknown:g}s "
                                          f"nothing showed it went in or that it didn't ({why}, and no new message in its "
                                          "transcript); Enter was not pressed again (it could submit something else). "
                                          "Look at the session before sending it again")
@@ -4340,9 +4459,9 @@ def _type_text(s, text, enter, hold):
             print(f"type: {s.id}: Enter didn't submit; pressing it once more", flush=True)
             board.tmux("send-keys", "-t", s.id, "Enter")
             if not send_confirmed(s.id, was_busy, max(SEND_RECHECK_S, EXIT_CONFIRM_S if ends else 0), ends, sent=text,
-                                  mark=mark):
+                                  mark=mark, turn=turn):
                 kick(s.id)
-                raise ValueError("typed into its input box, but not submitted: Enter was pressed twice and the text is still there")
+                raise ValueError(f"{STAYED}: typed, but not submitted (Enter was pressed twice)")
     kick(s.id)
 
 
@@ -4361,8 +4480,16 @@ def _send_look_safe(pid):
         return None, True
 
 
+def _still_held(pid, box, sent, turn):
+    """the box still holds the text sent, and only it (box: send_look's first line): Enter may be pressed once more"""
+    if not turn or box is None:
+        return still_in_box(box, sent)
+    return box_holds(claude_box(pid), sent) == "sent"
+
+
 def _not_settled(box, busy):
     return ("its input box isn't showing" if box is None else "it is working" if busy
+            else "its input box is empty, but no turn started" if not box
             else "its input box holds something else")
 
 
@@ -4531,17 +4658,27 @@ def send_gone(pid):
     return not (ppid and (board.runs_claude(ppid) or board.agent_of(ppid)[0] is not None))
 
 
-def send_confirmed(pid, was_busy, wait=None, ends=False, sent=None, mark=None):
+def send_confirmed(pid, was_busy, wait=None, ends=False, sent=None, mark=None, turn=None):
     """after Enter: the text left the input box (empty, or something other than the text sent), or a session that was
     not working went to work, or Claude's UserPromptSubmit hooks are running (the text stays in the box until they
     finish), or Claude exited (the pane closed, its window went away). Polls for wait seconds. ends: the text was
     /exit, so Claude leaving confirms it at once; otherwise Claude must stay gone until the wait ends (a restart for an
     account switch comes back). mark (transcript_mark before Enter): a user turn with the text in the transcript after
-    it confirms the send whatever the screen shows"""
+    it confirms the send whatever the screen shows. turn (Claude prompts: when Enter was pressed, and
+    shown_prompts before it): the text leaving the box is not enough. Its turn must be seen: the session at work, the
+    prompt in the conversation on screen, the hook or the transcript. A box starting with
+    other text once read as 'the text left it' while the text sat at that text's end (live 2026-12-22, c:056a8d3422)"""
     end = time.time() + (SEND_CONFIRM_S if wait is None else wait)
+    late = time.time() + 1
     while True:
         if mark and sent is not None and sent_in_transcript(mark, sent):
             return True
+        if turn and ((not was_busy and hook_turn(pid, turn[0])) or shown_prompts(pid, sent) > turn[1]):
+            return True
+        if turn and not mark and time.time() >= late:  # a session's first prompt creates its transcript (a slow look)
+            m, late = transcript_mark(pid), time.time() + 1
+            if m and sent_in_transcript((m[0], 0), sent, since=turn[0] - 1):
+                return True
         try:
             if not claude_here(pid):
                 if ends or time.time() >= end:
@@ -4555,6 +4692,12 @@ def send_confirmed(pid, was_busy, wait=None, ends=False, sent=None, mark=None):
                 text = "?"                 # working before and after, no box: the screen tells nothing (the transcript can)
             elif text and submit_hooks_running(board.tmux("capture-pane", "-p", "-e", "-t", pid).rstrip("\n").split("\n")):
                 return True
+            elif turn and text is not None:
+                st = box_holds(claude_box(pid), sent)
+                if busy and (st in ("", "other") or (st == "sent" and not was_busy)):
+                    return True            # at work, and the text left the box (or its hooks hold it there)
+                text = "?"                 # idle, or the text is still in the box
+                busy = False
             elif text and sent is not None and not still_in_box(text, sent):
                 return True                # the box holds something else now: the text sent left it
         except Exception as e:             # noqa: BLE001  a pane we can't read: don't press Enter into it again
@@ -9148,6 +9291,7 @@ def dec_panes_gone(pids):
 
 
 _dec_panes_c = {}
+DEC_FAILED_S = 6 * 3600         # a send that failed stays in the tray this long, with its reason, to send again or dismiss
 DEC_PROMPT_GONE_S = 8           # a key card's prompt has been off the screen this long before the card expires
 
 
@@ -9184,7 +9328,8 @@ def _decisions_build(sessions_now, now):
     rtd = {k: v for k, v in st["retired"].items() if now - v.get("t", 0) < DEC_STRUCK_S}
     struck = [x for x in S.recent(now - DEC_STRUCK_S) if x["kind"] == "card" and x["status"] in ("superseded", "retracted")
               and now - (x["resolved_at"] or 0) < DEC_STRUCK_S and not x["body"].get("q")]
-    pcards = S.pending(kind="card")
+    pcards = S.pending(kind="card") + [x for x in S.recent(now - DEC_FAILED_S) if x["kind"] == "card" and x["status"] == "failed"
+                                       and x["body"].get("do") == "send" and now - (x["done_at"] or 0) < DEC_FAILED_S]
     cwds = panes_info() if any(x["body"].get("do") == "exit" for x in pcards) else {}
     gone = dec_panes_gone({t_ for x in pcards for t_ in (str(x["body"].get("to") or ""), str(x["body"].get("target") or ""))
                            if re.fullmatch(r"%\d+", t_)} - set(live))   # tmux's word, not the list's
@@ -9197,7 +9342,7 @@ def _decisions_build(sessions_now, now):
         if a.get("q"):                                 # an ask's option card: it runs with the answer
             continue
         iid, t, first = x["id"], x["body"].get("_turn") or x["raised_at"], x["body"].get("_first") or x["raised_at"]
-        to, pend = str(a.get("to") or ""), x["status"] == "pending"
+        to, pend, failed = str(a.get("to") or ""), x["status"] in ("pending", "failed"), x["status"] == "failed"
         r = st["retired"].get(iid)
         if pend and r and iid not in rtd and not r.get("learned"):
             continue
@@ -9211,7 +9356,7 @@ def _decisions_build(sessions_now, now):
             pass                                     # auto-approved by a learned class: its note shows for a minute
         elif pend and wk:
             wt, wid, wi, wa = min(wk, key=lambda w: w[0])
-            if wa.get("done") or wa.get("dismissed") or wa.get("auto") in ("queued", "page", "done", "undone", "claimed"):
+            if wa.get("dismissed") or not failed and (wa.get("done") or wa.get("auto") in ("queued", "page", "done", "undone", "claimed")):
                 continue                               # it ran, was undone, or is about to run by itself
             card.update(wake=wid, wi=wi)
             held = str(wa.get("why_not") or "") if wa.get("dec") else ""      # auto-approved, but it didn't run: back here
@@ -9237,7 +9382,8 @@ def _decisions_build(sessions_now, now):
               "title": a.get("title") or (str(a.get("why") or "")[:140]) or f"{a.get('do')} {what}"[:140],
               "what": what[:160], "src": "copilot", "to": to, "status": x["status"],
               **({"pcop": a["pcop"], "proj": a.get("proj", "")} if a.get("pcop") else {"pcop": x["copilot"]} if x["copilot"] else {}),
-              **({"held": held[:160]} if held else {}),
+              **({"held": held[:160]} if held and not failed else {}),
+              **({"failed": (x["reason"] or "it didn't run")[:300]} if failed else {}),
               **({"key": str(a["key"])[:60]} if a.get("key") and a.get("do") != "key" else {}),
               **({"target": (meta.get(to, {}).get("label") or s.title)[:60]} if s else {})}
         if x["replaces"]:
@@ -12197,7 +12343,7 @@ def idle_cards(now=None):
         return memo[1]
     out = {}
     for it in d.get("items", []) + d.get("later", []):
-        if it.get("retired") or it.get("kind") not in ("approval", "question"):
+        if it.get("retired") or it.get("failed") or it.get("kind") not in ("approval", "question"):
             continue
         cd = it.get("card") or {}
         to = next((str(v) for v in (it.get("to"), cd.get("to"), cd.get("id")) if re.fullmatch(r"%\d+", str(v or ""))), "")
@@ -13984,7 +14130,7 @@ def learn_sweep(now=None):
     dec = decisions_public()
     n, seen, held, ran = 0, 0, [], []
     for it in dec.get("items", []):
-        if it.get("kind") != "approval" or it.get("retired") or now - it.get("turn", 0) > LEARN_FRESH:
+        if it.get("kind") != "approval" or it.get("retired") or it.get("failed") or now - it.get("turn", 0) > LEARN_FRESH:
             continue
         c = dict(it["card"])
         seen += 1

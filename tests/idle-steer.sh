@@ -17,7 +17,7 @@ ok = lambda c, msg: (print(("PASS " if c else "FAIL ") + msg), c or fails.append
 calls = []
 m.board.tmux = lambda *a: calls.append(a) or ""
 m.kick = lambda pid: None
-m.type_text = lambda s, text, enter: calls.append(("type", s.id, text))
+m.type_text = lambda s, text, enter, **k: calls.append(("type", s.id, text))
 ago = lambda sec: datetime.datetime.now() - datetime.timedelta(seconds=sec)
 A = types.SimpleNamespace(id="%1", state="idle", since=ago(200), body=["● Done. Want me to open the PR?"], title="Auth refactor", job="")
 B = types.SimpleNamespace(id="%2", state="job", since=ago(10), body=["● Waiting on the CI run"], title="CI drain", job="the CI run")

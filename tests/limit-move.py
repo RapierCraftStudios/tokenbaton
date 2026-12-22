@@ -305,7 +305,7 @@ class ExitPane:
     """a pane sent /exit: Claude stays up for `exit_after` seconds after the first Enter (its shutdown), showing the box
     with /exit, then exits leaving that frame and tokenbaton's prompt; gone=True: the pane/window closes instead"""
     def __init__(self, exit_after=0.0, gone=False):
-        self.enters, self.t, self.exit_after, self.gone = 0, None, exit_after, gone
+        self.enters, self.t, self.exit_after, self.gone, self.box = 0, None, exit_after, gone, ""
 
     def exited(self):
         return self.t is not None and time.time() - self.t >= self.exit_after
@@ -314,8 +314,10 @@ class ExitPane:
         if a[0] == "send-keys" and a[-1] == "Enter":
             self.enters += 1
             self.t = self.t or time.time()
+        elif a[0] == "send-keys" and "-l" in a:
+            self.box = a[-1]
         elif a[0] == "capture-pane":
-            return "" if (self.gone and self.exited()) else EXITED if self.exited() else LIVE_EXIT
+            return "" if (self.gone and self.exited()) else EXITED if self.exited() else LIVE_EXIT.replace("/exit", self.box)
         elif a[0] == "display-message":
             return "" if (self.gone and self.exited()) else "999\n" if self.exited() else "4242\n"
         return ""
@@ -396,10 +398,17 @@ p = Pane([(RESCOPE[:58], True)])
 err = send_err(p, RESCOPE)
 check("idle before, working after with the (wrapped) text still in the box: submitted, one Enter",
       not err and p.enters == 1, (err, p.enters))
+p = Pane([("", True)])
+err = send_err(p, RESCOPE)
+check("the box empty after Enter and Claude at work: submitted, one Enter", not err and p.enters == 1, (err, p.enters))
 p = Pane([("", False)])
 err = send_err(p, RESCOPE)
-check("the box empty after Enter: submitted, one Enter", not err and p.enters == 1, (err, p.enters))
-p = Pane([("a note the user started typing", False)])
+check("the box empty after Enter but no turn started: not 'sent' (unconfirmed), one Enter",
+      "unconfirmed" in err and "no turn started" in err and p.enters == 1, (err, p.enters))
+p = Pane([("", False)])
+err = send_err(p, "/clear")
+check("a slash command starts no turn: the emptied box is enough", not err and p.enters == 1, (err, p.enters))
+p = Pane([("a note the user started typing", True)])
 err = send_err(p, RESCOPE)
 check("the box holds other text after Enter: the sent text left it; no Enter submits the other text",
       not err and p.enters == 1, (err, p.enters))
