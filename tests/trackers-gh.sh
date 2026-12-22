@@ -52,7 +52,7 @@ m.track_apply(blk({"do": "untrack", "id": "old"}))
 PR = {"RapierCraftStudios/AlterLab#44037": {"state": "OPEN", "title": "Deploy", "isDraft": False, "roll": "PENDING", "ctx": []},
       "RapierCraftStudios/AlterLab#44038": {"state": "OPEN", "title": "Docs", "isDraft": False, "roll": None, "ctx": []}}
 RUN = {"RapierCraftStudios/AlterLab#555": {"status": "in_progress", "conclusion": None, "name": "CI", "run_attempt": 1}}
-calls = []
+calls, ISS = [], {}
 
 def fake(args, timeout=30):
     calls.append(args[1] if args[1] != "graphql" else "graphql")
@@ -68,6 +68,11 @@ def fake(args, timeout=30):
             else:
                 data[al] = None
         return {"data": data}
+    if "/issues/" in args[1]:
+        j = ISS.get(args[1])
+        if j is None: raise RuntimeError("gh: Not Found (HTTP 404)")
+        if j == "down": raise RuntimeError("gh: error connecting to api.github.com")
+        return dict(j)
     repo, n = args[1].split("/actions/runs/"); r = RUN[repo[len("repos/"):] + "#" + n]
     return dict(r)
 REAL_CALL, m._tgh_call = m._tgh_call, fake
@@ -204,13 +209,38 @@ ok("Org/app#1" not in r_ and r_["Org/none#2"] is m.TGH_MISSING, "a PR read with 
 ok(m.asks_look("pr", "Org/none#2") is None, "the asks ledger's look at a PR that does not exist: no facts")
 m._tgh_who.v = "trackers"; m.track_gh_fetch_prs(["Org/none#2"]); del m._tgh_who.v
 s_ = m.track_gh_stats()
-ok(s_ == {"trackers": {"calls_10m": 1, "failed_10m": 1}, "asks": {"calls_10m": 3, "failed_10m": 3}}, f"gh calls counted per caller for /api/perf {s_}")
+ok(s_ == {"trackers": {"calls_10m": 1, "failed_10m": 1}, "asks": {"calls_10m": 4, "failed_10m": 4}}, f"gh calls counted per caller for /api/perf {s_}")
 m.track_apply(blk({"do": "track", "id": "k9", "title": "Run gone", "links": {"runs": ["Org/none#77"]}}))
 now = time.time()
 for x in (0, 1000, 2000, 4000): m.track_gh_tick(now + x)
 ok(json.load(open(m.TRACK_GH_F))["run:org/none#77"]["gap"] == 1920, "a run answering 404 backs off past the 10 min cap")
 m.subprocess.run, m._tgh_call = real_run, fake
 m.track_apply(blk({"do": "untrack", "id": "k9"}))
+
+# an issue linked as a PR ('#N' always read as one; live: AlterLab #44865): asked once, stored as an issue, not polled
+m._tgh_call = fake_missing = lambda args, timeout=30: fake(args, timeout) if args[1] != "graphql" else miss(args, timeout)
+def miss(args, timeout):
+    j = fake(args, timeout); al = [a for a, v in j["data"].items() if v is None]
+    if al: raise m.TghError("gh: Could not resolve to a PullRequest", {**j, "errors": [{"type": "NOT_FOUND", "path": [a, "pullRequest"]} for a in al]})
+    return j
+IC = "repos/Org/iss/issues/%d"
+ISS[IC % 5], ISS[IC % 7] = {"state": "open"}, "down"
+PR["Org/iss#6"] = {"state": "OPEN", "title": "Six", "isDraft": False, "roll": None, "ctx": []}
+m.track_apply(blk({"do": "track", "id": "k11", "title": "Issues", "links": {"prs": ["Org/iss#5", "Org/iss#6", "Org/iss#7", "Org/iss#8"]}}))
+ti = time.time(); calls.clear(); m.track_gh_tick(ti)
+U = lambda kind, n: f"https://github.com/Org/iss/{kind}/{n}"
+ok(K("k11")["links"]["urls"] == [U("issues", 5)] and K("k11")["links"]["prs"] == [U("pull", n) for n in (6, 7, 8)], f"the issue's link becomes an issue link; the PR and the unknown ones stay {K('k11')['links']}")
+ok(calls == ["graphql"] + [IC % n for n in (5, 7, 8)], f"one look per number that is no PR {calls}")
+ISS[IC % 7] = {"state": "closed"}; calls.clear(); m.track_gh_tick(ti + 1000)
+ok(IC % 7 in calls and IC % 8 not in calls and U("issues", 7) in K("k11")["links"]["urls"], "GitHub was down: asked again; a number that is neither isn't")
+m.track_apply(blk({"do": "track", "id": "k11", "links": {"prs": ["Org/iss#5"]}})); calls.clear(); m.track_gh_tick(ti + 1001)
+ok(not calls and K("k11")["links"]["urls"].count(U("issues", 5)) == 1 and U("pull", 5) not in K("k11")["links"]["prs"], "linked as a PR again: put right with no call")
+m.track_apply(blk({"do": "track", "id": "k11", "unlink": {"prs": ["Org/iss#5"]}}))
+ok(U("issues", 5) not in K("k11")["links"]["urls"] and U("issues", 7) in K("k11")["links"]["urls"], "unlink '#N' removes the issue's link")
+ok(m.track_links({"prs": [U("issues", 9)]}) == {**{x: [] for x in m.TRACK_LINKS}, "urls": [U("issues", 9)]}, "an issue URL under prs is a plain link")
+m._asks_look_cache.clear(); calls.clear()
+ok(m.asks_look("pr", "Org/iss#5") == {"issue": "open"} and m.asks_look("pr", "Org/iss#8") is None, "the ledger's look: an issue's state; neither: no facts")
+m.track_apply(blk({"do": "untrack", "id": "k11"})); m._tgh_call = fake
 
 # stale trackers: their links are not polled
 PR["Org/back#4"] = {"state": "OPEN", "title": "Back", "isDraft": False, "roll": None, "ctx": []}

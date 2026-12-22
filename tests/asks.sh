@@ -128,6 +128,15 @@ facts[("issue", "Org/app#5")] = {"state": "open"}
 m.asks_tick(time.time() + 300)
 m.asks_tick(time.time() + 360)
 ok(X(kids[2])["state"] == "done" and X(kids[3])["state"] == "doing", "line:aN → wakes when that line is done")
+# '#44865' given as a PR is an issue: proof as an issue is, stored as one; a wait on it ends when it closes
+facts[("pr", "Org/app#44865")] = {"issue": "open"}
+v, why, ex = A.proof_verdict({"url": "https://github.com/Org/app/pull/44865"}, look)
+ok(v == "ok" and "issue Org/app#44865 filed" in why, "an issue number given as a PR passes as an issue")
+i0 = A.apply(L, {"new": "file the census issue", "holder": "copilot"}, "copilot", m.asks_alive)["id"]
+A.apply(L, {"id": i0, "state": "done", "proof": "Org/app#44865"}, "copilot", m.asks_alive); m.asks_tick(time.time() + 365)
+ok(X(i0)["state"] == "done" and [(p["url"], p["kind"]) for p in X(i0)["proof"]] == [("https://github.com/Org/app/issues/44865", "issue")], "stored as an issue link")
+c = A.parse_until("pr:Org/app#44865")
+ok(not A.cond_met(c, look, 0)[0] and A.cond_met(c, lambda k, key: {"issue": "closed"}, 0)[0], "a wait on it ends when the issue closes")
 facts[("host", "main-pc")] = {"up": False}
 A.apply(L, {"id": kids[3], "state": "waiting", "until": "host:main-pc"}, "copilot", m.asks_alive)
 m.asks_tick(time.time() + 400)

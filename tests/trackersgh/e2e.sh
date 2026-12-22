@@ -11,7 +11,7 @@ cd "$(dirname "$0")/../.."
 I="${TRACKERSGH_INSTANCE:-trackersgh}"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="trackersgh e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
-export TOKENBATON_BOARD_AUTOLABEL=0
+export TOKENBATON_BOARD_AUTOLABEL=0 TOKENBATON_ASKS_LOOP=0      # the ledger binds new trackers ~30 s in: a write of its own
 PORT="${TRACKERSGH_PORT:-7497}" H="$TOKENBATON_TEST_HOME"
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
 G="$(mktemp -d)"; mkdir -p "$G/bin"

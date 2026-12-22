@@ -155,6 +155,15 @@ if mode == "scenario":
     until(lambda: note("k4", "required checks green"), "required green noted")
     ok(trackers()["k4"]["status"] == "on track", "required green again -> status back, release-gate still red")
 
+    # an issue linked as '#N' (read as a PR): asked once, then an issue link that is not polled
+    state(lambda s: s.update(issues={"Acme/app#12": {"state": "open"}}))
+    seed([{"do": "track", "id": "k5", "title": "Issue 12", "status": "on track", "links": {"prs": ["Acme/app#12"]}}])
+    links = lambda: trackers().get("k5", {}).get("links", {})
+    until(lambda: links().get("urls") == ["https://github.com/Acme/app/issues/12"], "the link becomes an issue link")
+    ok(not links().get("prs") and len(calls("issue")) == 1, f"an issue linked as a PR: put right after one look ({links()})")
+    time.sleep(1); n12 = sum("number: 12)" in c[2] for c in calls("graphql")); time.sleep(3)
+    ok(sum("number: 12)" in c[2] for c in calls("graphql")) == n12 and len(calls("issue")) == 1, "and it is not polled as a PR again")
+
 elif mode == "perf":
     rounds = int(sys.argv[5]) if len(sys.argv) > 5 else 5
     init_state(); seed()

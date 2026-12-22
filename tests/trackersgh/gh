@@ -11,18 +11,26 @@ def log(kind, what):
 if a[:2] == ["api", "graphql"]:
     q = next((x[6:] for x in a if x.startswith("query=")), "")
     log("graphql", q.replace("\n", " "))
-    out = {}
+    out, gone = {}, []
     for m in re.finditer(r'(p\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ pullRequest\(number: (\d+)\)', q):
         pr = st["prs"].get(f"{m.group(2)}/{m.group(3)}#{m.group(4)}")
         if not pr:
             out[m.group(1)] = {"pullRequest": None}
+            gone.append({"type": "NOT_FOUND", "path": [m.group(1), "pullRequest"], "message": "Could not resolve to a PullRequest"})
             continue
         roll = None
         if pr.get("rollup"):
             roll = {"state": pr["rollup"], "contexts": {"nodes": pr.get("contexts", [])}}
         out[m.group(1)] = {"pullRequest": {"state": pr["state"], "title": pr["title"], "isDraft": False,
                                            "commits": {"nodes": [{"commit": {"statusCheckRollup": roll}}]}}}
-    print(json.dumps({"data": out}))
+    print(json.dumps({"data": out, **({"errors": gone} if gone else {})}))
+    if gone:                                    # as the real gh: exit 1, the data it could read still on stdout
+        sys.exit("gh: Could not resolve to a PullRequest")
+elif len(a) == 2 and a[0] == "api" and (m := re.fullmatch(r"repos/([^/]+/[^/]+)/issues/(\d+)", a[1])):
+    log("issue", a[1])
+    if f"{m.group(1)}#{m.group(2)}" not in st.get("issues", {}):
+        sys.exit("gh: Not Found (HTTP 404)")
+    print(json.dumps(st["issues"][f"{m.group(1)}#{m.group(2)}"]))
 elif len(a) == 2 and a[0] == "api" and (m := re.fullmatch(r"repos/([^/]+/[^/]+)/actions/runs/(\d+)", a[1])):
     log("run", a[1])
     r = st["runs"].get(f"{m.group(1)}#{m.group(2)}")

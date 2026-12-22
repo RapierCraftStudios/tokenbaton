@@ -565,11 +565,14 @@ def baton_set(L, lid, fn_x, text, now=None, touch=True):
 
 def proof_verdict(p, look):
     """one proof link → ("ok"|"pending"|"failed"|"stale", why, extra). look(kind, key_or_url) gives GitHub/HTTP facts:
-      pr  {"state": OPEN|MERGED|CLOSED}       run {"status", "conclusion", "newer": run id or None}
+      pr  {"state": OPEN|MERGED|CLOSED}, or {"issue": state} when that number is an issue's
+           run {"status", "conclusion", "newer": run id or None}
       issue {"state"}  commit, local {"exists", "on_default": bool}  page {"code": int}"""
     k, key = gh_key(p["url"])
     if k == "pr":
         j = look("pr", key)
+        if (j or {}).get("issue"):                 # the number is an issue's, not a PR's
+            return "ok", f"issue {key} filed", {"issue": key}
         st = (j or {}).get("state", "").upper()
         if st == "MERGED":
             return "ok", f"PR {key} merged", None
@@ -612,7 +615,10 @@ def cond_met(c, look, now):
     if k == "time":
         return now >= c["at"], c["text"]
     if k == "pr":
-        st = ((look("pr", c["key"]) or {}).get("state") or "").upper()
+        j = look("pr", c["key"]) or {}
+        if j.get("issue"):
+            return j["issue"].upper() == "CLOSED", f"issue {c['key']} {j['issue'].lower()}"
+        st = (j.get("state") or "").upper()
         return st in ("MERGED", "CLOSED"), f"PR {c['key']} " + (st.lower() or "?")
     if k == "run":
         j = look("run", c["key"]) or {}
@@ -707,6 +713,9 @@ def _proof_apply(L, lid, url, v, why, extra, now, wakes):
             return False
         was = (p.get("status"), y["state"])
         p.update(status={"ok": "ok", "pending": "pending", "failed": "failed", "stale": "stale"}[v], why=why, checked=now)
+        if v == "ok" and extra and extra.get("issue"):       # stored as what it is
+            p.update(url=gh_url("issue", extra["issue"]), kind="issue")
+            y["proof"] = [q for q in y["proof"] if q is p or q["url"] != p["url"]]
         if v == "ok" and y.get("want_done"):
             y["state"], y["until"] = "done", None
             y.pop("want_done", None)

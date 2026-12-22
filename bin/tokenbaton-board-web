@@ -14027,6 +14027,9 @@ def _gh_fix_url(u, slugs):
     return f"https://github.com/{hit[0]}/{m.group(3)}/{m.group(4)}" if len(set(hit)) == 1 else u
 
 
+GH_ISSUE_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/issues/\d+", re.I)
+
+
 def track_links(raw, slugs=()):
     """links as the copilot wrote them → {kind: [values]}: session ids, task ids, watch ids, http(s) URLs.
     'owner/repo#N' becomes a PR (or run) URL, also under urls (as a PR); 'repo#N' and '#N' take the owner/repo of a
@@ -14062,6 +14065,8 @@ def track_links(raw, slugs=()):
                 ok = re.match(r"https?://[^\s\"'<>]+$", x)
                 if ok:
                     x = _gh_fix_url(x, slugs)
+                    if kk == "prs" and GH_ISSUE_RE.match(x):     # an issue's own URL: a link, never polled as a PR
+                        kk = "urls"
                 if ok and x not in out[kk]:
                     out[kk].append(x)
                 continue
@@ -14255,6 +14260,8 @@ def track_one(a, now=None):
             raise ValueError('unlink must be {"sessions": [...], "tasks": [...], "watches": [...], "prs": [...], "runs": [...]}')
         old_k = next((k for k in trackers()["trackers"] if k["id"] == tid), None)
         unlink = track_links(raw, track_slugs((old_k or {}).get("links", {}).get("sessions", [])))
+        iss = [u.replace("/pull/", "/issues/") for u in unlink["prs"] + unlink["urls"]]      # '#N' of an issue: its link too
+        unlink["prs"], unlink["urls"] = unlink["prs"] + iss, unlink["urls"] + iss
         for x in ("prs", "runs", "urls"):          # a PR or run matches whichever way it was written (URL or owner/repo#N)
             unlink[x] = {_gh_key(u) for u in unlink[x]} | {u.lower() for u in unlink[x]}
     res = {}
@@ -14775,6 +14782,33 @@ def track_on_gh(key, text, effect, now=None, only=None):
     return _track_auto(match, text, st if effect else None, f"gh:{key[1]}:{_tgh_seq[0]}", now)
 
 
+def track_gh_is_issue(key):
+    """a number that is no PR: is it an issue? True, False (neither), or None when GitHub could not be asked"""
+    repo, n = key.split("#")
+    try:
+        j = _tgh_call(["api", f"repos/{repo}/issues/{n}"])
+        return bool(j.get("state")) and not j.get("pull_request")
+    except Exception as ex:
+        print("tracker gh:", ex, file=sys.stderr, flush=True)
+        return False if re.search(r"HTTP (404|410)", str(ex)) else None
+
+
+def track_gh_to_issues(keys):
+    """links to these PRs ('owner/repo#n', lowercased) that are really issues become issue links (under urls)"""
+    def up(d):
+        for k in d["trackers"]:
+            L = k.get("links", {})
+            bad = [(x, u) for x in ("prs", "runs", "urls") for u in L.get(x, [])
+                   if _gh_key(u)[0] == "pr" and _gh_key(u)[1].lower() in keys]
+            for x, u in bad:
+                repo, n = _gh_key(u)[1].split("#")
+                L[x].remove(u)
+                v = f"https://github.com/{repo}/issues/{n}"
+                if v not in L.setdefault("urls", []):
+                    L["urls"].append(v)
+    trackers(up)
+
+
 def track_gh_tick(now=None):
     """one pass: due links fetched (shared), changes noted. Returns the number of gh calls made"""
     now = now or time.time()
@@ -14793,6 +14827,8 @@ def track_gh_tick(now=None):
 
         def is_due(x):
             e = st.get(f"{x[0]}:{x[1]}", {})
+            if e.get("issue"):                                  # known to be an issue: its link is put right below
+                return False
             if _tgh_final(x[0], e.get("snap")):                 # over: asked at once for a tracker new to it, and a run
                 if linkers[x] - set(e.get("told", [])):         # slowly for good (a rerun)
                     return True
@@ -14830,6 +14866,11 @@ def track_gh_tick(now=None):
             if new is None or new is TGH_MISSING:               # not there: down to once a day; gh failed: every 10 min
                 gap = min(gap * 2, TRACK_GH_GONE) if new else max(gap, min(gap * 2, TRACK_GH_MAX * 2))
                 e.update(next=now + gap, gap=gap, err=e.get("err", 0) + 1)
+                if new and k == "pr" and "issue" not in e:      # no such PR: asked once whether it is an issue
+                    calls += 1
+                    is_issue = track_gh_is_issue(v)
+                    if is_issue is not None:
+                        e["issue"] = is_issue
                 continue
             old = e.get("snap")
             linked = sorted(linkers[(k, v.lower())])
@@ -14846,6 +14887,9 @@ def track_gh_tick(now=None):
             if k == "run" and _tgh_final(k, new):
                 gap = max(gap, TRACK_GH_RERUN)
             e.update(next=now + gap, gap=gap, err=0, told=sorted(told))
+        issues = {x[1] for x in keys if x[0] == "pr" and st.get(f"pr:{x[1]}", {}).get("issue")}
+        if issues:                                             # also one linked as a PR again later: no call for it
+            _track_hook(track_gh_to_issues, issues)
         for x, (k, v) in keys.items():                         # a tracker newly linking a known PR or run: its state, once
             e = st.get(f"{x[0]}:{x[1]}")
             if not e or not e.get("snap"):
@@ -16059,7 +16103,11 @@ def asks_look(kind, key):
     try:
         if kind == "pr":
             j = track_gh_fetch_prs([key]).get(key)
-            j = None if j is TGH_MISSING else j        # no such PR: no facts, as for one that can't be read
+            if j is TGH_MISSING:                       # no such PR: an issue's state, or no facts (as for one that can't be read)
+                i = asks_look("issue", key)
+                if i is None:
+                    _asks_look_cache[("issue", key)] = (now, {})      # not asked again each minute
+                j = {"issue": i["state"]} if i and i.get("state") else None
         elif kind == "run":
             repo, n = key.split("#")
             r = _asks_gh(["api", f"repos/{repo}/actions/runs/{n}"])
