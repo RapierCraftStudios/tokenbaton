@@ -8,7 +8,7 @@ const a = page.indexOf("// ── a reply's cards and questions in the chat"), b
 let fail = 0, n = 0;
 const check = (name, ok, got) => { n++; if (ok) console.log("ok  ", name); else { fail++; console.log("FAIL", name, got === undefined ? "" : JSON.stringify(got)); } };
 check("label module found in the page", a > 0 && b > a);
-const src = page.slice(a, b).replace(/^addEventListener\("keydown"[\s\S]*?\}, true\);\s*$/m, "");   // the Escape listener needs a window
+const src = page.slice(a, b).replace(/^addEventListener\("keydown"[\s\S]*?\}, true\);\s*$/m, "") + "\n" + page.match(/const fullSaid = [^\n]+/)[0];   // the Escape listener needs a window
 
 // stand-ins for what the module calls
 const S0 = {sessions: {"%1": {id: "%1", title: "lanes"}, "%2": {id: "%2", title: "header"}, "%3": {id: "%3", title: "auth-redirect"}}};
