@@ -1,0 +1,178 @@
+"""baton's state with versions, so a page is sent only what changed (loaded by tokenbaton-board-web; owner 2026-12-22, a414 #3).
+
+The builder hands every new /api/sessions body to Store.update(); each section, and each item of the lists in COLS, keeps
+the version it last changed at. Store.message(e, v, want) is everything that changed since version v, as absolute values:
+nothing is logged or replayed, so any v of this epoch can be answered, and applying a message twice is harmless.
+  epoch   one server process. A page with another epoch (baton restarted) gets a full snapshot.
+  lite    the fields of an item every page needs (counts, names, states); always sent.
+  heavy   the rest (a tracker's history, an ask's words, a session's screen text), sent only for the groups a page asks
+          for: "trackers", "asks", "coptasks", or "p:<pane id>" for one session's paras.
+A delta: {"now", "e", "v", "from", "w": {group: from}, "set": {section: value}, "ev": [new events],
+          "col": {list: {"o": [ids, when the list itself changed], "i": [lite items], "h": {id: heavy}, "r": {the rest}}}}
+A full:  {"now", "e", "v", "full": 1, "w", "h": {list: {id: heavy}}, ...}, otherwise shaped like the plain /api/sessions (lite items).
+The page's half is /* delta:core */ in tokenbaton-board-web.html; both are tested by tests/delta/."""
+import json, threading, time
+
+COLS = {          # list section -> (key of the list inside the section, or None; lite fields, or None: all but heavy; heavy fields)
+    "sessions": (None, None, ("paras",)),
+    "trackers": (None, ("id", "title", "status", "ended"), None),
+    "asks": ("lines", ("id", "state", "stale", "upd", "seen_upd", "upd_by"), None),
+    "coptasks": (None, ("id", "to", "label", "user", "t", "state", "ta", "tc"), None),
+    "decisions": ("items", None, ()),
+}
+PUSH_MAX = 48 * 1024           # a bigger change is fetched over HTTP, where it is compressed
+
+
+def dumps(v):
+    return json.dumps(v, ensure_ascii=False)
+
+
+def _split(name, val):
+    """(rest, [(id, lite, heavy)]) of a list section, or None when it can't be sent by item (no or repeated ids)"""
+    key, lite, heavy = COLS[name]
+    xs, rest = (val, {}) if key is None else (val.get(key), {k: v for k, v in val.items() if k != key}) if isinstance(val, dict) else (None, {})
+    if not isinstance(xs, list):
+        return None
+    out, seen = [], set()
+    for x in xs:
+        i = x.get("id") if isinstance(x, dict) else None
+        if not isinstance(i, str) or i in seen:
+            return None
+        seen.add(i)
+        big = (lambda k: k not in lite) if lite is not None else (lambda k: k in heavy)
+        out.append((i, dumps({k: v for k, v in x.items() if not big(k)}), dumps({k: v for k, v in x.items() if big(k)})))
+    return rest, out
+
+
+class Store:
+    def __init__(self):
+        self.epoch, self.v, self.now = "%x" % int(time.time() * 1000), 0, 0
+        self.lock = threading.Lock()
+        self.last = {}               # section -> its JSON as last seen
+        self.sec = {}                # plain section -> (json, version)
+        self.col = {}                # list section -> {"o": ids, "ov": version, "r": json, "rv": version, "i": {id: [lite, version, heavy, version]}}
+        self.ev = []                 # [(event json, version)]
+
+    def update(self, strs, now):
+        """strs: {section: its JSON}. True when something changed"""
+        with self.lock:
+            nv, ch = self.v + 1, False
+            self.now = int(now)
+            for k, s in strs.items():
+                if self.last.get(k) == s:
+                    continue
+                self.last[k] = s
+                ch = True
+                if k == "events":
+                    had = dict(self.ev)
+                    self.ev = [(j, had.get(j, nv)) for j in map(dumps, json.loads(s))]
+                    continue
+                sp = _split(k, json.loads(s)) if k in COLS else None
+                if sp is None:
+                    self.col.pop(k, None)
+                    self.sec[k] = (s, nv)
+                    continue
+                self.sec.pop(k, None)
+                c = self.col.get(k) or {"o": None, "ov": 0, "r": None, "rv": 0, "i": {}}
+                rest, old, items = dumps(sp[0]), c["i"], {}
+                for i, lite, heavy in sp[1]:
+                    p = old.get(i)
+                    items[i] = [lite, p[1] if p and p[0] == lite else nv, heavy, p[3] if p and p[2] == heavy else nv]
+                order = list(items)
+                self.col[k] = {"o": order, "ov": c["ov"] if c["o"] == order else nv,
+                               "r": rest, "rv": c["rv"] if c["r"] == rest else nv, "i": items}
+            if ch:
+                self.v = nv
+            return ch
+
+    @staticmethod
+    def group(name, i):
+        return "p:" + i if name == "sessions" else name
+
+    def message(self, e="", v=0, want=None):
+        """(JSON text, whether it says anything the asker doesn't have)"""
+        want = dict(want or {})
+        with self.lock:
+            head = f'{{"now": {self.now}, "e": "{self.epoch}", "v": {self.v}'
+            if e != self.epoch or not 0 < v <= self.v:
+                out = [head, '"full": 1', '"w": ' + dumps({g: 0 for g in want})]
+                out += [f'"{k}": {s}' for k, (s, _) in self.sec.items()]
+                out.append('"events": [' + ", ".join(j for j, _ in self.ev) + "]")
+                hs = []
+                for k, c in self.col.items():
+                    xs, key = "[" + ", ".join(x[0] for x in c["i"].values()) + "]", COLS[k][0]
+                    out.append(f'"{k}": ' + (xs if key is None else f'{{"{key}": {xs}}}' if c["r"] == "{}" else f'{{"{key}": {xs}, ' + c["r"][1:]))
+                    hv = ", ".join(f"{dumps(i)}: {x[2]}" for i, x in c["i"].items() if x[2] != "{}" and self.group(k, i) in want)
+                    if hv:
+                        hs.append(f'"{k}": {{{hv}}}')
+                if hs:
+                    out.append(f'"h": {{{", ".join(hs)}}}')
+                return ", ".join(out) + "}", True
+            want = {g: x if 0 < x <= self.v else 0 for g, x in want.items()}
+            news = any(not x for x in want.values())
+            sec = ", ".join(f'"{k}": {s}' for k, (s, x) in self.sec.items() if x > v)
+            ev = ", ".join(j for j, x in self.ev if x > v)
+            cols = []
+            for k, c in self.col.items():
+                p = []
+                if c["ov"] > v:
+                    p.append('"o": ' + dumps(c["o"]))
+                if c["rv"] > v:
+                    p.append('"r": ' + c["r"])
+                li = ", ".join(x[0] for x in c["i"].values() if x[1] > v)
+                if li:
+                    p.append(f'"i": [{li}]')
+                hv = ", ".join(f"{dumps(i)}: {x[2]}" for i, x in c["i"].items() if x[3] > want.get(self.group(k, i), self.v))
+                if hv:
+                    p.append(f'"h": {{{hv}}}')
+                if p:
+                    cols.append(f'"{k}": {{{", ".join(p)}}}')
+            out = [head, f'"from": {v}', '"w": ' + dumps(want)]
+            if sec:
+                out.append(f'"set": {{{sec}}}')
+            if ev:
+                out.append(f'"ev": [{ev}]')
+            if cols:
+                out.append(f'"col": {{{", ".join(cols)}}}')
+            return ", ".join(out) + "}", bool(news or sec or ev or cols)
+
+
+def parse_want(raw):
+    """"trackers:12,p:%3:0" -> {"trackers": 12, "p:%3": 0}"""
+    out = {}
+    for part in str(raw or "").split(",")[:200]:
+        g, _, n = part.rpartition(":")
+        if (g in COLS or (g.startswith("p:%") and g[3:].isdigit())) and n.isdigit() and len(n) < 16:
+            out[g] = int(n)
+    return out
+
+
+class Sub:
+    """one page's subscription on its terminal socket: what it has, as it said or as it was last sent"""
+    def __init__(self, store):
+        self.s, self.on, self.e, self.v, self.want, self.seen, self.hello = store, False, "", 0, {}, -1, False
+        self.lock = threading.Lock()         # set() comes from the socket's reader, next() from its writer
+
+    def set(self, d):
+        v = d.get("v")
+        with self.lock:
+            self.e, self.v, self.want = str(d.get("e") or ""), v if isinstance(v, int) else 0, parse_want(d.get("w"))
+            self.seen, self.hello, self.on = -1, True, not d.get("off")
+
+    def next(self):
+        """the text to send now, or None. A change too big for the socket is only announced ({"big": 1}); the page
+        fetches it and subscribes again, and nothing more is sent until then"""
+        with self.lock:
+            if not self.on or not self.s.v or self.seen == self.s.v:
+                return None
+            text, news = self.s.message(self.e, self.v, self.want)
+            hello, self.hello = self.hello, False
+            d = json.loads(text[:text.index(', "w": ')] + "}")
+            self.seen = d["v"]
+            if len(text) > PUSH_MAX or d.get("full"):
+                self.on = False
+                return f'{{"t": "d", "big": 1, "e": "{d["e"]}", "v": {d["v"]}}}'
+            if not news:
+                return f'{{"t": "d", "same": 1, "now": {d["now"]}}}' if hello else None
+            self.v, self.want = d["v"], {g: d["v"] for g in self.want}
+            return '{"t": "d", ' + text[1:]

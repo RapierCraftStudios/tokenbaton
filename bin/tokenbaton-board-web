@@ -889,14 +889,34 @@ def _body_build():
             "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(), "ghts": ght_stamp(),
             "watches": watches_public(), "trackers": trackers_public(), "asks": asks_public(), "decisions": decisions_public(), "dstore": dec_stamp(),
             "copilots": pcop_public()}
-    tail = json.dumps(live, ensure_ascii=False)[:-1] + ", " + frag + "}"
+    strs = {k: json.dumps(v, ensure_ascii=False) for k, v in live.items()}
+    tail = "{" + ", ".join(f'"{k}": {s}' for k, s in strs.items()) + ", " + frag + "}"
     etag = 'W/"%s"' % hashlib.sha1(tail.split(",", 1)[1].encode()).hexdigest()[:24]   # all but "now": a weak tag
     if etag == _body["etag"] and now - _body["t"] < 5:
         return False
     raw = tail.encode()
     _body = {"raw": raw, "gz": gzip.compress(raw, 5), "etag": etag, "t": now}
+    _delta_note(strs, frag, now)
     _body_ready.set()
     return True
+
+
+# the same state with versions (bin/tokenbaton-delta): GET /api/sessions?d=1&e=&v=&w= answers with what changed since v, and
+# the page's terminal socket gets each change as it lands ({"t": "sub"}). Without d=1 the whole body, as older pages expect.
+_dfl = importlib.machinery.SourceFileLoader("bdelta", os.path.join(HERE, "tokenbaton-delta"))
+bdelta = importlib.util.module_from_spec(importlib.util.spec_from_loader("bdelta", _dfl))
+_dfl.exec_module(bdelta)
+DELTA = bdelta.Store()
+_delta_frag = [None, {}]                  # the scan's fragment as last taken apart
+
+
+def _delta_note(strs, frag, now):
+    try:
+        if frag != _delta_frag[0]:
+            _delta_frag[:] = [frag, {k: json.dumps(v, ensure_ascii=False) for k, v in json.loads("{" + frag + "}").items()}]
+        DELTA.update({k: s for k, s in {**strs, **_delta_frag[1]}.items() if k != "now"}, now)
+    except Exception as e:                # pages fall back to the whole body
+        print("delta store:", repr(e), file=sys.stderr, flush=True)
 
 
 def _body_save():
@@ -2895,7 +2915,10 @@ class WSock:
             self.w.flush()
 
     def send(self, obj):
-        self._frame(1, json.dumps(obj, ensure_ascii=False).encode())
+        self.send_text(json.dumps(obj, ensure_ascii=False))
+
+    def send_text(self, text):
+        self._frame(1, text.encode())
 
     def _read(self, n):
         b = self.r.read(n)
@@ -18033,6 +18056,14 @@ class H(BaseHTTPRequestHandler):
             if _body["raw"] is None:                    # first start with nothing on disk: wait for the first build
                 _scan_kick.set()
                 _body_ready.wait(30)
+            if "d" in q and DELTA.v:                    # (just restarted, nothing built yet: the body kept on disk)
+                n = q.get("v", ["0"])[0]
+                text, _ = DELTA.message(q.get("e", [""])[0], int(n) if re.fullmatch(r"\d{1,15}", n) else 0,
+                                        bdelta.parse_want(q.get("w", [""])[0]))
+                try:
+                    return self.reply(text, "application/json; charset=utf-8")
+                except (BrokenPipeError, ConnectionResetError):
+                    return
             return self.snapshot_reply(_body)
         if u.path == "/api/copilot/memory":
             e = pcop_get((q.get("cop") or [""])[0])
@@ -18324,7 +18355,9 @@ class H(BaseHTTPRequestHandler):
         """the page's terminal socket (WebSocket). Page -> here: {"t": "watch", "ids": "%1:120x40,%2"} (the tiles on
         screen, as /api/term takes them) and {"t": "keys", "id", "keys", "n"} (as /api/input; answered {"t": "ack", "n"}
         once tmux has them, or {"t": "err", "n", "error"}). Here -> page: {"t": "scr", "s": {id: screen}} whenever a
-        watched screen changes, the moment a key goes in (the same bursts as /api/term)."""
+        watched screen changes, the moment a key goes in (the same bursts as /api/term).
+        The page's state rides on it too: {"t": "sub", "e", "v", "w", "on"} (what it has, which heavy groups it shows, its
+        tabs as in X-Baton-On; "off": 1 stops) and back {"t": "d", ...} whenever something changed (bin/tokenbaton-delta)."""
         self.close_connection = True
         origin = (self.headers.get("Origin") or "").split("://", 1)[-1].lower()
         key = self.headers.get("Sec-WebSocket-Key", "")
@@ -18342,6 +18375,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.flush()
         sock = WSock(self.rfile, self.wfile)
         st = {"ids": [], "tok": None, "gen": 0, "closed": False}
+        sub = bdelta.Sub(DELTA)
 
         def watch(raw):
             ids, sizes = parse_term_ids(raw)
@@ -18369,6 +18403,14 @@ class H(BaseHTTPRequestHandler):
                         continue
                     if d.get("t") == "watch":
                         watch(str(d.get("ids", "")))
+                    elif d.get("t") == "sub":
+                        tabs_on_note(str(d.get("on") or ""))
+                        _viewer_t[0] = time.time()
+                        _ensure_builder()
+                        sub.set(d)
+                        with _kick:                # answered now, not at the loop's next look
+                            st["sub"] = True
+                            _kick.notify_all()
                     elif d.get("t") == "keys":
                         with kq_cv:
                             kq.append((str(d.get("id", "")), d.get("keys") if isinstance(d.get("keys"), list) else [], d.get("n")))
@@ -18418,6 +18460,13 @@ class H(BaseHTTPRequestHandler):
         last, beat, seen, burst, gen = {}, time.time(), time.time(), [], 0
         try:
             while not st["closed"]:
+                st["sub"] = False
+                if sub.on:
+                    _viewer_t[0] = time.time()
+                    text = sub.next()
+                    if text:
+                        sock.send_text(text)
+                        beat = time.time()
                 if gen != st["gen"]:                # other tiles: send each of them whole once, then only changes
                     gen, last = st["gen"], {}
                     burst = [time.time() + x for x in ECHO_TIMES]
@@ -18435,7 +18484,7 @@ class H(BaseHTTPRequestHandler):
                 wait = (burst[0] - now) if burst else (0.25 if changed else 0.4)
                 with _kick:
                     end = now + wait
-                    while not st["closed"] and gen == st["gen"]:
+                    while not st["closed"] and gen == st["gen"] and not st.get("sub"):
                         k = max((_kick_at.get(i, 0) for i in ids), default=0)
                         if k > seen:
                             seen = k
@@ -19042,7 +19091,7 @@ def https_url():
 def ui_version():
     """changes whenever the page or this server changes on disk"""
     try:
-        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web",
+        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web", "tokenbaton-delta",
                                                                                    "voice/voice.js", "voice/vocab.js", "voice/keys.js", "voice/stt-worker.js", "voice/stream-worker.js",
                                                                                    "voice/capture-worklet.js", "voice/models.json")) * 1000)
     except OSError:
