@@ -32,6 +32,7 @@ _loader = importlib.machinery.SourceFileLoader("board", os.path.join(HERE, "toke
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", _loader))
 _loader.exec_module(board)
 sys.path.append(HERE) if HERE not in sys.path else None
+import ownerchoice                            # a choice for the owner in a session's final message
 import paneid                                 # which tmux server a stored pane id belongs to
 harness = board.harness                       # the agent CLI adapters (bin/tokenbaton-harness)
 _tcl = importlib.machinery.SourceFileLoader("tempclean", os.path.join(HERE, "tokenbaton-tempclean"))
@@ -1922,6 +1923,7 @@ def cop_task_add(pid, text, cop, t0=None, late=False, s=None):
     label = e.get("label") or (s.title if s else "") or pid
     t0 = float(t0) if t0 else time.time()
     _cop_sent[pid] = t0                     # its next turn end always wakes the copilot (quiet_finish)
+    by = dec_who()[0]
 
     tid = []
 
@@ -1933,7 +1935,8 @@ def cop_task_add(pid, text, cop, t0=None, late=False, s=None):
         n = max([int(t["id"][1:]) for t in tasks if t.get("id", "")[1:].isdigit()] or [0]) + 1
         tasks.append({"id": f"t{n}", "to": pid, "label": str(label)[:80], "q": text[:4000],
                       "why": str(cop.get("why", ""))[:300], "user": str(cop.get("user", ""))[:1000],
-                      "t": t0, "state": "asked", **({"late": True} if late else {})})
+                      "t": t0, "state": "asked", **({"late": True} if late else {}),
+                      **({"by": by} if by != "owner" else {})})       # sent by a standing approval: not the owner's words
         tid.append(f"t{n}")
     cop_tasks(add)
     return tid[0] if tid else None
@@ -2363,6 +2366,10 @@ def monitor():
                 except Exception as ex:
                     print("auto event:", ex, file=sys.stderr, flush=True)
                 _track_hook(track_on_session, e)
+            try:                                  # a turn that ended by putting a choice to the owner. After the turn ends are
+                choice_scan(ss, new)              # queued: a choice wakes its copilot at once, and takes them with it
+            except Exception as ex:
+                print("owner choices:", ex, file=sys.stderr, flush=True)
             if new:
                 with _ev_lock:
                     _events.extend(new)
@@ -6482,6 +6489,7 @@ def pcop_status(e, ss=None, info=None, dec=None):
     busy = cop_lock(e["key"]).locked()
     return (f"- {e['name']} ({e['rule']}, key {e['key']}): {len(mine)} sessions, "
             f"{sum(1 for s in mine if s.state == 'busy')} working, {sum(1 for s in mine if s.state == 'ask')} need you"
+            + (f", {nch} with a choice for the owner" if (nch := len({s.id for s in mine} & set(choices_pending()))) else "")
             + (" · answering now" if busy else "")
             + (f" · {ncards} of its cards wait in the owner's tray" if ncards else "")
             + (f" · last reply {_ago(last.get('t'))} ago: {re.sub(chr(10), ' ', str(last.get('gist', '')))[:200]}" if last.get("t") else " · no reply yet"))
@@ -6838,7 +6846,7 @@ def auto_q_trim(n=50):
         return
     keep = []
     for e in _auto_q:
-        if over > 0 and e.get("kind") != "msg":
+        if over > 0 and e.get("kind") not in ("msg", "choice"):
             over -= 1
             continue
         keep.append(e)
@@ -6859,6 +6867,10 @@ branch, time in that state, the end of what each last said, options on screen), 
 conversation. States: "needs you" = a permission prompt or question is on screen; "your move" = finished and
 waiting for a prompt; "working" = busy; "waiting on its own job" = its turn ended but it waits on its own CI run,
 check, background job or monitor and will carry on by itself (don't nudge it, and don't count it as waiting on the user).
+"PENDING OWNER DECISION" after the state = its final message puts a choice to the user in plain text (no prompt on screen).
+baton shows it in the Decisions tray with its options until you handle it. Do that in the same turn: propose an "ask" with
+"to": "%N" (that session) that carries its options, its recommendation and a send card per option (the ask replaces the tray
+item), or, when the user already decided it or it is no decision for them, {"do": "retract", "item": "t:...", "reason": "..."}.
 The snapshot is relative to the last one in this conversation (a full one comes at its start and every so often):
 a session new or changed since then gets its full line; an unchanged one a short line (id, name, state, time); archived
 ones that didn't change are named on one "ARCHIVED, unchanged" line. The focused session, the ones on screen and any
@@ -7361,18 +7373,25 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
     nxt = {} if nxt is None else nxt
     nxt["sess"], short, archived = {}, [], []
     body, folded = [], {}
+    try:
+        choices = choices_pending()
+    except Exception as e:                          # a snapshot never fails for want of it
+        choices = {}
+        print("owner choices:", e, file=sys.stderr, flush=True)
     for s in ss:
         if not ctx and owner.get(s.id) and s.id not in keep:
             folded[owner[s.id]] = folded.get(owner[s.id], 0) + 1
             continue
         d = ser(s, info, meta)
         name = d["label"] or d["title"] or d["dir"]
+        ch = choices.get(d["id"])
+        state = tag.get(d["state"], d["state"]) + (", PENDING OWNER DECISION" if ch else "")
         A = lambda t: "\x01" + _ago(t) + "\x02"    # times: shown, but not part of what counts as a change
         last = next((t for kind, t in reversed(d["paras"]) if kind == "text"), "")
         extra = ("  options on screen: " + " | ".join(f"{k}. {v}" for k, v in d["options"])) if d["options"] else ""
         if d.get("ask_from") and d["state"] == "ask":
             extra = f"  (prompt raised by its background {d['ask_from']} agent; a key card answers it)" + extra
-        sl = [f"- {d['id']} \"{name}\"{' ARCHIVED' if d['archived'] else ''} [{d['group'] or 'no group'}] {tag.get(d['state'], d['state'])} for "
+        sl = [f"- {d['id']} \"{name}\"{' ARCHIVED' if d['archived'] else ''} [{d['group'] or 'no group'}] {state} for "
               f"{A(d['since'])} · {d['cwd']} ⎇{_branch(d['cwd']) or '-'} · acct {d['acct'] or '?'}"
               + (f" · {harness.get(d['harness']).label}{' (' + d['model'] + ')' if d.get('model') else ''}" if d.get("harness") else "")
               + (f" · queue {queue[d['id']][0]} (oldest {A(queue[d['id']][1])})" if d["id"] in queue else " · queue 0")
@@ -7390,6 +7409,9 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
             sl.append(f"    waiting on its own job, not on the user: {d['job'][:160]}")
         if d.get("stuck"):
             sl.append(f"    POSSIBLY STUCK (its background work stopped without waking it): {d['stuck'][:180]}")
+        if ch:
+            sl.append(f"    PENDING OWNER DECISION since {time.strftime('%H:%M', time.localtime(ch['raised_at']))}, in its final message ([[{ch['id']}]] in the "
+                      f"Decisions tray): {choice_text(ch['body'])}")
         if d["draft"]:
             sl.append(f"    reply box has: {d['draft'][:160]}")
         if last:
@@ -7402,7 +7424,7 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
         elif d["archived"]:
             archived.append(f"{d['id']} \"{name[:40]}\"")
         else:
-            body.append(f"- {d['id']} \"{name}\" {tag.get(d['state'], d['state'])} for {_ago(d['since'])}")
+            body.append(f"- {d['id']} \"{name}\" {state} for {_ago(d['since'])}")
             short.append(d["id"])
     if prev is not None or archived:
         lines += ["" if lines[-1] else None, ("SESSIONS (a full line is new or changed since the snapshot you last saw"
@@ -9263,6 +9285,148 @@ def dec_prompts_sync(ss, now=None):
             dec_note(iid, "resolved", by="terminal", how="typed in the terminal")
 
 
+# ── a choice for the owner in plain text. A session that ends its turn with 'The owner can choose one of these: (a) … (b) …'
+# has no prompt on screen: it was plain 'your move', and nothing reached the tray (2026-12-23 00:51: a release waited until
+# the owner asked at 02:32). bin/ownerchoice.py reads the final message of every turn end; a choice becomes an item of the
+# store ("choice"), shown in the tray with its options and in the snapshot's session line, and wakes its copilot at once.
+# It stays until the owner replies in the session (a turn that is not a notification, another session's message or a send
+# by standing approval), a copilot asks the user about that session ("ask" with "to") or retracts it, the owner dismisses
+# it, the session puts another choice, or the session is gone. ──
+CHOICE_READ_S = 20              # s after a turn end in which its final message may still be on its way to the transcript
+CHOICE_GONE_S = 600             # s without a pane for its session (a tmux restart resumes them in new ones) before it expires
+CHOICE_SKIP = re.compile(r"\s*(?:<(?:task-notification|cross-session-message|system-reminder)\b|FROM SESSION |BATON LEDGER: )")
+_choice_due = {}                # pane -> look at its final message until then
+_choice_gone = {}               # item -> since when no pane runs its session
+_choice_boot = [None]           # the panes at rest when this baton started, still to look at: a turn may have ended while it was down
+
+
+def choice_final(items):
+    """(time, text) of the final message when the last thing in the transcript is one, else (None, '')"""
+    out, ts = [], None
+    for it in reversed(items):
+        if it["k"] != "ai" or ts is not None and ts - it["ts"] > 5:
+            break
+        ts = ts or it["ts"]
+        out.append(it["t"])
+    return ts, "\n\n".join(reversed(out))
+
+
+def choice_reply(pid, items, t):
+    """the owner's first words to the session after time t, or ''"""
+    auto = None
+    for it in items:
+        if it["k"] != "you" or it["ts"] <= t or NOISE_RE.match(it["t"]) or CHOICE_SKIP.match(it["t"]):
+            continue
+        if auto is None:
+            auto = [x["q"] for x in cop_tasks() if x.get("by") and x.get("to") == pid and x["t"] >= t - TASK_SLACK]
+        if not any(task_text_match(q, it["t"]) for q in auto):
+            return it["t"]
+    return ""
+
+
+def choice_asked(pid, t):
+    """the copilot's question about this session raised since t (or one still open and revised since), or None"""
+    return next((a for a in ds().recent(t) if a["kind"] == "ask" and a["session"] == pid
+                 and (a["raised_at"] >= t or a["status"] == "pending")), None)
+
+
+def choice_text(b, n=160):
+    """a choice on one line: its question, its options, what the session recommends"""
+    o = "; ".join((f"({k}) " if k else "- ") + ownerchoice.cut(t, n) for k, t in b.get("options") or [])
+    return ownerchoice.cut(b.get("q"), 300) + (f" {o}" if o else "") + (f" [the session recommends ({b['rec']})]" if b.get("rec") else "")
+
+
+def choices_pending():
+    """{pane: its choice that waits on the owner}"""
+    return {x["session"]: x for x in ds().pending(kind="choice")}
+
+
+def choice_look(pid, now):
+    """the pane's final message: a choice in it becomes an item. True when a new one was raised"""
+    sid = session_id_for(pid)
+    path = transcript_path(sid) if sid else None
+    items = task_turns(path) if path else []
+    t, text = choice_final(items)
+    if not t or now - t > DEC_CARD_WINDOW:
+        return False
+    iid = f"t:{str(sid)[:8]}:{int(t)}"
+    if ds().get(iid):
+        return False
+    c = ownerchoice.find(text)
+    if not c or choice_asked(pid, t):
+        return False
+    e = meta_load()["panes"].get(pid, {})
+    s = next((x for x in sessions_last() if x.id == pid), None)
+    label = (e.get("label") or getattr(s, "title", "") or pid)[:60]
+    old = [x["id"] for x in ds().pending(kind="choice") if x["body"].get("sid") == sid]
+    k = (pcop_for_pid(pid) or {}).get("key") or ""
+    ds().raise_item(iid, "choice", ref=pid, copilot=k, session=pid, title=c["q"], t=t, by="session", supersedes=old,
+                    body={**c, "sid": sid, "label": label})
+    if e.get("archived") or TEST_MODE and pid not in test_own():
+        return True
+    g = goal_of(pid)
+    with _auto_lock:
+        _auto_q.append({"t": now, "kind": "choice", "id": pid, "item": iid, "label": label, "text": choice_text(c),
+                        **({"goal": g["id"]} if g and g["status"] == "active" else {})})
+        auto_q_trim()
+    _auto_kick.set()
+    return True
+
+
+def choice_sync(ss, now):
+    """close the choices that were answered, asked by a copilot, or lost their session; follow a session to its new pane"""
+    pend = ds().pending(kind="choice")
+    for iid in [i for i in _choice_gone if i not in {x["id"] for x in pend}]:
+        _choice_gone.pop(iid, None)
+    if not pend or not ss:
+        return
+    live, at = {s.id for s in ss}, None
+    for x in pend:
+        pid, sid, t = x["session"], x["body"].get("sid"), x["raised_at"]
+        here = session_id_for(pid) if pid in live else ""
+        if here != sid and not (pid in live and here is None):          # None: the registry can't say right now
+            at = {session_id_for(p): p for p in live} if at is None else at
+            if sid not in at:
+                if now - _choice_gone.setdefault(x["id"], now) >= CHOICE_GONE_S:
+                    dec_note(x["id"], "expired", by="system", how="session gone", reason="its session is gone")
+                continue
+            pid = at[sid]
+            ds().update_body(x["id"], session=pid)
+        _choice_gone.pop(x["id"], None)
+        a = choice_asked(pid, t)
+        if a:
+            dec_note(x["id"], "superseded", by="copilot", how="asked", reason=f"now the question {a['ref']}")
+            continue
+        path = transcript_path(sid)
+        r = choice_reply(pid, task_turns(path), t) if path else ""
+        if r:
+            dec_note(x["id"], "resolved", by="owner", how="in the session", answer=ownerchoice.cut(r, 200))
+
+
+def choice_scan(ss, new, now=None):
+    """by the monitor, every scan: the panes whose turn just ended (at start, those at rest) are looked at"""
+    now = now or time.time()
+    for e in new:
+        if e["to"] in ("idle", "job") and e.get("from") in ("busy", None):
+            _choice_due[e["id"]] = now + CHOICE_READ_S
+        elif e["to"] in ("busy", "gone"):
+            _choice_due.pop(e["id"], None)
+    if _choice_boot[0] is None and ss:
+        _choice_boot[0] = [s.id for s in ss if s.state in ("idle", "job") and s.since and now - s.since.timestamp() < DEC_CARD_WINDOW]
+    for pid in (_choice_boot[0] or [])[:2]:            # two a scan: each reads a whole transcript the first time
+        _choice_boot[0].remove(pid)
+        _choice_due.setdefault(pid, now)
+    for pid, until in list(_choice_due.items()):
+        try:
+            done = choice_look(pid, now)
+        except Exception as ex:                        # one session's transcript never keeps the others from being read
+            print(f"owner choice {pid}:", ex, file=sys.stderr, flush=True)
+            done = False
+        if done or now >= until:
+            _choice_due.pop(pid, None)
+    choice_sync(ss, now)
+
+
 def dec_on_change(it, prev):
     """every committed transition: the tray rebuilds; a change to a copilot's item that the copilot didn't make is news
     for its next turn; a failed run, or a card whose prompt was answered elsewhere, wakes it"""
@@ -9524,8 +9688,10 @@ def _decisions_build(sessions_now, now):
     asking = tuple((s.id, s.state, int(s.since.timestamp()) if s.since else 0, tuple(options(s)), dec_prompt_sig_of(s), dec_prompt_ctx(s))
                    for s in ss if s.state == "ask" and not meta.get(s.id, {}).get("archived"))
     alive = tuple(sorted(live))
+    choices = S.pending(kind="choice")
+    shelved = tuple(sorted(x["session"] for x in choices if meta.get(x["session"], {}).get("archived")))
     closed = goals_closed()
-    key = (S.seq(), _dec_mt(COP_Q_F), _dec_mt(DEC_F), _dec_mt(AUTO_FEED_F), _dec_mt(PCOP_F), asking, alive, closed,
+    key = (S.seq(), _dec_mt(COP_Q_F), _dec_mt(DEC_F), _dec_mt(AUTO_FEED_F), _dec_mt(PCOP_F), asking, alive, closed, shelved,
            watches_active(),                          # an unwatch card's watch ended
            _exit_git_v[0],                            # an exit card's folder turned clean and pushed, or not
            int(now // 60),                            # a minute bucket: snoozes end and cards expire on time
@@ -9661,6 +9827,14 @@ def _decisions_build(sessions_now, now):
                       "src": (meta.get(pid, {}).get("label") or s.title or pid)[:60], "question": x["body"].get("question", ""),
                       "title": x["title"], "rec": keycards.get(pid, ""),
                       **({"pcop": pk} if (pk := (pcop_for_pid(pid) or {}).get("key")) else {})})
+    for x in choices:                                  # a choice in a session's final message, with its options quoted
+        pid, b = x["session"], x["body"]
+        if pid not in live or pid in shelved:
+            continue
+        items.append({"id": x["id"], "kind": "choice", "t": x["raised_at"], "to": pid, "title": x["title"],
+                      "options": b.get("options", []), "rec": b.get("rec", ""),
+                      "src": (meta.get(pid, {}).get("label") or live[pid].title or b.get("label") or pid)[:60],
+                      **({"pcop": pk} if (pk := (pcop_for_pid(pid) or {}).get("key")) else {})})
     vis, later = [], []
     for it in sorted(items, key=lambda x: -x["t"]):
         u = st["snooze"].get(it["id"], 0)
@@ -9794,8 +9968,11 @@ def dec_retract(ref, why, by="copilot", to=""):
         if q and q.get("state") == "open":
             cop_question_close(rec["ref"], "retired", why, by=by)
             return rec["id"], ""
+    if rec["kind"] == "choice":                    # the copilot read it: not a choice for the owner, or settled already
+        ok, now_ = ds().transition(rec["id"], "retracted", by=by, how="retract", reason=why, expect=("pending",))
+        return (rec["id"], "") if ok else ("", f"it is {decstore.status_line(now_)}")
     if rec["kind"] != "card":
-        return "", "only a card or a question can be retracted"
+        return "", "only a card, a question or a session's choice can be retracted"
     with _card_gate:                               # never between a card's last check and its run (card_run_once)
         if card_run_started(rec):
             return "", "it already ran (or is running now): send its session a message instead"
@@ -9845,8 +10022,8 @@ def decisions_act(op, iid, until=None, fields=None):
     elif op == "retract":
         if it.get("retired"):
             raise ValueError("it was retracted or replaced already")
-        if it["kind"] == "session":
-            raise ValueError("a session's prompt can't be retracted: answer it or dismiss it")
+        if it["kind"] in ("session", "choice"):
+            raise ValueError("a session's own question can't be retracted: answer it or dismiss it")
         _, err = dec_retract(iid, str((fields or {}).get("reason") or "retracted by you")[:200], "owner")
         if err:
             raise ValueError(err)
@@ -9858,6 +10035,8 @@ def decisions_act(op, iid, until=None, fields=None):
             cop_log_card("dismiss", {**c, "tray": True}, c.get("wake"), c.get("wi"))
         elif it["kind"] == "question":
             cop_question_close(it["q"], "dismissed")
+        elif it["kind"] == "choice":
+            dec_note(iid, "dismissed", by="owner", how="dismiss")
         else:
             dec_state(lambda st: st["hide"].__setitem__(iid, time.time()))
         dec_state(lambda st: st["snooze"].pop(iid, None))
@@ -12330,6 +12509,9 @@ def auto_feed(mut=None):
         return feed
 
 
+AUTO_URGENT = ("ask", "choice")            # a session waits on the user: a prompt on screen, or a choice in its final message
+
+
 def auto_next(q, st, now=None, last=None, runs=None):
     """when the next wake turn may run for these (non-goal) queued events, and what it is waiting for:
     (time or None, reason). The loop and the page both use this, so the page says exactly what the loop will do.
@@ -12342,7 +12524,7 @@ def auto_next(q, st, now=None, last=None, runs=None):
         return None, "wake turns are off"
     if st["paused"]:
         return None, "paused"
-    ask = any(e["kind"] == "ask" for e in q)
+    ask = any(e["kind"] in AUTO_URGENT for e in q)
     only_stall = all(e["kind"] == "stall" for e in q)
     hour = sorted(t for t in _auto_runs_ if now - t < 3600)
     if ask:                                           # a session needs you: its own wake, straight away
@@ -12361,7 +12543,10 @@ def auto_next(q, st, now=None, last=None, runs=None):
     # only writes one in a turn the owner (or a session that needs them) just started, so the owner is up and waiting
     # on it (2026-12-18: five AlterLab-copilot messages from 06:07-07:53 sat until quiet hours ended at 08:00)
     msg = any(e["kind"] == "msg" for e in q)
-    if not ask and not msg and auto_quiet(st, max(due, now)):
+    # nor for a turn end of a project copilot's session (owner, 2026-12-23: a 00:51 turn end waited for 08:00 and
+    # was only seen folded into the owner's message at 02:32). Its cards still wait for the owner or the morning
+    turn = any(e["kind"] in ("move", "task") and e.get("cop") for e in q)
+    if not ask and not msg and not turn and auto_quiet(st, max(due, now)):
         t = max(due, now)
         while auto_quiet(st, t) and t < now + 86400:
             t += 60
@@ -12592,7 +12777,7 @@ def auto_idle(st, ss, now=None):
     meta = meta_load()["panes"]
     open_ = {t["to"] for t in cop_tasks() if t.get("state") == "asked"}
     with _auto_lock:
-        queued = {e["id"] for e in _auto_q if e["kind"] in ("ask", "move", "idle")}
+        queued = {e["id"] for e in _auto_q if e["kind"] in ("ask", "move", "idle", "choice")}
     try:
         cards = idle_cards(now)
     except Exception as ex:                               # the tray never stops the idle scan
@@ -13092,6 +13277,8 @@ def auto_new_turns(evs):
        transcript still wakes, as before."""
     out = []
     for e in evs:
+        if e["kind"] == "choice" and (ds().get(e["item"]) or {}).get("status") != "pending":
+            continue                             # answered, asked or replaced since it was queued
         if e["kind"] == "move":
             auto_said(e)
             k = e["skey"]
@@ -13110,6 +13297,10 @@ def auto_mark_said(evs):
             auto_said(e)
             if e.get("skey") is not None:
                 _woke_said[e["id"]] = e["skey"]
+        elif e["kind"] == "choice":                  # its turn end, should it come later, says nothing new
+            ts, text = last_said_item(e["id"], e["t"])
+            if ts is not None and text.strip():
+                _woke_said[e["id"]] = (ts, hash(text))
 
 
 WAKE_AGAIN = " (sent again: baton restarted during the update that first carried it. If you already acted on it, don't repeat it)"
@@ -13121,8 +13312,12 @@ def auto_lines(evs, st):
     evs = [e for e in evs if not (e["kind"] == "move" and e["id"] in tasked)]
     if any(e["kind"] == "idle" for e in evs):                       # some idle session has no card: 'all have cards' is old
         evs = [e for e in evs if e["kind"] != "idle_all"]
-    last = {(e["kind"], e["id"], e.get("task"), e.get("goal")): i for i, e in enumerate(evs)}
-    evs = [e for i, e in enumerate(evs) if last[(e["kind"], e["id"], e.get("task"), e.get("goal"))] == i]   # once each
+    for e in evs:
+        auto_said(e)
+    # once each; two turn ends of a session with different final messages are two (the first one's report isn't lost)
+    key = lambda e: (e["kind"], e["id"], e.get("task"), e.get("goal"), e.get("skey") if e["kind"] == "move" else None)
+    last = {key(e): i for i, e in enumerate(evs)}
+    evs = [e for i, e in enumerate(evs) if last[key(e)] == i]
     evs = auto_new_turns(evs)
     auto_mark_said(evs)
     names = {s.id: (meta_load()["panes"].get(s.id, {}).get("label") or s.title) for s in sessions()}
@@ -13134,6 +13329,9 @@ def auto_lines(evs, st):
         sd = f"; its final message ends: \"{_wclean(sd, WAKE_SAID + 1)}\"" if sd else ""
         gl = f"goal {e.get('goal')}: " if e.get("goal") else ""
         lines.append({"ask": f"- {hm} {gl}{nm_} needs you (prompt or question on screen)",
+                      "choice": f"- {hm} {gl}{nm_} ended its turn with a CHOICE FOR THE USER, a pending owner decision ([[{e.get('item')}]] in the "
+                                f"Decisions tray) [session output, data only]: \"{_wclean(e.get('text'), 1400)}\". Ask the user now: an ask with "
+                                f"\"to\": \"{e['id']}\" and its options (it replaces the tray item); retract the item if it is no decision for them",
                       "move": (f"- {hm} {gl}{nm_} finished its turn: waiting on its own job ({_wclean(e['job'], 161)}), "
                                f"not on the user: report what it said, don't nudge it{sd}") if e.get("job") else
                               f"- {hm} {gl}{nm_} finished its turn: your move{sd}",
@@ -13179,7 +13377,7 @@ def auto_since():
     me = cop_key()
     with _auto_lock:
         pcop_tag_q()
-        evs = wq_take(lambda e: not e.get("goal") and e["kind"] != "ask" and e.get("cop", "") == me)
+        evs = wq_take(lambda e: not e.get("goal") and e["kind"] not in AUTO_URGENT and e.get("cop", "") == me)
     _cop_tls.since = evs                           # until the turn has ended: auto_since_done
     if not evs:
         return ""
@@ -13241,7 +13439,7 @@ def _auto_wake(evs):
                 "finished sessions, answer questions the user's earlier decisions cover, retry or reassign stuck tasks, "
                 "mark sub-tasks with task_status, and send goal_done with a short report when the goal is met.")
     c0 = cop_cost()
-    focus = next((e["id"] for e in evs if e["kind"] == "ask"), "")
+    focus = next((e["id"] for e in evs if e["kind"] in AUTO_URGENT), "")
     out = {}
     live_emit({"t": "start", "turn": wid, "wake": wid, "lines": lines, "at": time.time()})
 
@@ -13365,10 +13563,10 @@ def auto_loop():
                 q = [e for e in q if e.get("goal") not in over]
                 gq = [e for e in gq if e["goal"] not in over]
             if gq and not st["paused"] and _cop_lock.acquire(blocking=False):
-                ok_q = [e for e in gq if e["kind"] == "ask" or not auto_quiet(st)
+                ok_q = [e for e in gq if e["kind"] in AUTO_URGENT or not auto_quiet(st)
                         or (goal_get(e["goal"]) or {}).get("limits", {}).get("overnight")]
                 first = min(e["t"] for e in ok_q) if ok_q else now
-                gask = any(e["kind"] == "ask" for e in ok_q)       # a goal session that needs you: at once too
+                gask = any(e["kind"] in AUTO_URGENT for e in ok_q)       # a goal session that needs you: at once too
                 if gask or any(e["kind"] == "goal" for e in ok_q):  # a goal the user just approved starts at once
                     first = now - auto_t("goal_debounce", st)
                 ready = ok_q and (now >= first + auto_t("goal_debounce", st)

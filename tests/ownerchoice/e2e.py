@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""e2e.sh's driver: e2e.py <base url> <test home> <tmux socket> <transcript dir> <work dir> [shotdir]"""
+import json, os, re, subprocess, sys, time, urllib.request
+
+base, home, sock, tr, out, shots = (sys.argv[1:] + [""])[:6]
+if sock in ("", "default") or any(f":{p}" in base for p in (7461, 7465, 7471)):
+    sys.exit("never the real baton")
+HERE = os.path.dirname(os.path.realpath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+CHOICE = """I stopped the parser 9 upgrade: part of the regression can't be fixed with a wrapper. Nothing was committed.
+
+The owner can choose one of these:
+- **(a)** Allow that one override; I'll open the PR into develop and set it to merge on green.
+- **(b)** Keep the advisory accepted for now and wait for a version that fixes this.
+- **(c)** Approve patching parser 9's internals (much bigger, and riskier).
+
+I recommend (a).
+
+The worktree is clean, with nothing pushed."""
+PLAIN = "Merged as 9c1f2ab. The strip remembers its state per browser. All suites pass."
+fails = 0
+
+
+def check(name, cond, detail=""):
+    global fails
+    print(("PASS  " if cond else "FAIL  ") + name + (f"  · {str(detail)[:3000]}" if detail != "" and not cond else ""), flush=True)
+    fails += not cond
+    return cond
+
+
+def wait(fn, secs, every=0.5):
+    end = time.time() + secs
+    while time.time() < end:
+        try:
+            v = fn()
+        except (OSError, ValueError):
+            v = None
+        if v:
+            return v
+        time.sleep(every)
+    return None
+
+
+tmux = lambda *a: subprocess.run(["tmux", "-L", sock, *a], capture_output=True, text=True).stdout.strip()
+wait(lambda: os.path.getsize(f"{home}/board-web.token"), 40)
+TOK = open(f"{home}/board-web.token").read().strip()
+
+
+def api(path, body=None):
+    req = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json", "X-Board": "1", "Cookie": f"bt={TOK}", "Origin": base})
+    return json.loads(urllib.request.urlopen(req, timeout=15).read() or b"{}")
+
+
+def calls():
+    """what the stand-in copilot was asked: [(time, the message itself)]"""
+    try:
+        return [(d["t"], d["prompt"]) for d in map(json.loads, open(f"{home}/cop-calls.jsonl"))]
+    except OSError:
+        return []
+
+
+tray = lambda: [x for x in api("/api/decisions")["items"] if x["kind"] == "choice"]
+wait(lambda: api("/api/sessions"), 40)
+proj = os.path.join(out, "shop")
+os.makedirs(proj)
+P = {}
+for k, label in (("a", "launch plan"), ("b", "tile strip")):
+    sid = f"11111111-2222-4333-8444-0000000c00{ord(k):x}"
+    open(f"{out}/reply-{k}", "w").write(CHOICE if k == "a" else PLAIN)
+    P[k] = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "test", "-c", proj, "-e", f"FAKE_SID={sid}", "-e", f"FAKE_TR={tr}/{sid}.jsonl",
+                "-e", f"FAKE_REPLY={out}/reply-{k}", "-e", "FAKE_BUSY=5", f"python3 {HERE}/fake-session.py")
+json.dump(list(P.values()), open(f"{home}/test-own-panes.json", "w"))
+wait(lambda: {s["id"] for s in api("/api/sessions")["sessions"] if s["state"] == "idle"} >= set(P.values()), 30)
+for k, label in (("a", "launch plan"), ("b", "tile strip")):
+    api("/api/meta", {"id": P[k], "label": label, "group": "shop"})
+key = api("/api/copilot/project", {"op": "open", "rule": proj, "name": "Shop"})
+hm = lambda d: time.strftime("%H:%M", time.localtime(time.time() + d))
+st = api("/api/copilot/auto/settings", {"quiet_from": hm(-7200), "quiet_to": hm(7200)})["settings"]
+check("it is quiet hours now, and automatic updates are on", st["wake"] and not st["paused"] and api("/api/copilot/auto")["settings"]["quiet_from"] == hm(-7200), st)
+time.sleep(4)                                      # the monitor has seen both at rest
+n0 = len(calls())
+
+
+def turn(k, line="go on"):
+    tmux("send-keys", "-t", P[k], "-l", line)
+    tmux("send-keys", "-t", P[k], "Enter")
+
+
+t0 = time.time()
+turn("a")
+it = wait(lambda: tray(), 30)
+check("the choice reaches the tray by itself", it and it[0]["to"] == P["a"] and it[0]["rec"] == "a" and len(it[0]["options"]) == 3, it)
+w = wait(lambda: [c for c in calls()[n0:] if "CHOICE FOR THE USER" in c[1]], 30)
+check("its project copilot is woken at once, in quiet hours", w and w[0][0] - t0 < 25 and "project copilot Shop" in w[0][1], w and (w[0][0] - t0, w[0][1][:300]))
+check("…its snapshot says the decision is pending, with the options", w and re.search(r"launch plan\" \[shop\] your move, PENDING OWNER DECISION", w[0][1])
+      and "(a) Allow that one override" in w[0][1], w and w[0][1][-1500:])
+check("…with the turn end itself in the same update", w and "finished its turn" in w[0][1].rpartition("BATON WAKE")[2], w and w[0][1][-900:])
+t1 = time.time()
+turn("b")
+
+# the page, at both widths at once, while the plain turn end waits out its minute
+nice = ["nice", "-n19", "ionice", "-c3"]
+run = nice if os.environ.get("LOCAL") == "1" else ["timeout", "300", "legion-run", *nice]
+if run is not nice:
+    subprocess.run(["legion-run", "--sync-only"], cwd=REPO, capture_output=True, timeout=200)
+    run = ["timeout", "200", "legion-run", "--no-sync", *nice]
+pages = {W: subprocess.Popen([*run, "env", f"BATON_TEST_TOKEN={TOK}", "node", "tests/ownerchoice/page.mjs", base, str(W), P["a"]], cwd=REPO,
+                             stdout=open(f"{out}/page-{W}", "w"), stderr=subprocess.STDOUT) for W in ((390, 1440) if os.environ.get("PAGE") != "0" else ())}       # PAGE=0: the server's part only
+w = wait(lambda: [c for c in calls() if "Merged as 9c1f2ab" in c[1].rpartition("BATON WAKE")[2]], 100)
+check("a plain turn end wakes it within about a minute, in quiet hours", w and w[0][0] - t1 < 90,
+      w and w[0][0] - t1 or {"calls": [c[1].rpartition("BATON WAKE")[2][:300] for c in calls()], "auto": {k: v for k, v in api("/api/copilot/auto").items() if k in ("waiting", "seq")},
+                             "events": [l.strip() for l in open(f"{home}/board-events.jsonl")][-6:], "queue": open(f"{home}/copilot/wakeq.json").read()[-600:]})
+check("…and puts nothing in the tray", [x["to"] for x in tray()] == [P["a"]], tray())
+for W, p in pages.items():
+    rc = p.wait()
+    log = open(f"{out}/page-{W}").read().splitlines()
+    print("\n".join(l for l in log if not l.startswith("SHOTB64:")))
+    check(f"the page at {W} px", rc == 0, rc)
+    if shots:
+        import base64
+        d = {}
+        for l in log:
+            m = re.match(r"SHOTB64:([\w-]+):(\S+)", l)
+            if m:
+                d[m[1]] = d.get(m[1], "") + m[2]
+        os.makedirs(shots, exist_ok=True)
+        for k, v in d.items():
+            open(f"{shots}/{k}.png", "wb").write(base64.b64decode(v))
+open(f"{out}/reply-a", "w").write("Done: the PR is open.")
+turn("a", "Option (a), go.")
+check("the owner's reply in the session takes it out of the tray", wait(lambda: not tray(), 30), tray())
+sys.exit(1 if fails else 0)

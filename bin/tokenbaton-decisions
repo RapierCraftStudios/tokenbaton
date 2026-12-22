@@ -8,6 +8,7 @@ Items (kind):
   card    a copilot card (one version: a revision is a new item, the old one superseded)
   ask     a copilot question (its option cards are cards tied to it by body.q)
   prompt  a session's permission prompt or question on screen (id s:%pid:since, then .2, .3… for others in the same second)
+  choice  a choice a session put to the owner in the final message of its turn (id t:<session id, 8 chars>:<its time>)
 
 Lifecycle (status):
   pending → approved | answered | auto          a decision was taken (by whom, when, how)
@@ -28,8 +29,8 @@ import json, os, re, sqlite3, sys, threading, time
 SCHEMA_VERSION = 1
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
-  id          TEXT PRIMARY KEY,          -- c:<10 hex> (one card version), q:<qid>@<t>, s:%pid:<since>
-  kind        TEXT NOT NULL,             -- card | ask | prompt
+  id          TEXT PRIMARY KEY,          -- c:<10 hex> (one card version), q:<qid>@<t>, s:%pid:<since>, t:<sid>:<t>
+  kind        TEXT NOT NULL,             -- card | ask | prompt | choice
   ref         TEXT NOT NULL DEFAULT '',  -- the short name: the question id, the pane id, the card's tray chain id
   copilot     TEXT NOT NULL DEFAULT '',  -- '' the main copilot, else a project copilot's key
   project     TEXT NOT NULL DEFAULT '',  -- the project folder (~/…) when known

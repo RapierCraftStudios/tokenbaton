@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""A choice a session puts to the owner in plain text at the end of its turn, and the wake of that turn end.
+
+1. the detector (bin/ownerchoice.py) on messages shaped like real ones (their names and numbers are made up: this repo is
+   public), and on plain summaries that must not trigger it
+2. the real messages themselves, when this machine has them: ~/.cache/baton-owner-choice/real.jsonl, one
+   {"want": bool, "t": message, "options": n, "rec": key} a line (OWNERCHOICE_REAL names another file; never commit one)
+3. the server: the item in the tray, the snapshot's line, the wake (at once, in quiet hours too), and what closes it
+No tmux, no copilot turn.   python3 tests/owner-choice.py"""
+import datetime, importlib.machinery, importlib.util, json, os, sys, tempfile, time, types
+
+TMP = tempfile.mkdtemp(prefix="baton-ownerchoice-test-")
+os.environ["TOKENBATON_HOME"] = TMP                 # never the real state dir
+os.environ.pop("TOKENBATON_BOARD_TEST", None)
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "bin"))
+import ownerchoice as oc  # noqa: E402
+
+fails = 0
+
+
+def check(name, cond, detail=""):
+    global fails
+    print(("ok   " if cond else "FAIL ") + name + (f"  ({str(detail)[:600]})" if detail != "" and not cond else ""))
+    fails += not cond
+
+
+# ── 1. the detector ──
+# the message of 2026-12-23 00:51, sentence for sentence in its shape: a report, a table, bullets, the choice, a recommendation
+# in a line of its own, and a last paragraph about something else
+RELEASE = """I stopped the parser 9 upgrade, as the owner's rule says, because part of the regression can't be fixed with a wrapper. No PR is open and nothing was committed.
+
+**What can't be wrapped:** parser 9 replaced the library it reads styles with, so the cascade now behaves differently from parser 7.
+- For example, on `style="border:none"`, parser 7 gives an empty text; parser 9 gives `border: medium;`.
+
+**Remaining differences (7.0.1 → 9.0.1):** 412 properties differ.
+
+| What happened | Properties |
+|---|---|
+| parser 9 now matches | 300 |
+| Regression | 112 |
+
+**Decision for the owner:** the only clean option found keeps parser 7.0.1 and forces its dependency to `^4.1.1` with an `overrides` pin, which the owner ruled out. We tested it in a scratch install:
+- the 9 flows all pass with no script errors;
+- the behaviour check finds 0 differences.
+
+It's a one-line change to `services/shop/package.json`, next to the existing override. The catch is that parser 7 then runs on a major version it doesn't officially support.
+
+The owner can choose one of these:
+- **(a)** Allow that one override; I'll open the PR into develop and set it to merge on green.
+- **(b)** Keep the advisory accepted for now and wait for a version that fixes this.
+- **(c)** Approve patching parser 9's internals (much bigger, and riskier).
+
+I recommend (a).
+
+The worktree is clean on `fix/parser-advisory`, with nothing pushed. Release 2 is next: I'll check whether develop is green and propose a cut time."""
+c = oc.find(RELEASE)
+check("the 00:51 shape is a choice", c and c["q"] == "The owner can choose one of these:", c)
+check("…its three options, by their letters", c and [k for k, _ in c["options"]] == ["a", "b", "c"], c)
+check("…quoted without the markdown", c and c["options"][0][1].startswith("Allow that one override; I'll open the PR"), c)
+check("…and (a) is the recommended one", c and c["rec"] == "a", c)
+
+YES = [  # (name, text, number of options, recommended key)
+    ("which do you want, numbered", "The copy is done.\n\nWhich do you want?\n1. **Switch tomorrow morning** (my recommendation): ten minutes of downtime.\n2. **Hold until the pilot is agreed:** nothing changes.", 2, "1"),
+    ("options and 'I recommend A', no question", "CI failed twice on the same flaky test.\n\nGetting this release out:\n- **A.** Deploy with the test skipped.\n- **B.** Dispatch again and hope it passes.\n- **C.** Fix the test first.\n\nI recommend A, because the test fails on main too.", 3, "A"),
+    ("inline options", "The shard is full. Your call: (a) rerun just the failed job, then merge, or (b) ship a test-only fix first.", 2, ""),
+    ("'I recommend option 2'", "Two options for the header:\n\n1. Keep the logo.\n2. Drop it.\n\nI recommend option 2.", 2, "2"),
+    ("options for the owner, one marked", "**Options for the owner:**\n1. **Upgrade plus fixes (recommended):** I correct the values.\n2. **Pin the old one:** quick, but unsupported.\n3. **Take it as it is:** not recommended.", 3, "1"),
+    ("your options, bullets without letters", "**Your options:**\n- **\"compact now\"** (recommended): I free the space when the task ends.\n- **\"wait\"**: do nothing for now.", 2, None),
+    ("decision needed, one of", "**Decision needed, one of:**\n- **A (recommended):** allow the passphrase too, under the same rules.\n- **B:** I skip the rehearsal.", 2, None),
+    ("a question with 'or'", "The fix is on the branch. Should I merge it now, or wait for the nightly run?", 0, ""),
+    ("do you want A or B?", "The beat grid snaps now. Do you want the 120 BPM or the 96 BPM version for the ad?", 0, ""),
+    ("your call, one sentence", "I haven't restarted the workers. That's your call, since it drops the open jobs.", 0, ""),
+    ("needs your decision", "Everything else is merged. #812 still needs your decision on the retry limit.", 0, ""),
+    ("decision for you, a heading over the question", "**Decision for you:**\nShould a first bill paid from the balance earn the bonus?", 0, ""),
+    ("up to you", "Both versions pass the checks. Which one ships is up to you.", 0, ""),
+    ("the options come first", "Three looks are on the review page:\n- **A:** walnut table.\n- **B:** black marble.\n- **C:** light oak.\n\nThe 4K render waits for your pick.", 3, ""),
+]
+for name, t, n, rec in YES:
+    c = oc.find(t)
+    check("a choice: " + name, c and len(c["options"]) == n and (rec is None or c["rec"] == rec), c)
+
+NO = {
+    "a plain summary": "Merged as 9c1f2ab. The strip is collapsed by default and remembers its state per browser. All suites pass.",
+    "a numbered report": "Done:\n1. **Release:** v2.4.1 is live.\n2. **Checks:** all green.\n3. **Left:** the docs page.\n\nNothing else is open.",
+    "numbered steps with a recommendation about something else": "How it works now:\n1. The hook writes the state.\n2. The board reads it.\n3. The page draws it.\n\nI recommend a restart after the deploy.",
+    "a lettered plan": "What I did:\n(a) moved the table, (b) rebuilt the index, (c) dropped the old column. The migration took 40 s.",
+    "no decision for the owner": "All five lanes merged. There is no decision for the owner in this batch.",
+    "nothing needs your decision": "The queue is empty and nothing needs your decision right now.",
+    "doesn't need your call": "The rename doesn't need your call: it follows the rule you set.",
+    "the owner's past decision": "Per your decision on the retry limit, I set it to 3 and merged #812.",
+    "a decision recorded": "I recorded the owner's decision (option b) in the ledger and closed the ticket.",
+    "it was your call": "Dropping the banner was your call last week, so I left it out.",
+    "'which would' in a sentence": "The backup drops a 1.7 GB file into the folder, which would eat most of that margin. I moved it.",
+    "a question quoted from a tool": "The dialog now reads as it should:\n\n> Which do you want? (a) Keep (b) Drop\n\nBoth buttons work.",
+    "options in a code block": "The help text is updated:\n```\nchoose one of these:\n  (a) keep\n  (b) drop\nI recommend (a)\n```\nTests pass.",
+    "a choice for later": "Raising it to 100% is your call after 24 h of results. It runs at 25% now.",
+    "if you need to choose": "The page has a picker. If you need to choose a region, it remembers the last one.",
+    "'or so'": "I have 70 pages left. Should I run the remaining 70 or so?",
+    "an artifact line": "The report is up.\nBATON: ARTIFACT: /tmp/x/ | Your call: A or B",
+    "still waiting on its own job": "Still waiting on the build. I'll report when it finishes.",
+    "empty": "",
+}
+for name, t in NO.items():
+    c = oc.find(t)
+    check("not a choice: " + name, c is None, c)
+t0 = time.time()
+oc.find(("- a line of a long report, with (a) and (b) in it, or something: " * 30 + "\n") * 400)
+check("a very long message is read in well under a second", time.time() - t0 < 1.0, time.time() - t0)
+
+# ── 2. the real ones ──
+REAL = os.environ.get("OWNERCHOICE_REAL") or os.path.expanduser("~/.cache/baton-owner-choice/real.jsonl")
+if os.path.exists(REAL):
+    rows = [json.loads(l) for l in open(REAL) if l.strip()]
+    bad = []
+    for r in rows:
+        c = oc.find(r["t"])
+        if bool(c) != r["want"] or c and ("options" in r and len(c["options"]) != r["options"] or "rec" in r and c["rec"] != r["rec"]):
+            bad.append((r["want"], c and c["q"][:80], r["t"][-120:]))
+    check(f"{len(rows)} real final messages ({sum(r['want'] for r in rows)} choices) read right", not bad, bad)
+else:
+    print("skip the real messages: no " + REAL)
+
+# ── 3. the server ──
+L = importlib.machinery.SourceFileLoader("bw", os.path.join(HERE, "..", "bin", "tokenbaton-board-web"))
+bw = importlib.util.module_from_spec(importlib.util.spec_from_loader("bw", L))
+L.exec_module(bw)
+NOW = time.time()
+iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+rec = lambda who, t, text: {"type": who, "timestamp": iso(t), "message": {"role": who, "content": [{"type": "text", "text": text}]}}
+PROJ = os.path.join(TMP, "shop")
+os.makedirs(PROJ)
+SID, PATHS, CWD = {}, {}, {}
+
+
+def sess(pid, sid, state="idle", cwd=PROJ, label=""):
+    SID[pid], CWD[pid] = sid, cwd
+    PATHS.setdefault(sid, os.path.join(TMP, sid + ".jsonl"))
+    SESS[pid] = types.SimpleNamespace(id=pid, state=state, title=label or sid, label=label or sid, since=datetime.datetime.fromtimestamp(NOW - 60),
+                                      body=[], job="", stuck="", draft="", suggest="", loc="", acct="1", ask_from="")
+
+
+def say(sid, *recs):
+    with open(PATHS[sid], "a") as f:
+        f.writelines(json.dumps(r) + "\n" for r in recs)
+
+
+SESS = {}
+bw.sessions = lambda fresh=False: list(SESS.values())
+bw.sessions_last = lambda: list(SESS.values())
+bw.session_id_for = lambda pid: SID.get(pid)
+bw.transcript_path = lambda sid: PATHS.get(sid)
+bw.panes_info = lambda *a: {p: {"cwd": c, "session": "t"} for p, c in CWD.items()}
+bw.dec_panes_gone = lambda pids: {p for p in pids if p not in SESS}
+bw._branch = lambda cwd: "main"
+COP = {"key": "shop-1", "name": "Shop", "rule": PROJ, "t": NOW}
+bw.pcops = lambda *a, **k: [COP]
+bw.pcop_get = lambda key: COP if key == "shop-1" else None
+turns = []
+bw.cop_turn = lambda msg, *a, **k: turns.append((bw.cop_key(), msg))
+bw.cop_cost = lambda: 0.0
+sess("%1", "aaaaaaaa-1", label="launch plan")
+sess("%2", "bbbbbbbb-2", cwd=TMP + "/other", label="elsewhere")
+sess("%3", "cccccccc-3", label="summary")
+bw._choice_boot[0] = []
+
+
+def ended(pid, text, t, frm="busy", to="idle"):
+    """a turn end as the monitor hands it on: the event first, then the choice"""
+    say(SID[pid], rec("user", t - 5, "go on"), rec("assistant", t, text))
+    SESS[pid].state = to
+    e = {"t": time.time(), "id": pid, "from": frm, "to": to, "label": SESS[pid].label}
+    bw.auto_event(e)
+    bw.choice_scan(bw.sessions(), [e])
+
+
+def queue():
+    with bw._auto_lock:
+        bw.pcop_tag_q()
+        return list(bw._auto_q)
+
+
+def drain():
+    with bw._auto_lock:
+        bw._auto_q.clear()
+
+
+def tray():
+    bw._dec_cache["key"] = None
+    bw._cache = bw.sessions()
+    return {x["to"]: x for x in bw.decisions_build()["items"] if x["kind"] == "choice"}
+
+
+night = {**bw.auto_settings(), "quiet_from": "00:00", "quiet_to": "23:59"}      # quiet hours, now
+if time.strftime("%H:%M") >= "23:58":
+    night.update(quiet_from="12:00", quiet_to="11:59")
+
+# the missing wake: a plain turn end of a project's session in quiet hours
+ended("%3", "Merged as 9c1f2ab. All suites pass.", NOW - 60)
+ended("%2", "The docs page is up.", NOW - 60)
+q = queue()
+mine, main = [e for e in q if e["cop"]], [e for e in q if not e["cop"]]
+check("a turn end is routed by its folder", [e["id"] for e in mine] == ["%3"] and [e["id"] for e in main] == ["%2"], q)
+due, why = bw.auto_next(mine, night, last=0, runs=[])
+check("a project session's turn end isn't held for the quiet hours", due and due - NOW < 60 and why != "quiet hours", (due and due - NOW, why))
+check("the main copilot's other updates still wait for the morning", bw.auto_next(main, night, last=0, runs=[])[1] == "quiet hours")
+check("a plain summary puts nothing in the tray", not tray(), tray())
+e1 = {"t": NOW - 40, "kind": "idle", "id": "%3", "label": "x", "mins": 5, "said": "", "cop": "shop-1"}
+check("an idle reminder does wait", bw.auto_next([e1], night, last=0, runs=[])[1] == "quiet hours")
+bw.pcop_loop_tick(night, time.time() + 60, mine)
+for _ in range(100):
+    if turns:
+        break
+    time.sleep(0.05)
+check("the project copilot's wake runs, with the session's words", turns and turns[0][0] == "shop-1" and "Merged as 9c1f2ab" in turns[0][1], turns)
+drain()
+
+# two turn ends of one session in one batch: both final messages are told
+say("cccccccc-3", rec("user", NOW - 50, "next"), rec("assistant", NOW - 45, "First report: the index is rebuilt."), rec("user", NOW - 30, "next"), rec("assistant", NOW - 20, "Second report: the page is live."))
+two = [{"t": NOW - 44, "kind": "move", "id": "%3", "label": "x"}, {"t": NOW - 19, "kind": "move", "id": "%3", "label": "x"}, {"t": NOW - 18, "kind": "move", "id": "%3", "label": "x"}]
+_, ls = bw.auto_lines(two, night)
+check("two turn ends in one batch keep both reports, a repeat of the last one none", len(ls) == 2 and "First report" in ls[0] and "Second report" in ls[1], ls)
+
+# the choice
+T1 = NOW - 40
+ended("%1", RELEASE, T1)
+it = tray().get("%1")
+check("the choice is in the tray, on its session", it and it["src"] == "launch plan" and it["title"] == "The owner can choose one of these:" and it["pcop"] == "shop-1", it)
+check("…with its options quoted and the recommended one", it and [o[0] for o in it["options"]] == ["a", "b", "c"] and it["rec"] == "a", it)
+check("…and counted", bw.decisions_build()["n"] == 1)
+q = queue()
+ch = [e for e in q if e["kind"] == "choice"]
+check("it is an event of its own for the project copilot, once", len(ch) == 1 and ch[0]["cop"] == "shop-1", q)
+due, why = bw.auto_next(q, night, last=time.time(), runs=[])
+check("it wakes at once, quiet hours or not", due and due <= time.time() + 1 and why == "a session needs you", (due, why))
+check("the main copilot's too", bw.auto_next([{**ch[0], "cop": ""}], night, last=0, runs=[])[1] == "a session needs you")
+evs, ls = bw.auto_lines(q, night)
+line = next((x for x in ls if "CHOICE FOR THE USER" in x), "")
+check("the wake line quotes the options and says to ask", all(x in line for x in ("(a) Allow that one override", "(b) Keep the advisory", "(c) Approve", '"to": "%1"', it["id"])), ls)
+check("the turn end goes out with it, and never again by itself", len(ls) == 2 and "finished its turn" in ls[0]
+      and not bw.auto_new_turns([{"t": time.time(), "kind": "move", "id": "%1", "label": "x"}]), ls)
+with bw.cop_in(COP):
+    snap = bw.cop_snapshot()
+check("the snapshot's session line says so", '"launch plan"' in snap and "your move, PENDING OWNER DECISION for" in snap and "(a) Allow that one override" in snap, snap)
+check("…only that session's", snap.count("PENDING OWNER DECISION since") == 1)
+check("the main copilot reads it in the project copilot's line", "1 with a choice for the owner" in bw.cop_snapshot())
+bw.choice_scan(bw.sessions(), [{"id": "%1", "from": "busy", "to": "idle"}])
+check("the same message is never raised twice", sum(e["kind"] == "choice" for e in queue()) == 1)
+bw._cop_tls.since = []
+with bw.cop_in(COP):
+    folded = bw.auto_since()
+check("the owner's next message takes the turn end with it, never the choice", "CHOICE" not in folded and [e["kind"] for e in queue() if e["id"] == "%1"] == ["choice"], folded)
+drain()
+
+# what is not an answer: a notification, another session, a send by standing approval, a turn that says nothing about it
+with bw.dec_as("auto", "standing approval"):
+    bw.cop_task_add("%1", "What is the state of the release, in one line please?", {"why": "status"}, T1 + 4, s=SESS["%1"])
+say("aaaaaaaa-1", rec("user", T1 + 1, "<task-notification>\n<task-id>x</task-id>\n</task-notification>"), rec("user", T1 + 2, '<cross-session-message from="other">pick (b)</cross-session-message>'),
+    rec("user", T1 + 5, "What is the state of the release, in one line please?"), rec("assistant", T1 + 8, "The release is ready to cut once the pin is settled."))
+bw.choice_scan(bw.sessions(), [{"id": "%1", "from": "busy", "to": "idle"}])
+check("notifications, other sessions and automatic sends don't answer it", "%1" in tray(), bw.ds().get(it["id"]))
+# the owner replies
+say("aaaaaaaa-1", rec("user", T1 + 20, "Option (a), go."))
+bw.choice_scan(bw.sessions(), [])
+x = bw.ds().get(it["id"])
+check("the owner's reply in the session closes it", "%1" not in tray() and x["status"] == "resolved" and x["answer"] == "Option (a), go.", x)
+with bw.cop_in(COP):
+    check("…and the snapshot no longer says it", "PENDING OWNER DECISION" not in bw.cop_snapshot())
+
+# the copilot turns it into an ask
+ended("%1", "Which do you want?\n1. Ship now.\n2. Wait for Monday.", NOW - 15)
+i2 = tray()["%1"]["id"]
+drain()
+bw.cop_questions_add(bw.cop_ask({"id": "q9", "title": "Ship now?", "options": ["Ship now", "Monday"], "to": "%1"}, {}), "turn")
+bw.choice_scan(bw.sessions(), [])
+x = bw.ds().get(i2)
+check("the copilot's ask about that session replaces it", x["status"] == "superseded" and "q9" in x["reason"] and "%1" not in tray()
+      and any(y["kind"] == "question" for y in bw.decisions_build()["items"]), x)
+_, ls = bw.auto_lines([{"t": NOW, "kind": "choice", "id": "%1", "item": i2, "text": "x", "label": ""}], night)
+check("a wake still queued for it says nothing", not ls, ls)
+
+# dismissed, retracted, replaced by a newer choice, session moved, session gone
+ended("%3", "Should I merge it now, or wait for the nightly run?", NOW - 12)
+i3 = tray()["%3"]["id"]
+ended("%3", "Which one should we ship, the blue or the green page?", NOW - 9)
+i4 = tray()["%3"]["id"]
+check("a newer choice of the session replaces the older", i3 != i4 and bw.ds().get(i3)["status"] == "superseded" and len(tray()) == 1)
+bw.decisions_act("dismiss", i4)
+check("the owner can dismiss it, and it stays gone", not tray() and bw.ds().get(i4)["status"] == "dismissed")
+bw.choice_scan(bw.sessions(), [{"id": "%3", "from": "busy", "to": "idle"}])
+check("…also when the same turn end is read again", not tray())
+ended("%3", "Your call: keep the log for 30 days or 90.", NOW - 6)
+i5 = tray()["%3"]["id"]
+sess("%8", "cccccccc-3", label="summary")
+SESS.pop("%3"); SID.pop("%3")
+bw.choice_scan(bw.sessions(), [])
+check("it follows its session to a new pane", "%8" in tray(), bw.ds().get(i5))
+notes = bw.dec_retire_apply('```baton-action\n{"do": "retract", "item": "%s", "reason": "decided already"}\n```' % i5)
+check("the copilot can retract it", notes == [f"retired {i5}: decided already"] and not tray(), notes)
+ended("%8", "Shall I drop the old table, or keep it a week?", NOW - 3)
+i6 = tray()["%8"]["id"]
+SESS.pop("%8"); SID.pop("%8")
+bw.choice_scan(bw.sessions(), [])
+check("a session that is gone: out of the tray at once, kept for a while in case it is resumed", not tray() and bw.ds().get(i6)["status"] == "pending")
+bw.choice_scan(bw.sessions(), [], now=time.time() + bw.CHOICE_GONE_S + 1)
+check("…then expired", bw.ds().get(i6)["status"] == "expired")
+
+# baton was down when the turn ended
+sess("%5", "dddddddd-5", label="overnight")
+say("dddddddd-5", rec("user", NOW - 900, "go"), rec("assistant", NOW - 800, "Your call: ship it tonight, or tomorrow at nine."))
+bw._choice_boot[0] = None
+bw._choice_due.clear()
+for _ in range(4):
+    bw.choice_scan(bw.sessions(), [])
+check("a choice made while baton was down is found at its start", "%5" in tray(), tray())
+SESS["%5"].state = "busy"
+check("a session at work keeps its choice until somebody answers it", "%5" in tray())
+
+print(f"\n{'all passed' if not fails else str(fails) + ' FAILED'}")
+sys.exit(1 if fails else 0)
