@@ -6236,8 +6236,18 @@ function afterResize() { resizing = true; fitSoon(); clearTimeout(afterT); after
 function settled() {
   resizing = false;
   if (winRz) { winRz = false; const ph = phone(); render(ph !== wasPhone); wasPhone = ph; }   // the window: full only when phone/desktop flips
-  syncStream(); fitAll(true);     // the stream measures first: after fitAll's writes it would force a second layout
+  syncStream(); fitAll(true); toEnd(true);     // the stream measures first: after fitAll's writes it would force a second layout
 }
+// a terminal put into the page starts at its top, and one that got lower or a new font size is no longer at its last line:
+// back to its end before the frame is painted, not when its text next changes. One you scrolled up goes back to where you were
+function toEnd(all) {
+  const l = $$("#ws > .panel.tile .scrwrap").map(w => [w, w.clientHeight]).filter(([w, h]) => h && (all || w._at !== h + w.style.fontSize));
+  for (const [w, h] of l) {
+    if (w.dataset.follow !== "0") endOf(w); else if (!w._at) w.scrollTop = w._top;
+    w._at = h + w.style.fontSize;
+  }
+}
+const endOf = w => { w.scrollTop = 1e7; w._top = w.scrollTop; };
 function fitSoon() { if (!fitRaf) fitRaf = requestAnimationFrame(() => { fitRaf = 0; fitAll(false); }); }
 // final: set each tile's font size so its screen fits (that re-lays out all its text, scrollback included, so only once
 // it settles). Not final: while dragging, shrink what would overflow with a scale instead, which costs no layout at all.
@@ -6261,8 +6271,11 @@ function liveScale(wrap, k) {
 
 // draw: panels and dividers are absolutely placed in #ws, so no element moves (focus, scroll and typing survive)
 // the tiling area's inner size (less its 4 px gutters), as its ResizeObserver last saw it: rendering never forces a
-// layout just to learn it. Read directly only before the first observation, or while it was hidden (0 × 0).
+// layout just to learn it. Read directly only before the first observation, while it was hidden (0 × 0), and when a tab or
+// view comes on screen or a line of names over or under the tiles came or went: with the old height the tiles would be laid
+// out, and tmux told, twice.
 let WSBOX = null;
+const wsNow = () => [$("#ws").clientWidth, $("#ws").clientHeight, moreH(), $$(".tabmore:not(.hidden)").length];
 const moreH = () => $("#tabmore").classList.contains("hidden") ? 0 : 28;
 function wsBox() {
   if (WSBOX && WSBOX[0] > 0 && WSBOX[1] > 0) return [WSBOX[0] - 8, WSBOX[1] - 8, WSBOX[2]];
@@ -6570,6 +6583,7 @@ function renderWs(full) {
   el.classList.remove("closed");
   el.classList.toggle("maxed", w.max !== null && w.max < n);
   el.classList.toggle("tiling", auto);
+  if (full || $$(".tabmore:not(.hidden)").length !== WSBOX?.[3]) WSBOX = wsNow();
   if (full || el.dataset.kind !== kind || el.dataset.lay !== w.layout) {
     // terminal tiles stay put from terminals to terminals (the rest wait aside in TILES); everything else starts over
     const stay = kind === "term" && el.dataset.kind === "term";
@@ -6591,7 +6605,7 @@ function renderWs(full) {
   order.forEach((p, i) => {                 // move an element only if it is out of place (moving drops focus and scroll)
     p.dataset.slot = i;
     const here = el.children[i];
-    if (here !== p) el.insertBefore(p, here || null);
+    if (here !== p) { el.insertBefore(p, here || null); const w = $(".scrwrap", p); if (w) w._at = ""; }
   });
   const treeOn = auto && n > 0 && !phone() && kind === "term";
   el.classList.toggle("tree", treeOn);
@@ -6620,7 +6634,7 @@ function renderWs(full) {
   }
   w.slots.forEach((sl, i) => (sl.cur && popdId(sl.cur) ? popPatch : kind === "term" ? (isPt(sl.cur || sl.pin) ? ptPatch : patchTile) : patchPanel)(order[i], sl, i));
   if (treeOn) layoutTree();            // again: fresh panels only now carry their session (data-key), which places them
-  if (kind === "term") fitAll(!resizing);
+  if (kind === "term") { fitAll(!resizing); toEnd(); }
   skfSync();
   if (!isAuto() && $(".gutter", el)) { cancelAnimationFrame(gutRaf); gutRaf = requestAnimationFrame(placeGutters); }  // measure after the frame, not mid-update
 }
@@ -7042,7 +7056,7 @@ async function syncHistory(id, hs) {
         while (total > 20000 && pre.children.length > 1) { total -= pre.firstElementChild._n || 0; pre.firstElementChild.remove(); }
       }
       pre._hs = j.hs;                      // what it holds: a kept tile (TILES) that missed some is refilled
-      const w = $(".scrwrap", p); if (w.dataset.follow !== "0") w.scrollTop = w.scrollHeight;
+      const w = $(".scrwrap", p); if (w.dataset.follow !== "0") endOf(w);
     });
     H.hs = j.hs;
   } catch (e) {}
@@ -7069,7 +7083,7 @@ function wheelTo(p, lines, ev) {             // lines < 0: up
 const takesMouse = p => !!screens[p?.dataset.key]?.mouse;
 function follow(id) {
   // Live tiles already follow each screen update. Only jump if the reader scrolled back.
-  $$(`.panel.tile[data-key="${CSS.escape(id)}"] .scrwrap[data-follow="0"]`).forEach(w => { w.dataset.follow = "1"; w.scrollTop = w.scrollHeight; });
+  $$(`.panel.tile[data-key="${CSS.escape(id)}"] .scrwrap[data-follow="0"]`).forEach(w => { w.dataset.follow = "1"; endOf(w); });
 }
 function drawScreen(p, id, width, later) {     // width: the .scrwrap's clientWidth, if the caller measured it; later: collects scrolls
   const scr = screens[id]; if (!scr) return;
@@ -7097,13 +7111,13 @@ function drawScreen(p, id, width, later) {     // width: the .scrwrap's clientWi
   while (kids.length > L.length) { pre.lastChild.remove(); changed = true; }
   if (PRED[id]?.all || $(".pred", pre)) predPaint(p, id);
   wheelMode(p, !!scr.mouse);
-  if (changed && wrap.dataset.follow !== "0") { if (later) later.push(wrap); else wrap.scrollTop = wrap.scrollHeight; }
+  if (changed && wrap.dataset.follow !== "0") { if (later) later.push(wrap); else endOf(wrap); }
 }
 // draw these tiles together: measure all, write all, then scroll all (one layout instead of two per tile)
 function drawMany(list) {
   const wd = list.map(([p]) => $(".scrwrap", p)?.clientWidth || 0), later = [];
   list.forEach(([p, id], i) => drawScreen(p, id, wd[i], later));
-  later.forEach(w => { w.scrollTop = w.scrollHeight; });
+  later.forEach(endOf);
 }
 // SGR → HTML
 const PAL16 = ["oklch(0.2 0 0)","oklch(0.68 0.17 18)","oklch(0.76 0.15 142)","oklch(0.8 0.12 85)","oklch(0.7 0.12 255)","oklch(0.72 0.13 300)","oklch(0.78 0.1 220)","oklch(0.8 0 0)",
@@ -8237,8 +8251,8 @@ ws_.addEventListener("change", e => {                // a sketch tile's version 
   const id = sel.closest(".panel").dataset.key, vs = PT.sk[id]?.cur?.versions || [], v = +sel.value;
   skTileLoad(id, v === vs[vs.length - 1]?.v ? 0 : v);
 });
-new ResizeObserver(() => { const b = [ws_.clientWidth, ws_.clientHeight, moreH()], ch = !WSBOX || b[0] !== WSBOX[0] || b[1] !== WSBOX[1]; WSBOX = b;
-  if (ch && ws_.classList.contains("tree")) { layoutTree(); afterResize(); } skfSoon(); }).observe(ws_);
+new ResizeObserver(() => { const b = wsNow(), ch = !WSBOX || b[0] !== WSBOX[0] || b[1] !== WSBOX[1]; WSBOX = b;
+  if (ch && ws_.classList.contains("tree")) { layoutTree(); afterResize(); } if (ch) toEnd(); skfSoon(); }).observe(ws_);
 addEventListener("resize", skfSoon);
 ws_.addEventListener("mousedown", e => {
   const g = e.target.closest(".gutter"); if (!g) return;
@@ -8291,7 +8305,12 @@ function onTermTouchMove(e) {
 ws_.addEventListener("touchend", () => { tdrag = null; }, {passive: true});
 ws_.addEventListener("scroll", e => {
   const pb = e.target;
-  if (pb.classList?.contains("scrwrap")) { pb.dataset.follow = pb.scrollHeight - pb.scrollTop - pb.clientHeight < 30 ? "1" : "0"; return; } if (!pb.classList?.contains("pb") || pb.scrollTop > 40) return;
+  if (pb.classList?.contains("scrwrap")) {     // only scrolling up stops following: history first drawn once it is in view can turn out taller than it was taken for
+    const top = pb.scrollTop, up = top < pb._top; pb._top = top;
+    if (pb.scrollHeight - top - pb.clientHeight < 30) pb.dataset.follow = "1"; else if (up) pb.dataset.follow = "0"; else if (pb.dataset.follow !== "0") endOf(pb);
+    return;
+  }
+  if (!pb.classList?.contains("pb") || pb.scrollTop > 40) return;
   const p = pb.closest(".panel"), H = hist[p?.dataset.key]; if (H && H.start > 0 && !H.loading) loadHist(p.dataset.key, true);
 }, true);
 let tx = 0, ty = 0;

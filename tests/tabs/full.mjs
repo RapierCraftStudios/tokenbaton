@@ -75,6 +75,22 @@ try {
   check("…the view stays", await onTab() === "After", await onTab());
   r = await run({do: "tab", op: "move", id: x, tab: "After", why: "e2e"});
   check("a move to a tab with room: as before", r.done === "moved" && (await pins("After")).includes(x) && !(await pins("Full 2")).includes(x), r);
+  // terminals are at their last line in the first frame after a tab or view comes back, whether or not its text changes
+  const long = Array.from({length: 90}, (_, i) => "line " + (i + 1)).join("\n"), two = [await ctl("/fake", {text: long, dir: "proj"}), await ctl("/fake", {text: long, dir: "proj"})];
+  await until(`${JSON.stringify(two)}.every(byId)`, 20000);
+  await ev(`(() => { for (const t of ws.tabs) for (const id of ${JSON.stringify(two)}) tabDrop(t, id); addTab({name: "Ends", slots: ${JSON.stringify(two)}.map(id => ({pin: id, cur: id}))}); render(true); return true; })()`);
+  const GAPS = `[...document.querySelectorAll("#ws .scrwrap")].filter(w => w.offsetHeight).map(w => Math.round(w.scrollHeight - w.scrollTop - w.clientHeight))`;
+  const scrolls = `(l => l.length === 2 && l.every(w => w.scrollHeight > w.clientHeight + 300))([...document.querySelectorAll("#ws .scrwrap")])`;
+  await until(scrolls, 20000); await sleep(1200);
+  const there = async (away, back) => { await ev(away + ", true"); await sleep(700); return ev(`(async () => { ${back}; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); return ${GAPS}; })()`); };
+  const END = `switchTab(tabByName("Ends").id)`, ends = {tab: await there(`switchTab(tabByName("After").id)`, END), waiting: await there(`setMode("inbox")`, `setMode("term")`), overview: await there(`setMode("overview")`, `setMode("term")`)};
+  check("terminals are at their last line in the first frame after a tab or view comes back", Object.values(ends).every(l => l.length === 2 && l.every(g => g <= 2)), ends);
+  await ev(`document.querySelector("#ws").style.marginBottom = "120px", true`); await sleep(100); const lower = await ev(GAPS); await ev(`document.querySelector("#ws").style.marginBottom = "", true`); await sleep(600);
+  check("…and when the tiles get lower", lower.length === 2 && lower.every(g => g <= 2), lower);
+  await ev(`document.querySelector("#ws .scrwrap").scrollTop = 200, true`); await sleep(400); const read = await ev(`document.querySelector("#ws .scrwrap").scrollTop`);
+  await there(`switchTab(tabByName("After").id)`, END); await sleep(900); const now = await ev(`[...document.querySelectorAll("#ws .scrwrap")].map(w => w.scrollTop)`);
+  check("…one you scrolled up is where you left it", read === 200 && Math.abs(now[0] - 200) <= 2 && now[1] > 300, [read, now]);
+  await ev(`(() => { switchTab(tabByName("After").id); ws.tabs = ws.tabs.filter(t => t.name !== "Ends"); saveWs(); render(true); return true; })()`);
   await sleep(1500);                              // the layout is saved
   // 4. a phone
   await cdp("Emulation.setDeviceMetricsOverride", {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
