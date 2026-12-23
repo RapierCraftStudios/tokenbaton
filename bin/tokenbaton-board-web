@@ -3035,7 +3035,101 @@ def capture_shared(ids):
 
 
 # ── full history: Claude's transcript, and tmux scrollback ──────────────────
-_hist_cache = {}
+_hist_cache = {}                          # path -> ((size, mtime), its items, ...), the one used longest ago first
+_hist_lock = threading.Lock()
+_conv = {}                                # copilot key -> its conversation as built so far (cop_conv); its transcript stays cached
+
+
+def _hist_get(path):
+    with _hist_lock:
+        c = _hist_cache.pop(path, None)
+        if c:
+            _hist_cache[path] = c
+        return c
+
+
+def _hist_put(path, val):
+    """keep a parsed transcript: 24 of them, and always the copilots' own. They grow with every turn, and one search over all
+    sessions pushed them out, so the next turn read 340 MB again"""
+    with _hist_lock:
+        _hist_cache.pop(path, None)
+        _hist_cache[path] = val
+        if len(_hist_cache) > 24:
+            pinned = {c["path"] for c in list(_conv.values())}
+            for p in [p for p in _hist_cache if p not in pinned and p != path][:len(_hist_cache) - 24]:
+                del _hist_cache[p]
+
+
+def _grown_mark(fh, st, off):
+    """what _grown_from needs next time: the inode, the size, the end of the last complete line read, the bytes before it"""
+    fh.seek(max(0, off - 256))
+    return st.st_ino, st.st_size, off, fh.read(min(off, 256))
+
+
+def _grown_from(fh, st, was):
+    """where to read on in a file that only grows, or 0 (all of it again) when it was replaced, cut or rewritten in place"""
+    if not was or was[0] != st.st_ino or st.st_size <= was[1] or st.st_size < was[2]:
+        return 0
+    fh.seek(was[2] - len(was[3]))
+    return was[2] if fh.read(len(was[3])) == was[3] else 0
+
+
+class _LogTail:
+    """the last n lines of a log that only grows, as keep(line) makes them (None: left out). Only new lines are read. The same
+    as reading it all: a last line without its newline counts, and is looked at again next time. The rows are shared: read only"""
+    def __init__(self, path, n, keep):
+        self.path, self.n, self.keep, self.lock = path, n, keep, threading.Lock()
+        self.key = self.mark = None
+        self.rows, self.count, self.part = collections.deque(), 0, None
+
+    def read(self):
+        with self.lock:
+            try:
+                fh = open(self.path, "rb")
+            except OSError:
+                self.key = self.mark = None
+                return []
+            with fh:
+                st = os.fstat(fh.fileno())
+                key = (st.st_ino, st.st_size, st.st_mtime_ns)
+                if key != self.key:
+                    off = _grown_from(fh, st, self.mark)
+                    self.key = self.mark = None          # an error below: all of it again next time
+                    if not off:
+                        self.rows.clear()
+                        self.count = 0
+                    fh.seek(off)
+                    self.part, new = None, collections.deque(maxlen=self.n)
+                    for line in fh:
+                        if not line.endswith(b"\n"):
+                            self.part = line
+                            break
+                        off += len(line)
+                        self.count += 1
+                        new.append(line)
+                    for i, line in enumerate(new, self.count - len(new)):
+                        d = self.keep(line)
+                        if d is not None:
+                            self.rows.append((i, d))
+                    first = self.count + (self.part is not None) - self.n
+                    # one line further back is kept: a half line that goes away again must not have cost one
+                    while self.rows and self.rows[0][0] < first - 1:
+                        self.rows.popleft()
+                    self.mark, self.key = _grown_mark(fh, st, off), key
+            first = self.count + (self.part is not None) - self.n
+            out = [d for i, d in self.rows if i >= first]
+            last = self.keep(self.part) if self.part is not None else None
+            return out + ([last] if last is not None else [])
+
+
+_log_tails = {}
+
+
+def _log_tail(path, n, keep):
+    """the rows of a log's last n lines, its reader kept between calls"""
+    return (_log_tails.get((path, n, keep)) or _log_tails.setdefault((path, n, keep), _LogTail(path, n, keep))).read()
+
+
 NOISE_RE = re.compile(r"^\s*<(system-reminder|local-command|command-message|task-notification|bash-|user-prompt-submit-hook)")
 
 
@@ -3206,7 +3300,7 @@ def harness_items(path):
 def pi_items(path):
     """[{k: you|ai|tool|meta, t, ts (ISO)}] from a pi session file, cached by size (the transcript_items shape)"""
     st = os.stat(path)
-    c = _hist_cache.get(path)
+    c = _hist_get(path)
     if c and c[0] == (st.st_size, st.st_mtime):
         return c[1]
     items, calls = [], {}
@@ -3254,9 +3348,7 @@ def pi_items(path):
             out[-1]["open"] = it["open"]
         else:
             out.append(it)
-    _hist_cache[path] = ((st.st_size, st.st_mtime), out)
-    if len(_hist_cache) > 24:
-        _hist_cache.pop(next(iter(_hist_cache)))
+    _hist_put(path, ((st.st_size, st.st_mtime), out))
     return out
 
 
@@ -3277,7 +3369,7 @@ def codex_tool_line(p):
 def codex_items(path):
     """[{k: you|ai|tool|meta, t, ts (ISO), id?, done?}] from a Codex rollout, cached by size (the transcript_items shape)"""
     st = os.stat(path)
-    c = _hist_cache.get(path)
+    c = _hist_get(path)
     if c and c[0] == (st.st_size, st.st_mtime):
         return c[1]
     items, calls = [], {}
@@ -3316,9 +3408,7 @@ def codex_items(path):
             out[-1]["open"] = it["open"]
         else:
             out.append(it)
-    _hist_cache[path] = ((st.st_size, st.st_mtime), out)
-    if len(_hist_cache) > 24:
-        _hist_cache.pop(next(iter(_hist_cache)))
+    _hist_put(path, ((st.st_size, st.st_mtime), out))
     return out
 
 
@@ -3373,20 +3463,27 @@ _TR_KEEP = re.compile(r'"type":"(?:user|assistant|system)"')
 
 
 def transcript_items(path):
+    return _transcript(path)[0]
+
+
+def _transcript(path):
     """[{k: you|ai|tool|meta, t, ts}] from a Claude Code transcript, cached by size (Codex and pi: harness_items). A transcript
-    only grows: after the first read, just its new lines are parsed"""
+    only grows: after the first read, just its new lines are parsed. With it, a token that stays the same object for as long
+    as the list only gained items (its last tool line may have gained more)"""
     if is_harness_path(path):
-        return harness_items(path)
+        return harness_items(path), object()
     st = os.stat(path)
-    c = _hist_cache.get(path)
+    c = _hist_get(path)
     if c and c[0] == (st.st_size, st.st_mtime):
-        return c[1]
-    items, out, off = [], [], 0
-    if c and len(c) > 2 and c[2][0] == st.st_ino and c[0][0] < st.st_size:
-        out, off = list(c[1]), c[2][1]
-        if out and out[-1]["k"] == "tool":              # it may gain lines below: whoever holds the old list keeps theirs
-            out[-1] = {**out[-1], **({"more": list(out[-1]["more"])} if "more" in out[-1] else {})}
+        return c[1], c[3]
+    items, out, token = [], [], object()
     with open(path, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        off = _grown_from(fh, st, c and c[2])
+        if off:
+            out, token = list(c[1]), c[3]
+            if out and out[-1]["k"] == "tool":          # it may gain lines below: whoever holds the old list keeps theirs
+                out[-1] = {**out[-1], **({"more": list(out[-1]["more"])} if "more" in out[-1] else {})}
         fh.seek(off)
         for line in fh:
             if not line.endswith(b"\n"):                # still being written: next time
@@ -3426,16 +3523,15 @@ def transcript_items(path):
                     items.append({"k": "you" if ty == "user" else "ai", "t": t, "ts": ts})
                 elif bt == "tool_use" and ty == "assistant":
                     items.append({"k": "tool", "t": tool_line(b), "ts": ts})
+        mark = _grown_mark(fh, st, off)
     # fold runs of tool calls into one line each so the story reads well
     for it in items:
         if it["k"] == "tool" and out and out[-1]["k"] == "tool":
             out[-1].setdefault("more", []).append(it["t"])
         else:
             out.append(it)
-    _hist_cache[path] = ((st.st_size, st.st_mtime), out, (st.st_ino, off))
-    if len(_hist_cache) > 24:
-        _hist_cache.pop(next(iter(_hist_cache)))
-    return out
+    _hist_put(path, ((st.st_size, st.st_mtime), out, mark, token))
+    return out, token
 
 
 def history(pid, before=None, n=150):
@@ -10605,6 +10701,18 @@ def cop_acts_load(n=400, cop=None):
     return out[-n:]
 
 
+def _act_row(line):
+    try:
+        return json.loads(line)
+    except ValueError:
+        return None
+
+
+def cop_acts_recent(cop):
+    """cop_acts_load(cop=cop) for reading only: the records are kept between calls, and only new ones parsed"""
+    return [d for d in _log_tail(COP_ACT_F, 1600, _act_row) if d.get("cop", "") == cop][-400:]
+
+
 def cop_card_key(c):
     return (str(c.get("do", "")), str(c.get("to") or c.get("id") or c.get("goal") or ""),
             re.sub(r"\s+", " ", str(c.get("text") or c.get("prompt") or c.get("name") or c.get("title") or ""))[:80])
@@ -10624,7 +10732,7 @@ def cop_outcomes(rec, log_tail=None, feed=None):
     for e in log_tail if log_tail is not None else []:
         if e.get("t", 0) < rec["t"] or e.get("ev") not in ("approve", "dismiss") or not isinstance(e.get("card"), dict):
             continue
-        k = cop_card_key(e["card"])
+        k = e.get("_k") or cop_card_key(e["card"])
         for i, kk in enumerate(keys):
             if kk == k and out[i] in ("open", "waiting (auto)"):
                 out[i] = "approved" + (" (edited)" if e.get("edited") else "") if e["ev"] == "approve" else "dismissed"
@@ -10632,25 +10740,25 @@ def cop_outcomes(rec, log_tail=None, feed=None):
     return out
 
 
+def _outcome_row(line):
+    if b'"approve"' not in line and b'"dismiss"' not in line:
+        return None
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return None
+    if d.get("ev") not in ("approve", "dismiss"):
+        return None
+    d = {k: d[k] for k in ("t", "ev", "card", "edited") if k in d}
+    if isinstance(d.get("card"), dict):
+        d["_k"] = cop_card_key(d["card"])                # made once, not for every turn it is compared with
+    return d
+
+
 def cop_log_tail(n=4000):
     """the approvals and dismissals among the log's last n lines, for cop_outcomes (which reads nothing else): the turns,
-    most of the log, aren't parsed"""
-    try:
-        with open(COP_LOG, "rb") as f:
-            lines = f.readlines()[-n:]
-    except OSError:
-        return []
-    out = []
-    for l in lines:
-        if b'"approve"' not in l and b'"dismiss"' not in l:
-            continue
-        try:
-            d = json.loads(l)
-        except ValueError:
-            continue
-        if d.get("ev") in ("approve", "dismiss"):
-            out.append(d)
-    return out
+    most of the log, aren't parsed, and after the first call only new lines are read"""
+    return _log_tail(COP_LOG, n, _outcome_row)
 
 
 def cop_act_public(rec, full=False, log_tail=None, feed=None):
@@ -12234,29 +12342,25 @@ def cop_transcript():
     return path
 
 
-def cop_history():
-    """the visible copilot conversation from its transcript, for a page reload"""
-    path = cop_transcript()
-    if not path:
-        return []
-    out, acts, ai_ = [], cop_acts_load(cop=cop_key()), 0
-    pend = None
-
-    def take(text):
-        nonlocal ai_
-        for j in range(ai_, len(acts)):
-            if acts[j].get("msg", "")[:200].strip() == text[:200].strip():
-                ai_ = j + 1
-                return acts[j]
-        return None
-    for it in transcript_items(path):
+def cop_conv(path, items, token):
+    """the conversation of the copilot in context as the page shows it, all of it: {"out": its messages, "asks": [(place in
+    out, how the message starts)] for its turns' records}. Built on from the items a transcript gained, from the start when it
+    was replaced (items, token: _transcript(path)). Call and read it under _conv_lock"""
+    c = _conv.get(cop_key())
+    if not c or c["path"] != path or c["token"] is not token:
+        live = {""} | {p["key"] for p in pcops()}
+        for k in [k for k in _conv if k not in live]:    # closed copilots
+            del _conv[k]
+        c = _conv[cop_key()] = {"path": path, "token": token, "n": 0, "out": [], "asks": []}
+    out = c["out"]
+    for it in items[c["n"]:]:
         t = it["t"]
         if it["k"] == "you":
             if t.startswith("BATON READ RESULTS"):
                 continue
-            pend = take(t.split("\n---\nUSER: ", 1)[-1] if t.startswith("BATON SNAPSHOT") else t)
             if t.startswith("BATON SNAPSHOT"):
                 t = t.split("\n---\nUSER: ", 1)[-1]
+            c["asks"].append((len(out), t[:200].strip()))
             m = re.match(r"BATON WAKE w(\d+)", t)
             if m:
                 out.append({"k": "wake", "id": int(m.group(1)), "t": t})
@@ -12267,9 +12371,36 @@ def cop_history():
             if out and out[-1]["k"] == "ai":
                 out[-1]["t"] += "\n\n" + t
             else:
-                out.append({"k": "ai", "t": t, "at": _iso(it.get("ts", "")), **({"act": pend["id"]} if pend else {})})
-                pend = None
-    out = out[-60:]
+                out.append({"k": "ai", "t": t, "at": _iso(it.get("ts", ""))})
+    c["n"] = max(c["n"], len(items))
+    return c
+
+
+_conv_lock = threading.Lock()
+
+
+def cop_history():
+    """the visible copilot conversation from its transcript, for a page reload"""
+    path = cop_transcript()
+    if not path:
+        return []
+    acts, places = cop_acts_recent(cop_key()), {}
+    for j, a in enumerate(acts):
+        places.setdefault(a.get("msg", "")[:200].strip(), []).append(j)
+    items, token = _transcript(path)
+    with _conv_lock:
+        c = cop_conv(path, items, token)
+        first = max(0, len(c["out"]) - 60)
+        out = [dict(it) for it in c["out"][first:]]
+        ai_ = 0
+        for i, start in c["asks"]:                       # each turn's record: the next one, in order, that starts the same
+            js = places.get(start)
+            j = next((j for j in js if j >= ai_), None) if js else None
+            if j is None:
+                continue
+            ai_ = j + 1
+            if 0 <= i + 1 - first < len(out) and out[i + 1 - first]["k"] == "ai":     # shown under the answer to it
+                out[i + 1 - first]["act"] = acts[j]["id"]
     want = {it["act"] for it in out if it.get("act")}
     if want:
         tail, feed = cop_log_tail(), auto_feed()
@@ -12327,7 +12458,7 @@ def hist_keep(settle=3.0):
         return False
     os.makedirs(HIST_DIR, exist_ok=True)
     with open(os.open(f + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
-        json.dump({"key": key, "items": items}, fh, ensure_ascii=False)
+        fh.write(json.dumps({"key": key, "items": items}, ensure_ascii=False))     # dumps: the C encoder, dump isn't
     os.replace(f + ".tmp", f)
     _hist_kept[f] = key
     return True
