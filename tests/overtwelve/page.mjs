@@ -125,13 +125,13 @@ if (before) {
   await P.ev(`location.href = "about:blank", 1`).catch(() => {});
 }
 
-// a phone: its tab lists all 19, with no line
+// a phone: its tab lists all 20 (the one closed on the desktop too: tests/reopen), with no line
 await sleep(2000);                        // the layout is saved
 const M = await device(390, 844, true); await M.until(`!!${SHOP}`, 10000);
 await M.ev(`COP.open && copToggle(false), setMode("term"), mTabSet(${SHOP}.id), 1`); await sleep(800);
 if (!before) {
   const m = await M.ev(`({rows: document.querySelectorAll("#rlist .row").length, chip: document.querySelector("#ptabs .tab.on .tc").textContent, line: document.querySelector("#tabmore").offsetHeight, wide: document.documentElement.scrollWidth})`);
-  check("@390: the tab lists all 19, with no line and nothing past the edge", m.rows === 19 && m.chip === "19" && m.line === 0 && m.wide <= 390, m);
+  check("@390: the tab lists all 20, with no line and nothing past the edge", m.rows === 20 && m.chip === "20" && m.line === 0 && m.wide <= 390, m);
   const id = await M.ev(`tabLeft(${SHOP})[0]`);
   check("@390: a session without a desktop tile opens with a tap", await M.ev(`(() => { const r = document.querySelector('#rlist .row[data-id="${id}"]'); if (!r) return false; r.click(); return true; })()`) && await M.until(`mobId === ${JSON.stringify(id)}`, 3000));
   await M.ev(`openMobile(null), 1`); await sleep(500);

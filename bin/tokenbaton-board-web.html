@@ -5780,7 +5780,7 @@ function adopt(j, ch) {                         // the new state; ch: the sectio
     D = j;
     if (S) unarchNotify();
     now = Math.max(j.now, booted ? now : 0);
-    if (S) unTileArchived();
+    if (S) { unTileArchived(); hiddenGc(); }
     for (const e of j.events || []) { if (e.t > lastEv) { lastEv = e.t; if (booted && !POP) onEvent(e); } }   // the main window notifies, once
     if (!lastEv) lastEv = now;
     if (!booted && !phone()) (window.requestIdleCallback || setTimeout)(() => { skfWarm(); skWarm(); }, {timeout: 4000});   // not on a phone: the drawing code is a big download on mobile data, so a sketch loads when opened   // the drawing code, ready before it's needed
@@ -5856,6 +5856,19 @@ function unTileArchived() {
   }
   if (ch) saveWs();
 }
+// a self-filling tab remembers the sessions you closed in it (hidden). Opening one there again clears that; an id with no
+// session for a minute is dropped (one short scan can miss a session, and its closed tile must not come back for that)
+const reopen = (t, id) => !!t.hidden?.includes(id) && (t.hidden = t.hidden.filter(x => x !== id), true);
+const HIDGONE = new Map(), HID_GRACE = 60000;    // id -> since when it has had no session
+function hiddenGc(at = Date.now()) {
+  if (POP || !D.all?.length || (WS_SYNC && !wsSynced)) return;
+  const gone = new Set(ws.tabs.flatMap(t => t.hidden || []).filter(id => !byId(id)));
+  for (const id of HIDGONE.keys()) if (!gone.has(id)) HIDGONE.delete(id);
+  for (const id of gone) if (!HIDGONE.has(id)) HIDGONE.set(id, at);
+  const old = id => at - HIDGONE.get(id) >= HID_GRACE; let ch = false;     // (NaN for one that is there: kept)
+  for (const t of ws.tabs) if (t.hidden?.some(old)) { t.hidden = t.hidden.filter(id => !old(id)); ch = true; }
+  if (ch) saveWs();
+}
 async function archive(id, on = true) {
   try {
     await api("/api/archive", {id, on});
@@ -5908,7 +5921,7 @@ function assign() {
     w.extra = [...new Set([...w.slots.slice(n).map(sl => sl.pin).filter(Boolean), ...(w.extra || [])])];
   w.slots.length = n;
   if (tabbed) {                       // a tab in a fixed layout shows its own sessions, never pulls in others
-    const mem = tabIds(w);
+    const mem = tabIds(w, false);
     for (const sl of w.slots) { if (sl.pin && !mem.includes(sl.pin)) sl.pin = null; sl.cur = sl.pin; }
     const shown = new Set(w.slots.map(sl => sl.pin).filter(Boolean));
     for (const sl of w.slots) if (!sl.pin) { const nx = mem.find(id => !shown.has(id)); if (nx) { sl.pin = sl.cur = nx; shown.add(nx); } }
@@ -5936,10 +5949,11 @@ function place(id, i, soon) {          // soon (a click in the list): the row li
   if (!POP && popdId(id)) { popFocus(popViewOf(id)); return; }
   if (phone()) { openMobile(id); return; }
   if (ws.mode === "overview") setMode("term");
-  const w = W(); assign();
+  const w = W(), back = reopen(w, id); assign();
   if (isAuto()) {                     // a new tile; everything re-tiles to share the screen
     let k = w.slots.findIndex(sl => sl.pin === id);
     if (k < 0) {
+      if (back && tabLeft(w).includes(id)) { moreIn(id); return; }   // closed here before, and the tab is full: as a click on its name under the tiles
       if (w.slots.length >= MAX_TILES) { toast(`${MAX_TILES} tiles at most: close one (Alt+X) first`, true); return; }
       w.slots.push({pin: id, cur: id}); k = w.slots.length - 1;
     }
@@ -6011,7 +6025,7 @@ function placeNew(id) {
   // one new tab, by id (2026-12-19: this was ws.tabs.find(x => x.id === addTab(…)), which ran addTab once per tab there
   // was, so a session no tab took made N empty "Tab N" tabs (7 and 8 at once) and was placed in none)
   const t = h.tab || tabById(addTab({name: freeTabName()}));
-  if (h.smart && t.hidden) t.hidden = t.hidden.filter(x => x !== id);
+  if (h.smart) reopen(t, id);
   if (ws.mode !== "term") ws.mode = "term";
   if (ws.tab !== t.id) { ws.tab = t.id; saveWs(); }
   place(id, t.focus);
@@ -6026,8 +6040,8 @@ function tabRemove(t, id) {
   if (t.extra) t.extra = t.extra.filter(x => x !== id);
   saveWs(); render(true);
 }
-function tabIds(t) {
-  const ids = t.kind && t.kind !== "manual" ? [...D.sessions.filter(s => tabMatch(t, s) && !(t.hidden || []).includes(s.id)).map(s => s.id), ...t.slots.map(sl => sl.pin).filter(isPt)]
+function tabIds(t, all = phone()) {      // all: also the sessions whose tile you closed (a phone has no tiles: its tab lists every one)
+  const ids = t.kind && t.kind !== "manual" ? [...D.sessions.filter(s => tabMatch(t, s) && (all || !(t.hidden || []).includes(s.id))).map(s => s.id), ...t.slots.map(sl => sl.pin).filter(isPt)]
     : [...t.slots.map(sl => sl.pin), ...(t.extra || [])].filter(Boolean);
   return [...new Set(ids)].filter(id => isPt(id) ? !!ptSpec(id) : byId(id) && (!byId(id).archived || PEEK.has(id)));
 }

@@ -16,7 +16,7 @@ function page(n, tab = {}) {
   sessions.push({id: "%99", cwd: "~/work/other", state: "idle", group: "api"});
   const t = {id: "t1", name: "shop", kind: "project", rule: "~/work/shop", layout: "auto", slots: [], focus: 0, max: null, ...tab}, said = [];
   const ctx = {booted: true, D: {sessions}, PEEK: new Set(), POP: null, POPLIVE: new Set(), ws: {mode: "term", tabs: [t], panels: {"@web:a": {kind: "web"}}}, LAYOUTS: {"2x2": [2, 2]},
-    W: () => t, isAuto: () => t.layout === "auto", byId: id => sessions.find(s => s.id === id), ptSpec: id => ctx.ws.panels[id], popdId: () => false, saveWs() {},
+    W: () => t, isAuto: () => t.layout === "auto", byId: id => sessions.find(s => s.id === id), ptSpec: id => ctx.ws.panels[id], popdId: () => false, phone: () => false, saveWs() {},
     renderSoon: () => said.push("render"), focusInput() {}, setTimeout() {}, toast: m => said.push(m)};
   vm.runInNewContext(SRC + "\n;globalThis.api = {assign, tabLeft, moreIn, tabIds, MAX_TILES};", ctx);
   return {t, ctx, said, ...ctx.api, pins: () => [...t.slots].map(s => s.pin), left: () => [...ctx.api.tabLeft(t)]};
