@@ -9,6 +9,8 @@ I=overtwelve
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="overtwelve e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_BOARD_AUTOLABEL=0
+# only this run's own browser gets in: a page left open on Legion since an earlier run would sign itself in (tailnet trust) and save its old tabs here
+export TOKENBATON_BOARD_UNTRUSTED=legion
 PORT="${OVERTWELVE_PORT:-7843}" H="$TOKENBATON_TEST_HOME" BIN="$PWD/bin" MODE=""
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
 O="$(mktemp -d "$HOME/.cache/overtwelve-XXXXXX")"
@@ -19,7 +21,7 @@ if [[ -n "${BEFORE:-}" ]]; then
 else
   nice -n19 node --test tests/overtwelve/unit.mjs || exit 1
 fi
-while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+while ss -ltn 2>/dev/null | grep ":$PORT " >/dev/null; do PORT=$((PORT+10)); done
 URL="$(nice -n19 "$BIN/tokenbaton-board-test" start --port "$PORT" | tail -1)" || { echo "FAIL could not start"; exit 1; }
 BASE="${URL%%/?t=*}" TOK="$(cat "$H/board-web.token")"
 for i in $(seq 1 60); do curl -sf -o /dev/null -H "Cookie: bt=$TOK" "$BASE/api/sessions" && break; sleep 0.5; done
