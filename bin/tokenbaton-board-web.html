@@ -1164,7 +1164,7 @@ body.vrec .vchip{color:#fff;background:oklch(0.6 0.2 25);border-color:oklch(0.6 
   #copin,.decbox textarea,.dqt textarea{font-size:16px}
   .card .btn,.cacts .btn,.dqt button,.decbox .btn,.decbox .dech .btn,.decsheet .btn{height:auto;min-height:44px;min-width:44px;font-size:14px;padding:0 14px}
   .dqb{min-height:48px}.decbox .decb{min-height:48px}.dq.done .dqti{font-size:15px}
-  .decbox .lnk,.deca .lnk{min-height:44px;min-width:44px;display:inline-flex;align-items:center;justify-content:center;padding:0 6px}
+  .decbox .lnk,.deca .lnk{min-height:44px;min-width:44px;display:inline-flex;align-items:center;justify-content:center;padding:0 6px}.decbox .lnk.dectt{padding:0}
   .copf .attbtn,.copf .send{width:44px;height:44px;flex:none}
   #skx,#skhead .ib{min-width:44px;min-height:44px}
   .toast{bottom:auto;top:calc(10px + var(--safe-t,0px))}
@@ -1332,6 +1332,7 @@ body.popwin .body,body.popwin .body.norail,body.popwin .body.norail.copon{grid-t
 .decb{border:1px solid var(--line2)!important;background:var(--bg)!important}
 .decb.rec{border-color:var(--acc)!important;box-shadow:none!important}
 .decx{border:1px solid var(--line);background:var(--field);padding:6px 8px;margin-top:6px;color:var(--text);white-space:pre-wrap}
+.decx.decab{border:0;background:none;padding:0;margin:0 0 4px}      /* what a prompt is about: text under its title, not a box like its options */
 .decc{color:var(--dim)}.decret{color:var(--dim)}
 .deci.blocked{border-left-color:var(--line2)!important}.decblk{color:var(--acc);font-size:12px;overflow-wrap:anywhere}.decblk b{font-weight:600}.decfailed{color:var(--ask)}
 .deca{gap:6px;margin-top:8px}
@@ -4440,7 +4441,7 @@ const decAsk = x => { const q = String(x.question || x.title || ""), m = q.match
 function decNext(L = decLive()) {
   const o = {session: 0, choice: 0, question: 1, approval: 2}, x = L.slice().sort((a, b) => o[a.kind] - o[b.kind] || b.t - a.t)[0];
   if (!x) return "";
-  if (x.kind === "session") return `${named(x.src || x.to)}: ${decAsk(x).replace(/^Run /, "run ")}`;
+  if (x.kind === "session") return `${named(x.src || x.to)}: ${x.about ? String(x.about).split("\n")[0] : decAsk(x).replace(/^Run /, "run ")}`;
   if (x.kind === "question") return named(x.title);
   if (x.kind === "choice") return `${named(x.src || x.to)}: ${named(x.title)}`;
   return `${(DO_LABEL[x.card?.do] || "").toLowerCase()} ${named(x.target || "")}: ${named(x.what || "")}`.trim();
@@ -4508,7 +4509,7 @@ function decItemHTML(x, snoozed) {
     main = `<button class="btn pri" data-dec="go" title="Open that session to read it and answer">Open session</button>`;
   } else {
     const rec = x.rec || "";
-    body = (x.question && decAsk(x) !== named(x.question) && !/^Bash command: /.test(x.question) ? `<div class="decc" title="${esc(x.question)}">${esc(x.question)}</div>` : "")
+    body = (x.about ? `<code class="decx decab">${esc(x.about)}</code>` : "")      // the command or file, as it is on the screen
       + `<div class="decol">${(x.options || []).map(([k, l]) => `<button class="decb${k === rec ? " rec" : ""}" data-dec="key" data-k="${esc(k)}" title="Press ${esc(k)} in that session${k === rec ? " (recommended)" : ""}"><span class="dbl">${esc(l || k)}${k === rec ? `<span class="decrb">Recommended</span>` : ""}</span></button>`).join("")}</div>`;
     main = x.to ? `<button class="btn" data-dec="go" title="Open that session">Open</button>` : "";
   }

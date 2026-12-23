@@ -9284,6 +9284,138 @@ def dec_prompt_ctx(s):
     return ""
 
 
+# ── what the tray shows of a prompt: its whole question and what it is about. For reading only: whether a prompt is the
+# same one is still told by dec_question_text and dec_prompt_ctx, whose input this never changes. ──
+ASKED_RE = re.compile(r"\s*(?:Do you want|Would you like)\b")
+ASK_TOOL_RE = re.compile(r" (?:Bash command|PowerShell command|Edit file|Create file|Write file|Overwrite file|Read file|Edit notebook|Fetch|Web search|Tool use)\b")
+ASK_SEP_RE = re.compile(r"\s*[╌┄─━╰╭]{8,}")
+ABOUT_MAX = 2000
+
+
+def _ask_paras(lines):
+    """the runs of lines between blank lines and separators"""
+    out = [[]]
+    for l in lines:
+        if l.strip() and not ASK_SEP_RE.match(l):
+            out[-1].append(l)
+        elif out[-1]:
+            out.append([])
+    return [p for p in out if p]
+
+
+def _ask_text(lines):
+    return re.sub(r"\s+", " ", " ".join(l.strip() for l in lines)).strip()
+
+
+def _ask_block(lines):
+    """a command as it is on the screen, line for line, without the margin its lines share"""
+    lines = [l.rstrip() for l in lines]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    cut = min((len(l) - len(l.lstrip()) for l in lines if l.strip()), default=0)
+    t = "\n".join(l[cut:] for l in lines)
+    return t if len(t) <= ABOUT_MAX else t[:ABOUT_MAX - 1] + "…"
+
+
+def _ask_claude(L, first):
+    """Claude Code's dialog, from the rule (or box) on top to its first option"""
+    top, ruled = 0, False
+    for i in range(first - 1, -1, -1):
+        if L[i].startswith(("─" * 8, "╭─")):
+            top, ruled = i + 1, True
+            break
+        if L[i].startswith(("❯", "● ")):
+            top = i + 1
+            break
+    raw = L[top:first]
+    inbox = [bool(re.match(r"\s*│", l)) for l in raw]
+    d = [re.sub(r"\s*│\s*$", "", re.sub(r"^\s*│", "", l)) if b else l for l, b in zip(raw, inbox)]
+    if (k := next((i for i, l in enumerate(d) if l.strip() == "Accessing workspace:"), None)) is not None:
+        P = _ask_paras(d[k + 1:])                      # the folder-trust prompt: its question is in the middle
+        q = next((m.group(1) for p in P if (m := re.match(r"(?:Quick safety check: )?([^?]*\?)", _ask_text(p)))), "")
+        return q, _ask_block(P[0]) if q and P else ""
+    P = _ask_paras(d)
+    if not P:
+        return "", ""
+    if re.match(r"\s*(?:←\s+)?[☐☒✔]", P[0][0]) and ruled:   # a question of its own: everything under its tabs is the question
+        return _ask_text([l for p in P[1:] for l in p]), ""
+    q = next((i for i in range(len(d) - 1, -1, -1) if ASKED_RE.match(d[i])), None)
+    if q is None:
+        return _ask_text(P[-1]), ""
+    ask = _ask_text(d[q:])
+    # the tool's name: the dialog's first line; with no rule in sight, the last line that names one
+    t = next((i for i, l in enumerate(d[:q]) if l.strip()), None) if ruled else \
+        next((i for i in range(q - 1, -1, -1) if ASK_TOOL_RE.match(d[i])), None)
+    if t is None:
+        return ask, ""
+    seps = [i for i in range(t + 1, q) if ASK_SEP_RE.match(d[i])]
+    head = d[t + 1:seps[0] if seps else q]
+    if re.match(r"\s*(?:Bash|PowerShell)\b", d[t]):
+        if len(seps) > 1 and any(inbox[seps[0] + 1:seps[1]]):    # the command between two dashed lines, its description above
+            return ask, _ask_block(d[seps[0] + 1:seps[1]])
+        if not inbox[t] and any(inbox[t + 1:q]):       # the command in a bar of its own, right under the title
+            a = inbox.index(True, t + 1)
+            return ask, _ask_block(d[a:next((i for i in range(a, q) if not inbox[i]), q)])
+    # else the lines set in further than the title and the notes under it (a command may have blank lines); a file's name
+    # is set in no further than the title
+    deep, n = [], len(d[t]) - len(d[t].lstrip())
+    for l in head:
+        if l.strip() and len(l) - len(l.lstrip()) < n + 2:
+            if deep:
+                break
+            continue
+        if l.strip() or deep:
+            deep.append(l)
+    return ask, _ask_block(deep or next(iter(_ask_paras(head)), []))
+
+
+def _ask_codex(L, first):
+    """Codex: its question, then where and why, then '$ command' or the files"""
+    top = next((i + 1 for i in range(first - 1, -1, -1) if L[i].startswith(("● ", "❯ ", "✻ ", "✗ "))), 0)
+    q = next((i for i in range(top, first) if ASKED_RE.match(L[i])), None)
+    if q is None:
+        return "", ""
+    e = next((i for i in range(q, first) if not L[i].strip()), first)
+    c = next((i for i in range(e, first) if L[i].lstrip().startswith("$ ")), None)
+    if c is not None:
+        n = L[c].index("$ ")
+        return _ask_text(L[q:e]), _ask_block([L[c][n + 2:]] + [l[n:] if not l[:n].strip() else l for l in L[c + 1:first]])
+    rest = [p for p in _ask_paras(L[e:first]) if not re.match(r"\s*(?:Environment|Reason):", p[0])]
+    return _ask_text(L[q:e]), _ask_block(rest[0]) if rest else ""
+
+
+def _ask_pi(L, opts):
+    """pi: the question, the command set in under it, the question's last line; options without numbers"""
+    first = next((i for i in range(len(L) - 1, -1, -1) if opts and L[i].strip().removeprefix("→ ").strip() == opts[0][1]), None)
+    if first is None:
+        return "", ""
+    top = next((i + 1 for i in range(first - 1, -1, -1) if L[i].startswith("─" * 8)), None)
+    P = _ask_paras(L[top:first]) if top is not None else []
+    if len(P) < 3:
+        return _ask_text([l for p in P for l in p]), ""
+    a, z = L.index(P[0][-1], top) + 1, first - 1
+    while L[z] != P[-1][0]:
+        z -= 1
+    return _ask_text([_ask_text(P[0]).rstrip(".") + ".", *P[-1]]), _ask_block(L[a:z])
+
+
+def dec_prompt_shown(s):
+    """(the whole question of the prompt on this session's screen, the command or file it is about or "")"""
+    if getattr(s, "tb_prompt", None):
+        return s.tb_prompt["question"][:600], ""
+    L, h = [l.rstrip() for l in (getattr(s, "body", None) or [])[-200:]], getattr(s, "harness", "claude")
+    if h == "pi":
+        q, about = _ask_pi(L, options(s))
+    else:
+        first = next((i for i in range(len(L) - 1, max(-1, len(L) - 61), -1) if (m := OPT_RE.match(L[i])) and m.group(1) == "1"), None)
+        if first is None and any(l.strip() == "Accessing workspace:" for l in L[-30:]):
+            first = len(L)                             # the folder-trust prompt's options have no numbers
+        q, about = ("", "") if first is None else _ask_codex(L, first) if h == "codex" else _ask_claude(L, first)
+    return (q[:600], about) if q else (dec_question_text(s), "")
+
+
 def dec_prompt_still_on(it, s):
     """the prompt this item was raised for is still on its pane's screen, word for word (the pane itself, never
     another pane on the same host, session or conversation)"""
@@ -9335,7 +9467,7 @@ def dec_prompts_sync(ss, now=None):
             if S.get(iid):
                 continue
             q = dec_question_text(s)
-            S.raise_item(iid, "prompt", ref=s.id, session=s.id, title=q or "a permission prompt or question is on screen",
+            S.raise_item(iid, "prompt", ref=s.id, session=s.id, title=dec_prompt_shown(s)[0] or "a permission prompt or question is on screen",
                          body={"options": [list(o) for o in options(s)], "question": q, "sig": dec_prompt_sig_of(s), "ctx": dec_prompt_ctx(s),
                                "label": (meta.get(s.id, {}).get("label") or s.title)[:60]},
                          t=s.since.timestamp() if s.since and "." not in iid else now, by="session")
@@ -9760,7 +9892,7 @@ def _decisions_build(sessions_now, now):
     ss = sessions_now if sessions_now is not None else _cache
     meta = meta_load()["panes"]
     live = {s.id: s for s in ss}
-    asking = tuple((s.id, s.state, int(s.since.timestamp()) if s.since else 0, tuple(options(s)), dec_prompt_sig_of(s), dec_prompt_ctx(s))
+    asking = tuple((s.id, s.state, int(s.since.timestamp()) if s.since else 0, tuple(options(s)), dec_prompt_sig_of(s), dec_prompt_ctx(s), dec_prompt_shown(s))
                    for s in ss if s.state == "ask" and not meta.get(s.id, {}).get("archived"))
     alive = tuple(sorted(live))
     choices = S.pending(kind="choice")
@@ -9898,9 +10030,10 @@ def _decisions_build(sessions_now, now):
         if x["id"] in st["hide"] or pid not in live or live[pid].state != "ask":
             continue
         s = live[pid]
+        ask, about = dec_prompt_shown(s)               # from the screen as it is now, also for an item raised before this was read
         items.append({"id": x["id"], "kind": "session", "t": x["raised_at"], "to": pid, "options": x["body"].get("options", []),
                       "src": (meta.get(pid, {}).get("label") or s.title or pid)[:60], "question": x["body"].get("question", ""),
-                      "title": x["title"], "rec": keycards.get(pid, ""),
+                      "title": ask or x["title"], **({"about": about} if about else {}), "rec": keycards.get(pid, ""),
                       **({"pcop": pk} if (pk := (pcop_for_pid(pid) or {}).get("key")) else {})})
     for x in choices:                                  # a choice in a session's final message, with its options quoted
         pid, b = x["session"], x["body"]
