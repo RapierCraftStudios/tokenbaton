@@ -1,7 +1,6 @@
 // node tests/freeze/morph.html.test.mjs : setHtml (bin/tokenbaton-board-web.html) in headless Chromium: 600 random changes end as innerHTML would
-import {spawnSync} from "node:child_process"; import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import {fileURLToPath} from "node:url";
+import {launch} from "../tray/lib.mjs"; import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import {fileURLToPath} from "node:url";
 const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../../bin/tokenbaton-board-web.html"), "utf8"), a = src.indexOf("function setHtml("), b = src.indexOf("function renderRail()", a);
-const pw = `${process.env.HOME}/.cache/ms-playwright`, chrome = process.env.CHROME || fs.readdirSync(pw).filter(d => /^chromium-\d+$/.test(d)).sort((a, b) => +b.split("-")[1] - +a.split("-")[1]).map(d => `${pw}/${d}/chrome-linux64/chrome`)[0];
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-mo-")), page = dir + "/t.html";
 fs.writeFileSync(page, `<div id="x"></div><div id="y"></div><pre id="out"></pre><script>${src.slice(a, b)}
 const R = n => Math.floor(Math.random() * n), out = [], x = document.getElementById("x"), y = document.getElementById("y"), ok = (c, m) => out.push((c ? "ok   " : "FAIL ") + m);
@@ -12,5 +11,7 @@ setHtml(x, rows([1, "a"], [2, "b"], [3, "c"])); const [r1, r2, r3] = x.children;
 setHtml(x, rows([4, "d"], [3, "c"], [1, "a"])); ok(x.children[1] === r3 && x.children[2] === r1, "sorted rows are moved, not made again"); r1.classList.add("mine"); setHtml(x, rows([4, "d"], [3, "c"], [1, "a9"])); ok(r1.className === "row", "a class the page added goes, as with innerHTML");
 setHtml(x, "<p>1</p><div>2</div><h3>3</h3>"); const h3 = x.children[2]; setHtml(x, "<div>2</div><h3>3</h3>"); ok(x.children[1] === h3, "without ids, what follows a removed element stays"); 
 document.getElementById("out").textContent = out.join("\\n"); </script>`);
-const r = spawnSync(chrome, ["--headless=new", "--no-sandbox", `--user-data-dir=${dir}/p`, "--dump-dom", "file://" + page], {encoding: "utf8", timeout: 40000}), t = ((r.stdout || "").match(/<pre id="out">([\s\S]*?)<\/pre>/) || [, "FAIL no output " + String(r.error || r.stderr).slice(0, 300)])[1];
-fs.rmSync(dir, {recursive: true, force: true}); console.log(t); process.exit(/FAIL/.test(t) || !/ok/.test(t) ? 1 : 0);
+// over CDP, as the other suites: Chrome's --dump-dom never ends on some machines, whatever the page (Arch, Chromium 1234)
+const B = await launch("file://" + page, "", {tag: "morph"}); await B.cdp("Page.navigate", {url: "file://" + page});
+const t = await B.until(`document.getElementById("out")?.textContent`, 60000) || "FAIL no output after 60 s";
+B.close(); fs.rmSync(dir, {recursive: true, force: true}); console.log(t); process.exit(/FAIL/.test(t) || !/ok/.test(t) ? 1 : 0);
