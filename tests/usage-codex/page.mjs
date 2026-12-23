@@ -10,6 +10,7 @@ const {check, ok} = checker();
 const B = await launch(base, process.env.BATON_TEST_TOKEN || "", {width: 1440, height: 900, tag: "usage-codex"});
 const {ev} = B, Q = JSON.stringify;
 await B.goto();
+await ev(`usageLoad().then(() => 1)`);      // bin/page/usage.js, fetched when Overview first opens
 const render = () => ev(`(() => { USAGE = {summary: ${Q(S)}, limits: [], now: Date.now() / 1000, scanning: false, scanner: "running"};
   const d = document.createElement("div"); d.id = "ucx"; d.innerHTML = usageHtml(D.sessions || []); document.getElementById("ucx")?.remove(); document.body.appendChild(d);
   d.querySelectorAll("details").forEach(x => x.open = true); return 1; })()`);

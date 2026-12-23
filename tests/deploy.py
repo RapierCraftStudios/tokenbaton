@@ -147,7 +147,7 @@ else:
             todo += re.findall(r'SourceFileLoader\([^\n]*"(tokenbaton-[a-z-]+)"\)', open(f"{BIN}/{n}").read())
     check("every module the server loads restarts it", len(seen) >= 8 and not [n for n in seen if m.STATIC.match("bin/" + n)], sorted(seen))
     check("so do the usage scanner it keeps running, and a file nobody listed", not m.STATIC.match("bin/tokenbaton-usage") and not m.STATIC.match("bin/tokenbaton-new"))
-    check("the page and its scripts don't", all(m.STATIC.match(f) for f in ("bin/tokenbaton-board-web.html", "bin/voice/voice.js", "bin/sketch/view.js", "README.md")))
+    check("the page and its scripts don't", all(m.STATIC.match(f) for f in ("bin/tokenbaton-board-web.html", "bin/page/usage.js", "bin/voice/voice.js", "bin/sketch/view.js", "README.md")))
 finally:
     shutil.rmtree(T, ignore_errors=True)
 print("\ndeploy: " + ("all passed" if not fails else f"{fails} failed"))
