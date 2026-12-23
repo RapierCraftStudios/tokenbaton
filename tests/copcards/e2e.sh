@@ -14,7 +14,8 @@ export TOKENBATON_COP_FAKE="$PWD/tests/tray/fake-cop.py" TOKENBATON_BOARD_AUTOLA
 export TOKENBATON_BOARD_UNTRUSTED=legion
 PORT="${COPCARDS_PORT:-7462}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
-while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+# grep reads to the end: with -q it leaves early, ss then dies of SIGPIPE, and under pipefail a taken port looks free now and then
+while ss -ltn 2>/dev/null | grep ":$PORT " >/dev/null; do PORT=$((PORT+10)); done
 O="$(mktemp -d "$HOME/.cache/copcards-XXXXXX")"
 trap 'nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; tmux -L "$S" kill-server 2>/dev/null; rm -rf "$O"' EXIT
 URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start"; exit 1; }
@@ -42,7 +43,7 @@ CFG="$(python3 -c 'import json,sys; print(json.dumps({"p": sys.argv[1:]}))' "${P
 echo "   page against $BASE (panes ${PANES[*]})"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/copcards/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?
 else timeout 500 legion-run env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/copcards/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
-{ grep -v '^SHOTB64:' "$O/page.log" || true; } | sed 's/^/   /'
+{ grep -av '^SHOTB64:' "$O/page.log" || true; } | sed 's/^/   /'
 if [[ -n "${SHOT:-}" ]]; then mkdir -p "$SHOT"; python3 - "$O/page.log" "$SHOT" <<'PY'
 import base64, re, sys
 d = {}

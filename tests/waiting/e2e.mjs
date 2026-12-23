@@ -28,6 +28,10 @@ async function load(w, h, mobile) {
   await until(`typeof D === "object" && D.sessions && D.sessions.length >= 12`, 15000);
   await ev(`ws.mode !== "inbox" && setMode("inbox"), localStorage.removeItem("baton.drafts"), 1`);
   await until(`document.querySelectorAll(".wll > .wr").length >= 10`);
+  // the rows are drawn before their sessions' screen texts are here (NOPARAS), and a summary is made from that text
+  const t0 = Date.now(), all = await until(`[...document.querySelectorAll(".wll > .wr.ask, .wll > .wr.idle")].every(r => r.querySelector(".wsu").textContent.trim())`, 20000);
+  if (!all || Date.now() - t0 > 1000) console.log(`  (screen texts ${all ? "here" : "NOT all here"} ${Date.now() - t0} ms after the rows)`);
+  await sleep(300);                                        // drawn with the next frame
   // record what the page asks the server to do
   await ev(`window.CALLS = []; if (!window.__f) { window.__f = fetch; window.fetch = (u, o) => { if (/\\/api\\/(key|send|archive)/.test(u)) CALLS.push([String(u).replace(/.*\\/api\\//, ""), JSON.parse(o?.body || "{}")]); return __f(u, o); }; } 1`);
 }
@@ -52,10 +56,10 @@ try {
   ok(L.rowH <= 44, `one line per row (tallest ${L.rowH}px)`);
   ok(L.rail === "none" && L.panels === 0, "no duplicate rail and no tiles in the list");
   const sum = async n => ev(`${row(n)}?.querySelector(".wsu").textContent`);
-  ok(await sum("Release PR #44037") === "Bash command: gh pr merge 44037 --squash --delete-branch", "a permission prompt's summary is its command");
-  ok(await sum("Agent-ready launch ad") === "Which concept should I script?", "a question's summary is the question");
-  ok(await sum("ForgeDock batch drain") === "#6898 is blocked on the macOS runner: should I retry it or skip it in this batch?", "a your-move summary is Claude's last question");
-  ok(await sum("Usage ledger") === "The daily ledger is in. Lifetime totals now survive deleted transcripts.", "…or else its last message");
+  ok(await sum("Release PR #44037") === "Bash command: gh pr merge 44037 --squash --delete-branch", "a permission prompt's summary is its command" + ` · ${await sum("Release PR #44037")}`);
+  ok(await sum("Agent-ready launch ad") === "Which concept should I script?", "a question's summary is the question" + ` · ${await sum("Agent-ready launch ad")}`);
+  ok(await sum("ForgeDock batch drain") === "#6898 is blocked on the macOS runner: should I retry it or skip it in this batch?", "a your-move summary is Claude's last question" + ` · ${await sum("ForgeDock batch drain")}`);
+  ok(await sum("Usage ledger") === "The daily ledger is in. Lifetime totals now survive deleted transcripts.", "…or else its last message" + ` · ${await sum("Usage ledger")}`);
   ok(!(await sum("Release PR #44037")).includes("✎"), "the highlighted ❯ option is not shown as a draft");
   const opts = await ev(`[...${row("Agent-ready launch ad")}.querySelectorAll("[data-wk]")].map(b => b.dataset.wk + ":" + b.title)`);
   ok(opts.join("|") === "1:Press 1: A + B's shot|2:Press 2: A|3:Press 3: B|4:Press 4: C", "the on-screen options are buttons: " + opts.length);
