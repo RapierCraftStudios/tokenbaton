@@ -759,6 +759,8 @@ body.ptdrag .ptf,body.resizing .ptf{pointer-events:none}
 .sub:hover{color:var(--text);border-color:var(--text2)} .sub.on{color:var(--text);background:var(--panel2)} .sub.foc{border-color:var(--text);box-shadow:inset 0 -2px 0 var(--hl)}
 .sub b{font-size:10px;color:var(--ink);background:var(--text2);padding:0 3px} .sub.foc b{background:var(--hl)}
 .subtabs .thint{color:var(--faint);font-size:11px;white-space:nowrap}
+.tabmore .sbl{color:var(--text2)} .tabmore{box-sizing:border-box;height:28px;border-bottom:0;border-top:1px solid var(--line2)} .tabmore .sub{flex:0 1 auto;min-width:76px} .tabmore .sub span{overflow:hidden;text-overflow:ellipsis}
+.tabmore .d.busy{opacity:1!important}   /* its dots stand still: this line alone never keeps the page drawing (BEAT_SEL leaves them out) */
 
 /* work view */
 .wkload{padding:40px;color:var(--dim)}
@@ -1587,6 +1589,7 @@ body.popwin .talk{display:none!important}
       <nav class="tabs hidden" id="tabs"></nav>
       <nav class="subtabs hidden" id="subtabs"></nav>
       <main class="ws closed" id="ws"></main>
+      <nav class="subtabs tabmore hidden" id="tabmore" aria-label="Sessions of this tab without a tile"></nav>
       <main class="ovw hidden" id="ovw"></main>
     </div>
     <aside class="cop" id="cop"></aside>
@@ -1612,7 +1615,7 @@ const setHTML = (el, h) => { if (el && el._h !== h) { el.innerHTML = h; el._h = 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 // the beat of the marks that never stop (the CSS at :root[data-beat]): one step each half second for all of them, and none while the page is
 // hidden, no mark is in view or the device asks for less motion. A page at rest then draws nothing, and twelve working tiles two frames a second
-const BEAT_SEL = ".d.busy,.cnt .d.job:not(.none),.cstat,.ccur,.cprep,.blink,.q.run,.dqst.sending,.panel.typing pre.scr .cur", STILL_MQ = matchMedia("(prefers-reduced-motion:reduce)");
+const BEAT_SEL = ".d.busy:not(.tabmore .d),.cnt .d.job:not(.none),.cstat,.ccur,.cprep,.blink,.q.run,.dqst.sending,.panel.typing pre.scr .cur", STILL_MQ = matchMedia("(prefers-reduced-motion:reduce)");
 let beat = 0;
 function beatTick() {
   const root = document.documentElement;
@@ -5885,7 +5888,9 @@ function assign() {
   const w = W(), term = ws.mode === "term";
   if (ws.mode !== "inbox" && w.kind && w.kind !== "manual" && w.layout === "auto") {   // smart tab: its tiles are the sessions that match its rule
     const want = D.sessions.filter(s => tabMatch(w, s) && !(w.hidden || []).includes(s.id)).map(s => s.id);
-    const keep = w.slots.filter(sl => want.includes(sl.pin) || PEEK.has(sl.pin) || isPt(sl.pin));   // + archived ones you opened, panel tiles
+    // + archived ones you opened, panel tiles. Before the first answer (a page just loaded, drawn from the copy kept on this device) every tile
+    // stays: that copy can lack a new session or its group, and the tab was then filled again in list order on a reload
+    const keep = w.slots.filter(sl => !booted || want.includes(sl.pin) || PEEK.has(sl.pin) || isPt(sl.pin));
     for (const id of want) if (!keep.some(sl => sl.pin === id) && keep.length < MAX_TILES) keep.push({pin: id, cur: id});
     w.slots = keep;
   }
@@ -6126,6 +6131,27 @@ function renderSub() {
   }).join("") + `<span class="sp"></span><span class="thint">click: show in the focused pane · auto-tile shows them all</span>`;
   if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
 }
+// a self-filling tab holds at most MAX_TILES tiles: the sessions left out only for that are named in one line under them.
+// A click puts one in the focused tile's place, and that tile's session goes to the line; nothing moves by itself
+const tabLeft = t => t.kind && t.kind !== "manual" && t.layout === "auto" ? tabIds(t).filter(id => !isPt(id) && !t.slots.some(sl => sl.pin === id)) : [];
+function renderMore() {                  // after assign(), which fills the tiles
+  const el = $("#tabmore"), w = W(), show = ws.mode === "term" && !phone() && (POP || !POPLIVE.has("tab:" + w.id));
+  const ids = show ? tabLeft(w) : [];
+  el.classList.toggle("hidden", !ids.length); if (!ids.length) return;
+  setHtml(el, `<span class="sbl" title="A tab shows ${MAX_TILES} tiles at most">${ids.length} more</span>` + ids.map(id => {
+    const s = byId(id), st = TAG[s.state] || s.state, n = esc(nm(s));
+    return `<button class="sub" data-more="${esc(id)}" title="${n} · ${esc(st)} · click: show it in the focused tile's place" aria-label="${n}, ${esc(st)}"><i class="d ${s.state}"></i><span>${n}</span></button>`;
+  }).join(""));
+}
+const leafSwap = (n, a, b) => typeof n === "string" ? (n === a ? b : n) : {d: n.d, k: n.k.map(c => leafSwap(c, a, b)), s: n.s};
+function moreIn(id) {
+  if (!POP && popdId(id)) { popFocus(popViewOf(id)); return; }
+  const w = W(); assign(); if (!tabLeft(w).includes(id)) return;
+  const k = Math.max(0, Math.min(w.focus || 0, w.slots.length - 1)), out = w.slots[k]?.pin; if (!out) return;
+  if (isPt(out)) { toast("The focused tile is not a session: click a session's tile first", true); return; }   // a page put aside would be lost: the line names sessions only
+  w.slots[k] = {pin: id, cur: id}; w.focus = k; if (w.tree) w.tree = leafSwap(w.tree, out, id);
+  saveWs(); renderSoon(false, () => setTimeout(() => focusInput(k), 30));
+}
 function switchTab(id, soon) {      // soon (a click or key): the tab lights up in this frame, its tiles come in the next
   if (POP) return;
   if (phone() && ws.tabs.some(t => t.id === id)) { mTabSet(id); return; }   // a phone: its list shows that tab
@@ -6325,8 +6351,8 @@ function tbiggest(root, W_, H_) {
   let best = null; for (const [id, b] of Object.entries(r)) if (!best || b.w * b.h > best[1].w * best[1].h) best = [id, b];
   return best;
 }
-function tsync(w, ids, W_, H_) {             // make the tree hold exactly the open tiles
-  if (!w.custom || !w.tree) { w.tree = tbuild(ids, W_, H_); return; }
+function tsync(w, ids, W_, H_, more = 0) {   // make the tree hold exactly the open tiles; more: what the "7 more" line takes, so the rows and columns are the same with it
+  if (!w.custom || !w.tree) { w.tree = tbuild(ids, W_, H_ + more); return; }
   let t = w.tree;
   for (const id of leavesOf(t)) if (!ids.includes(id)) t = tremove(t, id);
   for (const id of ids) if (!t || !leavesOf(t).includes(id)) {
@@ -6377,9 +6403,10 @@ function liveScale(wrap, k) {
 // the tiling area's inner size (less its 4 px gutters), as its ResizeObserver last saw it: rendering never forces a
 // layout just to learn it. Read directly only before the first observation, or while it was hidden (0 × 0).
 let WSBOX = null;
+const moreH = () => $("#tabmore").classList.contains("hidden") ? 0 : 28;
 function wsBox() {
-  if (WSBOX && WSBOX[0] > 0 && WSBOX[1] > 0) return [WSBOX[0] - 8, WSBOX[1] - 8];
-  const el = $("#ws"); return [el.clientWidth - 8, el.clientHeight - 8];
+  if (WSBOX && WSBOX[0] > 0 && WSBOX[1] > 0) return [WSBOX[0] - 8, WSBOX[1] - 8, WSBOX[2]];
+  const el = $("#ws"); return [el.clientWidth - 8, el.clientHeight - 8, moreH()];
 }
 function layoutTree() {
   const el = $("#ws"), w = W(); if (!w.tree) return;
@@ -6493,8 +6520,8 @@ function render0(full) {
   $("#ovw").classList.toggle("mc", ws.mode === "work");
   $("#ws").classList.toggle("hidden", ov && !phone());
   renderTabs(); renderSub(); copCtx();
-  if (ov) { ws.mode === "work" ? renderWork() : renderOverview(); skfSync(); if (!phone()) return; }
-  assign(); renderRail();
+  if (ov) { $("#tabmore").classList.add("hidden"); ws.mode === "work" ? renderWork() : renderOverview(); skfSync(); if (!phone()) return; }
+  assign(); renderRail(); renderMore();
   if (wlOn()) renderWaitList();
   else if (!POP && ws.mode === "term" && !phone() && POPLIVE.has("tab:" + curTab().id)) popHolder();
   else { $("#bodyel").classList.remove("wlm"); $("#ws").classList.remove("wl"); phone() ? renderMobile() : renderWs(full); }
@@ -8251,6 +8278,8 @@ $("#ptabs").addEventListener("click", e => {
 });
 $("#subtabs").addEventListener("click", e => { const b = e.target.closest("[data-sub]"); if (b) place(b.dataset.sub, W().focus); });
 $("#subtabs").addEventListener("dragstart", e => { const b = e.target.closest("[data-sub]"); if (b) drag = {id: b.dataset.sub}; });
+$("#tabmore").addEventListener("click", e => { const b = e.target.closest("[data-more]"); if (b && e.detail < 2) moreIn(b.dataset.more); });   // not a double-click's second: another name is there by then
+$("#tabmore").addEventListener("wheel", e => { const el = e.currentTarget; if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) { el.scrollLeft += e.deltaY; e.preventDefault(); } }, {passive: false});
 $("#tabs").addEventListener("contextmenu", e => { const t = e.target.closest(".tab"); if (!t) return; e.preventDefault(); tabCtx(t.dataset.tab); });
 $("#tabs").addEventListener("dblclick", e => { const t = e.target.closest(".tab"); if (t) renameTab(t.dataset.tab); });
 $("#tabs").addEventListener("auxclick", e => { const t = e.target.closest(".tab"); if (t && e.button === 1) closeTab(t.dataset.tab); });
@@ -8405,7 +8434,7 @@ ws_.addEventListener("change", e => {                // a sketch tile's version 
   const id = sel.closest(".panel").dataset.key, vs = PT.sk[id]?.cur?.versions || [], v = +sel.value;
   skTileLoad(id, v === vs[vs.length - 1]?.v ? 0 : v);
 });
-new ResizeObserver(() => { const b = [ws_.clientWidth, ws_.clientHeight], ch = !WSBOX || b[0] !== WSBOX[0] || b[1] !== WSBOX[1]; WSBOX = b;
+new ResizeObserver(() => { const b = [ws_.clientWidth, ws_.clientHeight, moreH()], ch = !WSBOX || b[0] !== WSBOX[0] || b[1] !== WSBOX[1]; WSBOX = b;
   if (ch && ws_.classList.contains("tree")) { layoutTree(); afterResize(); } skfSoon(); }).observe(ws_);
 addEventListener("resize", skfSoon);
 ws_.addEventListener("mousedown", e => {
@@ -8492,7 +8521,7 @@ addEventListener("keydown", e => {
   if (e.altKey && akey.toLowerCase() === "g") { e.preventDefault(); setMode("work"); return; }
   if (e.altKey && ["t", "w", "o"].includes(akey.toLowerCase())) { e.preventDefault(); setMode({t: "term", w: "inbox", o: "overview"}[akey.toLowerCase()], true); return; }
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
-  if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("header.top button:focus-visible, #hmenu button, .clab, .deci")) return;   // a header button or a chat label reached by keyboard: Enter presses it
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("header.top button:focus-visible, #tabmore button:focus-visible, #hmenu button, .clab, .deci")) return;   // a header button or a chat label reached by keyboard: Enter presses it
   if (wlOn() && !mod && !e.altKey && wlKey(e)) { e.preventDefault(); return; }
   if (e.key === "n") { e.preventDefault(); newSession(); }
   else if (e.key === "/") { e.preventDefault(); (wlOn() ? $("#wlq") : $("#q")).focus(); }
