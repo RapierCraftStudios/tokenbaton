@@ -49,7 +49,7 @@ export async function launch(base, token, {width = 1440, height = 900, mobile = 
     return {ev: ev2, until: until2, goto: async () => { await call("Page.navigate", {url: base.replace(/\/$/, "") + "/" + (token ? "?t=" + token : "")}); await until2(`typeof D === "object" && typeof COP === "object" && !!D.sessions`, 30000, 200); }};
   };
   const close = () => { try { proc.kill(); rmSync(prof, {recursive: true, force: true}); } catch {} };
-  return {cdp, ev, until, viewport, goto, requests, shot, tab, close};
+  return {cdp, ev, until, viewport, goto, requests, shot, tab, close, onEvent: h => handlers.push(h)};
 }
 export function checker() {
   let good = true;

@@ -605,7 +605,10 @@ body.resizing,body.resizing *{user-select:none!important} body.resizing.h *{curs
 body.resizing .ws.tree>.panel{pointer-events:none}
 /* panel tiles (sketch, web) and project icons */
 .ptb{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
-.ptf{flex:1;border:0;width:100%;min-height:0;background:#121212} .ptf.web{background:#fff}
+.ptf{flex:1;border:0;width:100%;min-height:0;background:#121212}
+/* a page's frame is white until it draws: its title shows till then (10 s at most, if the page never finishes) */
+.pfw{flex:1;min-height:0;display:flex;position:relative;background:var(--bg)} .pfw .ptf{background:#fff} .pfw:not(.on) .ptf{opacity:0;animation:pfw 0s 10s forwards}@keyframes pfw{to{opacity:1}}
+.pfw:not(.on)::before{content:attr(data-t);position:absolute;inset:0;display:grid;place-items:center;text-align:center;overflow-wrap:anywhere;color:var(--dim);padding:20px}
 body.ptdrag .ptf,body.resizing .ptf{pointer-events:none}
 #ptlayer{position:fixed;left:0;top:0;width:0;height:0;z-index:4} #ptlayer .skf{position:fixed;border:0;border-radius:0 0 11px 11px}
 .pterr{padding:4px 10px;color:var(--ask);font-size:12px} .pterr.hidden{display:none}
@@ -1149,7 +1152,6 @@ body.vrec .vchip{color:#fff;background:oklch(0.6 0.2 25);border-color:oklch(0.6 
 .copdecb{display:none}.webfull{position:fixed;inset:0;z-index:48;display:flex;flex-direction:column;background:var(--bg)}
 .wfh{display:flex;align-items:center;gap:4px;min-height:48px;padding:var(--safe-t,0px) 4px 0 14px;border-bottom:1px solid var(--line2);background:var(--rail)}
 .wfh b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px}.wfh .ib{width:44px;height:44px;display:grid;place-items:center;font-size:18px;color:var(--text)}
-.webfull iframe{flex:1;min-height:0;width:100%;border:0;background:#fff}
 .decsheet{position:fixed;inset:0;z-index:46;background:rgb(0 0 0 / .45);display:block}
 .dspanel{position:absolute;left:0;right:0;bottom:0;max-height:85vh;max-height:85dvh;display:flex;flex-direction:column;background:var(--bg);border-top:1px solid var(--line2);border-radius:14px 14px 0 0;padding-bottom:var(--safe-b,0px);transition:transform .18s ease;box-shadow:0 -10px 30px rgb(0 0 0 / .4)}
 .dsgrip{width:44px;height:5px;border-radius:3px;background:var(--line2);margin:8px auto 0;flex:none}
@@ -1390,11 +1392,8 @@ body.popwin .body,body.popwin .body.norail,body.popwin .body.norail.copon{grid-t
 .deci .dectt{display:block;text-align:left!important}
 #coptop .tkn{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}#coptop .tk.open .tkn{display:block;-webkit-line-clamp:none}
 @media (prefers-reduced-motion:reduce){:is(.cop,.decsheet) *{transition:none!important;animation:none!important}}
-/* ══ the top header (2026-12-13): only what is needed all the time. Rail toggle, name and live dot, the four views, Jump
-   (Ctrl+K), Decisions (what waits on you), Copilot, Notifications, New, and one More menu for the rest: session counts,
-   layout, terminal text size, speed, voice and theme. The speed readout shows here only when slow; the mic only while
-   dictating. One icon set (16 px, 1.5 stroke, as the copilot's), the UI font with mono for numbers and keys, two sizes
-   (13/11.5) and two weights, square corners, 1 px lines, no shadows; amber only for counts of what waits on you. ══ */
+/* ══ the top header: only what is needed all the time; the rest is in the More menu. Speed shows only when slow, the mic
+   only while dictating. Square corners, 1 px lines, no shadows; amber only for counts of what waits on you. ══ */
 header.top{display:flex;align-items:center;gap:4px;padding:calc(6px + var(--safe-t)) 8px 6px;background:var(--bg);border-bottom:1px solid var(--line2);min-width:0}
 header.top,header.top *,#hmenu,#hmenu *{font-family:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif!important;letter-spacing:0!important;text-shadow:none!important}
 :is(header.top,#hmenu),:is(header.top,#hmenu) *:not(.d):not(.live){border-radius:0!important;box-shadow:none!important}   /* status dots keep their shape (the running-jobs ring is an inset shadow) */
@@ -2623,7 +2622,7 @@ function webSheet(url, title) {                     // a phone: a web tile opens
   if (!el) { el = document.createElement("div"); el.id = "webfull"; el.className = "webfull"; document.body.appendChild(el);
     el.addEventListener("click", e => { if (e.target.closest("[data-webx]")) webSheet(null); }); }
   el.innerHTML = `<div class="wfh"><b title="${esc(url)}">${esc(title || url)}</b><a class="ib" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Open in a new browser tab">↗</a><button class="ib" data-webx title="Close (Esc)" aria-label="Close">✕</button></div>`
-    + `<iframe class="ptf" sandbox="${WEB_SANDBOX}" credentialless referrerpolicy="no-referrer" src="${esc(url)}" title="${esc(title || "web page")}"></iframe>`;
+    + webFrame(url, title || url);
 }
 document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#webfull") && !$("#ghfull")) { e.preventDefault(); webSheet(null); } });   // (a GitHub sheet over it closes first)
 function ptToBoard(id) {                           // "open in its own tab": the Board tab, made or found
@@ -2804,14 +2803,17 @@ function skShow(sid) {                             // a sketch link in a reply o
 
 // web tiles: a page under ~/reports (baton serves it at /r/<key>/…, sandboxed) or another http(s) URL, framed
 const WEB_SANDBOX = "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads";
+const webFrame = (url, title) => `<div class="pfw" data-t="${esc(title || "page")}"><iframe class="ptf web" sandbox="${WEB_SANDBOX}" credentialless referrerpolicy="no-referrer" src="${esc(url)}" title="${esc(title || "page")}"></iframe></div>`;
+// shown once loaded; a report says so itself as soon as it has drawn (report_inject). Its pixels can come a frame after that
+const webShow = f => setTimeout(() => f.parentNode?.classList.add("on"), 200);
+document.addEventListener("load", e => { if (e.target.matches?.(".pfw .ptf")) webShow(e.target); }, true);
 function webReload(p, sp) {
   sp.seen = sp.v || 0; saveWs();
-  const f = $("iframe.ptf", p); if (f) { f.src = "about:blank"; setTimeout(() => { f.src = sp.target; }, 30); }
+  const b = $(".ptb", p); if (b) b.innerHTML = webFrame(sp.target, sp.title);
   $(".ptupd", p)?.classList.add("hidden"); renderTabs();
 }
-// "open full size": the page itself in a new browser tab, at an absolute address. The desktop app hands your browser
-// only addresses other than baton's own (it keeps baton's to itself, and an app before 0.5.1 dropped them), so there a
-// report opens from the report server (:7460) when it is up
+// "open full size": a new browser tab. The desktop app keeps baton's own addresses to itself, so there a report opens
+// from the report server (:7460) when it is up
 const inApp = () => /\bbaton-app\/|\bElectron\//.test(navigator.userAgent);
 function webFullUrl(sp) {
   const u = String(sp.target || ""), m = /^\/r\/[0-9a-f]{20}\/(.*)$/.exec(u);
@@ -2827,7 +2829,7 @@ ptRegister("web", {
   title: sp => sp.title || String(sp.src || sp.target).replace(/\/$/, "").split("/").pop() || "page",
   icon: sp => sp.dir ? projIcon(sp.dir) : `<i class="pic glyph">◫</i>`,
   tools: () => `<button class="ib" data-pact="reload" title="Reload">⟳</button><button class="ib" data-pact="full" title="Open it full size in a new browser tab">↗</button>`,
-  body: sp => `<iframe class="ptf web" sandbox="${WEB_SANDBOX}" credentialless referrerpolicy="no-referrer" src="${esc(sp.target)}" title="${esc(sp.title || "page")}"></iframe>`,
+  body: sp => webFrame(sp.target, sp.title),
   act(act, p, sp) {
     if (act === "reload") webReload(p, sp);
     else if (act === "full") { webFull(sp); if ((sp.v || 0) > (sp.seen || 0)) { sp.seen = sp.v; saveWs(); render(); } }
@@ -3184,12 +3186,14 @@ function ghSheet(t, sel, how, ghtab) {               // how: "push" (from a chec
   $("[data-ghx]", el).focus({preventScroll: true});
 }
 document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#ghfull")) { e.preventDefault(); ghSheet(null); } });
-// a GitHub link clicked in a report shown in baton (its page tells us: report_inject on the server). Only from one of
-// our report frames (/r/...), and only a link baton has a view for; anything else is offered as a link to follow
+// what a report shown in baton tells us (report_inject on the server; only from our /r/ frames): it has drawn, or a GitHub
+// link was clicked: opened here if baton has a view for it, else offered as a link to follow
 window.addEventListener("message", e => {
-  const m = e.data; if (!m || m.src !== "baton-report" || m.t !== "gh" || typeof m.url !== "string") return;
+  const m = e.data; if (!m || m.src !== "baton-report") return;
   const f = [...document.querySelectorAll("iframe")].find(x => x.contentWindow === e.source);
   if (!f || !/^\/r\/[0-9a-f]{20}\//.test(f.getAttribute("src") || "")) return;
+  if (m.t === "drawn") return webShow(f);
+  if (m.t !== "gh" || typeof m.url !== "string") return;
   const g = ghTarget(m.url.slice(0, 600));
   if (g) { ghOpen(g[0], g[1], {ghtab: g[2] || "", push: !!$("#ghfull")}); return; }
   if (/^https:\/\/github\.com\//.test(m.url)) { toast("baton has no view of this page · tap to open it on GitHub ↗", false, 6000); const t = $("#toast"); t.classList.add("act"); t.onclick = () => { window.open(m.url, "_blank", "noopener,noreferrer"); t.classList.add("hidden"); }; }
@@ -6666,8 +6670,7 @@ function renderTop() {
   setText($("#bellc"), unread() || "");
   badge();
 }
-// ── the header's More menu: what the header doesn't need all the time (session counts, layout, terminal text size, speed,
-// voice, theme). Its sections are drawn only while it is open, so the header costs nothing for them on a poll ──
+// ── the header's More menu: its sections are drawn only while it is open, so they cost nothing on a poll ──
 const HM = {open: false, back: null};
 function hmFill(hc = headCounts(D.sessions)) {
   const n = st => hc[st];

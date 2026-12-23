@@ -2555,11 +2555,15 @@ REPORT_PORT = "7460"
 # issue, commit, compare, file or folder) tells baton (postMessage to its parent; the page checks the link again and
 # that the message came from one of its report frames) instead of leaving for github.com. Modifier and middle clicks,
 # a page's own handlers (defaultPrevented) and pages opened on their own (no parent) are left alone. No polling.
+# It also tells baton when the page has first drawn, so its tile can stop hiding the frame's white (webFrame).
 REPORT_GH_JS = (b'<script>/* baton: a GitHub link opens baton\'s own view of it, in baton */(function(){if(window.parent===window)return;'
                 rb'var R=/^https?:\/\/(www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(actions\/runs\/\d|pull\/\d|issues\/\d|(pull\/\d+\/)?commits?\/[0-9a-f]{7}|compare\/[^\/?#]+\.\.|blob\/[^\/?#]+\/[^?#]|tree\/[^\/?#]+\/[^?#])/;'
                 b'addEventListener("click",function(e){if(e.defaultPrevented||e.button||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;'
                 b'var a=e.target&&e.target.closest&&e.target.closest("a[href]");if(!a||a.hasAttribute("download")||!R.test(a.href))return;'
-                b'e.preventDefault();parent.postMessage({src:"baton-report",t:"gh",url:a.href},"*")})})();</script>')
+                b'e.preventDefault();parent.postMessage({src:"baton-report",t:"gh",url:a.href},"*")});'
+                # drawn: baton keeps the tile dark until then (two frames: the first is still being drawn when it is asked for)
+                b'addEventListener("DOMContentLoaded",function(){requestAnimationFrame(function(){requestAnimationFrame(function(){'
+                b'parent.postMessage({src:"baton-report",t:"drawn"},"*")})})})})();</script>')
 
 
 # A report that frames pages of its own (an email gallery: <iframe sandbox="" src="messages/1.html">). Report pages are
