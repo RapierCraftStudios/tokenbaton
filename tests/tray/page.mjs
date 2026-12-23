@@ -28,8 +28,12 @@ const acts = () => reqs(/POST \/api\/(decisions|key|send|copilot\/(batch|questio
 const idsIn = (box = "") => ev(`[...new Set([...document.querySelectorAll(${Q((box ? box + " " : "") + SEL.item)})].filter(e => !e.classList.contains("later")).map(e => e.dataset.id))]`);   // open items, each once
 const apiDec = () => ev(`fetch("/api/decisions").then(r => r.json())`);
 const ids = {};   // filled from the tray itself
+// the page, once it is live: until its first answer it shows the copy it kept (#live off), with items answered since
+const load = async () => { await b.goto(); check("the page is live", await until(`booted && !document.getElementById("live").classList.contains("off")`, 30000)); };
+// a poll answer built just before an action (the server's body is up to a second old) must not undo it on the page
+const keep = () => ev(`window.__old = structuredClone(D.decisions), 1`), stale = () => ev(`D = {...D, decisions: structuredClone(__old)}, DEC.v++, decDraw(), decItems().map(x => x.id)`);
 try {
-  await b.goto();
+  await load();
   await ev(`(WAIT.open = true), localStorage.setItem("baton.waitopen", "true"), copToggle(true), 1`);
   await until(`document.querySelectorAll(${Q(SEL.item)}).length >= 8`, 20000, 100);
   const d0 = await apiDec();
@@ -71,7 +75,7 @@ try {
   await ev(`(() => { const t = document.querySelector('[id="@decisions:tray"], [data-id="@decisions:tray"]'); const x = t && t.querySelector('[data-act="close"], .tclose, [title="close"]'); if (x) x.click(); return 1; })()`);
 
   // 4. phone
-  await b.viewport(390, 844, true); await b.goto();
+  await b.viewport(390, 844, true); await load();
   await until(`!!document.querySelector(${Q(SEL.badge)})`, 15000);
   check("phone: the header badge is there with the count", (await ev(`document.querySelector(${Q(SEL.badgeN)})?.textContent.trim()`)) === "8");
   await click(SEL.badge);
@@ -86,7 +90,7 @@ try {
   check("phone: Esc closes the sheet", await until(`!(${`(() => { const e = document.querySelector(${Q(SEL.sheet)}); if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== "hidden"; })()`})`, 3000));
 
   // 5. back to the desktop: actions
-  await b.viewport(1440, 900, false); await b.goto();
+  await b.viewport(1440, 900, false); await load();
   await ev(`(WAIT.open = true), localStorage.setItem("baton.waitopen", "true"), copToggle(true), 1`);
   await until(`document.querySelectorAll(${Q(SEL.item)}).length >= 8`, 15000, 100);
   requests.length = 0;
@@ -118,8 +122,11 @@ try {
   await sleep(600);
   requests.length = 0;
   const kid = ids["key:" + cfg.ask], n0 = await idsIn();
+  await keep();
   check("double click on the key card's Dismiss", await mouseClicks(`${ITEM(kid)} ${SEL.b("dismiss")}`, 2, 60));
   check("the key card leaves", await gone(kid));
+  await until(`!D.decisions.items.some(x => x.id === ${Q(kid)})`, 5000, 20);
+  check("a poll answer from just before the dismissal doesn't bring the card back", !(await stale()).includes(kid));
   await sleep(1200);
   check("the double click sent exactly one request (one POST /api/decisions, nothing else)", acts().length === 1 && reqs(/POST \/api\/decisions/).length === 1, requests);
   const n1 = await idsIn();
@@ -127,7 +134,7 @@ try {
 
   // phone: a double tap (two real touch taps at one spot, 80 ms apart) on a send card's Dismiss in the Decisions sheet
   await b.cdp("Emulation.setTouchEmulationEnabled", {enabled: true, maxTouchPoints: 1});
-  await b.viewport(390, 844, true); await b.goto();
+  await b.viewport(390, 844, true); await load();
   await until(`!!document.querySelector(${Q(SEL.badge)})`, 15000);
   await click(SEL.badge);
   await until(`document.querySelectorAll(${Q(SEL.sheetBody + " " + SEL.item)}).length >= 1`, 5000);
@@ -141,7 +148,7 @@ try {
   const p1 = await idsIn(SEL.sheetBody);
   check("phone: only that card left the sheet", p0.filter(i => !p1.includes(i)).join() === sid1 && p1.length === p0.length - 1, [p0, p1, sid1]);
   await b.cdp("Emulation.setTouchEmulationEnabled", {enabled: false});
-  await b.viewport(1440, 900, false); await b.goto();
+  await b.viewport(1440, 900, false); await load();
   await ev(`(WAIT.open = true), localStorage.setItem("baton.waitopen", "true"), copToggle(true), 1`);
   await until(`!!document.querySelector(${Q(SEL.item)})`, 15000, 100);
 
@@ -157,8 +164,12 @@ try {
   await shot("tray-after-actions");
   await click(SEL.later); await sleep(300);
   check("expanding later lists the snoozed card, with Unsnooze", await until(`!!document.querySelector(${Q(ITEM(sid) + " " + SEL.b("unsnooze"))})`, 4000));
+  await keep();
   await click(`${ITEM(sid)} ${SEL.b("unsnooze")}`);
   check("Unsnooze brings it back", await until(`(() => { const e = document.querySelector(${Q(ITEM(sid))}); return !!e && !e.classList.contains("later"); })()`, 6000));
+  await until(`D.decisions.items.some(x => x.id === ${Q(sid)})`, 5000, 20);
+  check("a poll answer from just before the unsnooze doesn't take it out again", (await stale()).includes(sid));
+  await until(`D.decisions.items.some(x => x.id === ${Q(sid)})`, 5000, 50);
 
   // click an item: scroll to its origin (a question: the pending-questions block / its chat card, highlighted)
   await click(`${ITEM(ids.q1)} ${SEL.b("go")}`);
@@ -184,7 +195,7 @@ try {
   // dismissed, then another command under the same question ("Do you want to proceed?"): it shows, as an item of its own
   const PR = `${SEL.item}[data-kind="session"]:not(.later)`, now = () => ev(`document.querySelector(${Q(PR)})?.dataset.id || ""`);
   for (const [w, h, m, cmd] of [[1440, 900, false, "gh pr merge 45001"], [390, 844, true, "gh pr merge 45002"]]) {
-    await b.viewport(w, h, m); await b.goto();
+    await b.viewport(w, h, m); await load();
     if (m) { await until(`!!document.querySelector(${Q(SEL.badge)})`, 15000); await click(SEL.badge); }
     else await ev(`copToggle(true), 1`);
     await until(`!!document.querySelector(${Q(PR)})`, 15000);

@@ -4491,12 +4491,12 @@ async function copApprove(mi, ci, btn, pick) {
 // proposals nobody approved, sessions asking), rendered from D alone: no fetch to open it. One render function feeds
 // every place it shows: the copilot panel's top section (#copdec), panel tiles of kind "decisions", and the phone sheet
 // (#decsheet). A click hides the item in the same frame (DEC.gone) and the server confirms on the next poll ──
-const DEC = {gone: new Map(), ung: new Set(), x: new Set(), txt: {}, txtv: {}, edit: new Set(), ed: {}, v: 0, later: false, open: LS("baton.decopen", true), sheet: false, hold: new Map(), last: null};
+const DEC = {gone: new Map(), ung: new Map(), x: new Set(), txt: {}, txtv: {}, edit: new Set(), ed: {}, v: 0, later: false, open: LS("baton.decopen", true), sheet: false, hold: new Map(), last: null};
 const decD = () => D.decisions || {items: [], later: [], n: 0};
 // the server's items (minus those handled on this page, and the server's copy of a card about to run by itself) and this
 // page's own (decLocal: a chat card or question the server doesn't hold yet, or a card in its undo window)
 function decItems() {
-  const S = decD().items, L = decLocal([...S, ...(decD().later || [])]), run = (COP.items || []).flatMap(it => (it.acts || []).filter(c => !c.q && c.do !== "ask" && (aaBusy(c) || c.aauto === "queued" || c.auto === "queued")));
+  const S = [...decD().items, ...(decD().later || []).filter(x => DEC.ung.has(x.id))], L = decLocal([...S, ...(decD().later || [])]), run = (COP.items || []).flatMap(it => (it.acts || []).filter(c => !c.q && c.do !== "ask" && (aaBusy(c) || c.aauto === "queued" || c.auto === "queued")));
   return [...S.filter(x => !DEC.gone.has(x.id) && !decChatDone(x) && !(x.kind === "approval" && run.some(c => decSame(x.card || {}, c)))), ...L.filter(x => !DEC.gone.has(x.id))].sort((a, b) => b.t - a.t);
 }
 // two 'new' cards are one only when they start the same session the same way (two prompt-less cards for one folder
@@ -4611,8 +4611,9 @@ function decHTML(mode) {
 function decDraw() {
   copSwDraw();
   const d = D.decisions, b = $("#decbtn");
-  if (d) for (const [id, t] of DEC.gone) if (!d.items.some(x => x.id === id) || Date.now() - t > 20000) DEC.gone.delete(id);
-  if (d) for (const id of DEC.ung) if (!d.later.some(x => x.id === id)) DEC.ung.delete(id);
+  // an action's mark stays 3 s even when the server agrees: a poll answer built before the action (up to 1 s old) can still come after its reply
+  if (d) for (const [id, t] of DEC.gone) if (Date.now() - t > (d.items.some(x => x.id === id) ? 20000 : 3000)) DEC.gone.delete(id);
+  if (d) for (const [id, t] of DEC.ung) if (Date.now() - t > (d.later.some(x => x.id === id) ? 20000 : 3000)) DEC.ung.delete(id);
   const n = d ? decLive().length : 0;
   for (const bb of [b, $("#copdecb")]) if (bb) {
     bb.classList.toggle("hidden", bb === b ? !d : !n);
@@ -4749,7 +4750,7 @@ function decChatMark(x) {
   COP.v++;
 }
 async function decOp(x, op, until) {
-  if (op === "unsnooze") { DEC.ung.add(x.id); DEC.gone.delete(x.id); DEC.v++; } else decGone(x.id);
+  if (op === "unsnooze") { DEC.ung.set(x.id, Date.now()); DEC.gone.delete(x.id); DEC.v++; } else { DEC.ung.delete(x.id); decGone(x.id); }
   decDraw();
   try { const j = await api("/api/decisions", Object.assign({op, id: x.id}, until ? {until} : {})); if (j.decisions) D.decisions = j.decisions;
     if (op === "dismiss" || op === "retract") decChatMark(x); }
@@ -4806,7 +4807,7 @@ document.addEventListener("click", e => {
   if (act === "later") { DEC.later = !DEC.later; DEC.v++; return decDraw(); }
   if (act === "all") return decApproveAll();
   if (act === "x" && x) { DEC.x.has(x.id) ? DEC.x.delete(x.id) : DEC.x.add(x.id); return; }        // the <details> toggles itself
-  if (!x || DEC.gone.has(x.id) || x.retired) return;
+  if (!x || DEC.gone.has(x.id) && act !== "unsnooze" || x.retired) return;      // just snoozed: its mark is still there, and Unsnooze works
   // double-tap guard, per item (2026-12-15: one global hold dropped a quick action on a different card). A repeat tap on
   // the same item within 500 ms is ignored, so a double tap never answers or approves twice. An item that answers leaves
   // the queue and the next one slides under the pointer: the rest of that double or triple click (a pointer click with
