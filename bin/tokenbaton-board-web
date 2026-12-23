@@ -17774,9 +17774,33 @@ def _asks_gh(args):
     return _tgh_call(args, timeout=20)
 
 
+_asks_prs = set()               # the PRs the ledger's checks asked about since the last tick
+
+
+def asks_prefetch(now=None):
+    """the PRs the last tick asked about, fetched in one GraphQL call before this one asks again: one gh process a minute
+    instead of one per PR (5 of them, 2026-12-23). One due makes those due within half a tick go with it"""
+    now = now or time.time()
+    keys = sorted(_asks_prs)
+    _asks_prs.clear()
+    age = {k: now - _asks_look_cache.get(("pr", k), (0,))[0] for k in keys}
+    if not any(a >= ASK_LOOK_TTL["pr"] for a in age.values()):
+        _asks_prs.update(keys)                    # nothing due: still the ones to ask about
+        return
+    due = [k for k in keys if age[k] >= ASK_LOOK_TTL["pr"] - ASKS_TICK / 2]
+    if len(due) < 2:
+        return                                    # alone: asked when it is looked at
+    got = track_gh_fetch_prs(due)
+    for k in due:
+        if got.get(k) is not TGH_MISSING:         # no such PR: asks_look finds out whether it is an issue
+            _asks_look_cache[("pr", k)] = (now, got.get(k))
+
+
 def asks_look(kind, key):
     """the facts a proof or a wait condition needs, cached per key (ASK_LOOK_TTL)"""
     now = time.time()
+    if kind == "pr":
+        _asks_prs.add(key)
     c = _asks_look_cache.get((kind, key))
     if c and now - c[0] < ASK_LOOK_TTL.get(kind, 60):
         return c[1]
@@ -17922,6 +17946,10 @@ def asks_tick(now=None):
         asks_sync_trackers(now)
     except Exception as ex:
         print("asks trackers:", ex, file=sys.stderr, flush=True)
+    try:
+        asks_prefetch()
+    except Exception as ex:                       # each is asked alone then
+        print("asks prefetch:", ex, file=sys.stderr, flush=True)
     wakes, lost = askstore.tick(ASKS, asks_look, now, asks_alive), {}
     for w in wakes:
         if paneid.gone(w.get("gone")):
