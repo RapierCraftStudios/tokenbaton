@@ -1870,6 +1870,29 @@ document.addEventListener("keydown", e => {          // Ctrl+W deletes a word in
 }, true);
 addEventListener("beforeunload", e => { if (!IN_APP && LS("baton.guard", true)) { e.preventDefault(); e.returnValue = ""; } });
 const saveDrafts = () => localStorage.setItem("baton.drafts", JSON.stringify(drafts));
+// ── reply-box drafts: every baton window on this device shares the stored map, so a change writes its own key only (a
+// window that kept an old copy never writes a sent text back), and a send that went in takes its text out of all of them ──
+const draftBoxes = key => [...$$(`.panel[data-key="${CSS.escape(key)}"] textarea:not(.kin)`), ...$$(`.wr[data-k="${CSS.escape(key)}"] .wx textarea`)];
+const boxSet = (ta, v) => { ta.value = v; if (ta.closest(".cmp")) grow(ta); else ta.style.height = ""; };
+function draftSet(key, value) { drafts[key] = value; localStorage.setItem("baton.drafts", JSON.stringify({...LS("baton.drafts", {}), [key]: value})); bcPost({t: "draft", key, value}); }
+function draftDrop(key) { draftSet(key, ""); draftBoxes(key).forEach(ta => boxSet(ta, "")); }
+// text went to the session (typed in, or held for it). ta: the box it was sent from; what was typed after it since stays.
+// Any other box or stored draft is emptied only if it holds this same text: other text there was never sent
+function draftSent(key, text, ta) {
+  const sent = text.trim(), same = v => (v || "").trim() === sent; if (!sent) return;
+  if (ta && !same(ta.value) && ta.value.trimStart().startsWith(sent)) { boxSet(ta, ta.value.trimStart().slice(sent.length).trimStart()); draftSet(key, ta.value); }
+  else if (same(LS("baton.drafts", {})[key])) draftSet(key, "");
+  draftBoxes(key).forEach(t => { if (same(t.value)) boxSet(t, ""); });
+  bcPost({t: "sent", key, text: sent});
+}
+function draftsSync() {                     // back in view: what other windows stored or sent while this one was frozen
+  const now = LS("baton.drafts", {});
+  for (const k of new Set([...Object.keys(now), ...Object.keys(drafts)])) if ((now[k] || "") !== (drafts[k] || ""))
+    draftBoxes(k).forEach(ta => { if (ta.value === (drafts[k] || "")) boxSet(ta, now[k] || ""); });
+  drafts = now;
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) draftsSync(); });
+window.addEventListener("pageshow", e => { if (e.persisted) draftsSync(); });
 
 (() => {                                         // presets from the link: #mode=term&layout=3x2&pin=%2540,%250
   const h = new URLSearchParams(location.hash.slice(1));
@@ -4253,7 +4276,8 @@ async function copApproveAll(mi, allBtn) {
     if (r.error) { c.done = ""; c.stale = r.error; }
     else {
       c.done = r.done + (c.moved || "");
-      if (c.do === "draft") { drafts[c.to] = ""; saveDrafts(); $$(`.panel[data-key="${CSS.escape(c.to)}"] textarea:not(.kin)`).forEach(t => { t.value = ""; grow(t); }); }
+      if (c.do === "draft") draftDrop(c.to);
+      if (c.do === "send") draftSent(c.to, c.text);
       if (c.do === "new" && r.id) pendingNew.push(c.newid = r.id);   // logged by the server with the batch
     }
     redraw();
@@ -4315,11 +4339,10 @@ async function copApprove(mi, ci, btn, pick) {
   // the card's run-once id: the server runs it once, whichever page, tab, tray or automatic approval asks first
   const cid = cardCid(c), K = Object.assign(cid ? {cid} : {}, c.item ? {item: c.item} : {}), dupNote = j => j && j.dup ? " (already run)" : "";
   try {
-    if (c.do === "send") { const j = await api("/api/send", Object.assign({id: c.to, text: c.text, cop, ident: c.ident}, K)); c.done = (j.done || "sent") + dupNote(j); }
+    if (c.do === "send") { const j = await api("/api/send", Object.assign({id: c.to, text: c.text, cop, ident: c.ident}, K)); draftSent(c.to, c.text); c.done = (j.done || "sent") + dupNote(j); }
     else if (c.do === "draft") {
       await api("/api/draft", Object.assign({id: c.to, text: c.text, ident: c.ident}, K));           // typed into Claude's own input box, not sent
-      drafts[c.to] = ""; saveDrafts();
-      $$(`.panel[data-key="${CSS.escape(c.to)}"] textarea:not(.kin)`).forEach(t => { t.value = ""; grow(t); });
+      draftDrop(c.to);
       c.done = "typed into its input box, not sent";
     }
     else if (c.do === "archive" || c.do === "unarchive") { await archive(c.to, c.do === "archive"); c.done = c.do === "archive" ? "archived" : "unarchived"; }
@@ -4577,7 +4600,8 @@ async function decApproveBatch(its) {         // one /api/copilot/batch request 
     if (r.error) { if (a && !a.done) { a.stale = r.error; COP.v++; } decFail(x, r.error); return; }     // the reply's label says why
     if (a && !a.done) { a.done = r.dup ? (r.done ? r.done + " (already run)" : "already approved") : r.done + (batch[r.i].moved || ""); copRedraw(l.mi); }
     const c = x.card;
-    if (!r.dup && c.do === "draft") { drafts[c.to] = ""; saveDrafts(); $$(`.panel[data-key="${CSS.escape(c.to)}"] textarea:not(.kin)`).forEach(t => { t.value = ""; grow(t); }); }
+    if (!r.dup && c.do === "draft") draftDrop(c.to);
+    if (!r.dup && c.do === "send") draftSent(c.to, c.text);
     if (!r.dup && c.do === "new" && r.id) pendingNew.push(r.id);
   };
   try {
@@ -5729,7 +5753,7 @@ function srvCheck(s) {
   if (!had) return;                              // the first time: nothing says which server this device's ids were from
   const st = v => typeof v === "string" ? (/^%\d+$/.test(v) ? v + at : v) : Array.isArray(v) ? v.map(st)
     : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [st(k), st(x)])) : v;
-  Object.assign(ws, st(ws)); drafts = st(drafts); saveDrafts(); notes = st(notes); localStorage.setItem("baton.notes", JSON.stringify(notes));
+  Object.assign(ws, st(ws)); drafts = st(LS("baton.drafts", {})); saveDrafts(); notes = st(notes); localStorage.setItem("baton.notes", JSON.stringify(notes));
   localStorage.setItem("baton.unarchSeen", JSON.stringify(st(LS("baton.unarchSeen", {})))); PEEK.clear(); pendingNew = [];
   $$("#notes .note:not(.cop)").forEach(e => e.remove());                       // a notice's Open button would open the new session
   $$(".panel").forEach(p => { p.dataset.key = st(p.dataset.key || ""); });     // what is typed in an open tile goes with the old session
@@ -6771,7 +6795,7 @@ function patchHead(p, s, sl) {
 // turn): kept by the server, delivered in order once it can; shown on its tile with ✕ to take one back
 // the sessions snapshot can lag a send by a scan: what this page just held or cancelled counts until the server's own
 // list agrees (or 15 s)
-const SQL = {add: new Map(), del: new Map()};   // q -> {id, it, t} / q -> t
+const SQL = {add: new Map(), del: new Map(), back: new Set()};   // q -> {id, it, t} / q -> t / cancelled here: the text is back in a reply box
 function sqList(s) {
   const t = Date.now(), L = (s.sendq || []).filter(x => !SQL.del.has(x.q)), have = new Set(L.map(x => x.q));
   for (const [q, a] of SQL.add) { if (t - a.t > 15000 || have.has(q) && a.id === s.id) SQL.add.delete(q); else if (a.id === s.id && !SQL.del.has(q)) L.push(a.it); }
@@ -6817,16 +6841,18 @@ document.addEventListener("click", async e => {
     const j = await api("/api/sendq/cancel", {id, q});
     SQL.del.set(q, Date.now()); SQL.add.delete(q);
     if (!j.text) { toast("Already sent"); render(); return; }
+    SQL.back.add(q);
     const row = b.closest(".wr");
-    if (row && !WL.open.has(id)) { drafts[id] = (drafts[id]?.trim() ? drafts[id].replace(/\s*$/, " ") : "") + j.text; saveDrafts(); wlToggle(id, true, true); toast("Cancelled: the text is back in the reply box"); return; }
+    if (row && !WL.open.has(id)) { draftSet(id, (drafts[id]?.trim() ? drafts[id].replace(/\s*$/, " ") : "") + j.text); wlToggle(id, true, true); toast("Cancelled: the text is back in the reply box"); return; }
     const ta = b.closest(".panel, .wr")?.querySelector("textarea:not(.kin)") || $(`.panel[data-key="${CSS.escape(id)}"] textarea:not(.kin)`);
-    if (ta) { ta.value = (ta.value.trim() ? ta.value.replace(/\s*$/, " ") : "") + j.text; grow(ta); drafts[id] = ta.value; saveDrafts(); toast("Cancelled: the text is back in the reply box"); }
+    if (ta) { ta.value = (ta.value.trim() ? ta.value.replace(/\s*$/, " ") : "") + j.text; grow(ta); draftSet(id, ta.value); toast("Cancelled: the text is back in the reply box"); }
     else { navigator.clipboard?.writeText(j.text).catch(() => {}); toast("Cancelled: the text is copied"); }
     render();
   } catch (x) { b.disabled = false; toast("Couldn't cancel: " + x.message, true); }
 }, true);
-async function sendOrQueue(s, text) {   // the page's send: typed now if the session can take it, else held ({queued})
+async function sendOrQueue(s, text, ta) {   // the page's send: typed now if the session can take it, else held ({queued}). ta: the reply box it came from
   const j = await api("/api/send", {id: s.id, text, queue: 1});
+  if (!j.queued || !SQL.back.has(j.queued.q)) draftSent(s.id, text, ta);      // cancelled before this answer came: its text is back in the box, unsent
   if (j.queued) sqLocal(s.id, j.queued);
   return j;
 }
@@ -7565,8 +7591,8 @@ function wlToggle(id, on = !WL.open.has(id), focus) {
 async function wlSend(id, ta) {
   const s = byId(id), text = ta.value.trim(); if (!s || !text) return;
   try {
-    const j = await sendOrQueue(s, text);
-    ta.value = ""; drafts[id] = ""; saveDrafts(); if (!j.queued) s.state = "busy"; WL.open.delete(id); toast(sqToast(s, j)); render(); setTimeout(poll, 900);
+    const j = await sendOrQueue(s, text, ta);
+    if (!j.queued) s.state = "busy"; WL.open.delete(id); toast(sqToast(s, j)); render(); setTimeout(poll, 900);
   } catch (e) { toast("Not sent: " + e.message, true); }
 }
 function wlOpen(id) { if (phone()) { openMobile(id); return; } setMode("term"); place(id); }
@@ -7589,7 +7615,7 @@ function wlOpen(id) { if (phone()) { openMobile(id); return; } setMode("term"); 
     if (!inList(e)) return;
     if (e.target.id === "wlq") { WL.q = e.target.value; renderWaitList(); return; }
     const t = e.target, id = t.closest(".wr")?.dataset.k;
-    if (t.tagName === "TEXTAREA" && id) { t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 160) + "px"; bcPost({t: "draft", key: id, value: t.value}); drafts[id] = t.value; saveDrafts(); }
+    if (t.tagName === "TEXTAREA" && id) { t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 160) + "px"; draftSet(id, t.value); }
   });
   wsel.addEventListener("keydown", e => {
     if (!inList(e)) return;
@@ -7598,7 +7624,7 @@ function wlOpen(id) { if (phone()) { openMobile(id); return; } setMode("term"); 
     if (t.tagName !== "TEXTAREA") return;
     const id = t.closest(".wr")?.dataset.k;
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !(phone() && !TABLET && matchMedia("(pointer:coarse)").matches)) { e.preventDefault(); wlSend(id, t); }
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (t.value) { t.value = ""; drafts[id] = ""; saveDrafts(); } else wlToggle(id, false); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (t.value) { t.value = ""; draftSet(id, ""); } else wlToggle(id, false); }
   });
 }
 
@@ -7687,14 +7713,14 @@ document.addEventListener("paste", e => {          // a screenshot or file on th
 // ── chat actions ──
 const panelSession = p => byId(p.dataset.key);
 const slotIndex = p => p.dataset.slot === "m" ? -1 : +p.dataset.slot;
-function saveDraft(p) { const ta = p && $("textarea:not(.kin)", p); if (ta && p.dataset.key && p.dataset.key !== "empty") { if (drafts[p.dataset.key] !== ta.value) bcPost({t: "draft", key: p.dataset.key, value: ta.value}); drafts[p.dataset.key] = ta.value; saveDrafts(); } }
+function saveDraft(p) { const ta = p && $("textarea:not(.kin)", p); if (ta && p.dataset.key && p.dataset.key !== "empty") { if ((drafts[p.dataset.key] || "") !== ta.value) draftSet(p.dataset.key, ta.value); } }
 function grow(ta) { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 220) + "px"; const b = ta.closest(".cmp")?.querySelector(".send"); if (b) b.disabled = !ta.value.trim(); }
-async function send(p, text) {
+async function send(p, text, chip) {        // chip: a quick answer (yes, continue), not what the reply box holds: that stays, with its files
   const s = panelSession(p); text = text.trim(); if (!s || !text) return;
   const ta = $("textarea", p); $(".send", p).disabled = true;
   try {
-    const j = await sendOrQueue(s, text);
-    ta.value = ""; drafts[s.id] = ""; saveDrafts(); grow(ta); attClear(s.id);
+    const j = await sendOrQueue(s, text, chip ? null : ta);
+    grow(ta); if (!chip) attClear(s.id);
     if (!j.queued) s.state = "busy"; navigator.vibrate?.(10); readFor(s.id);
     const i = slotIndex(p);
     if (i === -1 && !j.queued) {
@@ -8278,8 +8304,8 @@ ws_.addEventListener("click", e => {
   if (e.target.closest(".tb") && !String(getSelection())) { $(".kin", p)?.focus({preventScroll: true}); render(); return; }
   const c = e.target.closest(".ch");
   if (c && s) {
-    if (c.dataset.fill) { const ta = $("textarea", p); ta.value = c.dataset.fill; grow(ta); ta.focus(); }
-    else if (c.dataset.send) send(p, c.dataset.send);
+    if (c.dataset.fill) { const ta = $("textarea", p); ta.value = c.dataset.fill; grow(ta); saveDraft(p); ta.focus(); }
+    else if (c.dataset.send) send(p, c.dataset.send, true);
     else if (c.dataset.key) key(s, c.dataset.key, c.classList.contains("opt") ? "Answered " + c.textContent : "");
     else if (c.dataset.stop) {
       if (Date.now() - (stopArm[s.id] || 0) > 3000) { stopArm[s.id] = Date.now(); render(); setTimeout(render, 3100); return; }
@@ -8320,7 +8346,7 @@ ws_.addEventListener("keydown", e => {
   if (AC.key(e)) return;
   const p = e.target.closest(".panel"), s = panelSession(p), ta = e.target;
   if (e.key === "Enter" && !e.shiftKey && !(phone() && !TABLET && matchMedia("(pointer:coarse)").matches)) { e.preventDefault(); send(p, ta.value); }
-  else if (e.key === "Tab" && !e.shiftKey && !ta.value && s && (s.suggest || s.draft)) { e.preventDefault(); ta.value = s.suggest || s.draft; grow(ta); }
+  else if (e.key === "Tab" && !e.shiftKey && !ta.value && s && (s.suggest || s.draft)) { e.preventDefault(); ta.value = s.suggest || s.draft; grow(ta); saveDraft(p); }
   else if (e.key === "Escape") { if (ta.value) { ta.value = ""; grow(ta); saveDraft(p); } else ta.blur(); }
 });
 // select = copy, as in a terminal over SSH (Ctrl+C belongs to Claude). Trailing padding is trimmed off each line.
@@ -8590,8 +8616,7 @@ function tabCtx(id) {
 }
 function draftFromWindow(key, value) {      // a reply box typed into in another window
   drafts[key] = value;
-  for (const ta of [...$$(`.panel[data-key="${CSS.escape(key)}"] textarea:not(.kin)`), ...$$(`[data-k="${CSS.escape(key)}"] .wx textarea`)])
-    if (ta !== document.activeElement && ta.value !== value) { ta.value = value; if (ta.closest(".cmp")) grow(ta); }
+  for (const ta of draftBoxes(key)) if ((ta !== document.activeElement || !document.hasFocus()) && ta.value !== value) boxSet(ta, value);
 }
 function popReady() {                       // first drawn: the speed check reads this (tests/popout)
   if (!D.all?.length || !window.batonPop) return;
@@ -8615,6 +8640,7 @@ if (BC) BC.onmessage = e => {
   else if (m.t === "dock") { if (POP?.view === m.view) window.close(); else if (!POP) { delete POPS[m.view]; popRefresh(); } }
   else if (m.t === "focus") { if (POP ? POP.view === m.view : m.view === "main") window.focus(); }
   else if (m.t === "draft") draftFromWindow(m.key, m.value);
+  else if (m.t === "sent") draftBoxes(m.key).forEach(ta => { if (ta.value.trim() === m.text) boxSet(ta, ""); });   // the box in use too
   else if (m.t === "cop") { if (COP.open && !COP.busy) copLoad(); }
 };
 window.batonPop = {view: POP?.view || null, readyMs: 0, popOut, dock: popDock, focus: popFocus, pops: () => new Set(POPLIVE)};

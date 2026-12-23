@@ -6974,6 +6974,9 @@ happens. Allowed actions, exactly these:
      wants to come back and propose an "unarchive" card; the user decides.
    "send" and "draft" replace whatever is already typed in that session's input box (the snapshot shows it as
    "reply box has"); mention it if that text looks like something the user meant to keep.
+   Only "reply box has" is text somebody typed. Claude Code also shows its own guess at the next prompt, dim, in an
+   empty box; a tmux capture marks that line "[baton: dim suggestion by the app itself, NOT typed by the user ...]".
+   Never quote such a line as the user's words, call it unsent, or send it for them.
    For a reorganisation, propose one card per tab; the user can approve them all at once.
 
 Decision items: when the user has to decide something (several questions at once, or a session's own question

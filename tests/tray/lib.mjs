@@ -35,8 +35,21 @@ export async function launch(base, token, {width = 1440, height = 900, mobile = 
   handlers.push(j => { if (j.method === "Network.requestWillBeSent") requests.push(`${j.params.request.method} ${new URL(j.params.request.url).pathname}`); });
   // screenshots go back as SHOTB64:<name>:<chunk> lines (short lines: a relay may cut long ones); the shell side decodes them
   const shot = async name => { const {data} = await cdp("Page.captureScreenshot", {format: "png"}); for (let i = 0; i < data.length; i += 4000) console.log(`SHOTB64:${name}:${data.slice(i, i + 4000)}`); };
+  // a second window of the same browser (its own page, the same storage): {ev, until, goto}
+  const tab = async () => {
+    const {targetId} = await cdp("Target.createTarget", {url: "about:blank", newWindow: true});
+    const w = new WebSocket(`ws://127.0.0.1:${port}/devtools/page/${targetId}`), wait = {}; let n = 0;
+    await new Promise(r => w.addEventListener("open", r));
+    w.addEventListener("message", m => { const j = JSON.parse(m.data); if (j.id && wait[j.id]) { wait[j.id](j); delete wait[j.id]; } });
+    const call = (method, params = {}) => new Promise((res, rej) => { const id = ++n; wait[id] = j => j.error ? rej(new Error(j.error.message)) : res(j.result); w.send(JSON.stringify({id, method, params})); });
+    const ev2 = async expression => { const r = await call("Runtime.evaluate", {expression, awaitPromise: true, returnByValue: true}); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
+    const until2 = async (expr, ms = 10000, every = 100) => { const end = Date.now() + ms; while (Date.now() < end) { const v = await ev2(expr).catch(() => null); if (v) return v; await sleep(every); } return null; };
+    await call("Page.enable"); await call("Runtime.enable");
+    await call("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor: 1, mobile});
+    return {ev: ev2, until: until2, goto: async () => { await call("Page.navigate", {url: base.replace(/\/$/, "") + "/" + (token ? "?t=" + token : "")}); await until2(`typeof D === "object" && typeof COP === "object" && !!D.sessions`, 30000, 200); }};
+  };
   const close = () => { try { proc.kill(); rmSync(prof, {recursive: true, force: true}); } catch {} };
-  return {cdp, ev, until, viewport, goto, requests, shot, close};
+  return {cdp, ev, until, viewport, goto, requests, shot, tab, close};
 }
 export function checker() {
   let good = true;

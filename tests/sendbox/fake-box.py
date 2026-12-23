@@ -9,7 +9,8 @@ tests/sendbox.py and tests/sendbox/e2e.sh:
   - a submit starts a turn: a working line for $FAKE_TURN_S, and a user entry in $FAKE_TRANSCRIPT
 $FAKE_OUT gets 'SUBMIT <json text>' per submit. $FAKE_CTL: {"draft": text, "paste": bool, "v": n} puts text in the box;
 {"mode": "lost1"} drops the first Enter, "lost" every Enter, "noturn" empties the box on Enter and does nothing,
-"nl1" turns the first Enter into a new line, "nl" every Enter, "stuck" ignores the keys that delete"""
+"nl1" turns the first Enter into a new line, "nl" every Enter, "stuck" ignores the keys that delete; {"hint": text}: the
+dim suggestion an empty box shows"""
 import json, os, select, sys, termios, time, tty
 open("/proc/self/comm", "w").write("claude")
 ctl, out = os.environ["FAKE_CTL"], os.environ["FAKE_OUT"]
@@ -44,7 +45,7 @@ def draw():
     lines = ["".join(c[1] if isinstance(c, tuple) else c for c in box[a:b]) for a, b in rows()]
     o = ["● Ready."] + ["❯ " + g[:60] for g in got[-3:]] + [""]
     o += ["✢ Thinking… (3s · ↓ 1.1k tokens)", ""] if time.time() < turn else []
-    o += ["─" * W, "❯ " + (lines[0] if box else "\x1b[2mTry \"fix the tests\"\x1b[0m")] + ["  " + l for l in lines[1:]] + ["─" * W]
+    o += ["─" * W, "❯ " + (lines[0] if box else "\x1b[2m" + st.get("hint", 'Try "fix the tests"') + "\x1b[0m")] + ["  " + l for l in lines[1:]] + ["─" * W]
     o += ["  account 1 · 5h 20% · 7d 41%", "  ⏵⏵ bypass permissions on (shift+tab to cycle)"]
     sys.stdout.write("\x1b[H\x1b[2J" + "\r\n".join(o)); sys.stdout.flush()
 

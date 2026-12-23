@@ -6,6 +6,7 @@ out through the broker, is decided here. Deny by default; nothing the copilot re
   tokenbaton-copilot-guard bash '<cmd>'    print allow/deny for a shell command (tests)
   tokenbaton-copilot-guard read <path>     print allow/deny for reading a path (tests)
   tokenbaton-copilot-guard write <path>    print allow/deny for writing a path (tests)
+  tokenbaton-copilot-guard screen <tmux capture-pane args>   run it, and say which text in an input box nobody typed
 
 Environment (set by baton for the copilot's claude process only):
   COPILOT_HOME   the copilot's own folder (scripts/ and watch/ are writable)      default ~/.copilot
@@ -14,7 +15,7 @@ Environment (set by baton for the copilot's claude process only):
   COPILOT_LOG    JSONL file where every decision is appended
   COPILOT_MAX_CALLS  tool calls allowed per turn                                    default 12
 """
-import fnmatch, ipaddress, json, os, re, socket, sys, time
+import fnmatch, ipaddress, json, os, re, socket, subprocess, sys, time
 from urllib.parse import urlsplit
 
 HOME = os.path.expanduser("~")
@@ -605,6 +606,8 @@ def check_curl(args, cwd):
 def check_tmux(args):
     if any("#(" in a for a in args):
         raise Deny("tmux #(...) formats run shell commands")
+    if any(a.endswith(";") for a in args):         # tmux takes it as the end of a command: what follows would run unchecked
+        raise Deny("one tmux command at a time")
     i = 0
     while i < len(args) and args[i].startswith("-"):
         if args[i] == "-L":
@@ -622,6 +625,53 @@ def check_tmux(args):
     if sub in ("display-message", "display") and "-p" in args[i + 1:]:
         return
     raise Deny(f"tmux {sub or ''}: sending input or changing tmux stays a card for the user to approve".strip())
+
+
+# ── a session's screen, as the copilot reads it ──
+# Claude Code shows its own guess at the next prompt in the empty input box, in dim text. A plain capture drops the dim,
+# so the guess read as something the user typed and never sent (live 2026-12-22: two cards sent such guesses as
+# "Owner says"). The capture goes out as it was, with a note on that line
+GUARD = os.path.realpath(__file__)
+SGR_RE = re.compile(r"\x1b\[([0-9;:]*)m")
+GHOST = "   [baton: dim suggestion by the app itself, NOT typed by the user; the input box is empty]"
+
+
+def is_capture(argv):
+    return os.path.basename(argv[0]) == "tmux" and any(a in ("capture-pane", "capturep") for a in argv[1:4])
+
+
+def ghost_line(styled):
+    """an input box's line (❯, or Codex's ›) whose text is all dim, but for a cursor drawn on its first character"""
+    dim, seen, pos, bright, faint = False, False, 0, 0, 0
+    for m in [*SGR_RE.finditer(styled), None]:
+        text = styled[pos:m.start() if m else len(styled)]
+        if not seen and text.strip():
+            if text.lstrip()[0] not in "❯›":
+                return False
+            seen, text = True, text.lstrip()[1:]
+        n = len("".join(text.split()))
+        bright, faint = (bright, faint + n) if dim else (bright + n, faint)
+        if m:
+            pos, codes = m.end(), m.group(1).split(";")
+            if codes[0] not in ("38", "48", "58"):          # a colour's own numbers are not attributes
+                dim = "2" in codes or dim and not {"", "0", "22"} & set(codes)
+    return faint > 0 and bright <= 1
+
+
+def screen(args):
+    """tmux <args> (a checked capture-pane), its output unchanged but for GHOST. Both captures are one tmux call: the same screen"""
+    k = next(i for i, a in enumerate(args) if a in ("capture-pane", "capturep"))
+    mark = f"baton-{os.getpid()}-{time.time_ns()}"
+    p = subprocess.run(["tmux", *args, ";", "display-message", "-p", mark, ";", "capture-pane", "-e", *args[k + 1:]],
+                       capture_output=True, text=True, errors="replace")
+    out, found, styled = p.stdout.partition(mark + "\n")
+    if p.returncode or not found:                            # an error, or a tmux that can't: as asked, nothing added
+        p = subprocess.run(["tmux", *args], capture_output=True, text=True, errors="replace")
+        return p.returncode, p.stdout, p.stderr
+    lines, st = out.split("\n"), styled.split("\n")
+    if len(lines) == len(st):
+        lines = [l + GHOST if ghost_line(s) else l for l, s in zip(lines, st)]
+    return 0, "\n".join(lines), p.stderr
 
 
 SIMPLE_READ = {"ls", "du", "df", "cat", "head", "tail", "wc", "stat", "file", "sort", "uniq", "cut", "tr", "jq",
@@ -787,6 +837,8 @@ def check_segment(argv, reds, cwd, alone):
         check_curl(argv[1:], cwd)
     elif base == "tmux":
         check_tmux(argv[1:])
+        if is_capture(argv):
+            return [GUARD, "screen"] + argv[1:]
     elif base in SIMPLE_READ:
         check_simple(base, argv[1:], cwd)
     else:
@@ -919,6 +971,12 @@ def main():
     a = sys.argv[1:]
     if a[:1] == ["hook"]:
         return hook()
+    if a[:1] == ["screen"]:
+        check_tmux(a[1:])
+        rc, out, err = screen(a[1:])
+        sys.stdout.write(out)
+        sys.stderr.write(err)
+        return rc
     if len(a) == 2 and a[0] in ("bash", "read", "write"):
         try:
             r = {"bash": check_bash, "read": check_read, "write": check_write}[a[0]](a[1])

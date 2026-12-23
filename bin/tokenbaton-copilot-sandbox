@@ -68,6 +68,8 @@ def handle(conn, script):
             r = {"rc": 126, "out": "", "err": f"copilot guard: denied: {reason}\n"}
         else:
             try:
+                if guard.is_capture(argv):       # as in the copilot's own calls: text nobody typed is marked
+                    argv = [guard.GUARD, "screen"] + argv[1:]
                 p = subprocess.run(argv, capture_output=True, text=True, timeout=guard.BASH_TIMEOUT_MS / 1000,
                                    cwd=guard.COP_HOME, env=env_out(), stdin=subprocess.DEVNULL)
                 r = {"rc": p.returncode, "out": p.stdout[-OUT_CAP:], "err": p.stderr[-OUT_CAP:]}

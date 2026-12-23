@@ -345,6 +345,9 @@ records CPU, RAM, GPU, VRAM and the 5 busiest programs, and as they happen every
 of parents) and SSH login. It keeps 48 h of logs there and POSTs the last hour once a minute to `pcmon-recv.py` (user unit
 `pcmon-recv`), which feeds the page `~/reports/mainpc-monitor/`. `pcmon.sh install` sets all of it up, `pcmon.sh uninstall`
 removes it. Nothing here may poll that PC over SSH: each command is an sshd, a PowerShell and a conhost. Test: `tests/pcmon.py`.
+- Reply boxes: a text that was sent leaves every box and stored draft that holds it, in every window of the browser; other unsent text
+  stays. A copilot reading a screen (`tmux capture-pane`, through its guard) gets Claude's dim next-prompt suggestion marked as not
+  typed by the user. Tests: `tests/drafts/unit.mjs`, `tests/drafts/e2e.sh` (390 and 1440 px, browser on Legion), `tests/ghost-text.py`.
 
 ## Who counts as the owner in baton
 
