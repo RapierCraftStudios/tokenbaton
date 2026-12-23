@@ -167,7 +167,9 @@ ok(a.get("decision") == "ask" and a.get("rule") == "merge to main", f"the merge 
 print("== the sweep takes them after the page window (90 s), baton runs them 60 s later")
 ok(wait(lambda: all(tray_item(t) and tray_item(t).get("retired") for t in REAL), 130), "all leave the tray with a learned note")
 print(f"   taken {time.time() - t_turn:.0f} s after the turn")
-ok(wait(lambda: all(t in typed(A) for t in REAL), 90), "and the session got every text (run by baton, nobody clicked)")
+# the first one makes the session busy: those held for that wait until it is free, each with a new 60 s undo window
+ok(wait(lambda: all(t in typed(A) for t in REAL), 300), "and the session got every text (run by baton, nobody clicked)")
+ok(all(typed(A).count(t) == 1 for t in REAL), "each of them once")
 print(f"   run {time.time() - t_turn:.0f} s after the turn")
 ok(time.time() - t_turn >= 140, "not before the undo window (>= 90 + 60 s)")
 ok(MAIN not in typed(A) and tray_item(MAIN) and not tray_item(MAIN).get("retired"), "the merge to main is still in the tray, not run")

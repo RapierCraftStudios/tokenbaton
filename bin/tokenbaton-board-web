@@ -13507,6 +13507,8 @@ def auto_execute():
                 if w["id"] == wid and w["actions"][i].get("auto") == "queued":
                     w["actions"][i].update(auto=state, why_not=res if state != "done" else "", done=res if state == "done" else "")
         auto_feed(upd)
+        if why and c.get("dec"):                       # after the feed says it isn't queued any more: never queued twice
+            learn_retry(c, why)
 
 
 AA_PAGE_WAIT = float(os.environ.get("TOKENBATON_AA_PAGE_WAIT") or 300)    # seconds a page-only wake card waits for an open panel
@@ -13584,14 +13586,16 @@ def aa_page_done(wid, i, ev, result):
         learn_unretire(c)
 
 
+SEND_BUSY = {"busy": "session is mid-turn", "ask": "session is on a prompt", "job": "session is waiting on its own job"}
+
+
+def send_busy(c, s):
+    """why an automatic send must wait for its session now ('' when it is free, or for any other card)"""
+    return SEND_BUSY.get(s.state, f"session is {s.state}") if c.get("do") == "send" and s and s.state != "idle" else ""
+
+
 def aa_limits(c):
-    why = acts_limit(c)
-    if why:
-        return why
-    s = find(c.get("to", ""))
-    if c.get("do") == "send" and s and s.state != "idle":
-        return "session is mid-turn" if s.state == "busy" else "session is on a prompt"
-    return ""
+    return acts_limit(c) or send_busy(c, find(c.get("to", "")))
 
 
 def auto_undo(wid, i):
@@ -14646,7 +14650,7 @@ def aa_recheck(c):
     elif not aa_type_on(card_key(c)):
         return "auto mode was switched off"
     if c.get("do") == "send" and s and s.state == "ask":
-        return "the session is on a prompt now"
+        return SEND_BUSY["ask"]
     return ""
 
 
@@ -14680,14 +14684,17 @@ def aa_public():
 # (learn_loop): aa_decide only reads the promoted set from memory.
 LEARN_F = os.path.join(COP_DIR, "learned.json")            # revokes, notes, the last replay (for the panel and restarts)
 LEARN_MIN_N, LEARN_MIN_PCT, LEARN_LAST, LEARN_UNDO = 8, 0.95, 8, 60
-LEARN_FRESH = 900                                          # s: older tray cards are never run by a class learned later
+LEARN_FRESH = 900                                          # s a card may run by itself, from when it could first run: older
+                                                           # tray cards are never run by a class learned later
+LEARN_WAIT_F = os.path.join(COP_DIR, "learned-wait.json")  # cards waiting for a busy session (kept over a restart)
 LEARN_GROUPED = {"send", "draft", "key", "label", "archive", "unarchive"}
 LEARN_NEVER_DO = {"ask": "decision asks", "goal": "new goals", "goal_done": "goal_done", "stop": "stopping a session",
                   "spawn_many": "spawning many sessions", "close": "closing a session"}
 LEARN_RISK = _Intent(re.compile(r"\bremov\w*|\berase\w*|\bunlink\w*|\brmi\b|\bimages?\b.{0,30}\b(rm|clean|clear|drop|del)\w*|"
                         r"\bdiscard\w*|\boverwrit\w*", re.I))
 _learn = {"promoted": {}, "classes": {}, "notes": [], "revoked": {}, "events": [], "off": {}, "v": 0, "stamp": {},
-          "page": {}, "taken": set(), "ready": False, "backfill": None}
+          "page": {}, "taken": set(), "ready": False, "backfill": None,
+          "waits": {}}                                     # tray item id -> when its busy session last held it (learn_wait_mark)
 LEARN_VERB = {"dismissed": "dismissed", "edited": "edited", "undone": "undid"}
 _learn_lock = threading.Lock()
 _learn_kick = threading.Event()
@@ -14913,6 +14920,10 @@ def learn_load():
     _learn["notes"] = list(st.get("notes") or [])[-40:]
     _learn["seen"] = float(st.get("seen") or 0)
     _learn["backfill"] = st.get("backfill")
+    try:
+        _learn["waits"] = {str(k): float(v) for k, v in json.load(open(LEARN_WAIT_F)).items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        _learn["waits"] = {}
     return bool(st)
 
 
@@ -14984,9 +14995,45 @@ def learn_page_claim(c):
     return ""
 
 
+def learn_busy(why):
+    """is this hold only its session being busy (mid-turn, on a prompt, waiting on its own job)? It passes by itself,
+       so the card waits for it; any other hold is the owner's to settle"""
+    return why in SEND_BUSY.values() or why in {f"always asks: unpushed work (not ending it: {x})" for x in EXIT_TRANSIENT.values()}
+
+
+def learn_wait_mark(iid, now):
+    """its busy session holds this card now: its LEARN_FRESH s count from here, not from when it was proposed"""
+    with _learn_lock:                                  # the sweep and the run loop both come here
+        w = _learn["waits"]
+        new = iid not in w
+        w[iid] = now
+        if not new and now - _learn.get("waits_saved", 0) < 60:
+            return
+        _learn["waits_saved"] = now
+        _learn["waits"] = w = {k: t for k, t in w.items() if now - t < DEC_CARD_WINDOW}
+        try:
+            os.makedirs(COP_DIR, exist_ok=True)
+            with open(LEARN_WAIT_F + ".tmp", "w") as f:
+                json.dump(w, f)
+            os.replace(LEARN_WAIT_F + ".tmp", LEARN_WAIT_F)
+        except OSError as ex:                          # only a restart would lose the wait
+            print("learner:", ex, file=sys.stderr, flush=True)
+
+
+def learn_retry(c, why):
+    """a queued learned card didn't run. Held only by its busy session: the sweep may take it again (every check anew,
+       a new undo window). Held for any other reason it stays taken, and waits for the owner"""
+    if not learn_busy(why):
+        return
+    learn_wait_mark(c["dec"], time.time())
+    with _learn_lock:
+        _learn["taken"].discard(_card_id(c))
+
+
 def learn_sweep(now=None):
-    """tray cards of a learned class (proposed in the last LEARN_FRESH s, not already on a page's countdown) leave the
-       tray with a note and run after the undo window, as automatic-update cards (Undo in the copilot panel).
+    """tray cards of a learned class (runnable for the first time in the last LEARN_FRESH s, not already on a page's
+       countdown) leave the tray with a note and run after the undo window, as automatic-update cards (Undo in the
+       copilot panel). A card only its busy session holds waits, however long, and runs once the session is free.
        Every tick logs one line (learn_tick_log): the cards it considered, each held one with its reason, each run."""
     now = now or time.time()
     st, ast = aa_settings(), auto_settings()
@@ -14999,7 +15046,9 @@ def learn_sweep(now=None):
     dec = decisions_public()
     n, seen, held, ran = 0, 0, [], []
     for it in dec.get("items", []):
-        if it.get("kind") != "approval" or it.get("retired") or it.get("failed") or now - it.get("turn", 0) > LEARN_FRESH:
+        if it.get("kind") != "approval" or it.get("retired") or it.get("failed"):
+            continue
+        if now - max(it.get("turn", 0), _learn["waits"].get(it.get("id"), 0)) > LEARN_FRESH:
             continue
         c = dict(it["card"])
         seen += 1
@@ -15025,7 +15074,12 @@ def learn_sweep(now=None):
         b = learn_block(c, s, meta, pid) or ("test instance: not a test session" if TEST_MODE and pid and pid not in test_own() else "")
         if not b and goal_tag(c) and goal_block(c, ast):
             b = "its goal holds it"
+        b = b or send_busy(c, s)                       # not queued only to be held when its undo window ends
         if b:
+            # an exit card says its session is done: once the owner typed into it since, it no longer waits for it
+            if learn_busy(b) and not (c.get("do") == "exit" and _touch.get(pid, 0) > it.get("turn", 0)):
+                learn_wait_mark(it["id"], now)
+                b = f"waits for its session ({b})"
             hold(f"{cls}: {b}"); continue
         with _learn_lock:
             if cid in _learn["taken"] or _learn["page"].get(cid) == "claimed":
