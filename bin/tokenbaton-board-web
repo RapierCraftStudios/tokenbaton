@@ -1293,6 +1293,7 @@ def _rescan():
         return ss
 
 
+_snap_secs = [("", {}, [])]               # the last fragment, its sections' JSON and each session's, so nobody parses it back
 _ser_was = {}                             # pane -> (what ser() gave, its JSON): an unchanged session isn't serialized again
 
 
@@ -1305,7 +1306,11 @@ def _snap_build(ss, look=None):
         js[x["id"]] = w if w and w[0] == x else (x, json.dumps(x, ensure_ascii=False))
     _ser_was.clear()
     _ser_was.update(js)
-    return '"sessions": [' + ", ".join(t for _, t in js.values()) + "], " + json.dumps(part, ensure_ascii=False)[1:-1]
+    texts = [t for _, t in js.values()]
+    secs = {"sessions": "[" + ", ".join(texts) + "]", **{k: json.dumps(v, ensure_ascii=False) for k, v in part.items()}}
+    frag = ", ".join(f'"{k}": {s}' for k, s in secs.items())
+    _snap_secs[0] = (frag, secs, texts)
+    return frag
 
 
 _hx = {"t": 0.0, "v": []}
@@ -1362,7 +1367,24 @@ def _snap_part(ss, look=None):
 # A request never scans or builds; it sends these bytes (or 304). Kept on disk so a restart serves at once.
 SNAP_F = os.path.join(ACC, "board-snapshot.json.gz")
 SCAN_GAP = float(os.environ.get("TOKENBATON_SCAN_GAP") or 2.0)   # seconds between scans while someone watches
-_body = {"raw": None, "gz": None, "etag": "", "t": 0.0}
+
+
+class _Body(dict):
+    """a built body: its bytes ("raw") and their gzip ("gz") are made when someone first asks. Pages take the changes
+    (bin/tokenbaton-delta), so most builds are only ever compared"""
+    lock = threading.Lock()
+
+    def __missing__(self, k):
+        if k not in ("raw", "gz"):
+            raise KeyError(k)
+        raw = self["raw"] if k == "gz" else None
+        with _Body.lock:
+            if k not in self:
+                self[k] = _gz(raw) if k == "gz" else self["text"]().encode()
+            return self[k]
+
+
+_body = {"raw": None, "gz": None, "etag": "", "t": 0.0}       # no etag: nothing built or loaded yet
 _body_ready, _viewer_t, _builder = threading.Event(), [0.0], []
 
 
@@ -1389,6 +1411,21 @@ def _gz(raw):
     return b"".join(out) + b"\x03\x00" + (zlib.crc32(raw)).to_bytes(4, "little") + (len(raw) & 0xffffffff).to_bytes(4, "little")
 
 
+_sec_was = {}                             # section -> (its value, its JSON) at the last build
+_rest_was = [{}, None, "", ""]            # the last build: sections but "now", fragment, the body after "now", etag
+
+
+def _sec_json(k, v):
+    """v's JSON; the big lists' is kept while they are equal (three quarters of a build was writing out trackers and asks
+    that hadn't changed, every second, 2026-12-23). Only those: what they are made of is replaced, never changed in place"""
+    if k not in ("trackers", "asks", "coptasks"):
+        return json.dumps(v, ensure_ascii=False)
+    w = _sec_was.get(k)
+    if not w or w[0] != v:
+        w = _sec_was[k] = (v, json.dumps(v, ensure_ascii=False))
+    return w[1]
+
+
 def _body_build():
     global _body
     with _lock:
@@ -1402,13 +1439,15 @@ def _body_build():
             "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(), "ghts": ght_stamp(),
             "watches": watches_public(), "trackers": trackers_public(), "asks": asks_public(), "decisions": decisions_public(), "dstore": dec_stamp(),
             "copilots": pcop_public()}
-    strs = {k: json.dumps(v, ensure_ascii=False) for k, v in live.items()}
-    tail = "{" + ", ".join(f'"{k}": {s}' for k, s in strs.items()) + ", " + frag + "}"
-    etag = 'W/"%s"' % hashlib.sha1(tail.split(",", 1)[1].encode()).hexdigest()[:24]   # all but "now": a weak tag
+    strs = {k: _sec_json(k, v) for k, v in live.items()}
+    head = strs.pop("now")
+    if strs != _rest_was[0] or frag != _rest_was[1]:
+        rest = " " + ", ".join(f'"{k}": {s}' for k, s in strs.items()) + ", " + frag + "}"
+        _rest_was[:] = [strs, frag, rest, 'W/"%s"' % hashlib.sha1(rest.encode()).hexdigest()[:24]]   # all but "now": a weak tag
+    rest, etag = _rest_was[2:]
     if etag == _body["etag"] and now - _body["t"] < 5:
         return False
-    raw = tail.encode()
-    _body = {"raw": raw, "gz": _gz(raw), "etag": etag, "t": now}
+    _body = _Body(text=lambda: '{"now": ' + head + "," + rest, etag=etag, t=now)
     _delta_note(strs, frag, now)
     _body_ready.set()
     return True
@@ -1423,21 +1462,21 @@ _dfl = importlib.machinery.SourceFileLoader("bdelta", os.path.join(HERE, "tokenb
 bdelta = importlib.util.module_from_spec(importlib.util.spec_from_loader("bdelta", _dfl))
 _dfl.exec_module(bdelta)
 DELTA = bdelta.Store()
-_delta_frag = [None, {}]                  # the scan's fragment as last taken apart
 
 
 def _delta_note(strs, frag, now):
     try:
-        if frag != _delta_frag[0]:
-            _delta_frag[:] = [frag, {k: json.dumps(v, ensure_ascii=False) for k, v in json.loads("{" + frag + "}").items()}]
-        DELTA.update({k: s for k, s in {**strs, **_delta_frag[1]}.items() if k != "now"}, now)
+        was, secs, texts = _snap_secs[0]
+        if was != frag:                   # a scan finished since this build took its fragment: the next build has it
+            secs, texts = {k: json.dumps(v, ensure_ascii=False) for k, v in json.loads("{" + frag + "}").items()}, None
+        DELTA.update({**strs, **secs}, now, {"sessions": texts} if texts is not None else None)
     except Exception as e:                # pages fall back to the whole body
         print("delta store:", repr(e), file=sys.stderr, flush=True)
 
 
 def _body_save():
     b = _body
-    if not b["gz"]:
+    if not b["etag"] or not b["gz"]:
         return
     try:
         tmp = SNAP_F + ".tmp"
@@ -1474,7 +1513,7 @@ def _scan_loop():
         try:
             if kicked or not _cache_t or (watched and time.time() - _cache_t >= SCAN_GAP):
                 _rescan()
-            if kicked or watched or _body["raw"] is None or not _body["t"]:
+            if kicked or watched or not _body["etag"] or not _body["t"]:
                 if _body_build() and time.time() - saved > 10:
                     _body_save(); saved = time.time()
         except Exception as e:            # keep serving the last snapshot
@@ -19200,7 +19239,7 @@ class H(BaseHTTPRequestHandler):
         return {"owner": True}
 
     def snapshot_reply(self, snap):
-        if snap["raw"] is None:
+        if not snap["etag"]:
             return self.json({"error": "warming up"}, 503)
         tag = [("ETag", snap["etag"]), ("Vary", "Accept-Encoding")]
         if self.headers.get("If-None-Match") == snap["etag"]:
@@ -19514,7 +19553,7 @@ class H(BaseHTTPRequestHandler):
             _viewer_t[0] = time.time()
             tabs_on_note(self.headers.get("X-Baton-On"))
             _ensure_builder()
-            if _body["raw"] is None:                    # first start with nothing on disk: wait for the first build
+            if not _body["etag"]:                       # first start with nothing on disk: wait for the first build
                 _scan_kick.set()
                 _body_ready.wait(30)
             if "d" in q and DELTA.v:                    # (just restarted, nothing built yet: the body kept on disk)

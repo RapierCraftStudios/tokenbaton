@@ -35,13 +35,22 @@ def _split(name, val):
         return None
     out, seen = [], set()
     for x in xs:
-        i = x.get("id") if isinstance(x, dict) else None
-        if not isinstance(i, str) or i in seen:
+        t = _split1(name, x)
+        if t is None or t[0] in seen:
             return None
-        seen.add(i)
-        big = (lambda k: k not in lite) if lite is not None else (lambda k: k in heavy)
-        out.append((i, dumps({k: v for k, v in x.items() if not big(k)}), dumps({k: v for k, v in x.items() if big(k)})))
+        seen.add(t[0])
+        out.append(t)
     return rest, out
+
+
+def _split1(name, x):
+    """(id, lite, heavy) of one item, or None"""
+    _, lite, heavy = COLS[name]
+    i = x.get("id") if isinstance(x, dict) else None
+    if not isinstance(i, str):
+        return None
+    big = (lambda k: k not in lite) if lite is not None else (lambda k: k in heavy)
+    return i, dumps({k: v for k, v in x.items() if not big(k)}), dumps({k: v for k, v in x.items() if big(k)})
 
 
 class Store:
@@ -52,9 +61,22 @@ class Store:
         self.sec = {}                # plain section -> (json, version)
         self.col = {}                # list section -> {"o": ids, "ov": version, "r": json, "rv": version, "i": {id: [lite, version, heavy, version]}}
         self.ev = []                 # [(event json, version)]
+        self.was = {}                # section -> {item's JSON: its split}, for sections whose items come one by one
 
-    def update(self, strs, now):
-        """strs: {section: its JSON}. True when something changed"""
+    def _split_texts(self, name, texts):
+        """_split() of a plain list section from its items' own JSON: an item with the same text isn't parsed again"""
+        had, now = self.was.get(name, {}), {}
+        for t in texts:
+            now[t] = had.get(t) or _split1(name, json.loads(t))
+        self.was[name] = now
+        out = list(now.values())
+        if len(out) != len(texts) or None in out or len({x[0] for x in out}) != len(out):
+            return None
+        return {}, out
+
+    def update(self, strs, now, texts=None):
+        """strs: {section: its JSON}; texts: {section: [each item's JSON]} for list sections whose maker has them.
+        True when something changed"""
         with self.lock:
             nv, ch = self.v + 1, False
             self.now = int(now)
@@ -67,7 +89,7 @@ class Store:
                     had = dict(self.ev)
                     self.ev = [(j, had.get(j, nv)) for j in map(dumps, json.loads(s))]
                     continue
-                sp = _split(k, json.loads(s)) if k in COLS else None
+                sp = None if k not in COLS else self._split_texts(k, texts[k]) if texts and k in texts else _split(k, json.loads(s))
                 if sp is None:
                     self.col.pop(k, None)
                     self.sec[k] = (s, nv)
