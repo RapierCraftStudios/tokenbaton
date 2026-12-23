@@ -15,6 +15,8 @@ I=phonecop$MODE
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="phonecop $$ in $(basename "$HERE")" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_COP_FAKE="$HERE/tests/tray/fake-cop.py" TOKENBATON_BOARD_AUTOLABEL=0
+# only this run's own browser gets in: a page left open on Legion since an earlier run would sign itself in (tailnet trust) and save its old tabs here
+export TOKENBATON_BOARD_UNTRUSTED=legion
 PORT="${PHONECOP_PORT:-7537}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
 O="$(mktemp -d "$HOME/.cache/phonecop-XXXXXX")"

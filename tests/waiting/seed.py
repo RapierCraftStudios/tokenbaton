@@ -2,7 +2,7 @@
 """Seeds a TEST baton (never the real one) with stand-in sessions for the Waiting view: 4 'needs you' with
    on-screen options, 6 'your move', 2 working, waiting for different lengths of time, with names and groups.
    seed.py <test home> <test tmux socket name> <base url> <token>      prints {label: pane id} as JSON"""
-import json, os, subprocess, sys, tempfile, time, urllib.request
+import json, os, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
 home, sock, base, tok = sys.argv[1:5]
 if sock in ("", "default") or any(f":{p}" in base for p in (7461, 7465, 7471)) or \
@@ -52,9 +52,18 @@ for i, (label, group, state, mins, sp) in enumerate(S):
     with open(os.path.join(home, "panes", pid.lstrip("%")), "w") as fh:
         fh.write(f"{hook_state} {int(now - mins * 60)} fake-{i} {sockpath}\n")
 json.dump(sorted(own), open(own_f, "w"))
-time.sleep(1.5)
+# the instance sees new panes on its next scan, later on a loaded machine: retried while it says "that session is gone"
+deadline = time.time() + 60
 for label, group, *_ in S:
-    req = urllib.request.Request(base + "/api/meta", data=json.dumps({"id": ids[label], "label": label, "group": group}).encode(),
-                                 headers={"Content-Type": "application/json", "X-Board": "1", "Cookie": f"bt={tok}", "Origin": base})
-    urllib.request.urlopen(req, timeout=10).read()
+    while True:
+        req = urllib.request.Request(base + "/api/meta", data=json.dumps({"id": ids[label], "label": label, "group": group}).encode(),
+                                     headers={"Content-Type": "application/json", "X-Board": "1", "Cookie": f"bt={tok}", "Origin": base})
+        try:
+            urllib.request.urlopen(req, timeout=10).read()
+            break
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")
+            if e.code != 400 or "gone" not in body or time.time() > deadline:
+                sys.exit(f"labelling {label} ({ids[label]}) failed: {e.code} {body[:200]}")
+            time.sleep(0.5)
 print(json.dumps(ids))

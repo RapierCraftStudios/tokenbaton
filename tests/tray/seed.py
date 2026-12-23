@@ -6,7 +6,7 @@ Copilot log: a day-old turn (its cards have left), then T1 (3000 s ago), T2 (200
   T1: send->I1 (superseded by T2's), label->I2, key->ASK, layout equalize, send->dead pane (never shown)
   T2: send->I1 (same do+target as T1), send->I3
 Questions: q1 (3 options, recommends the 2nd, one card per option, the 2nd sends to I3) and q2 (no recommendation)."""
-import json, os, subprocess, sys, time, urllib.request
+import json, os, subprocess, sys, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -38,14 +38,30 @@ def sessions(home, sock, base, tok, out):
                "said": ["CI is green. Merging now."], "question": "Do you want to proceed?",
                "options": ["Yes", "Yes, and don't ask again for gh pr merge", "No"]}, open(spec, "w"))
     ask = tmux(sock, "new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "test", f"python3 {REPO}/tests/waiting/fake-pane.py {spec}")
+    # its pane says "ask" once the prompt is on screen, as Claude's hook does: said before, baton reads an empty prompt first
+    # and the drawn one is another, for which the seeded key card is outdated
+    end = time.time() + 30
+    while "1. Yes" not in tmux(sock, "capture-pane", "-p", "-t", ask):
+        if time.time() > end:
+            sys.exit(f"the stand-in prompt never came on screen in {ask}")
+        time.sleep(0.1)
     own = os.path.join(home, "test-own-panes.json")
     json.dump(ids + [ask], open(own, "w"))
     os.makedirs(os.path.join(home, "panes"), exist_ok=True)
     with open(os.path.join(home, "panes", ask.lstrip("%")), "w") as f:
         f.write(f"ask {int(time.time()) - 300} fake-ask {sockpath}\n")
-    time.sleep(2)
+    # the instance sees new panes on its next scan, later on a loaded machine: retried while it says "that session is gone"
+    deadline = time.time() + 60
     for pid, label in zip(ids + [ask], ("auth-redirect", "billing", "invoices", "deploy-check")):
-        api(base, tok, "/api/meta", {"id": pid, "label": label, "group": "tray"})
+        while True:
+            try:
+                api(base, tok, "/api/meta", {"id": pid, "label": label, "group": "tray"})
+                break
+            except urllib.error.HTTPError as e:
+                body = e.read().decode(errors="replace")
+                if e.code != 400 or "gone" not in body or time.time() > deadline:
+                    sys.exit(f"labelling {label} ({pid}) failed: {e.code} {body[:200]}")
+                time.sleep(0.5)
     return {"I": ids, "ask": ask, "sockpath": sockpath, "typed": [f"{out}/typed{k}" for k in (1, 2, 3)]}
 
 

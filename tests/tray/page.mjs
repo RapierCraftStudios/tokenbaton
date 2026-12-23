@@ -192,7 +192,7 @@ try {
     await click(`${ITEM(was)} ${SEL.b("dismiss")}`);
     check(`@${w}: a dismissed prompt leaves the tray`, was && await gone(was), was);
     const r = await ev(`api("/api/input", {id: ${Q(cfg.ask)}, keys: [{key: "Enter"}, {text: ${Q("CMD " + cmd)}}, {key: "Enter"}]}).then(() => "ok", e => String(e))`);
-    check(`@${w}: the next command's prompt shows, with the same question`, r === "ok" && await until(`(() => { const e = document.querySelector(${Q(PR)}); return !!e && e.dataset.id !== ${Q(was)} && e.getBoundingClientRect().height > 8; })()`, 20000), [r, was, await now()]);
+    check(`@${w}: the next command's prompt shows, with the same question`, r === "ok" && await until(`(() => { const e = document.querySelector(${Q(PR)}); return !!e && e.dataset.id !== ${Q(was)} && e.getBoundingClientRect().height > 8; })()`, 20000), [r, was, await now(), await ev(`fetch("/api/decisions").then(r => r.json()).then(d => ({server: d.items.map(x => x.id), later: d.later.map(x => x.id), page: decItems().map(x => x.id), gone: [...DEC.gone.keys()], open: WAIT.open, cop: COP.open, state: byId(${Q(cfg.ask)})?.state}))`)]);
   }
 } catch (e) { check("page run", false, String(e && e.stack || e)); }
 b.close();

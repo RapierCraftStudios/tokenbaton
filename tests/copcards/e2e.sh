@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copilot chat labels end to end, on a test instance of its own (unit tokenbaton-board-test-copcards, port 7462, tmux -L
+# Copilot chat labels end to end, on a test instance of its own (unit tokenbaton-board-test-copcards, port 7462 or the next free, tmux -L
 # baton-test-copcards, state in ~/.cache/tokenbaton-board-test-copcards): two idle stand-in sessions, the stand-in copilot
 # (tests/tray/fake-cop.py) proposing two sends, a question and a memory note. The browser (tests/copcards/page.mjs) runs
 # on Legion at nice 19 (LOCAL=1: here at nice 19), desktop 1440 then phone 390. SHOT=<dir> keeps its screenshots.
@@ -10,9 +10,11 @@ I=copcards
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="copcards e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_COP_FAKE="$PWD/tests/tray/fake-cop.py" TOKENBATON_BOARD_AUTOLABEL=0
+# only this run's own browser gets in: a page left open on Legion since an earlier run would sign itself in (tailnet trust) and save its old tabs here
+export TOKENBATON_BOARD_UNTRUSTED=legion
 PORT="${COPCARDS_PORT:-7462}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
-ss -ltn 2>/dev/null | grep -q ":$PORT " && { echo "port $PORT is taken (another test?); COPCARDS_PORT=<port> to use another" >&2; exit 2; }
+while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+10)); done
 O="$(mktemp -d "$HOME/.cache/copcards-XXXXXX")"
 trap 'nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; tmux -L "$S" kill-server 2>/dev/null; rm -rf "$O"' EXIT
 URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start"; exit 1; }

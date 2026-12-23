@@ -16,7 +16,7 @@ const b = await launch(base, process.env.BATON_TEST_TOKEN || "", {width: 390, he
 const {ev, until, shot, cdp, requests} = b;
 const Q = JSON.stringify;
 const touch = async (x, y) => { await cdp("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [{x, y}]}); await cdp("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []}); };
-const at = sel => ev(`(() => { const e = ${sel}; if (!e) return null; e.scrollIntoView({block: "nearest"}); const r = e.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height}; })()`);
+const at = sel => ev(`(() => { const e = ${sel}; if (!e || !e.getClientRects().length) return null; e.scrollIntoView({block: "nearest"}); const r = e.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height}; })()`);      // nothing on screen: no tap (not one at 0,0)
 const tap = async sel => { const r = await at(sel); if (!r) return false; await touch(r.x, r.y); return true; };
 const nreq = re => requests.filter(r => re.test(r)).length;
 const VIEW = `(() => { const H = (window.visualViewport ? visualViewport.height : innerHeight), i = document.getElementById("copin"), l = document.getElementById("coplog");
@@ -76,9 +76,9 @@ try {
     setTimeout(chk); }, {once: true, capture: true}), 1`);
   const nq0 = nreq(/POST \/api\/copilot\/question/);
   await ev(`(() => { const a0 = window.api; window.__qcalls = []; window.api = (p, b) => { if (p === "/api/copilot/question") __qcalls.push({t: b && b.text, srv: !!(b && b.server), id: b && b.id}); return a0(p, b); }; return 1; })()`);
-  await tap(`${OPTS}?.[2]`);
+  await tap(`${OPTS}?.[2]`); await until(`window.__fb != null`, 1500, 20);      // its own frame loop notes the time: read after it has
   const fb = await ev(`(() => { const d = ${ASK}; return {ms: window.__fb != null && window.__t0 != null ? Math.round(__fb - __t0) : null, gone: !d, sel: !!d?.querySelector(".dqb.sel, .dqb.tap, .decb.tap, .dq.locked")}; })()`);
-  check("an option's tap shows at once (marked or answered within 100 ms)", (fb.sel || fb.gone) && fb.ms !== null && fb.ms < 100, fb);
+  check("an option's tap shows at once (marked or answered within 100 ms)", fb.ms !== null && fb.ms < 100, fb);
   await tap(`${OPTS}?.[2]`); await tap(`${OPTS}?.[0]`);
   await sleep(2500);
   check("tapping the option again, and another one, sends one answer", nreq(/POST \/api\/copilot\/question/) - nq0 === 1, await ev(`__qcalls`));

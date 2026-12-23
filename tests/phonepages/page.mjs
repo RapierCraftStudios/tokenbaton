@@ -16,9 +16,9 @@ async function device(width, height, mobile) {      // storage of its own; not "
   await B.goto(); await B.until(`booted && D.sessions.length >= 22 && (!WS_SYNC || wsSynced)`, 40000);
   return B;
 }
-async function click(B, sel) {            // a real mouse click; false when it is not there or something else is on top
-  const at = await B.ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({block: "nearest"}); const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
-    return r.width && e.contains(document.elementFromPoint(x, y)) ? {x, y} : null; })()`);
+async function click(B, sel) {            // a real mouse click; false when it is not there or something else stays on top for 5 s
+  const at = await B.until(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({block: "nearest"}); const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    return r.width && e.contains(document.elementFromPoint(x, y)) ? {x, y} : null; })()`, 5000);
   if (!at) return false;
   for (const type of ["mousePressed", "mouseReleased"]) await B.cdp("Input.dispatchMouseEvent", {type, ...at, button: "left", clickCount: 1});
   await sleep(500); return true;
@@ -40,7 +40,8 @@ await A.ev(`COP.open && copToggle(false), addTab({name: "Main two", slots: D.ses
 await announce("audit", "Study plan week 3", "SSB");
 check("the first page opens in its tab", await A.until(PG("Study plan week 3"), 25000)); const old = await A.ev(PG("Study plan week 3"));
 await A.until(`document.querySelector('#ws > .panel[data-key="${old}"]')`, 8000);
-check("…and is closed there", await click(A, `#ws > .panel[data-key="${old}"] [data-pact="untile"]`) && (await A.ev(PINS("SSB"))).length === 1, await A.ev(PINS("SSB")));
+const shut = await click(A, `#ws > .panel[data-key="${old}"] [data-pact="untile"]`); await A.until(`${PINS("SSB")}.length === 1`, 3000);
+check("…and is closed there", shut && (await A.ev(PINS("SSB"))).length === 1, [shut, await A.ev(PINS("SSB"))]);
 await announce("launch", "PIQ practice form", "SSB");
 check("the second one stays", await A.until(PG("PIQ practice form"), 25000)); const piq = await A.ev(PG("PIQ practice form"));
 await A.until(`document.querySelector('#ws > .panel[data-key="${piq}"]')`, 8000); await sleep(800); await noToast(A);

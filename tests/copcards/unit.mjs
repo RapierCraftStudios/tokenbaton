@@ -126,7 +126,10 @@ check("the tray's approval shows a new session's name/group/worktree/tracker and
 check("Escape after a jump goes back to the label", /DEC\.from = null; if \(DEC\.sheet\) decSheet\(false\);\s*\$\(`#coplog \.clab\[data-lab="\$\{k\}"\]`\)\?\.focus\(\)/.test(page));
 check("server: the done event carries the retire notes", /"t": "done", "actions": acts, [^\n]*"retired": rec\.get\("retired"\) or \[\]/.test(srv));
 // anti-slop: the label CSS
-const css = page.slice(page.indexOf("/* chat labels (labsHTML)"), page.indexOf("</style>", page.indexOf("/* chat labels (labsHTML)")));
+// the labels' own section (up to the next section's comment), and every rule elsewhere in the style sheet that names them
+const cssAt = page.indexOf("/* chat labels (labsHTML)"), cssTo = page.indexOf("\n/* ", cssAt + 1);
+const css = page.slice(cssAt, cssTo) + (page.slice(0, cssAt) + page.slice(cssTo, page.indexOf("</style>", cssTo))).split("\n").filter(l => /\.(clabs?|clh|cls|cnotes)\b[^{}]*\{/.test(l) && !/^\s*(\/\/|const |return )/.test(l)).join("\n");
+check("labels: their CSS section found", cssAt > 0 && cssTo > cssAt && /\.clab\{/.test(css) && css.length < 6000, css.length);
 check("labels: no gradient, glow, blur, shadow or radius", !/gradient|blur|box-shadow|text-shadow/.test(css) && /border-radius:0/.test(css));
 check("labels: one 140 ms ease-out, none under reduced motion", /140ms ease-out/.test(css) && !/\b(?!140)\d+ms/.test(css) && /prefers-reduced-motion:reduce\)\{\.clab\{transition:none\}/.test(css));
 check("labels: fixed height on desktop (26 px) and touch (44 px), one line", /\.clab\{[^}]*height:26px/.test(css) && /\.clab\{height:44px/.test(css) && /white-space:nowrap/.test(css));
