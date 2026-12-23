@@ -6,12 +6,13 @@
 # Then ux.mjs: one-thumb cards and options, the on-screen keyboard, the Decisions sheet, nothing sideways, 15 px text,
 # full-screen sketches and web tiles, and the first load on Slow 4G (ONLY=ux runs just that).
 # The browser runs on Legion via legion-run (LOCAL=1: here at nice 19).
+#   PHONECOP_INSTANCE=<name> for a second run beside another one
 #   MODE=before ROOT=<export of an older tree> SHOT=<dir> tests/phonecop/e2e.sh     screenshots only, checks skipped
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 MODE="${MODE:-after}" ROOT="${ROOT:-$HERE}"
 cd "$ROOT"
-I=phonecop$MODE
+I="${PHONECOP_INSTANCE:-phonecop$MODE}"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="phonecop $$ in $(basename "$HERE")" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_COP_FAKE="$HERE/tests/tray/fake-cop.py" TOKENBATON_BOARD_AUTOLABEL=0

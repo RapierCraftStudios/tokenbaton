@@ -3,20 +3,20 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 const read = f => readFileSync(new URL("../../bin/" + f, import.meta.url), "utf8");
-const html = read("tokenbaton-board-web.html"), js = read("page/mainlist.js"), server = read("tokenbaton-board-web");
+const html = read("tokenbaton-board-web.html"), js = read("page/mainlist.js"), menus = read("page/menus.js"), server = read("tokenbaton-board-web");
 
-test("the page holds only the switch and a loader that asks for the code when the setting is on", () => {
+test("the page holds only a loader that asks for the code when the setting is on; the switch comes with the menus (bin/page/menus.js)", () => {
   const lines = html.split("\n").filter(l => /mainlist/i.test(l));
-  assert.equal(lines.length, 4, lines.join("\n"));
-  assert.match(lines[0], /data-hm="mainlist" role="menuitemcheckbox" aria-checked="false".*<small>off<\/small>/);
-  assert.match(lines[1], /if \(k === "mainlist"\) return mainList\(\)\.then\(m => m\?\.toggle\(\)\)/);
-  assert.match(lines[2], /^const mainList = \(\) => import\("\/page\/mainlist\.js"\)/);
-  assert.equal(lines[3], `if (LS("baton.mainlist")) mainList();`);
+  assert.equal(lines.length, 2, lines.join("\n"));
+  assert.match(lines[0], /if \(k === "mainlist"\) return;/);
+  assert.match(lines[1], /^if \(LS\("baton\.mainlist"\)\) menusJs\(\)\.then\(m => m\.mainList\(\)/);
+  assert.match(menus, /data-hm="mainlist" role="menuitemcheckbox" aria-checked="false".*<small>off<\/small>/);
+  assert.match(menus, /^export const mainList = \(\) => import\("\/page\/mainlist\.js"\)/m);
+  assert.match(menus, /\$\('\[data-hm="mainlist"\]'\)\.addEventListener\("click", \(\) => mainList\(\)\.then\(m => m\?\.toggle\(\)\)\);/);
   assert.ok(!/\bmlist\b|data-lay="main"/.test(html), "none of the layout is in the page");
 });
 test("the switch is in the menu's Layout section, which a phone doesn't show", () => {
-  const sec = html.slice(html.indexOf(`<div class="hmsec hmlay">`), html.indexOf(`<div class="hmsec hmfs">`));
-  assert.ok(sec.includes(`data-hm="mainlist"`));
+  assert.ok(html.includes(`<div class="hmsec hmlay">`) && menus.includes('$("#hmenu .hmlay").insertAdjacentHTML("beforeend", `<button class="hmi" data-hm="mainlist"'));
   assert.match(html, /@media \(max-width:820px\)\{\.hmenu \.hmlay\{display:none!important\}/);
 });
 test("off is the default, and everything the file wraps is a function the page declares", () => {
