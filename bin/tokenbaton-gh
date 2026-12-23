@@ -8,6 +8,10 @@ process on this machine: the live server and each throwaway test server ask for 
 - A command that fails isn't asked again for ttl x 2, x 4, ... (at most BACKOFF_MAX); its error is what callers get meanwhile.
   When GitHub says "rate limit", no gh call at all starts for a while (60 s, doubling to 15 min).
 Only for reads: never pass a command that changes something. Loaded by tokenbaton-board-web (SourceFileLoader).
+- A test server (TOKENBATON_BOARD_TEST=1) never asks the real GitHub (owner item 6, 2026-12-23: a browser test that opened the
+  Work view fetched every active repo's PRs, issues and runs). gh and forgedock start no process there; the answers come from
+  the JSON file TOKENBATON_GH_FIXTURE, {"pr list -R o/r": <what gh prints>, ...}: the longest key the arguments begin with
+  wins. Without one: a list is empty, anything else fails. TOKENBATON_TEST_GH=<program> runs that instead of gh (a fake one).
 
   tokenbaton-gh stats     entries, their age and size, and any back-off in force
 """
@@ -19,6 +23,40 @@ LIMIT_RE = re.compile(r"rate limit|HTTP 429|abuse detection", re.I)
 AUTH_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "HOME")
 stats = {"runs": 0, "hits": 0, "held": 0}      # this process: commands started, answers from the cache, refused by a back-off
 _pruned = [0.0]
+
+
+def stubbed(args):
+    """a test server's gh or forgedock with no fake program to run: answered by stub(), nothing is started"""
+    return os.environ.get("TOKENBATON_BOARD_TEST") == "1" and (
+        args[0] == "forgedock" or args[0] == "gh" and not os.environ.get("TOKENBATON_TEST_GH"))
+
+
+def stub(args):
+    """(rc, stdout, stderr) from the fixture file, or the empty GitHub's"""
+    a, f = [str(x) for x in args[1:]], os.environ.get("TOKENBATON_GH_FIXTURE")
+    if args[0] == "gh" and f:
+        with open(f) as fh:
+            fx = json.load(fh)
+        hit = max((k for k in fx if a[:len(k.split())] == k.split()), key=lambda k: len(k.split()), default=None)
+        if hit is not None:
+            return 0, fx[hit] if isinstance(fx[hit], str) else json.dumps(fx[hit]), ""
+    if args[0] == "gh" and a[1:2] == ["list"]:
+        return 0, "[]", ""
+    return 1, "", f"{args[0]}: a test server does not ask GitHub (TOKENBATON_GH_FIXTURE, TOKENBATON_TEST_GH)"
+
+
+def program(args):
+    """args, with a test server's fake gh in gh's place"""
+    fake = os.environ.get("TOKENBATON_TEST_GH") if os.environ.get("TOKENBATON_BOARD_TEST") == "1" else ""
+    return [fake, *args[1:]] if fake and args[0] == "gh" else list(args)
+
+
+def run(args, prefix=("nice", "-n10"), **kw):
+    """subprocess.run of a gh command outside the cache (ETag requests, images)"""
+    if stubbed(args):
+        rc, out, err = stub(args)
+        return subprocess.CompletedProcess(args, rc, *((out, err) if kw.get("text") else (out.encode(), err.encode())))
+    return subprocess.run([*prefix, *program(args)], **kw)
 
 
 def root():
@@ -78,7 +116,10 @@ def _answer(e, ttl, now, asked):
 def call(args, ttl, timeout=40, cwd=None, prefix=("nice", "-n10")):
     """(rc, stdout, stderr) of a read-only command, at most ttl seconds old. Raises subprocess.TimeoutExpired as
     subprocess.run does (it counts as a failure for the back-off)"""
-    exe = shutil.which(args[0]) or args[0]            # not installed: nice says so (127), a failure like any other
+    if stubbed(args):
+        return stub(args)
+    cmd = program(args)
+    exe = shutil.which(cmd[0]) or cmd[0]              # not installed: nice says so (127), a failure like any other
     d, asked = root(), time.time()
     os.makedirs(d, mode=0o700, exist_ok=True)
     _prune(d, asked)
@@ -103,7 +144,7 @@ def call(args, ttl, timeout=40, cwd=None, prefix=("nice", "-n10")):
         stats["runs"] += 1
         late = None
         try:
-            r = subprocess.run([*prefix, *args], capture_output=True, text=True, timeout=timeout, cwd=cwd,
+            r = subprocess.run([*prefix, *cmd], capture_output=True, text=True, timeout=timeout, cwd=cwd,
                                env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
             rc, out, err = r.returncode, r.stdout, r.stderr
         except subprocess.TimeoutExpired as ex:

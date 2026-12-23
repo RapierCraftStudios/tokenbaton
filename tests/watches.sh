@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# copilot watches: validation, limits, read-only checks (real gh runs), inbox contract, wake lines. No server needed.
+# copilot watches: validation, limits, read-only checks (gh runs from a fixture), inbox contract, wake lines. No server needed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home"; echo hello > "$T/home/app.log"
-TOKENBATON_HOME="$T/home" TOKENBATON_COPILOT_HOME="$HOME/.copilot" TOKENBATON_BOARD_TEST=1 TOKENBATON_TMUX_SOCKET=watch-unit-none python3 - "$T" <<'PY'
+cat > "$T/gh.json" <<'JSON'
+{"run view 7001 -R acme/shop": {"status": "completed", "conclusion": "failure", "workflowName": "CI", "displayTitle": "a change", "jobs": [{"name": "unit", "conclusion": "failure"}]},
+ "run view 7002 -R acme/shop": {"status": "completed", "conclusion": "success", "workflowName": "CI", "displayTitle": "a change", "jobs": [{"name": "unit", "conclusion": "success"}]}}
+JSON
+TOKENBATON_HOME="$T/home" TOKENBATON_COPILOT_HOME="$HOME/.copilot" TOKENBATON_BOARD_TEST=1 TOKENBATON_TMUX_SOCKET=watch-unit-none TOKENBATON_GH_FIXTURE="$T/gh.json" python3 - "$T" <<'PY'
 import importlib.machinery, importlib.util, os, sys, time, json
 L = importlib.machinery.SourceFileLoader("bw", "bin/tokenbaton-board-web")
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("bw", L)); L.exec_module(m)
@@ -21,9 +25,9 @@ ok(m.watch_spec({"kind": "log", "target": "/etc/hostname", "until": "x"})[1] != 
 ok(m.watch_spec({"kind": "http", "target": "file:///etc/passwd"})[1] != "", "non-http url refused")
 ok(m.watch_spec({"kind": "gh_run", "target": "a/b#1", "expires": "30d"})[0]["expires"]-time.time() <= 7*86400+1, "expiry capped at 7d")
 # add + run checks
-w = m.watch_add({"kind": "gh_run", "target": "RapierCraftStudios/ForgeDock#48374481766", "why": "test"})
+w = m.watch_add({"kind": "gh_run", "target": "acme/shop#7001", "why": "test"})
 r = m.watch_check(w); print("   gh_run check ->", r); ok(r[0] == "failure", "finished failed CI run reads as failure")
-w2 = m.watch_add({"kind": "gh_run", "target": "RapierCraftStudios/tokenbaton#48576149580"}); r2 = m.watch_check(w2); print("   ->", r2); ok(r2[0] == "success", "successful run")
+w2 = m.watch_add({"kind": "gh_run", "target": "acme/shop#7002"}); r2 = m.watch_check(w2); print("   ->", r2); ok(r2[0] == "success", "successful run")
 lg = m.watch_add({"kind": "log", "target": S + "/home/app.log", "until": "re:dep(loy)?ed"})
 x = next(x for x in m.watches()["watches"] if x["id"] == lg["id"]); ok(m.watch_check(x)[0] is None, "old log lines ignored")
 open(S + "/home/app.log", "a").write("12:00 deployed v3\n"); r = m.watch_check(x); print("   ->", r); ok(r[0] == "match", "new log line matched")

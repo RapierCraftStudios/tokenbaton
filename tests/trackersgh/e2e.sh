@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # trackers kept current from GitHub, end to end, on a test instance of its own (unit tokenbaton-board-test-trackersgh,
-# port 7497, tmux -L baton-test-trackersgh, state in ~/.cache/tokenbaton-board-test-trackersgh), with a fake `gh` first on
-# PATH (tests/trackersgh/gh, scripted by state.json, every call logged). Python server only, no browser: runs here at
+# port 7497, tmux -L baton-test-trackersgh, state in ~/.cache/tokenbaton-board-test-trackersgh), with a fake `gh`
+# (TOKENBATON_TEST_GH; tests/trackersgh/gh, scripted by state.json, every call logged). Python server only, no browser: runs here at
 # nice 19 / idle I/O.   tests/trackersgh/e2e.sh
 #  1. scenario: two trackers on one PR + one on a run; open -> checks red (blocked) -> run failed (blocked) -> checks
 #     green (status back) -> merged; one call serves both trackers, backoff, ETag steady, nothing polled after the end
@@ -21,7 +21,7 @@ cp tests/trackersgh/gh "$G/bin/gh"; G="$G/bin"
 A="$(dirname "$G")"; mkdir -p "$A/acc" "$A/projects/app" "$A/reports"
 for n in 1 2; do echo "$((n * 20)) $(( $(date +%s) + 86400 )) 40 $(( $(date +%s) + 5 * 86400 )) $(date +%s)" > "$A/acc/live.$n"; done
 export TOKENBATON_TEST_PROJECTS="$A/projects" TOKENBATON_REPORTS="$A/reports"
-export PATH="$G:$PATH"                       # the instance inherits it: the fake gh first
+export TOKENBATON_TEST_GH="$G/gh"            # what the instance runs for gh
 export TOKENBATON_TRACK_GH_MIN=1 TOKENBATON_TRACK_GH_MAX=3 TOKENBATON_TRACK_GH_TICK=0.5
 N="nice -n19 ionice -c3"
 stop() { bin/tokenbaton-board-test stop >/dev/null 2>&1 || true; }

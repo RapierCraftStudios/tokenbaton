@@ -17,6 +17,7 @@
 # is stale and may be taken over. Owner = $TOKENBATON_TEST_OWNER, else the tmux pane ($TMUX_PANE), else the parent pid.
 # Hours: $TOKENBATON_TEST_HOURS (default 2).
 # What it can't do (enforced by the server with TOKENBATON_BOARD_TEST=1):
+#   - ask GitHub: gh's answers are empty, or come from $TOKENBATON_GH_FIXTURE or a fake gh, $TOKENBATON_TEST_GH (bin/tokenbaton-gh)
 #   - act on any session it didn't create itself (send, keys, archive, label, close, resize, uploads)
 #   - see or change the real shared layout, copilot conversation, copilot tasks, memory or uploads:
 #     those live in the test state dir, which starts empty
@@ -130,6 +131,7 @@ case "${1:-}" in
       -E TOKENBATON_BOARD_UNTRUSTED="${TOKENBATON_BOARD_UNTRUSTED:-}" -E TOKENBATON_HUNG_MIN="${TOKENBATON_HUNG_MIN:-}" \
       -E TOKENBATON_COP_FAKE="${TOKENBATON_COP_FAKE:-}" -E TOKENBATON_TEST_LAUNCH="${TOKENBATON_TEST_LAUNCH:-}" -E FAKE_DELAY="${FAKE_DELAY:-}" -E TOKENBATON_SEND_STALL_S="${TOKENBATON_SEND_STALL_S:-}" -E TOKENBATON_SEND_MAX_S="${TOKENBATON_SEND_MAX_S:-}" -E LEARN_PROMPT_DUMP="${LEARN_PROMPT_DUMP:-}" -E TOKENBATON_TEST_QDELAY="${TOKENBATON_TEST_QDELAY:-}" -E TOKENBATON_TEST_POST_DELAY="${TOKENBATON_TEST_POST_DELAY:-}" \
       -E TOKENBATON_TRACK_GH="${TOKENBATON_TRACK_GH:-}" -E TOKENBATON_ASKS_LOOP="${TOKENBATON_ASKS_LOOP:-}" -E TOKENBATON_TRACK_GH_MIN="${TOKENBATON_TRACK_GH_MIN:-}" -E TOKENBATON_TRACK_GH_MAX="${TOKENBATON_TRACK_GH_MAX:-}" -E TOKENBATON_TRACK_GH_TICK="${TOKENBATON_TRACK_GH_TICK:-}" -E TOKENBATON_TRACK_GH_DONE="${TOKENBATON_TRACK_GH_DONE:-}" \
+      -E TOKENBATON_GH_FIXTURE="${TOKENBATON_GH_FIXTURE:-}" -E TOKENBATON_TEST_GH="${TOKENBATON_TEST_GH:-}" \
       -E TOKENBATON_GHT_FIXTURES="${TOKENBATON_GHT_FIXTURES:-}" -E TOKENBATON_GHT_EVERY="${TOKENBATON_GHT_EVERY:-}" -E TOKENBATON_GHT_IDLE="${TOKENBATON_GHT_IDLE:-}" -E TOKENBATON_GHT_IMG_LIVE="${TOKENBATON_GHT_IMG_LIVE:-}" \
       -E TOKENBATON_TEST_PROJECTS="${TOKENBATON_TEST_PROJECTS:-}" -E TOKENBATON_REPORTS="${TOKENBATON_REPORTS:-}" -E TOKENBATON_REPORTS_URL="${TOKENBATON_REPORTS_URL:-}" -E TOKENBATON_BOARD_AUTOLABEL="${TOKENBATON_BOARD_AUTOLABEL:-}" -E TOKENBATON_CODEX_HOME1="${TOKENBATON_CODEX_HOME1:-}" -E TOKENBATON_PI_HOME1="${TOKENBATON_PI_HOME1:-}" \
       -E TOKENBATON_AA_PAGE_WAIT="${TOKENBATON_AA_PAGE_WAIT:-}" \
@@ -165,5 +167,5 @@ case "${1:-}" in
     fi
     tmux -L "$SOCK" kill-server 2>/dev/null || true    # every test session goes with its tmux server
     rm -rf "$TEST"; echo "stopped" ;;
-  *) sed -n '2,24p' "$0"; exit 1 ;;
+  *) sed -n '2,25p' "$0"; exit 1 ;;
 esac

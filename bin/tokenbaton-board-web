@@ -16861,15 +16861,15 @@ def _ght_call(path, etag="", raw=False, query=None, timeout=40, accept=""):
         if etag and fx.get("etag") == etag:
             return 304, etag, ""
         return int(fx.get("status", 200)), fx.get("etag", ""), fx["body"] if isinstance(fx.get("body"), str) else json.dumps(fx.get("body"))
-    args = ["nice", "-n10", "gh", "api", "-i"] + (["--allow-escape-sequences"] if raw else []) + [path]
+    args = ["gh", "api", "-i"] + (["--allow-escape-sequences"] if raw else []) + [path]
     if etag:
         args += ["-H", f"If-None-Match: {etag}"]
     if accept:
         args += ["-H", f"Accept: {accept}"]
     if query is not None:
         args += ["-f", f"query={query}"]
-    r = subprocess.run(args, capture_output=True, timeout=timeout,
-                       env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
+    r = ghcache.run(args, capture_output=True, timeout=timeout,
+                    env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
     out = r.stdout.decode("utf-8", "replace")
     m = re.match(r"HTTP/[\d.]+ (\d{3})[^\n]*\n(.*?)\r?\n\r?\n(.*)$", out, re.S)
     if not m:
@@ -17372,9 +17372,9 @@ def _ght_img_repo(u):
     parts = rest.split("/")
     for k in range(1, min(len(parts), 6)):
         ref, path = "/".join(parts[:k]), "/".join(parts[k:])
-        r = subprocess.run(["nice", "-n10", "gh", "api", "-H", "Accept: application/vnd.github.raw",
-                            f"repos/{repo}/contents/{quote(path)}?ref={quote(ref, safe='')}"], capture_output=True, timeout=30,
-                           env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
+        r = ghcache.run(["gh", "api", "-H", "Accept: application/vnd.github.raw",
+                         f"repos/{repo}/contents/{quote(path)}?ref={quote(ref, safe='')}"], capture_output=True, timeout=30,
+                        env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
         if r.returncode == 0 and r.stdout:
             if len(r.stdout) > GHT_IMG_MAX:
                 raise ValueError("image too big")
@@ -17390,7 +17390,7 @@ def ght_img(u):
     if key in _ght_img:
         _ght_img.move_to_end(key)
         return _ght_img[key]
-    if GHT_FIX and os.environ.get("TOKENBATON_GHT_IMG_LIVE") != "1":    # (screenshots of real recordings: live images)
+    if (GHT_FIX or TEST_MODE) and os.environ.get("TOKENBATON_GHT_IMG_LIVE") != "1":    # (screenshots of real recordings: live images, with TOKENBATON_TEST_GH=gh)
         raise ValueError("no network in tests")
     if GHT_IMG_REPO.match(u):
         data, ct = _ght_img_repo(u)
@@ -17408,7 +17408,7 @@ def ght_img(u):
         h = {"User-Agent": "baton"}
         if urlparse(u).hostname == "github.com":
             if not _ght_tok[0] or time.time() - _ght_tok[1] > 3600:
-                r = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=10)
+                r = ghcache.run(["gh", "auth", "token"], prefix=(), capture_output=True, text=True, timeout=10)
                 _ght_tok[:] = [r.stdout.strip(), time.time()]
             h["Authorization"] = f"token {_ght_tok[0]}"
         try:

@@ -172,7 +172,7 @@ except ValueError as ex:
 # a82 / a241 / a271 replay: a commit of a repository with no GitHub remote was looked up in tokenbaton, and not found
 NOTES = os.path.join(os.environ["T"], "notes")
 g = lambda *a: subprocess.run(["git", "-C", NOTES, "-c", "user.name=t", "-c", "user.email=t@t", *a], capture_output=True, text=True, check=True).stdout.strip()
-os.mkdir(NOTES); g("init", "-q", "-b", "main"); g("commit", "-q", "--allow-empty", "-m", "one"); N1 = g("rev-parse", "HEAD")
+os.mkdir(NOTES); g("init", "-q", "-b", "main"); g("commit", "-q", "--allow-empty", "-m", "a note"); N1 = g("rev-parse", "HEAD")
 g("checkout", "-q", "-b", "side"); g("commit", "-q", "--allow-empty", "-m", "two"); N2 = g("rev-parse", "HEAD")
 dirs = lambda x, by: [APP, NOTES, "."]
 res = lambda p: A.resolve_proof(p, {}, "copilot", dirs)
