@@ -182,6 +182,16 @@ c = card("%13")
 with bw.dec_as("auto", "auto-approve"):
     check("an automatic approval never waits", bw.exit_hold("%13", c["item"]) is None and not waiting(c))
 
+lines = []
+bw.learn_tick_log = lambda now, line: lines.append(line)
+bw._learn["promoted"] = {"exit": {"on": True}}
+bw.aa_settings = lambda new=None: {"on": True, "types": {}}
+bw.auto_settings = lambda new=None: {"paused": False, "wake": True, "scale": 1.0}
+bw.auto_quiet = lambda st=None: False
+c = card("%17"); approve(c); tray(c); bw.learn_sweep(time.time())
+check("the learner leaves a card the owner approved alone", lines and f"{c['item']} exit %17: approved: exits when" in lines[-1], lines[-1:])
+bw._learn["promoted"] = {}
+
 # ── the card's other ends ──
 c = card("%14"); approve(c); bw.decisions_act("dismiss", c["item"]); SS["%14"].state = "idle"; settle()
 check("dismissed while it waits: never ended", not typed and status(c) == "dismissed" and not waiting(c), (typed, status(c)))

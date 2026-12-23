@@ -15222,8 +15222,8 @@ def learn_sweep(now=None):
             hold("edited by the owner"); continue
         if it.get("blocked"):
             hold("blocked: " + it["blocked"]); continue
-        if it.get("waiting") or it.get("waits"):
-            hold(it.get("waiting") or it["waits"]); continue
+        if it.get("waiting"):                          # an exit the owner approved already: it runs by itself (exit_wait_one)
+            hold(it["waiting"]); continue
         if now - it.get("turn", 0) < learn_wait() * 1.5:   # a page may be counting it down (its claim lands just after)
             hold(f"a page's window ({int(learn_wait() * 1.5 - (now - it.get('turn', 0)))} s left)"); continue
         cid = _card_id(c)
