@@ -67,7 +67,7 @@ try {
     check("every badge is at least 44 px", sz.length && sz.every(x => x >= 44), sz);
     const ways = ["tap", "swipe", "x"]; let i = 0;
     for (const k of ["dec", "status", "dec", "status"]) {
-      await tap(`document.querySelector('#copbar [data-sheet="${k}"]')`); await sleep(300);
+      await tap(`document.querySelector('#copbar [data-sheet="${k}"]')`); await until(SHEET, 3000, 50); await sleep(300);
       const s = await ev(SHEET);
       check(`${k}: its target opens a bottom sheet with its title and its items`, s && Math.abs(s.bottom - s.H) <= 1 && s.top >= 40 && (k === "dec" ? /\w+ · \d+/.test(s.title || "") : s.title === "Status") && (s.items > 0 || s.text > 20), s);
       if (k === "status" && i < 2) await shot("sheet-status");
