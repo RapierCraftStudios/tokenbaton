@@ -760,6 +760,8 @@ body.ptdrag .ptf,body.resizing .ptf{pointer-events:none}
 .sub b{font-size:10px;color:var(--ink);background:var(--text2);padding:0 3px} .sub.foc b{background:var(--hl)}
 .subtabs .thint{color:var(--faint);font-size:11px;white-space:nowrap}
 .tabmore .sbl{color:var(--text2)} .tabmore{box-sizing:border-box;height:28px;border-bottom:0;border-top:1px solid var(--line2)} .tabmore .sub{flex:0 1 auto;min-width:76px} .tabmore .sub span{overflow:hidden;text-overflow:ellipsis}
+.tabmore .pg{padding-right:0;min-width:104px} .pg button{color:inherit;font:inherit} .pg [data-wait]{display:flex;align-items:center;gap:5px;min-width:0;height:100%} .pg [data-waitx]{flex:none;width:22px;height:100%;color:var(--faint)} .pg [data-waitx]:hover{color:var(--text)}
+.row.pgw{grid-template-columns:16px minmax(0,1fr) 36px} .row.pgw .ib{grid-column:3;grid-row:1/3} .row.pgw .s{grid-column:2} .row.pgw .wg{justify-self:center;font-style:normal;color:var(--dim)}
 .tabmore .d.busy{opacity:1!important}   /* its dots stand still: this line alone never keeps the page drawing (BEAT_SEL leaves them out) */
 
 /* work view */
@@ -2508,8 +2510,28 @@ const ptHash = s => { let h = 0x811c9dc5; for (const ch of String(s)) { h ^= ch.
 function ptRegister(name, def) { PT.kinds[name] = def; }
 window.batonPanels = {register: ptRegister, open: (kind, target, o) => ptOpen(kind, target, o), kinds: () => Object.keys(PT.kinds)};
 const ptHolders = id => ws.tabs.filter(t => t.slots.some(sl => sl.pin === id));
-const ptOf = t => t.slots.map(sl => sl.pin).filter(id => isPt(id) && ptSpec(id)).map(id => { const sp = ptSpec(id); return {kind: sp.kind, id: sp.kind === "web" ? sp.src || sp.target : sp.target, title: ptTitle(id)}; });
+const ptOf = t => t.slots.map(sl => sl.pin).filter(id => isPt(id) && ptSpec(id)).map(id => { const sp = ptSpec(id); return {kind: sp.kind, id: sp.kind === "web" ? sp.src || sp.target : sp.target, title: ptTitle(id)}; })
+  .concat(waits(t).map(sp => ({kind: "web", id: sp.src || sp.target, title: sp.title || ""})));
 const ptTitle = id => { const sp = ptSpec(id), K = sp && PT.kinds[sp.kind]; return K ? K.title(sp) : id; };
+// ── pages announced for a tab with no room (QoL audit 2026-12-22, lost-page): t.wait holds them ({id, target, title, …}, a web
+// tile's spec), named in the line under its tiles and, on a phone, under its sessions. The first one opens by itself when a
+// tile closes, before another session takes the place; else it waits until you open or dismiss it. tests/lostpage runs these
+const waits = t => t.wait || [];
+function waitAdd(t, sp) { const id = "@web:" + ptHash(sp.target); t.wait = [...waits(t).filter(x => x.id !== id), {...sp, id}]; }
+function waitDrop(id, tabs = ws.tabs) { for (const t of tabs) if (t.wait) { t.wait = t.wait.filter(x => x.id !== id); if (!t.wait.length) delete t.wait; } }
+function waitTile(sp) {                  // its spec becomes a tile's; returns the slot for it
+  const {id, ...rest} = sp; waitDrop(id); (ws.panels ||= {})[id] ||= {kind: "web", ...rest}; return {pin: id, cur: id};
+}
+function waitFill(t) { while (waits(t).length && t.slots.length < MAX_TILES) { const sl = waitTile(t.wait[0]); if (!t.slots.some(x => x.pin === sl.pin)) t.slots.push(sl); } }
+function waitIn(id) {                    // a click on its name: into the focused tile's place, when what is there stays in the tab
+  const w = W(); assign(); const sp = waits(w).find(x => x.id === id); if (!sp) return;
+  const k = Math.max(0, Math.min(w.focus || 0, w.slots.length - 1)), out = w.slots[k]?.pin, own = !w.kind || w.kind === "manual";
+  if (out && (isPt(out) ? ptSpec(out)?.kind !== "web" : own && isAuto())) { toast(`${w.name} is full: close a tile and this page opens`, true); return; }
+  if (isPt(out)) waitAdd(w, ptSpec(out)); else if (out && own) w.extra = [...(w.extra || []).filter(x => x !== out), out];
+  w.slots[k] = waitTile(sp); w.focus = k; if (w.tree && out) w.tree = leafSwap(w.tree, out, id);
+  ptGc(); saveWs(); renderSoon();
+}
+function waitOut(id, t = W()) { waitDrop(id, [t]); saveWs(); render(); }
 function ptGc() { const used = new Set(ws.tabs.flatMap(t => t.slots.map(sl => sl.pin))); for (const id of Object.keys(ws.panels || {})) if (!used.has(id)) delete ws.panels[id]; }
 function ptNewTab(name, extra = {}) {               // a tab made for a tile: it doesn't take you there by itself
   const id = "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
@@ -2559,6 +2581,7 @@ function ptOpen(kind, target, o = {}) {
     else { k = t.slots.findIndex(sl => !sl.pin); if (k < 0) k = t.focus || 0; t.slots[k] = {pin: id, cur: id}; }
   }
   ws.panels[id] = Object.assign(ptSpec(id) ? {} : {kind, target, ...(o.init || {})}, ptSpec(id) || {}, o.set || {});
+  waitDrop(id);
   if (o.focus !== false) { t.focus = k; t.max = null; }
   if (kind === "web" && o.focus !== false && phone()) webSheet(target, ws.panels[id].title || o.init?.title);
   saveWs();
@@ -3206,8 +3229,8 @@ async function ghOpensCheck(stamp) {
 }
 
 // artifacts: pages sessions announce with "BATON: ARTIFACT: <url-or-path> | <title> | tab: <name>". Each one printed
-// since this layout started watching opens once as a web tile in its tab (made if missing); a newer version of an
-// open one only puts an "updated" badge on its tile and a dot on its tab
+// since this layout started watching opens once as a web tile in its tab (made if missing), or waits there while the tab is
+// full (waits); a newer version of an open one only puts an "updated" badge on its tile and a dot on its tab
 const ART = {stamp: null, list: [], busy: false, rep: ""};
 async function artCheck(stamp) {
   if (stamp === undefined || stamp === ART.stamp || ART.busy || !ws.tabs) return;
@@ -3215,20 +3238,24 @@ async function artCheck(stamp) {
   let j; try { j = await api("/api/artifacts"); } catch (e) { ART.busy = false; return; }
   ART.busy = false; ART.stamp = stamp; ART.list = j.artifacts || []; ART.rep = j.reports || "";
   const A = ws.arts ||= {since: j.now, h: {}};
-  let ch = false; const opened = [];
+  let ch = false; const opened = [], kept = [];
   for (const a of ART.list) {
     const id = "@web:" + ptHash(a.url), sp = ptSpec(id);
     if (sp && (sp.v || 0) < a.v) { sp.v = a.v; if (a.title) sp.title = a.title; ch = true; }
+    const held = ws.tabs.flatMap(waits).filter(x => x.id === id);
+    for (const x of held) if ((x.v || 0) < a.v) { x.v = x.seen = a.v; if (a.title) x.title = a.title; ch = true; }
     if (a.pt <= A.since || a.p <= (A.h[a.id] || 0)) continue;
     A.h[a.id] = a.p; ch = true;
-    if (ptHolders(id).length) { toast(`◫ ${a.title} was updated`); continue; }
+    if (ptHolders(id).length || held.length) { toast(`◫ ${a.title} was updated`); continue; }
     const h = artHome(ws.tabs, a, a.pid ? byId(a.pid) : null);
-    const r = ptOpen("web", a.url, {tabObj: h.tab || ptNewTab(h.name, {art: 1, dir: a.dir}), focus: false,
-      init: {title: a.title, dir: a.dir, src: a.src, aid: a.id, v: a.v, seen: a.v}});
+    const t = h.tab || ptNewTab(h.name, {art: 1, dir: a.dir}), init = {title: a.title, dir: a.dir, src: a.src, aid: a.id, v: a.v, seen: a.v};
+    if (!tabFits(t, id)) { waitAdd(t, {target: a.url, ...init}); kept.push([a, t]); continue; }
+    const r = ptOpen("web", a.url, {tabObj: t, focus: false, init});
     if (r) opened.push([a, r.tab]);
   }
   if (ch) { saveWs(); render(); }
   for (const [a, t] of opened) toast(`◫ ${a.title}: opened in tab ${t.name}`);
+  for (const [a, t] of kept) toast(`◫ ${a.title}: ${t.name} is full, the page waits there`);
 }
 const tabUpd = t => t.slots.some(sl => { const sp = isPt(sl.pin) && ptSpec(sl.pin); return sp && (sp.v || 0) > (sp.seen || 0); });
 
@@ -5905,14 +5932,15 @@ function assign() {
     // + archived ones you opened, panel tiles. Before the first answer (a page just loaded, drawn from the copy kept on this device) every tile
     // stays: that copy can lack a new session or its group, and the tab was then filled again in list order on a reload
     const keep = w.slots.filter(sl => !booted || want.includes(sl.pin) || PEEK.has(sl.pin) || isPt(sl.pin));
+    w.slots = keep; if (booted && w.wait) waitFill(w);
     for (const id of want) if (!keep.some(sl => sl.pin === id) && keep.length < MAX_TILES) keep.push({pin: id, cur: id});
-    w.slots = keep;
   }
   if (isAuto()) {                     // tiles are exactly what you opened; a tile goes when its session has been gone a while
     for (const sl of w.slots) { sl.cur = sl.pin; sl.miss = byId(sl.pin) || (isPt(sl.pin) && ptSpec(sl.pin)) ? 0 : (sl.miss || 0) + 1; }
     const before = w.slots.length;
     w.slots = w.slots.filter(sl => sl.pin && sl.miss < 3);
     if (w.slots.length !== before) w.focus = Math.min(w.focus, Math.max(0, w.slots.length - 1));
+    if (booted && w.wait) waitFill(w);
     saveWs(); return;
   }
   const n = nslots(), tabbed = term && ws.tabs.includes(w);
@@ -5992,19 +6020,18 @@ const artTab = t => (!t.kind || t.kind === "manual") && (!!t.art || !!t.board ||
 // artifact tabs, not the Website group tab):
 // the tab the line names > a group tab whose rule takes the session > the most specific project tab that takes it (its
 // folder, or the session's, or <folder>-wt/) > a new artifact tab named after the page (or the
-// artifact tab of that name). Never the tab on screen. Pure: tests/tabs/placement.mjs runs it.
+// artifact tab of that name). Full ones are passed over; when only full ones take it, it waits in the first of them (waits)
+// instead of making a tab for one page. Never the tab on screen. Pure: tests/tabs/placement.mjs runs it.
 // {tab}: the tab to use; {tab: null, name}: make a new artifact tab of that name.
 function artHome(tabs, a, s) {
   const named = n => tabs.find(t => t.name.toLowerCase() === String(n).slice(0, 32).toLowerCase());   // (ptNewTab cuts names at 32)
   if (a.tab) return {tab: named(a.tab) || null, name: a.tab};
   const room = t => t.slots.filter(sl => sl.pin).length < MAX_TILES;
-  const grp = s ? tabs.find(t => t.kind === "group" && tabMatch(t, s) && room(t)) : null;
-  if (grp) return {tab: grp};
-  const cwd = s?.cwd || a.dir;
-  const pj = tabs.filter(t => t.kind === "project" && inProj(t.rule, cwd) && room(t)).sort((x, y) => String(y.rule).length - String(x.rule).length);
-  if (pj.length) return {tab: pj[0]};
-  const own = named(a.title || "page");
-  return own && artTab(own) && room(own) ? {tab: own} : {tab: null, name: a.title || "page"};
+  const cwd = s?.cwd || a.dir, own = named(a.title || "page");
+  const take = [...(s ? tabs.filter(t => t.kind === "group" && tabMatch(t, s)) : []),
+    ...tabs.filter(t => t.kind === "project" && inProj(t.rule, cwd)).sort((x, y) => String(y.rule).length - String(x.rule).length), ...(own && artTab(own) ? [own] : [])];
+  const to = take.find(room) || take[0];
+  return to ? {tab: to} : {tab: null, name: a.title || "page"};
 }
 // where a session that just started goes. A project/group tab whose rule takes it: that tab only (the one on screen if
 // it is one of them, else the most specific folder, then a group). Otherwise the tab on screen when it is a normal manual
@@ -6054,7 +6081,7 @@ function tabHtml(t, k) {
   for (const id of ids) { const st = byId(id)?.state; if (st === "ask") ask++; else if (st === "idle") idle++; }
   const out = POPLIVE.has("tab:" + t.id);
   return `<div class="tab ${out ? "popd" : ""}" draggable="true" data-tab="${t.id}" title="${out ? "In its own window · " : ""}${k < 9 ? "Alt+Shift+" + (k + 1) : ""}${t.kind !== "manual" ? " · fills itself: " + esc(t.kind) + " " + esc(t.rule) : ""}">
-      ${t.kind === "project" ? projIcon(t.rule) || `<span class="tk">~</span>` : t.dir ? projIcon(t.dir) : t.kind !== "manual" ? `<span class="tk">#</span>` : ""}<span class="tn">${esc(t.name)}</span><span class="tc">${ids.length}</span>${tabUpd(t) ? `<b class="tupd" title="A page in this tab changed">●</b>` : ""}
+      ${t.kind === "project" ? projIcon(t.rule) || `<span class="tk">~</span>` : t.dir ? projIcon(t.dir) : t.kind !== "manual" ? `<span class="tk">#</span>` : ""}<span class="tn">${esc(t.name)}</span><span class="tc">${ids.length + waits(t).length}</span>${tabUpd(t) ? `<b class="tupd" title="A page in this tab changed">●</b>` : ""}
       ${ask ? `<b class="tw ask">${ask}</b>` : ""}${idle ? `<b class="tw">${idle}</b>` : ""}
       <button class="tpop" data-tpop="${t.id}" title="${out ? "In its own window: bring it forward" : "Pop out into its own window (or drag the tab out of baton)"}">⧉</button>
       ${ws.tabs.length > 1 ? `<button class="tx" data-tx="${t.id}" title="Close tab (sessions keep running)">×</button>` : ""}</div>`;
@@ -6121,7 +6148,7 @@ function renderPTabs() {
   el.classList.toggle("hidden", !show); if (!show) return;
   const sc = tabBarInit(el, "mt"), on = mTabOn();
   const chip = (id, name, n, ask) => `<div class="tab" data-tab="${esc(id)}"><span class="tn">${esc(name)}</span><span class="tc">${n}</span>${ask ? `<b class="tw ask">${ask}</b>` : ""}</div>`;
-  tabPatch(sc, [["", chip("", "All", D.sessions.length, 0)], ...ws.tabs.map(t => { const ids = tabIds(t); return [t.id, chip(t.id, t.name, ids.length, ids.filter(id => byId(id)?.state === "ask").length)]; })]);
+  tabPatch(sc, [["", chip("", "All", D.sessions.length, 0)], ...ws.tabs.map(t => { const ids = tabIds(t); return [t.id, chip(t.id, t.name, ids.length + waits(t).length, ids.filter(id => byId(id)?.state === "ask").length)]; })]);
   setText(el.querySelector(".tall b"), String(ws.tabs.length));
   tabMark(sc, on ? on.id : "");
 }
@@ -6151,9 +6178,12 @@ function renderSub() {
 const tabLeft = t => t.kind && t.kind !== "manual" && t.layout === "auto" ? tabIds(t).filter(id => !isPt(id) && !t.slots.some(sl => sl.pin === id)) : [];
 function renderMore() {                  // after assign(), which fills the tiles
   const el = $("#tabmore"), w = W(), show = ws.mode === "term" && !phone() && (POP || !POPLIVE.has("tab:" + w.id));
-  const ids = show ? tabLeft(w) : [];
-  el.classList.toggle("hidden", !ids.length); if (!ids.length) return;
-  setHtml(el, `<span class="sbl" title="A tab shows ${MAX_TILES} tiles at most">${ids.length} more</span>` + ids.map(id => {
+  const ids = show ? tabLeft(w) : [], pages = show ? waits(w) : [], n = ids.length + pages.length;
+  el.classList.toggle("hidden", !n); if (!n) return;
+  setHtml(el, `<span class="sbl" title="A tab shows ${MAX_TILES} tiles at most">${n} more</span>` + pages.map(sp => {
+    const t = esc(sp.title || sp.target);
+    return `<span class="sub pg"><button data-wait="${esc(sp.id)}" title="${t} · page · opens when a tile closes; click: show it in the focused tile's place" aria-label="${t}, page">◫ <span>${t}</span></button><button data-waitx="${esc(sp.id)}" title="Dismiss this page" aria-label="Dismiss ${t}">✕</button></span>`;
+  }).join("") + ids.map(id => {
     const s = byId(id), st = TAG[s.state] || s.state, n = esc(nm(s));
     return `<button class="sub" data-more="${esc(id)}" title="${n} · ${esc(st)} · click: show it in the focused tile's place" aria-label="${n}, ${esc(st)}"><i class="d ${s.state}"></i><span>${n}</span></button>`;
   }).join(""));
@@ -6180,7 +6210,7 @@ const tabById = id => ws.tabs.find(t => t.id === id);
 // never the last one. tabGcPick is pure: tests/tabs/placement.mjs runs it.
 const TAB_GRACE = 60000;
 const tabBorn = id => { const m = /^t([0-9a-z]{8})/.exec(id || ""); return m ? parseInt(m[1], 36) : 0; };
-const tabEmpty = t => (!t.kind || t.kind === "manual") && !t.board && !(t.slots || []).some(sl => sl.pin) && !(t.extra || []).length;
+const tabEmpty = t => (!t.kind || t.kind === "manual") && !t.board && !(t.slots || []).some(sl => sl.pin) && !(t.extra || []).length && !(t.wait || []).length;
 function tabGcPick(tabs, o) {
   const drop = tabs.filter(t => tabEmpty(t) && t.id !== o.cur && !o.shown.has(t.id) && o.now - tabBorn(t.id) >= (o.grace ?? TAB_GRACE));
   return drop.length >= tabs.length ? drop.slice(1) : drop;
@@ -6681,7 +6711,8 @@ function renderRail() {
   if (query) { const q = query.toLowerCase(); L = L.filter(s => [s.label, s.title, s.group, s.dir, s.loc, ...s.tags].join(" ").toLowerCase().includes(q)); }
   let html = "";
   const R = railView === "wait" && !query ? unarchReqs() : [];
-  if (!L.length && !R.length) html = `<div class="empty" style="padding:40px 10px">${railView === "wait" && !query ? "☕<br>Nothing is waiting for you." : "No sessions."}</div>`;
+  const pages = mt && railView === "all" ? waits(mt).filter(sp => !query || String(sp.title).toLowerCase().includes(query.toLowerCase())) : [], PG = "Pages waiting for a tile";
+  if (!L.length && !R.length && !pages.length) html = `<div class="empty" style="padding:40px 10px">${railView === "wait" && !query ? "☕<br>Nothing is waiting for you." : "No sessions."}</div>`;
   else if (railView === "wait" && !query) html = R.map(archRow).join("") + L.map(row).join("");
   else {
     const by = {};
@@ -6690,6 +6721,8 @@ function renderRail() {
       html += `<div class="gh ${shut[g] ? "shut" : ""}" data-g="${esc(g)}"><span class="chev">▼</span>${esc(g)} <span class="n">${by[g].length}</span></div>`;
       if (!shut[g]) html += by[g].map(row).join("");
     }
+    if (pages.length) html += `<div class="gh ${shut[PG] ? "shut" : ""}" data-g="${PG}"><span class="chev">▼</span>${PG} <span class="n">${pages.length}</span></div>`
+      + (shut[PG] ? "" : pages.map(sp => `<div class="row pgw" data-wait="${esc(sp.id)}"><i class="wg">◫</i><span class="t">${esc(sp.title || sp.target)}</span><button class="ib" data-waitx="${esc(sp.id)}" title="Dismiss this page" aria-label="Dismiss ${esc(sp.title || sp.target)}">✕</button><span class="s">${esc(sp.dir || sp.src || "")}</span></div>`).join(""));
   }
   setHtml($("#rlist"), html);
 }
@@ -8271,6 +8304,10 @@ $("#q").addEventListener("input", e => { query = e.target.value.trim(); renderRa
 $("#rlist").addEventListener("click", e => {
   const g = e.target.closest(".gh"); if (g) { shut[g.dataset.g] = !shut[g.dataset.g]; localStorage.setItem("baton.shut", JSON.stringify(shut)); renderRail(); return; }
   const r = e.target.closest(".row"); if (!r) return;
+  if (r.dataset.wait) {                  // a waiting page: read here, it still waits for its tile on a desktop
+    const x = e.target.closest("[data-waitx]"), t = mTabOn() || W(), sp = waits(t).find(p => p.id === r.dataset.wait);
+    if (x) waitOut(x.dataset.waitx, t); else if (sp) webSheet(sp.target, sp.title); return;
+  }
   const i = slotOf(r.dataset.id);
   if (i >= 0 && !phone()) focusSlot(i); else place(r.dataset.id, W().focus, true);
 });
@@ -8293,7 +8330,7 @@ $("#ptabs").addEventListener("click", e => {
 });
 $("#subtabs").addEventListener("click", e => { const b = e.target.closest("[data-sub]"); if (b) place(b.dataset.sub, W().focus); });
 $("#subtabs").addEventListener("dragstart", e => { const b = e.target.closest("[data-sub]"); if (b) drag = {id: b.dataset.sub}; });
-$("#tabmore").addEventListener("click", e => { const b = e.target.closest("[data-more]"); if (b && e.detail < 2) moreIn(b.dataset.more); });   // not a double-click's second: another name is there by then
+$("#tabmore").addEventListener("click", e => { const b = e.target.closest("button"), d = b?.dataset; if (b && e.detail < 2) d.more ? moreIn(d.more) : d.wait ? waitIn(d.wait) : waitOut(d.waitx); });   // not a double-click's second: another name is there by then
 $("#tabmore").addEventListener("wheel", e => { const el = e.currentTarget; if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) { el.scrollLeft += e.deltaY; e.preventDefault(); } }, {passive: false});
 $("#tabs").addEventListener("contextmenu", e => { const t = e.target.closest(".tab"); if (!t) return; e.preventDefault(); tabCtx(t.dataset.tab); });
 $("#tabs").addEventListener("dblclick", e => { const t = e.target.closest(".tab"); if (t) renameTab(t.dataset.tab); });
