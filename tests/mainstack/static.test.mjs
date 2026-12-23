@@ -27,6 +27,6 @@ test("off is the default, and everything the file wraps is a function the page d
   for (const [, n] of js.matchAll(/^(\w+) = /gm)) assert.ok(names.includes(n), n + " is replaced but not kept");
 });
 test("baton serves the file, and a change to it counts as a new version", () => {
-  assert.ok(server.includes(`if u.path in ("/page/usage.js", "/page/mainlist.js"):`));
+  assert.match(server, /if u\.path in \("\/page\/usage\.js", "\/page\/mainlist\.js"[^)]*\):/);
   assert.ok(server.slice(server.indexOf("def ui_version")).slice(0, 700).includes(`"page/mainlist.js"`));
 });

@@ -2443,7 +2443,7 @@ function skCheck(stamp) {                 // from each poll: a new sketch or a n
   if (SK.open && stamp.id === SK.id && stamp.v !== SK.v) skOpen(stamp.id, 0, true); else if (SK.open) skList();
   else (window.requestIdleCallback || setTimeout)(() => skList().then(() => skGet(stamp.id)).then(skPredraw).catch(() => {}), {timeout: 2000});   // ready for when it's opened
   const tid = "@sketch:" + stamp.id;
-  if ($(`#ws > .panel[data-key="${CSS.escape(tid)}"]`)) skTileRefresh(tid, stamp.v);
+  if ($(`.panel[data-key="${CSS.escape(tid)}"]`)) skTileRefresh(tid, stamp.v);
 }
 function skHead() {
   const h = $("#skhead"); if (!h) return;
@@ -2481,7 +2481,7 @@ window.addEventListener("message", e => {
     if (m.t === "ready") { if (tf._bad !== "part") tf._tries = 0; } else if (m.t === "broken") { skfBroken(tf, m.late); return; }
     // the frame waiting for the next sketch: once Excalidraw is loaded, mounted and laid out, it goes to sleep (view.js)
     if (!id) { if (m.t === "ready") setTimeout(() => { if (SKF.pool.includes(tf) && !tf._id) skfSleep(tf, true); }, 1500); return; }
-    const er = $(`#ws > .panel[data-key="${CSS.escape(id)}"] .pterr`);
+    const er = $(`.panel[data-key="${CSS.escape(id)}"] .pterr`);
     if (m.t === "ready") skTilePost(id);
     else if (m.t === "shown") { PT.shown[id] = {id: m.id, v: m.v, n: m.n}; er?.classList.add("hidden"); }
     else if (m.t === "error") { if (er) { er.textContent = m.error; er.classList.remove("hidden"); } }
@@ -2503,13 +2503,13 @@ window.addEventListener("message", e => {
 // the tree like a session id); what it shows is ws.panels[id], shared by every tab that holds it. Kinds come from a
 // registry, so a plugin can add one: batonPanels.register(name, {key, title, icon, tools, body, mount, patch, act}) ──
 const PT = {kinds: {}, sk: {}, edit: {}, shown: {}};
-const isPt = id => typeof id === "string" && id[0] === "@";
+const isPt = id => typeof id === "string" && id[0] === "@", ptIn = t => [...t.slots.map(sl => sl.pin), ...(t.shelf || [])].filter(isPt);   // t.shelf: page/shelf.js
 const ptSpec = id => (ws.panels ||= {})[id];
 const ptHash = s => { let h = 0x811c9dc5; for (const ch of String(s)) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; } return h.toString(36) + String(s).length.toString(36); };
 function ptRegister(name, def) { PT.kinds[name] = def; }
 window.batonPanels = {register: ptRegister, open: (kind, target, o) => ptOpen(kind, target, o), kinds: () => Object.keys(PT.kinds)};
-const ptHolders = id => ws.tabs.filter(t => t.slots.some(sl => sl.pin === id));
-const ptOf = t => t.slots.map(sl => sl.pin).filter(id => isPt(id) && ptSpec(id)).map(id => { const sp = ptSpec(id); return {kind: sp.kind, id: sp.kind === "web" ? sp.src || sp.target : sp.target, title: ptTitle(id)}; })
+const ptHolders = id => ws.tabs.filter(t => ptIn(t).includes(id));
+const ptOf = t => ptIn(t).filter(ptSpec).map(id => { const sp = ptSpec(id); return {kind: sp.kind, id: sp.kind === "web" ? sp.src || sp.target : sp.target, title: ptTitle(id)}; })
   .concat(waits(t).map(sp => ({kind: "web", id: sp.src || sp.target, title: sp.title || ""})));
 const ptTitle = id => { const sp = ptSpec(id), K = sp && PT.kinds[sp.kind]; return K ? K.title(sp) : id; };
 // ── pages announced for a tab with no room (QoL audit 2026-12-22, lost-page): t.wait holds them ({id, target, title, …}, a web
@@ -2531,7 +2531,7 @@ function waitIn(id) {                    // a click on its name: into the focuse
   ptGc(); saveWs(); renderSoon();
 }
 function waitOut(id, t = W()) { waitDrop(id, [t]); saveWs(); render(); }
-function ptGc() { const used = new Set(ws.tabs.flatMap(t => t.slots.map(sl => sl.pin))); for (const id of Object.keys(ws.panels || {})) if (!used.has(id)) delete ws.panels[id]; }
+function ptGc() { const used = new Set(ws.tabs.flatMap(ptIn)); for (const id of Object.keys(ws.panels || {})) if (!used.has(id)) delete ws.panels[id]; }
 function ptNewTab(name, extra = {}) {               // a tab made for a tile: it doesn't take you there by itself
   const id = "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
   const t = Object.assign({id, name: String(name).slice(0, 32) || "Tab", kind: "manual", layout: "auto", slots: [], focus: 0, max: null, cols: {}}, extra, {id});
@@ -2546,7 +2546,7 @@ function tabDrop(t, id) {                          // take a tile out of a tab
 // a card opening something (a tile id) in tab t: t itself while it has room or holds it already, else the tab next to it
 // made for what t has no room for (over: t's id; "AlterLab 2"), itself with room, or a new one. Never on a phone's
 // GitHub sheet, which takes no tile. Pure but for the tab it makes: tests/tabs/placement.mjs runs it
-const tabFits = (t, id) => t.layout !== "auto" || t.slots.length < MAX_TILES || t.slots.some(sl => sl.pin === id);
+const tabFits = (t, id) => t.layout !== "auto" || t.slots.length < MAX_TILES || t.slots.some(sl => sl.pin === id) || !!globalThis.batonShelf?.(t, id);
 function roomTab(tabs, t, id, make) {
   if (tabFits(t, id)) return t;
   const over = tabs.filter(x => x.over === t.id), o = over.find(x => x.slots.some(sl => sl.pin === id)) || over.find(x => tabFits(x, id));
@@ -2681,7 +2681,7 @@ function skfNew() {
 // A frame whose files didn't all arrive (the network dropped, or baton restarted, while it loaded) never draws, and
 // a browser doesn't try again: it is marked, its tile or the panel says so, and it is loaded again once baton answers
 // (liveOn), less and less often if that keeps failing. Never while it is being edited (edits live only in the frame).
-const skfTile = f => f._id && ws.mode === "term" && !phone() && $(`#ws > .panel.ptile[data-key="${CSS.escape(f._id)}"]`);
+const skfTile = f => f._id && ws.mode === "term" && !phone() && $(`.panel.ptile[data-key="${CSS.escape(f._id)}"]`);
 function skfLoaded(f) {                            // its page, script and stylesheet: view.js marks the window as it starts
   let ok = false; try { ok = !!f.contentWindow.batonSketch && [...f.contentDocument.querySelectorAll("link[rel=stylesheet]")].every(l => l.sheet?.cssRules.length); } catch (e) {}
   if (!ok) skfBroken(f);
@@ -2694,7 +2694,7 @@ function skfBroken(f, late) {                      // late: only a part Excalidr
 }
 function skfSay(f) {
   if (f._bad !== "all") return;
-  const er = f.id === "skframe" ? $("#skerr") : f._id && $(`#ws > .panel[data-key="${CSS.escape(f._id)}"] .pterr`);
+  const er = f.id === "skframe" ? $("#skerr") : f._id && $(`.panel[data-key="${CSS.escape(f._id)}"] .pterr`);
   if (er) { er.textContent = "the sketch didn't load: trying again once baton answers"; er.classList.remove("hidden"); }
 }
 function skfRetry() {
@@ -2720,7 +2720,7 @@ function skfWarm() {                              // laid out off screen at a re
 }
 function skfSync() {                               // every frame over its tile's body; hidden when its tile isn't on screen
   for (const [id, f] of SKF.by) {
-    const p = ws.mode === "term" && !phone() ? $(`#ws > .panel.ptile[data-key="${CSS.escape(id)}"]`) : null, b = p && p.style.display !== "none" && !f._err ? $(".ptb", p) : null;
+    const p = ws.mode === "term" && !phone() ? $(`.panel.ptile[data-key="${CSS.escape(id)}"]`) : null, b = p && p.style.display !== "none" && !f._err ? $(".ptb", p) : null;
     const r = b?.getBoundingClientRect();
     if (r && r.width > 0 && r.height > 0) { const st = {display: "", left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px"};
       if (Object.entries(st).some(([k, v]) => f.style[k] !== v)) Object.assign(f.style, st); skfSleep(f, false); continue; }
@@ -2743,7 +2743,7 @@ async function skTileLoad(id, v = 0) {
   const sp = ptSpec(id); if (!sp) return;
   let j; try { j = await skGet(sp.target, v); }
   catch (e) { const f = SKF.by.get(id), gone = /no such sketch/.test(e.message); if (f) { f._err = true; f._noData = !gone; f._v = v; } skfSoon();   // not reached: asked again once baton answers
-    $$(`#ws > .panel[data-key="${CSS.escape(id)}"] .pterr`).forEach(x => { x.textContent = gone ? "no such sketch: " + sp.target : "the sketch didn't load: trying again once baton answers"; x.classList.remove("hidden"); }); return; }
+    $$(`.panel[data-key="${CSS.escape(id)}"] .pterr`).forEach(x => { x.textContent = gone ? "no such sketch: " + sp.target : "the sketch didn't load: trying again once baton answers"; x.classList.remove("hidden"); }); return; }
   PT.sk[id] = {cur: j, v}; skfSoon();
   if (j.title && sp.title !== j.title) { sp.title = j.title; saveWs(); }
   skTilePost(id); skTileHead(id);
@@ -2751,7 +2751,7 @@ async function skTileLoad(id, v = 0) {
 function skTileHead(id) {
   const d = PT.sk[id]; if (!d?.cur) return;
   const vs = d.cur.versions || [], h = vs.slice().reverse().map(x => `<option value="${x.v}" ${x.v === d.cur.v ? "selected" : ""}>v${x.v} · ${new Date(x.t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}</option>`).join("");
-  $$(`#ws > .panel[data-key="${CSS.escape(id)}"]`).forEach(p => {
+  $$(`.panel[data-key="${CSS.escape(id)}"]`).forEach(p => {
     const s = $(".ptsel", p); if (s && s.dataset.h !== h) { s.innerHTML = h; s.dataset.h = h; }
     $(".tl .x", p).textContent = d.cur.title || ptSpec(id)?.target || id;
     $("[data-pact=edit]", p)?.classList.toggle("on", !!PT.edit[id]);
@@ -3138,7 +3138,7 @@ function ghPaint(t, keep) {
     const l2 = $(".ghlog", b); if (l2) l2.scrollTop = ly === null || ylog ? l2.scrollHeight : ly;
     const mk = !keep && $("tr.mk", b); if (mk) b.scrollTop += mk.getBoundingClientRect().top - b.getBoundingClientRect().top - b.clientHeight / 3;   // a #L12 link: its lines in view
   }
-  for (const p of document.querySelectorAll("#ws > .panel.ptile")) if (p.dataset.key === "@gh:" + ghKey(t)) {   // the tile's header follows
+  for (const p of document.querySelectorAll(".panel.ptile")) if (p.dataset.key === "@gh:" + ghKey(t)) {   // the tile's header follows
     const sp = ptSpec(p.dataset.key), K = PT.kinds.gh, x = $(".tl .x", p), ti = K.title(sp);
     if (x && x.textContent !== ti) { x.textContent = ti; $(".ph", p).title = ti + " · " + t; }
     const pw = $(".picw", p), ic = K.icon(sp); if (pw && pw.dataset.h !== ic) { pw.innerHTML = ic; pw.dataset.h = ic; }
@@ -3274,7 +3274,7 @@ async function artCheck(stamp) {
     if (r) opened.push([a, r.tab]);
   }
   if (ch) { saveWs(); render(); }
-  for (const [a, t] of opened) toast(`◫ ${a.title}: opened in tab ${t.name}`);
+  for (const [a, t] of opened) toast(`◫ ${a.title}: ${t.shelf ? "on the shelf of" : "opened in"} tab ${t.name}`);
   for (const [a, t] of kept) toast(`◫ ${a.title}: ${t.name} is full, the page waits there`);
 }
 // a tab's pages on a phone: its tiles that aren't sessions, and the waiting ones; the newest first
@@ -3282,7 +3282,7 @@ const PG_SHEET = {web: p => webSheet(p.target, p.title), gh: p => ghSheet(p.targ
 const PG_ICON = {web: "◫", gh: "⎇", sketch: "✎", decisions: "◧"};
 function tabPages(t) {
   const at = new Map(ART.list.map(a => [a.url, a.ut]));
-  return [...t.slots.map(sl => sl.pin).filter(id => isPt(id) && PG_SHEET[ptSpec(id)?.kind]).map(id => ({...ptSpec(id), id, title: ptTitle(id)})),
+  return [...ptIn(t).filter(id => PG_SHEET[ptSpec(id)?.kind]).map(id => ({...ptSpec(id), id, title: ptTitle(id)})),
     ...waits(t).map(sp => ({...sp, kind: "web", title: sp.title || sp.target, wait: true}))].map(p => ({...p, t: at.get(p.target) || 0})).sort((a, b) => b.t - a.t);
 }
 const pgFind = (p, q) => [p.title, p.dir, String(p.src || p.target).replace(/^.*\/reports\//, "")].join(" ").toLowerCase().includes(q.toLowerCase());
@@ -3308,7 +3308,7 @@ function pageOpen(p) {
   if (tabFits(t, id)) return ptOpen("web", p.target, {tabObj: t, init: {...sp, seen: p.v}});
   waitDrop(id); waitAdd(t, {...sp, seen: p.v}); saveWs(); render(); waitIn(id);
 }
-const tabUpd = t => t.slots.some(sl => { const sp = isPt(sl.pin) && ptSpec(sl.pin); return sp && (sp.v || 0) > (sp.seen || 0); });
+const tabUpd = t => ptIn(t).some(id => { const sp = ptSpec(id); return sp && (sp.v || 0) > (sp.seen || 0); });
 
 // project icons: a tab or tile tied to a project folder shows its logo (.baton/icon.svg|png, brand/logo*,
 // assets/logo*, public/favicon*, web/public/favicon*), else its initial on a colour of its own
@@ -6066,9 +6066,8 @@ const inProj = (dir, cwd) => { const d = String(dir || "").replace(/\/+$/, ""), 
 const tabMatch = (t, s) => t.kind === "group" ? (s.group || "Ungrouped") === t.rule
   : t.kind === "project" ? inProj(t.rule, s.cwd) : false;
 // an artifact tab: a manual tab made for pages (art, the Board) or holding only panel tiles. Sessions never land there by themselves.
-const artTab = t => (!t.kind || t.kind === "manual") && (!!t.art || !!t.board || (t.slots.length > 0 && t.slots.every(sl => isPt(sl.pin))));
-// where a page a session announced opens (2026-12-18: a Website session's pages went to
-// artifact tabs, not the Website group tab):
+const artTab = t => (!t.kind || t.kind === "manual") && (!!t.art || !!t.board || ((t.slots.length > 0 || t.shelf?.length > 0) && t.slots.every(sl => isPt(sl.pin))));
+// where a page a session announced opens:
 // the tab the line names > a group tab whose rule takes the session > the most specific project tab that takes it (its
 // folder, or the session's, or <folder>-wt/) > a new artifact tab named after the page (or the
 // artifact tab of that name). Full ones are passed over; when only full ones take it, it waits in the first of them (waits)
@@ -6077,7 +6076,7 @@ const artTab = t => (!t.kind || t.kind === "manual") && (!!t.art || !!t.board ||
 function artHome(tabs, a, s) {
   const named = n => tabs.find(t => t.name.toLowerCase() === String(n).slice(0, 32).toLowerCase());   // (ptNewTab cuts names at 32)
   if (a.tab) return {tab: named(a.tab) || null, name: a.tab};
-  const room = t => t.slots.filter(sl => sl.pin).length < MAX_TILES;
+  const room = t => t.shelf || t.slots.filter(sl => sl.pin).length < MAX_TILES;
   const cwd = s?.cwd || a.dir, own = named(a.title || "page");
   const take = [...(s ? tabs.filter(t => t.kind === "group" && tabMatch(t, s)) : []),
     ...tabs.filter(t => t.kind === "project" && inProj(t.rule, cwd)).sort((x, y) => String(y.rule).length - String(x.rule).length), ...(own && artTab(own) ? [own] : [])];
@@ -6100,8 +6099,7 @@ function placeNew(id) {
   if (s.archived && !PEEK.has(id)) return;                            // archived at once (a quick task): no tile, no tab for it
   const h = newHome(ws.tabs, s, curTab().id);
   if (!h.smart && ws.mode === "inbox") return place(id, W().focus);   // the Waiting view takes it, as before
-  // one new tab, by id (2026-12-19: this was ws.tabs.find(x => x.id === addTab(…)), which ran addTab once per tab there
-  // was, so a session no tab took made N empty "Tab N" tabs (7 and 8 at once) and was placed in none)
+  // one new tab: addTab runs once, outside any find()
   const t = h.tab || tabById(addTab({name: freeTabName()}));
   if (h.smart) reopen(t, id);
   if (ws.mode !== "term") ws.mode = "term";
@@ -6123,16 +6121,14 @@ function tabIds(t, all = phone()) {      // all: also the sessions whose tile yo
     : [...t.slots.map(sl => sl.pin), ...(t.extra || [])].filter(Boolean);
   return [...new Set(ids)].filter(id => isPt(id) ? !!ptSpec(id) : byId(id) && (!byId(id).archived || PEEK.has(id)));
 }
-// ── the tab bar ── one element per tab, patched by key: a poll that changes one tab's counts redraws that tab only, and
-// switching tabs moves a class (no rebuild), then scrolls the active tab into view if it is out of it. Past the width,
-// the tabs scroll sideways (wheel too) with faded edges, and ⋯ lists every tab, the active one marked (2026-12-19:
-// the owner switched to a new SSB tab and couldn't see it, past seven empty tabs). tests/tabs/bar.mjs measures it.
+// ── the tab bar ── one element per tab, patched by key: a poll redraws only the tabs it changed, and switching moves a
+// class and scrolls the active tab into view. Past the width the tabs scroll sideways, and ⋯ lists them all (tests/tabs/bar.mjs)
 function tabHtml(t, k) {
   const ids = tabIds(t); let ask = 0, idle = 0;
   for (const id of ids) { const st = byId(id)?.state; if (st === "ask") ask++; else if (st === "idle") idle++; }
   const out = POPLIVE.has("tab:" + t.id);
   return `<div class="tab ${out ? "popd" : ""}" draggable="true" data-tab="${t.id}" title="${out ? "In its own window · " : ""}${k < 9 ? "Alt+Shift+" + (k + 1) : ""}${t.kind !== "manual" ? " · fills itself: " + esc(t.kind) + " " + esc(t.rule) : ""}">
-      ${t.kind === "project" ? projIcon(t.rule) || `<span class="tk">~</span>` : t.dir ? projIcon(t.dir) : t.kind !== "manual" ? `<span class="tk">#</span>` : ""}<span class="tn">${esc(t.name)}</span><span class="tc">${ids.length + waits(t).length}</span>${tabUpd(t) ? `<b class="tupd" title="A page in this tab changed">●</b>` : ""}
+      ${t.kind === "project" ? projIcon(t.rule) || `<span class="tk">~</span>` : t.dir ? projIcon(t.dir) : t.kind !== "manual" ? `<span class="tk">#</span>` : ""}<span class="tn">${esc(t.name)}</span><span class="tc">${ids.length + waits(t).length + (t.shelf?.length || 0)}</span>${tabUpd(t) ? `<b class="tupd" title="A page in this tab changed">●</b>` : ""}
       ${ask ? `<b class="tw ask">${ask}</b>` : ""}${idle ? `<b class="tw">${idle}</b>` : ""}
       <button class="tpop" data-tpop="${t.id}" title="${out ? "In its own window: bring it forward" : "Pop out into its own window (or drag the tab out of baton)"}">⧉</button>
       ${ws.tabs.length > 1 ? `<button class="tx" data-tx="${t.id}" title="Close tab (sessions keep running)">×</button>` : ""}</div>`;
@@ -6157,8 +6153,7 @@ function tabPatch(sc, items) {           // items: [[key, html]]; keeps every el
 function tabMark(sc, id) {               // the active tab: one class moved; scrolled into view only when it changed
   const el = sc.querySelector(`:scope > [data-tab="${CSS.escape(id)}"]`);
   if (sc._onEl !== el) { if (sc._onEl) { sc._onEl.classList.remove("on"); sc._onEl.removeAttribute("aria-current"); } if (el) { el.classList.add("on"); el.setAttribute("aria-current", "page"); } sc._onEl = el; }
-  // scrolled into view in the next frame, not now: reading its position here would force a layout of the whole page,
-  // which the last render may have left dirty (measured: 5.8 ms a switch); in the frame that layout happens anyway
+  // scrolled into view in the next frame: reading its position now would force a layout of the whole page (5.8 ms a switch)
   if (sc._on !== id && el) { sc._on = id; if (!sc._revT) sc._revT = requestAnimationFrame(() => { sc._revT = 0; const e = sc.querySelector(`:scope > [data-tab="${CSS.escape(sc._on)}"]`); if (e) tabReveal(sc, e); tabEdges(sc); }); }
   else tabEdgesSoon(sc);
 }
@@ -6199,7 +6194,7 @@ function renderPTabs() {
   el.classList.toggle("hidden", !show); if (!show) return;
   const sc = tabBarInit(el, "mt"), on = mTabOn();
   const chip = (id, name, n, ask) => `<div class="tab" data-tab="${esc(id)}"><span class="tn">${esc(name)}</span><span class="tc">${n}</span>${ask ? `<b class="tw ask">${ask}</b>` : ""}</div>`;
-  tabPatch(sc, [["", chip("", "All", D.sessions.length, 0)], ...ws.tabs.map(t => { const ids = tabIds(t); return [t.id, chip(t.id, t.name, ids.length + waits(t).length, ids.filter(id => byId(id)?.state === "ask").length)]; })]);
+  tabPatch(sc, [["", chip("", "All", D.sessions.length, 0)], ...ws.tabs.map(t => { const ids = tabIds(t); return [t.id, chip(t.id, t.name, ids.length + waits(t).length + (t.shelf?.length || 0), ids.filter(id => byId(id)?.state === "ask").length)]; })]);
   setText(el.querySelector(".tall b"), String(ws.tabs.length));
   tabMark(sc, on ? on.id : "");
 }
@@ -6261,7 +6256,7 @@ const tabById = id => ws.tabs.find(t => t.id === id);
 // never the last one. tabGcPick is pure: tests/tabs/placement.mjs runs it.
 const TAB_GRACE = 60000;
 const tabBorn = id => { const m = /^t([0-9a-z]{8})/.exec(id || ""); return m ? parseInt(m[1], 36) : 0; };
-const tabEmpty = t => (!t.kind || t.kind === "manual") && !t.board && !(t.slots || []).some(sl => sl.pin) && !(t.extra || []).length && !(t.wait || []).length;
+const tabEmpty = t => (!t.kind || t.kind === "manual") && !t.board && !(t.slots || []).some(sl => sl.pin) && !(t.extra || []).length && !(t.wait || []).length && !t.shelf?.length;
 function tabGcPick(tabs, o) {
   const drop = tabs.filter(t => tabEmpty(t) && t.id !== o.cur && !o.shown.has(t.id) && o.now - tabBorn(t.id) >= (o.grace ?? TAB_GRACE));
   return drop.length >= tabs.length ? drop.slice(1) : drop;
@@ -6354,8 +6349,7 @@ function renameTab(id) {
 }
 function tabOf(id) { return ws.tabs.find(t => tabIds(t).includes(id)); }
 
-// tile arrangement: rows of tiles that fill the whole area; pick the row count that keeps tiles closest to a
-// comfortable terminal shape, never narrower than ~64 columns or shorter than ~14 lines if it can help it
+// tile arrangement: rows that fill the area, as many as keep tiles near a terminal's shape, at least ~64 columns by ~14 lines
 function arrange(n, W_, H_) {
   if (n <= 1) return [n];
   const term = ws.mode === "term", fs = termFs(), cw = term ? (charW || 0.6) * fs : 7.5, ch = term ? fs * 1.22 : 19;
@@ -6378,7 +6372,7 @@ function arrange(n, W_, H_) {
   return best.rows;
 }
 
-// ── tiling tree: the auto layout is a tree of splits you can resize and rearrange like Lego ──
+// ── tiling tree: the auto layout is a tree of splits ──
 // node = {d: "h" (side by side) | "v" (stacked), k: [children], s: [sizes]}; a leaf is a session id.
 // Until you resize or move something the tree is rebuilt from arrange(); after that it's yours (w.custom),
 // new tiles split the biggest tile, and "equalize" / "re-tile" put things back.
@@ -6608,7 +6602,11 @@ function render(full) {
   const after = rsAfter.splice(0);
   try { render0(full); } finally { after.forEach(f => f()); if (POP && !POP.ready) popReady(); }
 }
+// loaded once a tab has a shelf
+let shelfOn = false;
+const shelfJs = () => { shelfOn = true; return import("/page/shelf.js").catch(e => toast("The shelf didn't load: " + e.message, true)); };
 function render0(full) {
+  if (!shelfOn && ws.tabs.some(t => t.shelf)) shelfJs();
   renderTop();
   const ov = ws.mode === "overview" || ws.mode === "work";
   $("#bodyel").classList.toggle("full", ov);
@@ -8672,9 +8670,9 @@ function tabCtx(id) {
   overlay(`<div class="form" style="padding-bottom:4px"><h2>${esc(t.name)}</h2></div><div class="menu">
       ${out ? `<button data-tc="focus">⧉ Show its window</button><button data-tc="dock">↩ Dock it back here</button>` : `<button data-tc="pop">⧉ Pop out into its own window <small>or drag the tab out of baton</small></button>`}
       ${t.kind === "project" && t.rule ? `<hr><button data-tc="cop">${(D.copilots || []).some(c => c.rule === t.rule) ? "Show" : "Open"} its copilot <small>its sessions' updates, cards and memory, apart from the main chat</small></button>` : ""}
-      <hr><button data-tc="rename">Rename…</button>${ws.tabs.length > 1 ? `<button data-tc="close" class="danger">Close tab</button>` : ""}</div>`, "", e => {
+      <hr><button data-tc="shelf">Pages: ${t.shelf ? "shelf" : "tiles"} <small>${t.shelf ? "show them as tiles again" : "put them in a row under the tabs, not among the tiles"}</small></button><button data-tc="rename">Rename…</button>${ws.tabs.length > 1 ? `<button data-tc="close" class="danger">Close tab</button>` : ""}</div>`, "", e => {
     const b = e.target.closest("[data-tc]"); if (!b) return; closeOv();
-    ({pop: () => popOut(v), focus: () => popFocus(v), dock: () => popDock(v), rename: () => renameTab(id), close: () => closeTab(id),
+    ({pop: () => popOut(v), focus: () => popFocus(v), dock: () => popDock(v), shelf: () => shelfJs().then(m => m?.toggle(id)), rename: () => renameTab(id), close: () => closeTab(id),
       cop: () => { const c = (D.copilots || []).find(c => c.rule === t.rule); if (c) { copToggle(true); copSwitch(c.key); } else copOpenProject(t.rule, t.name); }})[b.dataset.tc]();
   });
 }

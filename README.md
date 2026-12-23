@@ -278,6 +278,8 @@ env -u CLAUDE_CONFIG_DIR PATH="$HOME/.tokenbaton/shim:$PATH" my-orchestrator ...
 
 baton (the web console, `bin/tokenbaton-board-web`) tiles more than terminals. A **panel tile** sits in the same grid:
 it drags, resizes and snaps like a terminal tile, its place is kept per tab, and it counts toward the tab's 12 tiles.
+A tab can keep its pages (web, GitHub and sketch tiles) on a **shelf** instead: right-click the tab, "Pages: tiles". They
+become a row of names under the tab bar, outside the 12; a click opens one over the tab, Esc puts it back (`tests/shelf`).
 Kinds come from a small registry (`batonPanels.register(name, def)` in the page), so more can be added later:
 
 - **sketch**: a copilot drawing (a ```` ```baton-sketch ```` block). It opens as a tile in the tab on screen and is
