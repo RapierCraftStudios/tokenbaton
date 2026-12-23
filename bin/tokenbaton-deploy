@@ -31,7 +31,7 @@ UP_S, TURN_S = float(E("TOKENBATON_DEPLOY_UP_S") or 90), float(E("TOKENBATON_DEP
 # started fresh each run. Everything not listed restarts it. tests/deploy.py checks this against what the server loads.
 STATIC = re.compile(r"""(?x)^(?:
     bin/tokenbaton-board-web\.html | bin/(?:page|voice|sketch|icons|pcmon|owner)/.* | (?:app|tests|ops)/.* | README\.md | LICENSE | \.git(?:ignore|attributes) |
-    bin/tokenbaton(?:-(?:hook|statusline|ctl|exec|remote|profile|agent|board-test|live-https|deploy))? )$""")
+    bin/tokenbaton(?:-(?:hook|statusline|ctl|exec|remote|profile|agent|board-test|live-https|deploy|reports))? )$""")
 
 
 def git(*a):

@@ -34,6 +34,7 @@ _loader.exec_module(board)
 sys.path.append(HERE) if HERE not in sys.path else None
 import ownerchoice                            # a choice for the owner in a session's final message
 import paneid                                 # which tmux server a stored pane id belongs to
+import pagebase                               # what a report page gets so it reads on a phone
 harness = board.harness                       # the agent CLI adapters (bin/tokenbaton-harness)
 _tcl = importlib.machinery.SourceFileLoader("tempclean", os.path.join(HERE, "tokenbaton-tempclean"))
 tempclean = importlib.util.module_from_spec(importlib.util.spec_from_loader("tempclean", _tcl))
@@ -2591,13 +2592,11 @@ REPORT_FRAMES_JS = (b'<script>/* baton: this report\'s own pages may be shown in
 
 
 def report_inject(body, nkey=""):
-    """a report page with baton's scripts: right after <head> (or <html>, or at the very start). nkey: the key its own
+    """a report page with baton's scripts and the page baseline (bin/pagebase.py), first in its head. nkey: the key its own
     frames get; without one (a page inside such a frame) nothing is added: its parent is the report, not baton"""
     if not nkey:
         return body
-    m = re.search(rb"<head\b[^>]*>", body[:20000], re.I) or re.search(rb"<html\b[^>]*>", body[:20000], re.I)
-    i = m.end() if m else 0
-    return body[:i] + REPORT_GH_JS + REPORT_FRAMES_JS % nkey.encode() + body[i:]
+    return pagebase.insert(body, REPORT_GH_JS + REPORT_FRAMES_JS % nkey.encode() + pagebase.fallback(body))
 
 
 def rkey():

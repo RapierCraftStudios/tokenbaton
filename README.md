@@ -288,6 +288,13 @@ Kinds come from a small registry (`batonPanels.register(name, def)` in the page)
   opens it full size. A report may frame pages of its own (`<iframe sandbox="" src="messages/1.html">`): baton's script
   in the report points those frames at `/r/<key>-<nested key>/...`, the same files, still sandboxed, because no
   `frame-ancestors` value matches the sandboxed report above them. Test: `tests/webtile/e2e.sh`.
+  **Page baseline**: baton and the report server (`bin/tokenbaton-reports`) add a small fallback to each page as they
+  serve it (`bin/pagebase.py`; the file is not changed): a phone width when the page sets none and, up to 600 px wide,
+  tables and code that scroll inside themselves and pictures that fit. The page's own rules win, wider screens are
+  untouched, and pages inside a report's frames are left alone. A page opts out with
+  `<meta name="baton-baseline" content="off">`. New pages start from `~/reports/_page/template.html`, which links the
+  shared `page.css` and carries the checklist. `bin/page/install.sh files | server` puts both in place. Tests:
+  `tests/page-baseline.py`, `tests/pagebaseline/e2e.sh`.
 - **gh**: baton's own read-only view of a GitHub Actions run (`owner/repo#run/<id>`: job graph by `needs`, each
   job's steps and durations, failing jobs with their annotations and failing tests up top, the selected job's log
   tail) or a pull request (`owner/repo#pr/<n>`: Conversation with the description as GitHub renders it, sanitised
