@@ -125,8 +125,8 @@ def transcripts(rs):
             dn[:] = [d for d in dn if not os.path.islink(os.path.join(dp, d))]
             for f in fn:
                 if f.endswith(".jsonl"):
-                    p = os.path.join(dp, f)
-                    rp = os.path.realpath(p)
+                    p = os.path.join(dp, f)          # r is a real path and no linked folder is entered: only f can be a link
+                    rp = os.path.realpath(p) if os.path.islink(p) else p
                     if rp not in seen and os.path.isfile(rp):
                         seen.add(rp)
                         out.append(rp)
@@ -179,6 +179,7 @@ class Cache:
         except (OSError, ValueError, KeyError):
             pass
         self.idx = {s: i for i, s in enumerate(self.strs)}
+        self.fresh, self.sums, self.members = None, {}, {}     # for group(): records new or changed since (None: all of them)
         for r in self.recs.values():                  # caches written before the ledger
             if len(r) < 11:
                 r.append(0)
@@ -195,9 +196,14 @@ class Cache:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         tmp = f"{self.path}.{os.getpid()}.tmp"
         with open(tmp, "w") as f:
-            json.dump({"v": CACHE_V, "files": self.files, "recs": self.recs, "strs": self.strs, "meta": self.meta},
-                      f, separators=(",", ":"))
+            f.write(json.dumps({"v": CACHE_V, "files": self.files, "recs": self.recs, "strs": self.strs, "meta": self.meta},
+                               separators=(",", ":")))        # dumps, not dump: the C encoder, a fifth of the CPU for 68 MB
         os.replace(tmp, self.path)
+
+    def touch(self, r, new=False):
+        """a record was added, or its counts changed"""
+        if self.fresh is not None:
+            self.fresh.append((r, new))
 
 
 def parse_line(line):
@@ -273,9 +279,11 @@ def scan_file(c, path, stats):
                     stats["dups"] += 1
                     if x["out"] > old[6]:             # a later copy of the same message with the final output count
                         old[5:10] = [x["in"], x["out"], x["cw5"], x["cw1"], x["cr"]]
+                        c.touch(old)
                     continue
                 c.recs[key] = [int(x["t"] or st.st_mtime), c.s(x["model"]), c.s(owner), c.s(cwd or project_dir),
                                c.s(x["session"] or sid_file), x["in"], x["out"], x["cw5"], x["cw1"], x["cr"], 0]
+                c.touch(c.recs[key], True)
                 stats["new"] += 1
     except OSError:
         return
@@ -351,6 +359,7 @@ def scan_codex_file(c, path, stats):
                 cached = min(delta[1], delta[0])
                 c.recs[key] = [int(t), c.s(model), c.s("harness:codex"), c.s(cwd or ""), c.s(sid),
                                delta[0] - cached, delta[2], 0, 0, cached, 0]
+                c.touch(c.recs[key], True)
                 stats["new"] += 1
     except OSError:
         return
@@ -429,6 +438,7 @@ def scan_pi_file(c, path, stats):
                 t = t / 1000 if isinstance(t, (int, float)) and t > 1e11 else (ts(d.get("timestamp")) or st.st_mtime)
                 model = f"{msg.get('provider') or 'unknown'}/{str(msg.get('model') or 'unknown').lower()}"
                 c.recs[key] = [int(t), c.s(model), c.s("harness:pi"), c.s(cwd or ""), c.s(sid), i, o, cw, 0, cr, 0, round(cost, 8)]
+                c.touch(c.recs[key], True)
                 stats["new"] += 1
     except OSError:
         return
@@ -497,12 +507,14 @@ def ledger_update(c, state, prof, now=None):
     for r in c.recs.values():
         if r[10] > 0 and r[10] not in seqs:          # flagged for a line that never reached the ledger: count again
             r[10] = 0
+            c.fresh = None                           # flags moved: group() sums everything again
     if not c.meta.get("ledger") and days_in:
         # this cache was built without the ledger (deleted, corrupt or new): what it finds for days the ledger
         # already holds is assumed counted there. It may miss a late message; it never counts one twice.
         for r in c.recs.values():
             if r[10] == 0 and local_day(r[0]) in days_in:
                 r[10] = -1
+        c.fresh = None
     c.meta["ledger"] = True
     today = datetime.datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     pend = {}
@@ -511,6 +523,7 @@ def ledger_update(c, state, prof, now=None):
             pend.setdefault(local_day(r[0]), []).append(r)
     if not pend:
         return []
+    c.fresh = None
     S, seq, out = c.strs, max(seqs, default=0), []
     tz = time.strftime("%z", time.localtime(now))
     for d in sorted(pend):
@@ -611,11 +624,33 @@ def acct_label(uuid, prof):
 
 
 def group(c):
-    """records summed per (quarter hour, model, account, project, session): a few tens of thousands of rows to summarize"""
-    S, priced, G = c.strs, {}, {}
-    for r in c.recs.values():
-        k = (r[0] // 900, r[1], r[2], r[3], r[4], r[10] != 0)   # quarter hours (local midnight falls on one in every
+    """records summed per (quarter hour, model, account, project, session): a few tens of thousands of rows to summarize.
+    The rows are kept in c, and only those with a new or changed record are summed again, each from all its records in
+    their order: the same numbers, to the last digit, as summing everything (which took most of each minute's scan)"""
+    key = lambda r: (r[0] // 900, r[1], r[2], r[3], r[4], r[10] != 0)   # quarter hours (local midnight falls on one in every
                                                                   # time zone); whether the ledger already holds it
+    M = c.members
+    if c.fresh is None:
+        M.clear()
+        for r in c.recs.values():
+            M.setdefault(key(r), []).append(r)
+        c.sums = _sums(c, M)
+    elif c.fresh:
+        redo = {}
+        for r, new in c.fresh:
+            k = key(r)
+            if new:
+                M.setdefault(k, []).append(r)
+            redo[k] = M[k]
+        c.sums.update(_sums(c, redo))
+    c.fresh = []
+    return c.sums
+
+
+def _sums(c, members):
+    """{key: [in, out, cw5, cw1, cr, msgs, cost, unpriced tokens]} of these rows' records"""
+    S, priced, G = c.strs, {}, {}
+    for k, r in ((k, r) for k, rs in members.items() for r in rs):
         g = G.get(k)
         if g is None:
             g = G[k] = [0, 0, 0, 0, 0, 0, 0.0, 0]
