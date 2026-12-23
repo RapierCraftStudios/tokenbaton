@@ -261,13 +261,15 @@ env -u CLAUDE_CONFIG_DIR PATH="$HOME/.tokenbaton/shim:$PATH" my-orchestrator ...
   as 0.
 - **Endpoint:** the status line only sees the 5-hour and weekly windows, and other
   machines and `claude -p` runs don't report through it, so tokenbaton also asks the
-  usage endpoint `/usage` uses, at most once a minute per account, and takes the higher
-  figure. A figure fetched before a reset the status line has since seen is ignored
-  until the next fetch. Only one window asks at a time; it counts every limit not tied
-  to a single model, and after a failure (the
-  endpoint rate-limits busy accounts with HTTP 429) it keeps the last value and waits five
-  minutes. If usage still can't be read, a usage-limit error in the conversation, from
-  the current Claude process and not yet reset, counts as the account being full.
+  usage endpoint `/usage` uses, at most once a minute per account (every three minutes
+  while it is below 80%), and takes the higher figure. A figure fetched before a reset
+  the status line has since seen is ignored until the next fetch. Only one window asks
+  at a time, and `tokenbaton prime` shares its answers and back-off. It counts every
+  limit not tied to a single model. After a failure (the endpoint rate-limits busy
+  accounts with HTTP 429) it keeps the last value and waits five minutes, longer if the
+  answer says so (Retry-After) or after several in a row (up to 15 minutes). If usage
+  still can't be read, a usage-limit error in the conversation, from the current Claude
+  process and not yet reset, counts as the account being full.
 - **Idle detection:** the session's live state comes from Claude Code's
   `sessions/<pid>.json`, and tokenbaton only switches while it says `idle`, or
   `shell` (idle, with background tasks such as `claude -p` workers still running).

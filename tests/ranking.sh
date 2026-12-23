@@ -88,11 +88,11 @@ rm -rf "$T"
 # endpoint's 429s a stale figure stayed "fresh" to the router for hours).
 setup
 acct 1 10 20 $(( 100 * 3600 )) 40; acct 2 10 30 $(( 100 * 3600 ))
-echo "40 $(( now - 120 ))" > "$T/acc/used.1"; touch -d "@$(( now - 120 ))" "$T/acc/used.1"
+echo "40 $(( now - 200 ))" > "$T/acc/used.1"; touch -d "@$(( now - 200 ))" "$T/acc/used.1"
 P=2 pick   # no access token: the fetch fails without the network
-OUT="$(stat -c %Y "$T/acc/used.1") $(cat "$T/acc/used.1.retry" 2>/dev/null)"
+OUT="$(stat -c %Y "$T/acc/used.1") $(head -1 "$T/acc/used.1.retry" 2>/dev/null)"
 check "a failed fetch keeps used.N's figure and mtime and sets used.N.retry ahead" \
-  '[[ $OUT == "$(( now - 120 )) "* ]] && (( ${OUT#* } >= now + 290 )) && [[ $(cat "$T/acc/used.1") == "40 $(( now - 120 ))" ]]'
+  '[[ $OUT == "$(( now - 200 )) "* ]] && (( ${OUT#* } >= now + 290 )) && [[ $(cat "$T/acc/used.1") == "40 $(( now - 200 ))" ]]'
 m1="$(stat -c %Y "$T/acc/used.1")"; P=2 pick
 check "while the back-off runs, no new fetch touches used.N" '[[ $(stat -c %Y "$T/acc/used.1") == "$m1" ]]'
 

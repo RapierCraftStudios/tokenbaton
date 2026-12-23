@@ -198,6 +198,7 @@ ok "primed account reports its new reset times and writes live.N" \
 ok "dead login is skipped, nothing printed secret" \
    "grep -q 'profile 3.*skipped: not logged in' <<<\"\$OUT\" && ! grep -q SECRET <<<\"\$OUT\" && [[ \$RC == 0 ]]"
 echo '{"five_hour":{"utilization":0,"resets_at":null},"seven_day":{"utilization":3,"resets_at":"2099-01-05T00:00:00+00:00"}}' > "$T/usage.2.json"
+rm -f "$T"/acc/used.*   # the shared answer from the run before
 STUB_PRIME_FAIL=1 tb prime
 ok "failed prime is reported and exits non-zero" "grep -q 'profile 2.*FAILED to prime: claude exited 3: boom' <<<\"\$OUT\" && [[ \$RC == 1 ]]"
 export TOKENBATON_SYSTEMCTL="$T/bin/systemctl" TOKENBATON_UNIT_DIR="$T/units"

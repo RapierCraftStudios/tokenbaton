@@ -33,13 +33,14 @@ MIN_ROOM="${TOKENBATON_MIN_ROOM:-5}"     # a switch target needs usage <= SWITCH
 GOOD_AT="${TOKENBATON_GOOD_AT:-80}"      # below this, an account ranks ahead of those close to a limit
 WAIT_MIN="${TOKENBATON_WAIT_MIN:-120}"   # no account with room: first retry after this many seconds,
 WAIT_MAX="${TOKENBATON_WAIT_MAX:-900}"   # doubling up to this
-POLL=60
+POLL=60         # an account at GOOD_AT or more is asked about at most this often (s),
+POLL_LOW=180    # one with more room this often: a figure a minute for every busy account drew HTTP 429s (2026-12-22)
 CHECK="${TOKENBATON_CHECK_EVERY:-5}"   # seconds between the watcher's usage checks
 TICK="${TOKENBATON_WATCH_EVERY:-2}"    # seconds between the watcher's reads of its Claude's session record
 # --watch-for <pid>: run only the watcher, for an already-running window <pid> (see `tokenbaton rewatch`).
 WPID=$$ WATCH_ONLY=""
 if [[ "${1:-}" == --watch-for && "${2:-}" =~ ^[0-9]+$ ]]; then WPID="$2" WATCH_ONLY=1; set --; fi
-BACKOFF=300   # after a failed usage check (e.g. HTTP 429), wait this long
+BACKOFF=300   # after a failed usage check wait this long; each further HTTP 429 in a row doubles it, up to 900
 ACC="${TOKENBATON_HOME:-$HOME/.tokenbaton}"
 PROFILE_CMD="$(dirname "$(readlink -f "$0")")/tokenbaton-profile"
 # Claude Code's status line gets the rate limits from every API response; this
@@ -147,12 +148,14 @@ login_failed() {
 }
 
 # Print a profile's usage percent from the usage endpoint, cached for $POLL
-# seconds and shared by all windows. Prints nothing if unknown (e.g. the access token expired; Claude Code
+# seconds ($POLL_LOW below GOOD_AT) and shared by all windows and `tokenbaton prime`. Prints nothing if unknown (e.g. the access token expired; Claude Code
 # refreshes it on launch). Only one window fetches at a time; the rest reuse
 # the cache. The cache holds "<percent> <fetched at>"; its mtime only schedules
 # the next fetch. A failed fetch (e.g. HTTP 429) keeps the last value and waits
-# $BACKOFF seconds, so windows sharing a rate-limited account don't keep hitting
-# the endpoint. A value over 10 minutes old counts as unknown.
+# $BACKOFF seconds or the answer's Retry-After, whichever is longer, so windows sharing a
+# rate-limited account don't keep hitting the endpoint. used.N.win keeps the same answer's two
+# windows ("5h% reset 7d% reset at", reset 0: not running) for tokenbaton-ctl, which keeps these
+# files the same way (fetch_usage). A value over 10 minutes old counts as unknown.
 # Fork-free in the common case (the cache is fresh): polled_usage_v leaves the answer in
 # $PU_V $PU_AT (empty if unknown); polled_usage prints it.
 now_s() { now="${EPOCHSECONDS:-}"; [[ -n "$now" ]] || printf -v now '%(%s)T' -1; }
@@ -166,17 +169,18 @@ mtime_of() {
   fi
 }
 HAVE_STAT=""
-# used.N is fresh when fetched in the last POLL seconds, or while a failed fetch's back-off runs: used.N.retry
-# holds the time to fetch again. used.N's mtime stays the time its figure was fetched (ForgeDock's pool router
+# used.N is fresh when fetched in the last POLL (or POLL_LOW) seconds, or while a failed fetch's back-off runs: used.N.retry
+# holds the time to fetch again (its second line: how many 429s in a row). used.N's mtime stays the time its figure was fetched (ForgeDock's pool router
 # reads it as the figure's age), so a run of failures never makes an old figure look new.
 cache_fresh() {
-  local now due
+  local now due v at poll=$POLL
   now_s
   read -r due 2>/dev/null < "$1.retry" && [[ "$due" =~ ^[0-9]+$ ]] && (( due > now )) && return 0
+  read -r v at 2>/dev/null < "$1" && [[ "$v" =~ ^[0-9]+$ ]] && (( v < GOOD_AT )) && poll=$POLL_LOW
   if [[ -n "$HAVE_STAT" ]]; then
-    mtime_of "$1"; [[ -n "$MT" ]] && (( MT > now - POLL ))
+    mtime_of "$1"; [[ -n "$MT" ]] && (( MT > now - poll ))
   else
-    [[ -n "$(find "$1" -maxdepth 0 -newermt "-$POLL seconds" 2>/dev/null)" ]]
+    [[ -n "$(find "$1" -maxdepth 0 -newermt "-$poll seconds" 2>/dev/null)" ]]
   fi
 }
 polled_usage() { polled_usage_v "$1"; [[ -n "$PU_V" ]] && echo "$PU_V $PU_AT"; }
@@ -187,13 +191,21 @@ polled_usage_v() {
      && { mkdir "$lock" 2>/dev/null \
           || { [[ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]] \
                && rm -rf "$lock" && mkdir "$lock" 2>/dev/null; }; }; then
-    python3 -I - "$HOME/.claude-$1/.credentials.json" "$cache" "$POLL" "$BACKOFF" <<'PY' 2>/dev/null
-import json, os, sys, time, urllib.request
-cache, poll, backoff = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+    python3 -I - "$HOME/.claude-$1/.credentials.json" "$cache" "$BACKOFF" "${TOKENBATON_USAGE_URL:-https://api.anthropic.com/api/oauth/usage}" <<'PY' 2>/dev/null
+import json, os, re, sys, time, urllib.request
+from datetime import datetime
+cache, backoff, url = sys.argv[2], int(sys.argv[3]), sys.argv[4]
+def put(path, text):
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w") as f: f.write(text)
+    os.replace(tmp, path)
+def reset(w):
+    v = w.get("resets_at")
+    return datetime.fromisoformat(re.sub(r"\.\d+", "", v).replace("Z", "+00:00")).timestamp() if v else 0
 now = time.time()
 try:
     tok = json.load(open(sys.argv[1]))["claudeAiOauth"]["accessToken"]
-    req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
+    req = urllib.request.Request(url.replace("{n}", cache.rsplit(".", 1)[1]), headers={
         "Authorization": "Bearer " + tok, "anthropic-beta": "oauth-2025-04-20"})
     d = json.load(urllib.request.urlopen(req, timeout=8))
     # The 5-hour and 7-day meters, every row of limits[] that isn't tied to one
@@ -202,15 +214,23 @@ try:
     pct += [r.get("percent") or 0 for r in d.get("limits") or []
             if r.get("is_active") or not ((r.get("scope") or {}).get("model"))]
     line = "%d %d\n" % (max(pct), now)
-except Exception:
+except Exception as e:
     # Keep the last figure and its age; only the next fetch waits for the back-off.
-    tmp = "%s.retry.%d.tmp" % (cache, os.getpid())
-    with open(tmp, "w") as f: f.write("%d\n" % (now + backoff))
-    os.replace(tmp, cache + ".retry")
+    k = after = 0
+    if getattr(e, "code", 0) == 429:
+        try: k = int(open(cache + ".retry").read().split()[1])
+        except (OSError, ValueError, IndexError): pass
+        k += 1
+        try: after = min(3600, int(e.headers.get("Retry-After") or 0))
+        except ValueError: pass
+    put(cache + ".retry", "%d\n%d\n" % (now + max(after, min(900, backoff * 2 ** max(0, min(k, 9) - 1))), k))
     sys.exit(0)
-tmp = "%s.%d.tmp" % (cache, os.getpid())
-with open(tmp, "w") as f: f.write(line)
-os.replace(tmp, cache)
+put(cache, line)
+try:
+    w5, w7 = d.get("five_hour") or {}, d.get("seven_day") or {}
+    put(cache + ".win", "%d %d %d %d %d\n" % (round(w5.get("utilization") or 0), reset(w5),
+                                              round(w7.get("utilization") or 0), reset(w7), now))
+except (ValueError, TypeError, AttributeError): pass
 try: os.unlink(cache + ".retry")
 except OSError: pass
 PY

@@ -57,6 +57,9 @@ PRIME_DELAY_MIN = float(os.environ.get("TOKENBATON_PRIME_DELAY_MIN") or 5)
 PRIME_DELAY_MAX = float(os.environ.get("TOKENBATON_PRIME_DELAY_MAX") or 45)
 PRIME_TIMEOUT = float(os.environ.get("TOKENBATON_PRIME_TIMEOUT") or 120)
 USAGE_URL = os.environ.get("TOKENBATON_USAGE_URL") or "https://api.anthropic.com/api/oauth/usage"
+USAGE_FRESH = 240      # prime takes figures up to this old (s) from the windows' own checks instead of asking again
+USAGE_BACKOFF = 300    # as bin/tokenbaton's BACKOFF: doubled by each further HTTP 429 in a row, up to
+USAGE_BACKOFF_MAX = 900
 
 
 # ---------------------------------------------------------------- profiles
@@ -459,10 +462,76 @@ def iso_epoch(v):
         return None
 
 
-def fetch_usage(n):
-    """The usage endpoint's five_hour/seven_day for profile n, or (None, why)."""
+def put(path, text):
+    """Replace a small state file; a full disk or a missing folder must not stop prime."""
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def ints(path):
+    try:
+        return [int(x) for x in open(path).read().split()]
+    except (OSError, ValueError):
+        return []
+
+
+def cached_usage(n, max_age):
+    """The last answer about profile n, from any window or prime (used.N.win), if at most max_age s old."""
+    w = ints(os.path.join(ACC, "used.%d.win" % n))
+    if len(w) != 5 or not 0 <= time.time() - w[4] <= max_age:
+        return None
+    return {"five_hour": (w[0], w[1] or None), "seven_day": (w[2], w[3] or None), "at": w[4]}
+
+
+def fetch_usage(n, max_age=0):
+    """The usage endpoint's five_hour/seven_day for profile n and when they were read ("at"), or (None, why).
+    One answer, one lock and one back-off per account, shared with every window (bin/tokenbaton, polled_usage_v)."""
+    os.makedirs(ACC, exist_ok=True)
+    lock = os.path.join(ACC, "used.%d.lock" % n)
+    end = time.time() + 10
+    while True:
+        u = cached_usage(n, max_age)
+        if u:
+            return u, None
+        due = (ints(os.path.join(ACC, "used.%d.retry" % n)) or [0])[0]
+        if due > time.time():
+            last = cached_usage(n, 86400)
+            return None, "usage endpoint backing off, asked again %s%s" % (
+                rel(due, time.time()), "; last figures %d min old" % ((time.time() - last["at"]) // 60) if last else "")
+        try:
+            os.mkdir(lock)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(lock) > 60:      # left by a window that died
+                    os.rmdir(lock)
+                    continue
+            except OSError:
+                pass
+            if time.time() > end:
+                return None, "another usage check is still running"
+            time.sleep(0.2)
+        except OSError as e:
+            return None, "no usage cache (%s)" % type(e).__name__
+    try:
+        return ask_usage(n)
+    finally:
+        try:
+            os.rmdir(lock)
+        except OSError:
+            pass
+
+
+def ask_usage(n):
+    """Ask the endpoint and keep the answer, or the back-off, for everyone (the caller holds used.N.lock)."""
     import urllib.request
     import urllib.error
+    cache = os.path.join(ACC, "used.%d" % n)
     tok = read_oauth(n).get("accessToken")
     if not tok:
         return None, "no access token"
@@ -471,24 +540,49 @@ def fetch_usage(n):
     try:
         d = json.load(urllib.request.urlopen(req, timeout=15))
     except urllib.error.HTTPError as e:
+        k = after = 0
+        if e.code == 429:
+            k = ((ints(cache + ".retry") + [0, 0])[1]) + 1
+            try:
+                after = min(3600, int(e.headers.get("Retry-After") or 0))
+            except ValueError:
+                pass
+        wait = max(after, min(USAGE_BACKOFF_MAX, USAGE_BACKOFF * 2 ** max(0, min(k, 9) - 1)))
+        put(cache + ".retry", "%d\n%d\n" % (time.time() + wait, k))
         return None, "usage endpoint HTTP %d" % e.code
     except (OSError, ValueError) as e:
+        put(cache + ".retry", "%d\n0\n" % (time.time() + USAGE_BACKOFF))
         return None, "usage endpoint unreachable (%s)" % type(e).__name__
     out = {}
     for k in ("five_hour", "seven_day"):
         w = d.get(k) or {}
         out[k] = (round(w.get("utilization") or 0), iso_epoch(w.get("resets_at")))
+    out["at"] = int(time.time())
+    # used.N: the highest meter that isn't tied to one model, as the windows' own check counts it
+    pct = [(d.get(k) or {}).get("utilization") or 0 for k in ("five_hour", "seven_day")]
+    pct += [r.get("percent") or 0 for r in d.get("limits") or []
+            if r.get("is_active") or not ((r.get("scope") or {}).get("model"))]
+    put(cache, "%d %d\n" % (max(pct), out["at"]))
+    put(cache + ".win", "%d %d %d %d %d\n" % (out["five_hour"][0], out["five_hour"][1] or 0,
+                                              out["seven_day"][0], out["seven_day"][1] or 0, out["at"]))
+    try:
+        os.unlink(cache + ".retry")
+    except OSError:
+        pass
     return out, None
 
 
 def save_live(n, u):
-    """Record the endpoint's figures where status and the switcher read them."""
+    """Record the endpoint's figures where status and the switcher read them, with the time they were read;
+    newer ones from a status line stay."""
     (p5, r5), (p7, r7) = u["five_hour"], u["seven_day"]
     path = os.path.join(ACC, "live.%d" % n)
+    if (ints(path) + [0] * 5)[4] > u["at"]:
+        return
     tmp = "%s.%d.tmp" % (path, os.getpid())
     try:
         with open(tmp, "w") as f:
-            f.write("%d %d %d %d %d\n" % (p5, r5 or 0, p7, r7 or 0, time.time()))
+            f.write("%d %d %d %d %d\n" % (p5, r5 or 0, p7, r7 or 0, u["at"]))
         os.replace(tmp, path)
     except OSError:
         pass
@@ -576,11 +670,14 @@ def cmd_prime(args):
                 failed |= ok is False
                 print("%s  -> skipped: %s" % (head, detail))
                 continue
-        u, why = fetch_usage(n)
+        u, why = fetch_usage(n, USAGE_FRESH)
+        idle = [names[k] for k in names if u[k][1] is None] if u else []
+        if idle and u["at"] < now and prime_due(n, now, dry) <= time.time():
+            u, why = fetch_usage(n)       # about to send a message: only on figures read just now
+            idle = [names[k] for k in names if u[k][1] is None] if u else []
         if u is None:
             print("%s  -> skipped: %s" % (head, why))
             continue
-        idle = [names[k] for k in names if u[k][1] is None]
         if not idle:
             save_live(n, u)
             prime_clear(n)
@@ -603,8 +700,9 @@ def cmd_prime(args):
         after = None
         for _ in range(3):
             time.sleep(5)
-            after, _why = fetch_usage(n)
-            if after and all(after[k][1] for k in names):
+            got, _why = fetch_usage(n)
+            after = got or after
+            if got is None or all(got[k][1] for k in names):
                 break
         if after:
             save_live(n, after)
