@@ -3974,6 +3974,18 @@ function askOpenNow(q, it) {      // an ask's state as askHTML reads it: answere
 const labS = () => D.decisions ? [...D.decisions.items, ...(D.decisions.later || []).map(x => Object.assign({_later: 1}, x))] : null;
 const LAB_GAP = 60000;            // a reply's cards reach the server's tray within a poll or two; until then the tray shows this page's copy
 const labFresh = it => !!it?.doneAt && Date.now() - it.doneAt < LAB_GAP;
+// an exit approved while its session worked or its job ran: the card says "approved: exits when …" until the server has run
+// it, or gave it back to the tray with the reason
+const EXIT_WAIT = /^approved: exits/;
+function exitSettle(c, sx, S) {
+  if (!EXIT_WAIT.test(c.done || "")) return;
+  const x = S?.find(x => x.kind === "approval" && !x.retired && decSame(x.card || {}, c));
+  if (sx?.status === "executed") c.done = "sent /exit";
+  else if (sx?.status === "dismissed") { c.done = ""; c.dismissed = true; }
+  else if (sx?.status === "expired") c.done = "";
+  else if (sx?.status === "failed") { c.done = ""; c.stale = named(sx.line); }
+  else if (x && !x.waiting && x.held && x.heldt > (c.wt || 0)) { c.done = ""; c.stale = x.held; }
+}
 function labInfo(c, mi, it, S) {  // {head, st, cls, due}: cls open (waits on you), busy (on its way), done (muted). S: the server's tray items (null: not loaded yet)
   if (c.do === "ask") {
     const head = "ask: " + named(c.title || c.q || ""), {qst, closed} = askOpenNow(c, it);
@@ -3989,6 +4001,7 @@ function labInfo(c, mi, it, S) {  // {head, st, cls, due}: cls open (waits on yo
   const head = (LAB_VERB[c.do] || c.do) + (c.do === "key" ? " " + c.key : "") + (t ? " → " + named(t) : "");
   if (c.invalid) return {head, st: "couldn't run", more: "couldn't run: " + named(c.invalid), cls: "done bad"};
   const sx = c.item && typeof DS !== "undefined" ? (DS.want.add(c.item), DS.refs.get(c.item)) : null;   // the decision store's word on this version
+  if (c.do === "exit") exitSettle(c, sx, S);
   if (sx?.status === "superseded") return {head, st: sx.replaced_by ? "replaced by " + sx.replaced_by : "superseded", more: named(sx.line), cls: "done"};
   if (sx?.status === "retracted") return {head, st: "retracted", more: named(sx.line), cls: "done"};
   if (sx?.status === "expired" && !c.done) return {head, st: "expired", more: named(sx.line), cls: "done"};
@@ -4004,6 +4017,7 @@ function labInfo(c, mi, it, S) {  // {head, st, cls, due}: cls open (waits on yo
   if (c.stale) return {head, st: "failed: " + c.stale, cls: "open bad"};
   const held = S?.find(x => x.kind === "approval" && !x.retired && decSame(x.card || {}, c));
   if (held?._later) return {head, st: "snoozed", cls: "done"};
+  if (held?.waiting) return {head, st: held.waiting, cls: "busy"};
   const blk = held ? held.blocked : !S || labFresh(it) ? cardBlk(c) : "";
   if (blk) return {head, st: "blocked", more: "blocked: " + named(blk), cls: "done bad"};
   if (S && !held && !labFresh(it)) return {head, st: "no longer waiting", cls: "done"};   // handled on another page, or expired
@@ -4365,7 +4379,7 @@ async function copApproveAll(mi, allBtn) {
     if (r.dup) { if (c.done === "approved · queued") c.done = r.done ? r.done + " (already run)" : "already approved"; redraw(); return; }   // an earlier request ran it
     if (r.error) { c.done = ""; c.stale = r.error; }
     else {
-      c.done = r.done + (c.moved || "");
+      c.done = r.done + (r.waits ? "" : c.moved || ""); if (r.waits) c.wt = r.wt;
       if (c.do === "draft") draftDrop(c.to);
       if (c.do === "send") draftSent(c.to, c.text);
       if (c.do === "new" && r.id) pendingNew.push(c.newid = r.id);   // logged by the server with the batch
@@ -4437,7 +4451,7 @@ async function copApprove(mi, ci, btn, pick) {
     }
     else if (c.do === "archive" || c.do === "unarchive") { await archive(c.to, c.do === "archive"); c.done = c.do === "archive" ? "archived" : "unarchived"; }
     else if (c.do === "new") { const j = await api("/api/new", Object.assign({dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}, c.name ? {name: c.name} : {}, c.group ? {group: c.group} : {}, c.track ? {track: c.track} : {}, c.worktree ? {worktree: true} : {}, c.harness ? {harness: c.harness} : {}, c.account ? {account: c.account} : {}, c.model ? {model: c.model} : {}, c.again ? {again: true} : {}, K)); if (j.id) pendingNew.push(c.newid = j.id); setTimeout(poll, 600); c.done = (j.done || "started") + dupNote(j); }
-    else if (c.do === "exit") { const j = await api("/api/exit", Object.assign({id: c.to}, K)); c.done = (j.done || "sent /exit") + dupNote(j); }
+    else if (c.do === "exit") { const j = await api("/api/exit", Object.assign({id: c.to}, K)); c.done = (j.done || "sent /exit") + dupNote(j); if (j.waits) c.wt = j.wt; }
     else if (c.do === "open" && c.kind) {
       if (ws.mode !== "term") setMode("term");
       const pt = c.ptab ? pcopOpenTab(c) : null, tab = pt ? "" : c.tab || "";      // a project copilot: the tab the server let it name
@@ -4483,7 +4497,7 @@ async function copApprove(mi, ci, btn, pick) {
       }
       if (c.op !== "create" && c.op !== "show" && ws.tabs.some(t => t.id === cur)) switchTab(cur);
     }
-    if (moved && c.done) c.done += moved;
+    if (moved && c.done && !EXIT_WAIT.test(c.done)) c.done += moved;
     copLogCard("approve", c);
   } catch (e) {
     if (soon && c.done === soon) c.done = "";
@@ -4512,13 +4526,13 @@ const decSame = (c, a) => c.wake ? a.wake === c.wake && a.wi === c.wi : a.do ===
 function decChatDone(x) {
   const I = COP.items; if (!I || (x.kind !== "approval" && x.kind !== "question")) return false;
   for (const it of I) for (const a of it.acts || []) {
-    if (x.kind === "approval" ? a.do !== "ask" && !a.q && decSame(x.card || {}, a) && (a.done || a.dismissed || a.invalid)
+    if (x.kind === "approval" ? a.do !== "ask" && !a.q && decSame(x.card || {}, a) && (a.done && !EXIT_WAIT.test(a.done) || a.dismissed || a.invalid)   // an exit approved early stays, saying what it waits for
       : a.do === "ask" && a.q === x.q && (a.answered || a.qdismissed || askState(a))) return true;
   }
   return x.kind === "question" && !!COP.qst[x.q + "@" + x.t];
 }
 const decAt = x => { const s = byId(x.to); return named(s?.label || s?.title || x.src || x.to); };
-const decLive = () => decItems().filter(x => !x.retired && !x.blocked);     // a blocked card waits on nobody
+const decLive = () => decItems().filter(x => !x.retired && !x.blocked && !x.waiting);     // a blocked card, or an approved one waiting for its session, waits on nobody
 // a session's prompt as what it would do: "Bash command: X. Do you want to proceed?" reads "Run X?"
 const decAsk = x => { const q = String(x.question || x.title || ""), m = q.match(/^Bash command: (.*?)\.? Do you want to proceed\?$/); return named(m ? `Run ${m[1]}?` : x.title || q); };
 // the next thing waiting on you, in one line: a session's prompt first, then questions, then approvals
@@ -4564,7 +4578,7 @@ function decItemHTML(x, snoozed) {
   if (x.retired) return `<div class="deci retired" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="decret">${esc(x.retired.reason || "retired by the copilot")}</div></div>`;
   if (snoozed) return `<div class="deci later" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="deca"><button class="btn" data-dec="unsnooze" title="Bring it back now">Unsnooze</button><span class="sp"></span>${tail}</div></div>`;
   let body = x.replaces && x.diff ? `<div class="decc decdiff" title="${esc(x.diff)}">replaces ${esc(x.replaces)}: ${esc(named(x.diff))}</div>` : "", main = "";
-  if (x.held) body += `<div class="decc decheld" title="It was auto-approved, but it didn't run">didn't run by itself: ${esc(named(x.held))}</div>`;
+  if (x.held) body += `<div class="decc decheld" title="${x.heldt ? "You approved it, but something changed before it could run" : "It was auto-approved, but it didn't run"}">didn't run by itself: ${esc(named(x.held))}</div>`;
   if (x.failed) body += `<div class="decblk decfailed" role="status"><b>failed</b>: ${esc(named(x.failed))}</div>`;
   const ed = DEC.edit.has(x.id), E = DEC.ed[x.id] ||= {};
   const edbar = `<div class="deca"><button class="btn pri" data-dec="save" title="Save your edit">Save</button><button class="btn" data-dec="cancel" title="Drop the edit">Cancel</button></div>`;
@@ -4585,8 +4599,9 @@ function decItemHTML(x, snoozed) {
         : `<details class="decmore"${DEC.x.has(x.id) ? " open" : ""}><summary data-dec="x" title="Show all of it">${esc(decTr(named(tx), 140))}</summary><div class="decx">${esc(named(tx))}</div></details>`)
       + decCardMeta(c)
       + (c.why ? `<div class="decc" title="${esc(named(c.why))}">${esc(named(c.why))}</div>` : "")
-      + (x.blocked ? `<div class="decblk" role="status"><b>blocked</b>: ${esc(named(x.blocked))}</div>` : "");
-    main = x.blocked ? "" : `<button class="btn pri" data-dec="approve" title="${x.failed ? "Try it again" : "Approve the copilot's proposal"}: ${esc(named(x.what || c.do))}">${x.failed ? "Send again" : "Approve"}</button>`;
+      + (x.blocked ? `<div class="decblk" role="status"><b>blocked</b>: ${esc(named(x.blocked))}</div>` : "")
+      + (x.waiting ? `<div class="decblk" role="status">${esc(x.waiting)}</div>` : x.waits ? `<div class="decc decwaits" role="status">${esc(x.waits)}</div>` : "");
+    main = x.blocked || x.waiting ? "" : `<button class="btn pri" data-dec="approve" title="${x.failed ? "Try it again" : "Approve the copilot's proposal"}: ${esc(named(x.what || c.do))}">${x.failed ? "Send again" : "Approve"}</button>`;
   } else if (z === "choice") {                   // quoted from its final message: answered in the session, or through the copilot's ask
     body += `<div class="decc">${esc(decAt(x))} ended its turn with this choice for you.</div>`
       + ((x.options || []).length ? `<ul class="decq">${x.options.map(([k, l]) => `<li${k && k === x.rec ? ' class="rec"' : ""}>${k ? `<b>${esc(k)}</b>` : ""}<span>${esc(named(l))}${k && k === x.rec ? ` <span class="decrb">Recommended</span>` : ""}</span></li>`).join("")}</ul>` : "");
@@ -4597,16 +4612,16 @@ function decItemHTML(x, snoozed) {
       + `<div class="decol">${(x.options || []).map(([k, l]) => `<button class="decb${k === rec ? " rec" : ""}" data-dec="key" data-k="${esc(k)}" title="Press ${esc(k)} in that session${k === rec ? " (recommended)" : ""}"><span class="dbl">${esc(l || k)}${k === rec ? `<span class="decrb">Recommended</span>` : ""}</span></button>`).join("")}</div>`;
     main = x.to ? `<button class="btn" data-dec="go" title="Open that session">Open</button>` : "";
   }
-  const snz = x.blocked ? "" : `<button class="lnk" data-dec="snooze" data-until="1h" title="Hide it for an hour">Snooze 1 h</button><button class="lnk" data-dec="snooze" data-until="tomorrow" title="Hide it until 08:00 tomorrow">Until tomorrow</button>`;
-  return `<div class="deci${z === "approval" ? " card" : ""}${x.blocked ? " blocked" : ""}" data-id="${esc(x.id)}" data-kind="${z}">${head}${body}<div class="deca">${main}<span class="sp"></span>${elnk}${snz}${tail}</div></div>`;
+  const snz = x.blocked || x.waiting ? "" : `<button class="lnk" data-dec="snooze" data-until="1h" title="Hide it for an hour">Snooze 1 h</button><button class="lnk" data-dec="snooze" data-until="tomorrow" title="Hide it until 08:00 tomorrow">Until tomorrow</button>`;
+  return `<div class="deci${z === "approval" ? " card" : ""}${x.blocked || x.waiting ? " blocked" : ""}" data-id="${esc(x.id)}" data-kind="${z}">${head}${body}<div class="deca">${main}<span class="sp"></span>${elnk}${snz}${tail}</div></div>`;
 }
 const DEC_G = [["session", "Sessions needing you"], ["choice", "Choices sessions put to you"], ["question", "Questions"], ["approval", "Approvals"]];
-const decRecN = items => items.filter(x => !x.retired && !DEC.edit.has(x.id) && (x.kind === "approval" && x.batch && !x.blocked && !x.failed) || (x.kind === "question" && askRec(x) >= 0)).length;
+const decRecN = items => items.filter(x => !x.retired && !DEC.edit.has(x.id) && (x.kind === "approval" && x.batch && !x.blocked && !x.waiting && !x.failed) || (x.kind === "question" && askRec(x) >= 0)).length;
 function decHTML(mode) {
   const items = decItems(), later = (decD().later || []).filter(x => !DEC.ung.has(x.id)), cop = mode === "cop", nr = decRecN(items);
   if (cop && !items.length && !later.length) return "";
   const all = nr ? `<button class="btn pri" data-dec="all" title="Approve every proposal that can run in one go and answer every question with its recommended option">Approve all recommended · ${nr}</button>` : "";
-  const live = items.filter(x => !x.retired && !x.blocked).length;
+  const live = items.filter(x => !x.retired && !x.blocked && !x.waiting).length;
   let h = `<div class="cth trbar dech">${cop ? "" : `<b>Decisions</b><span class="small">${live ? live + " waiting" : "none waiting"}</span>`}<span class="sp"></span>${all}</div>`;
   h += !items.length ? `<div class="decempty">Nothing is waiting on you.</div>`
     : DEC_G.map(([k, t]) => { const L = items.filter(x => x.kind === k); return L.length ? `<div class="decg" data-kind="${k}">${L.map(x => decItemHTML(x)).join("")}</div>` : ""; }).join("");
@@ -4689,7 +4704,8 @@ async function decApproveBatch(its) {         // one /api/copilot/batch request 
     const x = idx[r.i]; if (!x || got.has(r.i)) return; got.add(r.i);
     const l = COP.items && decFindCard(x), a = l?.c;
     if (r.error) { if (a && !a.done) { a.stale = r.error; COP.v++; } decFail(x, r.error); return; }     // the reply's label says why
-    if (a && !a.done) { a.done = r.dup ? (r.done ? r.done + " (already run)" : "already approved") : r.done + (batch[r.i].moved || ""); copRedraw(l.mi); }
+    if (a && !a.done) { a.done = r.dup ? (r.done ? r.done + " (already run)" : "already approved") : r.done + (r.waits ? "" : batch[r.i].moved || ""); if (r.waits) a.wt = r.wt; copRedraw(l.mi); }
+    if (r.waits) { const y = decD().items.find(y => y.id === x.id); if (y) { y.waiting = r.done; delete y.waits; } DEC.gone.delete(x.id); DEC.v++; decDraw(); }   // it stays in the tray, saying what it waits for
     const c = x.card;
     if (!r.dup && c.do === "draft") draftDrop(c.to);
     if (!r.dup && c.do === "send") draftSent(c.to, c.text);
@@ -4772,7 +4788,7 @@ async function decSave(x, row) {
   DEC.v++; decDraw();
 }
 async function decApproveAll() {
-  const L = decItems().filter(x => !x.retired && !DEC.edit.has(x.id)), ap = L.filter(x => x.kind === "approval" && x.batch && !x.blocked && !x.failed), qs = L.filter(x => x.kind === "question" && askRec(x) >= 0);
+  const L = decItems().filter(x => !x.retired && !DEC.edit.has(x.id)), ap = L.filter(x => x.kind === "approval" && x.batch && !x.blocked && !x.waiting && !x.failed), qs = L.filter(x => x.kind === "question" && askRec(x) >= 0);
   if (!ap.length && !qs.length) return;
   [...ap, ...qs].forEach(x => DEC.gone.set(x.id, Date.now())); DEC.v++; decDraw();          // all gone in the click's frame
   // this page's own items (a reply the server doesn't hold yet): that reply's own approve-all, one batch per reply

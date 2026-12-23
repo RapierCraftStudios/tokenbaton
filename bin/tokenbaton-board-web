@@ -4510,6 +4510,146 @@ def exit_session(pid):
     return "sent " + harness.get(getattr(s, "harness", None)).exit_cmd
 
 
+# ── an exit card approved too early (audit 2026-12-22, item 14: one card refused 4 times in 2 s with "it is waiting on its
+# own job", and each refusal took it out of the tray). While the session works or waits on its own job, the owner's
+# approval is kept (on disk, with the tray's state) and /exit goes in once that is over: the session has been idle for
+# EXIT_SETTLE_S (a finished job starts a turn of its own first), it is the same session, nothing was sent to it since, it
+# put no choice to the owner, and every check of exit_block passes at that moment. Anything else gives the card back to
+# the tray with the reason; it is never run on a guess. Only the owner's approval waits, never an automatic one. ──
+EXIT_WAITS = {"job": "its job is done", "busy": "its turn is over"}
+EXIT_SETTLE_S = float(os.environ.get("TOKENBATON_EXIT_SETTLE_S") or 10)
+EXIT_TICK_S = 2.0
+_exit_idle = {}                       # tray item id -> since when its session has been seen idle
+
+
+def exit_wait_said(on):
+    """what an approved card says while it waits (the page reads the leading words and the '…')"""
+    return f"approved: exits when {EXIT_WAITS.get(on, EXIT_WAITS['job'])}…"
+
+
+def exit_hold(pid, ref):
+    """the owner approves an exit card its session can't take right now. Working, or on its own job: the approval is kept,
+    returns what the card says. A prompt or text in its box needs the owner first: raises, and the card stays in the tray
+    (nothing was claimed). None: nothing to wait for, or not a tray card: it runs, or is refused, as ever"""
+    it = ds().get(ref) if ref else None
+    b = (it or {}).get("body") or {}
+    if not it or it["kind"] != "card" or it["status"] != "pending" or b.get("do") != "exit" or b.get("q") \
+            or str(b.get("to") or "") != pid or dec_who()[0] != "owner":
+        return None
+    s = find(pid)
+    why = exit_transient(pid, s) if s else ""
+    if not why:
+        return None
+    if g := dec_guard_card(it["id"]):
+        raise ValueError("not run: " + g)
+    if s.state not in EXIT_WAITS:
+        raise ValueError("not ending it: " + why)
+    w = {"t": time.time(), "to": pid, "on": s.state, "ident": card_ident(pid)}
+
+    def keep(st):
+        st["exitwait"][it["id"]] = w
+        st["exitheld"].pop(it["id"], None)
+    dec_state(keep)
+    _exit_idle.pop(it["id"], None)
+    _dec_cache["key"] = None
+    print(f"exit: {it['id']} ({pid}) approved while {why}: waits", flush=True)
+    return {"done": exit_wait_said(s.state), "waits": True, "wt": w["t"]}
+
+
+def exit_wait_of(ref):
+    """(item id, its kept approval) for a card's run-once id or item id; ("", None) when none waits"""
+    W = dec_state()["exitwait"]
+    it = ds().get(ref) if W and ref else None
+    return (it["id"], W[it["id"]]) if it and it["id"] in W else ("", None)
+
+
+def exit_wait_end(iid, why=""):
+    """the approval is used up, or (why) the card goes back to the owner with the reason"""
+    def upd(st):
+        st["exitwait"].pop(iid, None)
+        if why:
+            st["exitheld"][iid] = {"t": time.time(), "why": why}
+    dec_state(upd)
+    _exit_idle.pop(iid, None)
+    _dec_cache["key"] = None
+    if why:
+        print(f"exit: {iid} back to the tray: {why}", flush=True)
+
+
+def exit_wait_why(w, s):
+    """why the exit approved at w["t"] must not go in by itself any more ('' when it may), the session being idle"""
+    if why := pane_mismatch(s.id, w.get("ident")):
+        return why
+    path = transcript_path(session_id_for(s.id) or "")
+    # a job's own report arrives as a user turn too, in a tag of Claude Code's
+    if _touch.get(s.id, 0) > w["t"] or any(x["k"] == "you" and (x["ts"] or 0) > w["t"] and not x["t"].lstrip().startswith("<")
+                                           for x in (task_turns(path) if path else [])):
+        return "something was sent to it after you approved"
+    if getattr(s, "stuck", ""):
+        return "its job stopped without reporting back"
+    if ds().pending(kind="choice", session=s.id):
+        return "it ended its turn with a choice for you"
+    return exit_block(s.id, s)
+
+
+def exit_wait_one(iid, w, now):
+    it = ds().get(iid)
+    if it and it["status"] == "superseded":        # the copilot proposed the same exit again: the approval goes with it
+        n = ds().get(it["replaced_by"])
+        if n and n["status"] == "pending" and n["body"].get("do") == "exit" and n["body"].get("to") == w["to"]:
+            def move(st):
+                st["exitwait"].pop(iid, None)
+                st["exitwait"][n["id"]] = w
+            dec_state(move)
+            _dec_cache["key"] = None
+            return
+    if not it or it["status"] != "pending":        # dismissed, retracted, expired: nothing to run
+        return exit_wait_end(iid)
+    s = session_peek(w["to"]) or find(w["to"])
+    if not s or s.state != "idle":                 # gone: the tray closes the card once tmux says so
+        _exit_idle.pop(iid, None)
+        return
+    if now - _exit_idle.setdefault(iid, now) < EXIT_SETTLE_S:
+        return
+    s = find(w["to"])                              # everything from here on looks at the pane as it is now
+    if not s or s.state != "idle":
+        _exit_idle.pop(iid, None)
+        return
+    if why := exit_wait_why(w, s):
+        if why in EXIT_TRANSIENT.values():
+            _exit_idle.pop(iid, None)
+            return
+        return exit_wait_end(iid, why)
+    try:
+        with dec_as("owner", "approve"):
+            res, _ = card_run_once(card_cid(it["body"]) or iid, lambda: {"done": exit_session(w["to"])}, item=iid)
+        if isinstance(w.get("wake"), int) and isinstance(w.get("wi"), int):
+            auto_mark(w["wake"], w["wi"], claim_done(res))
+        print(f"exit: {iid} ({w['to']}): {claim_done(res)}", flush=True)
+    except BatonStopping:                          # it still waits after the restart
+        return
+    except ValueError as ex:                       # recorded as failed; the copilot is woken with the reason
+        print(f"exit: {iid} ({w['to']}): {ex}", flush=True)
+    exit_wait_end(iid)
+
+
+def exit_wait_tick(now=None):
+    for iid, w in list(dec_state()["exitwait"].items()):
+        try:
+            exit_wait_one(iid, w, now or time.time())
+        except Exception as ex:                    # noqa: BLE001  one card never stops the others
+            print(f"exit: {iid}: {ex}", file=sys.stderr, flush=True)
+
+
+def exit_wait_loop():
+    while True:
+        time.sleep(EXIT_TICK_S)
+        try:
+            exit_wait_tick()
+        except Exception as ex:                    # noqa: BLE001
+            print("exit waits:", ex, file=sys.stderr, flush=True)
+
+
 def clear_input(pid, draft=""):
     """empty Claude's input box, however much is in it, and see it empty: end of line, delete to its start, join the line
     above, in small batches with a look after each. C-u takes one line as drawn (a wrapped text has many), and draft is
@@ -5978,7 +6118,12 @@ def cop_log_card(ev, c, wake=None, i=None, turns=None, task=True):
         extra = {"auto": True, "aa": True}
     if ev == "supersede":                          # an ask's option card the owner's own-words answer replaced
         extra = {"reason": FREE_TEXT}
-    cop_log(ev=ev, card=c, **extra)
+    iid = exit_wait_of(str(c.get("item") or "") or card_cid(c, wake, i))[0] if ev == "approve" and c.get("do") == "exit" else ""
+    cop_log(ev=ev, card=c, **extra, **({"kept": True} if iid else {}))
+    if iid:                                        # approved, but it hasn't run: neither the store nor its wake says so yet
+        if isinstance(wake, int) and isinstance(i, int):
+            dec_state(lambda st: st["exitwait"].get(iid, {}).update(wake=wake, wi=i))
+        return
     try:                                           # the store: a dismissal, or a card the page ran itself
         cid = card_cid(c, wake, i) or str(c.get("item") or "")
         if cid and ev == "supersede":
@@ -6027,7 +6172,9 @@ def batch_run(cards, emit):
             cid = card_cid(c.get("card"), c.get("wake"), c.get("wi")) or card_cid(c) or (f"b{bid}" if re.fullmatch(r"[\w.-]+", bid) else "")
             after = None
             try:
-                out, dup = card_run_once(cid, lambda c=c: batch_card(c, seen), item=card_item(c.get("card")))
+                kept = exit_hold(str(c.get("to") or ""), card_item(c.get("card")) or cid) if c.get("do") == "exit" else None
+                out, dup = (kept, False) if kept else \
+                    card_run_once(cid, lambda c=c: batch_card(c, seen), item=card_item(c.get("card")))
                 if dup:                                # already run (another page, tab, retry or auto): nothing again
                     r = {"i": c.get("i"), "dup": True, "done": claim_done(out),
                          **({"id": out["id"]} if isinstance(out, dict) and out.get("id") else {})}
@@ -6054,7 +6201,8 @@ def batch_run(cards, emit):
                 if after:
                     after()
                 if isinstance(c.get("card"), dict):
-                    card = dict(c["card"], done=r["done"] + str(c.get("moved") or ""), **({"newid": r["id"]} if r.get("id") else {}))
+                    card = dict(c["card"], done=r["done"] + ("" if r.get("waits") else str(c.get("moved") or "")),
+                                **({"wt": r["wt"]} if r.get("waits") else {}), **({"newid": r["id"]} if r.get("id") else {}))
                     # a card sent with its copilot context has its task recorded already (batch_card): not again here
                     cop_log_card("approve", card, c.get("wake"), c.get("wi"), turns=log_turns(), task=not c.get("cop"))
             except Exception as ex:                    # noqa: BLE001 — bookkeeping never fails the card
@@ -7138,8 +7286,9 @@ happens. Allowed actions, exactly these:
      sent. A lasting reason (not a git checkout, uncommitted or untracked files, unpushed commits) blocks the card at
      once: ACTIONS and DECISION CHANGES show "BLOCKED: <reason>", it waits on nobody, and proposing it again does
      nothing. For a folder that isn't a git checkout (e.g. ~/Projects) propose archive instead; for uncommitted or
-     unpushed work, have the session commit and push first, or propose archive. A session that is working or has text
-     in its box only waits: approving it later sends /exit once it may.
+     unpushed work, have the session commit and push first, or propose archive. A session that is working or on its own
+     job only waits: once the user approves, baton sends /exit when that is over, unless something was sent to it since.
+     One showing a prompt or with text in its box can't be ended until that is gone.
      Propose it when a session's work is done and pushed (instead of asking the user to close it by hand).
    "open": open that session as a tile ("id"). Or open a panel tile (shown as a tile beside the terminals):
      {"do": "open", "kind": "sketch", "target": "<sketch id>"}    one of your sketches
@@ -8363,7 +8512,9 @@ def cop_actions_section():
             if rec["status"] == "pending" and ask and a.get("gaps"):
                 status += (" · no card and no \"then\" for: " + " | ".join(a["gaps"])
                            + " (picking one runs nothing: re-ask this id with a card or \"then\" for each)")
-            if rec["status"] == "pending" and not ask and (b := exit_tray_blocked(rec["id"])):
+            if rec["status"] == "pending" and rec["id"] in dec_state()["exitwait"]:
+                status += " · APPROVED by the owner: baton sends /exit once its session is done; don't propose it again"
+            elif rec["status"] == "pending" and not ask and (b := exit_tray_blocked(rec["id"])):
                 status += f" · BLOCKED: {b} ({EXIT_BLOCKED_HINT})"
         elif a.get("invalid"):                          # never reached the owner's tray: nothing waits on them
             status = f"couldn't run: {a['invalid']} (never in the owner's Decisions tray)"
@@ -9085,6 +9236,7 @@ def dec_state(mut=None):
         except (OSError, ValueError):
             st = {}
         st.setdefault("snooze", {}); st.setdefault("hide", {}); st.setdefault("edits", {}); st.setdefault("retired", {})
+        st.setdefault("exitwait", {}); st.setdefault("exitheld", {})     # exit cards approved early, and those given back
         if mut:
             mut(st)
             now = time.time()
@@ -9092,6 +9244,7 @@ def dec_state(mut=None):
             st["hide"] = {k: v for k, v in st["hide"].items() if now - v < 7 * 86400}
             st["edits"] = {k: v for k, v in st["edits"].items() if now - v.get("t", 0) < 2 * 86400}
             st["retired"] = {k: v for k, v in st["retired"].items() if now - v.get("t", 0) < 2 * 86400}
+            st["exitheld"] = {k: v for k, v in st["exitheld"].items() if now - v.get("t", 0) < 2 * 86400}
             os.makedirs(COP_DIR, exist_ok=True)
             with open(DEC_F + ".tmp", "w") as f:
                 json.dump(st, f)
@@ -9912,7 +10065,7 @@ def dec_apply_line(d, S, chains=None, ren=None):
             ren["c:" + hashlib.sha1(repr((round(ch["first"], 3),) + k).encode()).hexdigest()[:10]] = ch["vid"]
         dec_raise_turn(t, acts, cop=d.get("cop", ""))
         n += len(acts)
-    elif ev in ("approve", "dismiss") and isinstance(d.get("card"), dict):
+    elif ev in ("approve", "dismiss") and isinstance(d.get("card"), dict) and not d.get("kept"):   # kept: an exit approved early, not run yet
         c = d["card"]
         it = S.get(card_cid(c)) if card_cid(c) else None
         if it is None:
@@ -10085,6 +10238,7 @@ def _decisions_build(sessions_now, now):
     key = (S.seq(), _dec_mt(COP_Q_F), _dec_mt(DEC_F), _dec_mt(AUTO_FEED_F), _dec_mt(PCOP_F), asking, alive, closed, shelved,
            watches_active(),                          # an unwatch card's watch ended
            _exit_git_v[0],                            # an exit card's folder turned clean and pushed, or not
+           tuple(exit_transient(p, live[p]) if p in live else "" for p in _dec_cache.get("exits", ())),   # …its session's job ended
            int(now // 60),                            # a minute bucket: snoozes end and cards expire on time
            int(now // 5) if _dec_cache.get("retiring") else 0)     # a struck item leaves a minute after it was struck
     c = _dec_cache
@@ -10134,7 +10288,8 @@ def _decisions_build(sessions_now, now):
             card.update(wake=wid, wi=wi)
             held = str(wa.get("why_not") or "") if wa.get("dec") else ""      # auto-approved, but it didn't run: back here
         if pend and now - t > DEC_CARD_WINDOW:
-            dec_note(iid, "expired", by="system", how="day", reason="nobody answered it for a day")
+            dec_note(iid, "expired", by="system", how="day", reason="approved, but its session never got done in a day"
+                     if iid in st["exitwait"] else "nobody answered it for a day")
             continue
         if pend and to in gone:
             dec_note(iid, "expired", by="system", how="session gone", reason="its session is gone")
@@ -10165,8 +10320,14 @@ def _decisions_build(sessions_now, now):
             d_ = cwds.get(to, {}).get("cwd", "")
             b_ = exit_git(d_) if d_ else None        # the cache only: a stale look is refreshed in the background
             b_ = a.get("blocked", "") if b_ is None else b_
-            card.pop("blocked", None)
-            if b_:
+            card.pop("blocked", None); card.pop("waits", None)
+            if w_ := st["exitwait"].get(iid):        # approved already: it waits for its session, not for the owner
+                it["waiting"] = exit_wait_said(w_.get("on"))
+            elif s and not b_ and (tr := exit_transient(to, s)):
+                it["waits"] = f"{tr}: once you approve, it exits when {EXIT_WAITS[s.state]}" if s.state in EXIT_WAITS else f"not yet: {tr}"
+            if (h_ := st["exitheld"].get(iid)) and not w_ and not b_:
+                it.update(held=str(h_.get("why") or "")[:160], heldt=h_["t"])
+            if b_ and not w_:
                 it["blocked"] = card["blocked"] = b_
                 exit_blocked_note(iid, x, b_)
         if not pend:                                   # struck through: replaced or retracted, it can't be approved
@@ -10234,8 +10395,9 @@ def _decisions_build(sessions_now, now):
             later.append({**it, "until": u})
         else:
             vis.append(it)
-    val = {"items": vis, "later": later, "n": len([x for x in vis if not x.get("retired") and not x.get("blocked")])}
+    val = {"items": vis, "later": later, "n": len([x for x in vis if not x.get("retired") and not x.get("blocked") and not x.get("waiting")])}
     c.update(key=(S.seq(),) + key[1:], val=val, st={}, vids={x["id"]: x["id"] for x in items},
+             exits=tuple(sorted({x["to"] for x in items if x["kind"] == "approval" and x["card"].get("do") == "exit"})),
              retiring=any(x.get("retired") for x in vis + later))
     return val
 
@@ -15060,6 +15222,8 @@ def learn_sweep(now=None):
             hold("edited by the owner"); continue
         if it.get("blocked"):
             hold("blocked: " + it["blocked"]); continue
+        if it.get("waiting") or it.get("waits"):
+            hold(it.get("waiting") or it["waits"]); continue
         if now - it.get("turn", 0) < learn_wait() * 1.5:   # a page may be counting it down (its claim lands just after)
             hold(f"a page's window ({int(learn_wait() * 1.5 - (now - it.get('turn', 0)))} s left)"); continue
         cid = _card_id(c)
@@ -20788,7 +20952,8 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"ok": True, **r, **({"dup": True} if dup else {})})
             pid = str(req.get("id", ""))
             if path == "/api/exit":                      # an exit card: /exit only when idle, clean and pushed
-                r, dup = card_run_once(cid, lambda: {"done": exit_session(pid)}, item=card_item(req))
+                kept = exit_hold(pid, card_item(req) or cid)     # approved while it works or its job runs: it waits
+                r, dup = (kept, False) if kept else card_run_once(cid, lambda: {"done": exit_session(pid)}, item=card_item(req))
                 return self.json({"ok": True, **r, **({"dup": True} if dup else {})})
             if path == "/api/sendq/cancel":              # a held send: dropped, its text back to the page
                 return self.json({"ok": True, "text": sendq_cancel(pid, str(req.get("q", "")))})
@@ -21386,6 +21551,7 @@ def main():
     threading.Thread(target=cards_settle_cut, name="cut-cards", daemon=True).start()
     threading.Thread(target=auto_loop, daemon=True).start()
     threading.Thread(target=learn_loop, name="learner", daemon=True).start()
+    threading.Thread(target=exit_wait_loop, name="exit-waits", daemon=True).start()
     threading.Thread(target=perf_loop, name="perf", daemon=True).start()
     threading.Thread(target=hist_loop, name="history", daemon=True).start()
     threading.Thread(target=watch_loop, daemon=True).start()
