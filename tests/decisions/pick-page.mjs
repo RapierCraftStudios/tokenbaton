@@ -7,7 +7,8 @@
 //   q1 from its record (no reply on the page carries it: copilot mode shows it in "Waiting on you" only), triple-clicked
 //      while the copilot is busy: it leaves the queue within 50 ms, one card run on the server, exactly one ANSWER; a
 //      reload keeps it answered
-//   q2 from its record: an answer in the owner's own words runs no card, and the copilot is told so
+//   q2 from its record: own words that name an option ("Round them…") ask 'Run "Round them"?' in place and send nothing
+//      yet (since b937980, 2026-12-16); 'Just send my text' runs no card, and the copilot is told so
 //   q3 in a 30-minute-old reply on the page, double-clicked: its card runs once (in-page), one ANSWER
 import {spawn} from "node:child_process";
 import {existsSync, mkdtempSync, readdirSync, rmSync} from "node:fs";
@@ -104,9 +105,16 @@ try {
   // q2: from its record, an answer in the owner's own words
   const B2 = `#copdec .deci[data-id="${await ev(qid("q2"))}"]`;
   await ev(`(() => { document.querySelector('${B2} [data-dec-txt]').value = "Round them to hundreds"; const b = document.querySelector('${B2} [data-dec="send"]'); b.click(); b.click(); return 1; })()`);
-  check("q2: it leaves the queue at once, the second click finds nothing", await ev(`!document.querySelector('${B2}')`));
+  check("q2: words that name an option ask first, in place, however many clicks", await ev(`document.querySelectorAll('${B2} .aqc').length === 1 && document.querySelector('${B2} .aqcq').textContent === "Run “Round them”?" && !document.querySelector('${B2} [data-dec="send"]')`),
+    await ev(`document.querySelector('${B2}')?.innerText`));
+  await sleep(1500);                                    // past the double-tap guard, and time for anything wrongly sent to show
+  check("q2: nothing is sent until that is answered", await ans("q2") === 0 && await ev(`!!document.querySelector('${B2}') && !Object.keys(COP.qst).some(k => k.startsWith("q2@"))`), await ev(`[__msgs, Object.keys(COP.qst)]`));
+  await ev(`(() => { const b = document.querySelector('${B2} [data-aqc="text"]'); b.click(); b.click(); return 1; })()`);
+  check("q2: 'Just send my text': it leaves the queue at once, the second click finds nothing", await ev(`!document.querySelector('${B2}')`));
   const m2 = await until(`__msgs.find(m => m.startsWith("ANSWER [q2]")) || ""`, 8000);
   check("q2: own words tell the copilot plainly that nothing was sent", /^ANSWER \[q2\] Show the PR counts\?: Round them to hundreds \(my own words, not one of the options: none of the option cards ran, nothing was sent to the session\)$/.test(m2), m2);
+  await sleep(1500);
+  check("q2: exactly one ANSWER", await ans("q2") === 1, await ev(`__msgs`));
 
   // q3: in a reply on this page written 30 minutes ago, double-clicked in the tray (its options live there since the chat
   // labels, 2026-12-13): the reply's own card runs in the page, once, and the reply's label reads the answer

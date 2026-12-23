@@ -7,7 +7,8 @@
 #   q1 picked from its record (after a reload), triple-clicked: the picked option's card reaches the pane once; the
 #      log has it approved (sent) and the other option dismissed; a later pick of it runs nothing ("already")
 #   q4 three concurrent answers through the API: one runs its card once, two are repeats
-#   q2 answered in the owner's own words: nothing reaches the pane, both cards are logged dismissed
+#   q2 answered in the owner's own words: nothing reaches the pane, both cards are logged superseded ("free-text answer"),
+#      not dismissed: the owner didn't say no to them (b937980)
 #   q3 picked in a 30-minute-old reply on the page: its card reaches the pane, once
 #   the server passes each ANSWER to the copilot once (stand-in copilot: tests/stream/fake-claude.py)
 # The instance and its tmux server are removed at the end.
@@ -74,7 +75,8 @@ PY
 }
 ok '[[ "$(log approve q1 "About 18")" == "1 sent" ]]' "q1: logged approved → sent"
 ok '[[ "$(log dismiss q1 "Around twenty")" == "1 "* ]]' "q1: the other option logged dismissed"
-ok '[[ "$(log dismiss q2 "Show them")" == "1 "* && "$(log dismiss q2 "Round them")" == "1 "* && "$(log approve q2 "Round them")" == "0 " ]]' "q2: both cards logged dismissed, none approved"
+ok '[[ "$(log supersede q2 "Show them")" == "1 "* && "$(log supersede q2 "Round them")" == "1 "* ]]' "q2: both cards logged superseded by the answer, once each"
+ok '[[ "$(log dismiss q2 "Show them")$(log dismiss q2 "Round them")$(log approve q2 "Show them")$(log approve q2 "Round them")" == "0 0 0 0 " ]]' "q2: neither logged dismissed or approved"
 st="$(python3 -c 'import json,sys; print(" ".join(q["id"] + "=" + q["state"] for q in json.load(open(sys.argv[1]))))' "$H/copilot/questions.json")"
 ok '[[ "$st" == "q1=answered q2=answered q3=answered q4=open" ]]' "every question the page answered is answered on the server ($st)"
 r="$(api /api/copilot/question '{"id": "q1", "op": "answer", "text": "About 18", "server": true, "pick": "About 18"}')"
