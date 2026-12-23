@@ -163,8 +163,8 @@ try {
   await until(`mTab === tabByName("Project number 14").id`, 8000).catch(() => null); await frame();
   v = await ev(VIS("#ptabs"));
   check("phone: the copilot's switch card selects the tab and scrolls it into view", v.name === "Project number 14" && v.vis, {v, done: await lastCard()});
-  const rows = await ev(`[...document.querySelectorAll("#rlist .row")].length`);
-  check("phone: the list shows only that tab's sessions", rows === 0, rows);
+  const rows = await ev(`({sessions: document.querySelectorAll("#rlist .row[data-id]").length, pages: [...document.querySelectorAll("#rlist .row[data-pg]")].map(r => r.dataset.pg), tiles: curTab().slots.map(s => s.pin)})`);
+  check("phone: the list shows only that tab's sessions (none) and its pages", rows.sessions === 0 && JSON.stringify(rows.pages) === JSON.stringify(rows.tiles), rows);
   await ev(`document.querySelector("#ptabs .tall").click(); true`);
   const pm = await until(`(() => { const b = [...document.querySelectorAll("#ov .tlist [data-tl]")]; return b.length ? {n: b.length, on: b.filter(x => x.classList.contains("on")).map(x => x.dataset.tl), w: document.querySelector("#ov .dlg").getBoundingClientRect().width} : null; })()`, 3000).catch(() => null);
   check("phone: ⋯ lists every tab (and All), the active one marked, inside the screen", pm && pm.n === ntabs + 1 && pm.on.length === 1 && pm.on[0] === await ev(`mTab`) && pm.w <= 390, pm);

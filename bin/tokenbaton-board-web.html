@@ -761,7 +761,7 @@ body.ptdrag .ptf,body.resizing .ptf{pointer-events:none}
 .subtabs .thint{color:var(--faint);font-size:11px;white-space:nowrap}
 .tabmore .sbl{color:var(--text2)} .tabmore{box-sizing:border-box;height:28px;border-bottom:0;border-top:1px solid var(--line2)} .tabmore .sub{flex:0 1 auto;min-width:76px} .tabmore .sub span{overflow:hidden;text-overflow:ellipsis}
 .tabmore .pg{padding-right:0;min-width:104px} .pg button{color:inherit;font:inherit} .pg [data-wait]{display:flex;align-items:center;gap:5px;min-width:0;height:100%} .pg [data-waitx]{flex:none;width:22px;height:100%;color:var(--faint)} .pg [data-waitx]:hover{color:var(--text)}
-.row.pgw{grid-template-columns:16px minmax(0,1fr) 36px} .row.pgw .ib{grid-column:3;grid-row:1/3} .row.pgw .s{grid-column:2} .row.pgw .wg{justify-self:center;font-style:normal;color:var(--dim)}
+.row.pgw{grid-template-columns:16px minmax(0,1fr) 36px} .row.pgw .ib{grid-column:3;grid-row:1/3} .row.pgw .s{grid-column:2} .row .wg{justify-self:center;font-style:normal;color:var(--dim)}
 .tabmore .d.busy{opacity:1!important}   /* its dots stand still: this line alone never keeps the page drawing (BEAT_SEL leaves them out) */
 
 /* work view */
@@ -2602,9 +2602,24 @@ function vvSync() {
   if (c.classList.contains("kbd") !== kb) { c.classList.toggle("kbd", kb); if (kb && COP.stick !== false) { const l = $("#coplog"); if (l) l.scrollTop = l.scrollHeight; } }
 }
 window.visualViewport?.addEventListener("resize", vvSync); window.visualViewport?.addEventListener("scroll", vvSync);
-function webSheet(url, title) {                     // a phone: a web tile opens over everything, closed with ✕ (or Esc)
+// a phone's full-screen sheet is one step in the history, so Back closes it. m: 1 a session (openMobile), 2 a page, 3 a GitHub view
+const SHEET = {out: 0};
+if (history.state?.m > 1) history.replaceState(null, "");   // reloaded: it is gone
+function sheetIn(m) { if ((history.state?.m || 0) < m) history.pushState({m}, ""); }
+function sheetOut(m) {                               // closed with ✕: that popstate closes nothing more
+  if (history.state?.m !== m) return;
+  clearTimeout(SHEET.out); SHEET.out = setTimeout(() => { SHEET.out = 0; }, 500); history.back();
+}
+function sheetPop() {                                // true: the popstate was a sheet's
+  if (SHEET.out) { clearTimeout(SHEET.out); SHEET.out = 0; return true; }
+  if ($("#ghfull")) { ghSheet(null); return true; }
+  if ($("#webfull")) { webSheet(null); return true; }
+  return false;
+}
+function webSheet(url, title) {                     // a phone: a web tile opens over everything, closed with ✕, Back (or Esc)
   let el = $("#webfull");
-  if (!url) { el?.remove(); return; }
+  if (!url) { if (el) { el.remove(); sheetOut(2); } return; }
+  sheetIn(2);
   if (!el) { el = document.createElement("div"); el.id = "webfull"; el.className = "webfull"; document.body.appendChild(el);
     el.addEventListener("click", e => { if (e.target.closest("[data-webx]")) webSheet(null); }); }
   el.innerHTML = `<div class="wfh"><b title="${esc(url)}">${esc(title || url)}</b><a class="ib" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Open in a new browser tab">↗</a><button class="ib" data-webx title="Close (Esc)" aria-label="Close">✕</button></div>`
@@ -3156,7 +3171,8 @@ ptRegister("gh", {
 // a phone: a GitHub view opens over everything (✕, 44 px); a check opens its run in the same sheet, ‹ goes back
 function ghSheet(t, sel, how, ghtab) {               // how: "push" (from a check: ‹ comes back here), "back", or a fresh sheet
   let el = $("#ghfull");
-  if (!t) { el?.remove(); GH.stack = []; return; }
+  if (!t) { GH.stack = []; if (el) { el.remove(); sheetOut(3); } return; }
+  sheetIn(3);
   if (how === "push" && el?.dataset.ght) GH.stack.push([el.dataset.ght, +($(".ghv", el)?.dataset.sel || 0)]); else if (how !== "back") GH.stack = [];
   if (!el) { el = document.createElement("div"); el.id = "ghfull"; el.className = "webfull ghfull"; el.setAttribute("role", "dialog"); el.setAttribute("aria-modal", "true"); document.body.appendChild(el);
     el.addEventListener("click", e => { if (e.target.closest("[data-ghx]")) ghSheet(null);
@@ -3256,6 +3272,37 @@ async function artCheck(stamp) {
   if (ch) { saveWs(); render(); }
   for (const [a, t] of opened) toast(`◫ ${a.title}: opened in tab ${t.name}`);
   for (const [a, t] of kept) toast(`◫ ${a.title}: ${t.name} is full, the page waits there`);
+}
+// a tab's pages on a phone: its tiles that aren't sessions, and the waiting ones; the newest first
+const PG_SHEET = {web: p => webSheet(p.target, p.title), gh: p => ghSheet(p.target, p.sel, "", p.ghtab), sketch: p => skOpen(p.target), decisions: () => decSheet(true)};
+const PG_ICON = {web: "◫", gh: "⎇", sketch: "✎", decisions: "◧"};
+function tabPages(t) {
+  const at = new Map(ART.list.map(a => [a.url, a.ut]));
+  return [...t.slots.map(sl => sl.pin).filter(id => isPt(id) && PG_SHEET[ptSpec(id)?.kind]).map(id => ({...ptSpec(id), id, title: ptTitle(id)})),
+    ...waits(t).map(sp => ({...sp, kind: "web", title: sp.title || sp.target, wait: true}))].map(p => ({...p, t: at.get(p.target) || 0})).sort((a, b) => b.t - a.t);
+}
+const pgFind = (p, q) => [p.title, p.dir, String(p.src || p.target).replace(/^.*\/reports\//, "")].join(" ").toLowerCase().includes(q.toLowerCase());
+function pageRow(p) {
+  const sub = [p.wait ? "waiting for a tile" : "", p.dir || (p.kind === "decisions" ? "" : p.src || p.target)].filter(Boolean).join(" · "), n = esc(p.title);
+  return `<div class="row ${p.wait ? "pgw" : ""}" ${p.wait ? "data-wait" : "data-pg"}="${esc(p.id)}"><i class="wg">${PG_ICON[p.kind]}</i><span class="t">${n}</span>`
+    + (p.wait ? `<button class="ib" data-waitx="${esc(p.id)}" title="Dismiss this page" aria-label="Dismiss ${n}">✕</button>` : `<span class="a">${age(p.t)}</span>`) + `<span class="s">${esc(sub)}</span></div>`;
+}
+// for Jump: every page announced, and other web tiles; the newest first
+function pagesAll() {
+  const m = new Map(ART.list.map(({url: target, title, dir, src, id: aid, v, ut: t}) => ["@web:" + ptHash(target), {target, title, dir, src, aid, v, t}]));
+  for (const t of ws.tabs) for (const p of tabPages(t)) if (p.kind === "web" && !m.has(p.id)) m.set(p.id, p);
+  return [...m].map(([id, p]) => ({...p, id})).sort((a, b) => b.t - a.t);
+}
+// chosen in Jump: its tile, else a new one in the tab on screen; a full tab: as a click on a waiting page (waitIn)
+function pageOpen(p) {
+  if (phone()) return webSheet(p.target, p.title);
+  if (POP) return webFull(p);
+  if (popdId(p.id)) return popFocus(popViewOf(p.id));
+  if (ws.mode !== "term") setMode("term");
+  const held = ptHolders(p.id), t = held.includes(curTab()) ? curTab() : held[0] || curTab(), {id, t: at, wait, kind, ...sp} = p;
+  switchTab(t.id);
+  if (tabFits(t, id)) return ptOpen("web", p.target, {tabObj: t, init: {...sp, seen: p.v}});
+  waitDrop(id); waitAdd(t, {...sp, seen: p.v}); saveWs(); render(); waitIn(id);
 }
 const tabUpd = t => t.slots.some(sl => { const sp = isPt(sl.pin) && ptSpec(sl.pin); return sp && (sp.v || 0) > (sp.seen || 0); });
 
@@ -6711,7 +6758,7 @@ function renderRail() {
   if (query) { const q = query.toLowerCase(); L = L.filter(s => [s.label, s.title, s.group, s.dir, s.loc, ...s.tags].join(" ").toLowerCase().includes(q)); }
   let html = "";
   const R = railView === "wait" && !query ? unarchReqs() : [];
-  const pages = mt && railView === "all" ? waits(mt).filter(sp => !query || String(sp.title).toLowerCase().includes(query.toLowerCase())) : [], PG = "Pages waiting for a tile";
+  const pages = mt && railView === "all" ? tabPages(mt).filter(p => !query || pgFind(p, query)) : [], PG = "Pages";
   if (!L.length && !R.length && !pages.length) html = `<div class="empty" style="padding:40px 10px">${railView === "wait" && !query ? "☕<br>Nothing is waiting for you." : "No sessions."}</div>`;
   else if (railView === "wait" && !query) html = R.map(archRow).join("") + L.map(row).join("");
   else {
@@ -6722,7 +6769,7 @@ function renderRail() {
       if (!shut[g]) html += by[g].map(row).join("");
     }
     if (pages.length) html += `<div class="gh ${shut[PG] ? "shut" : ""}" data-g="${PG}"><span class="chev">▼</span>${PG} <span class="n">${pages.length}</span></div>`
-      + (shut[PG] ? "" : pages.map(sp => `<div class="row pgw" data-wait="${esc(sp.id)}"><i class="wg">◫</i><span class="t">${esc(sp.title || sp.target)}</span><button class="ib" data-waitx="${esc(sp.id)}" title="Dismiss this page" aria-label="Dismiss ${esc(sp.title || sp.target)}">✕</button><span class="s">${esc(sp.dir || sp.src || "")}</span></div>`).join(""));
+      + (shut[PG] ? "" : pages.map(pageRow).join(""));
   }
   setHtml($("#rlist"), html);
 }
@@ -7564,7 +7611,7 @@ function renderMobile(full) {
   (kind === "term" ? patchTile : patchPanel)(p, {pin: mobId, cur: mobId}, -1);
   $(".mode", p)?.classList.add("hidden"); $(".no", p)?.classList.add("hidden");
 }
-addEventListener("popstate", () => { if (mobId) { saveDraft($(".panel.mob")); mobId = null; render(); syncStream(); } });
+addEventListener("popstate", () => { if (sheetPop()) return; if (mobId) { saveDraft($(".panel.mob")); mobId = null; render(); syncStream(); } });
 
 // ── Waiting as a list: one row per session waiting on you, the urgent group first; a row opens only on click ──
 const wlOn = () => ws.mode === "inbox" && !POP && !(phone() && mobId);
@@ -8090,7 +8137,7 @@ function overlay(html, cls, onclick) {
 const closeOv = () => { $("#ov").innerHTML = ""; };
 const dl = (id, xs) => `<datalist id="${id}">${xs.map(x => `<option value="${esc(x)}">`).join("")}</datalist>`;
 function palette() {
-  let sel = 0;
+  let sel = 0; const pages = pagesAll();
   overlay(`<div class="pal"><input id="pq" placeholder="Jump or command…" autocomplete="off" autofocus><div class="res" id="pres"></div></div>`, "");
   const cmds = [["＋ New session", () => newSession()], ["Terminals", () => setMode("term")], ["Waiting for you", () => setMode("inbox")], ["Overview", () => setMode("overview")],
     ["Notifications", () => drawer()], ["New tab…", () => tabMenu()], ...ws.tabs.map(t => ["Tab: " + t.name, () => { setMode("term"); switchTab(t.id); }]), ["Layout: auto-tile", () => setLayout("auto")], ["Close the focused tile", () => untile(W().focus)], ...Object.keys(LAYOUTS).map(k => [`Layout ${k.replace("x", "×")}`, () => setLayout(k)]),
@@ -8100,15 +8147,17 @@ function palette() {
     const q = $("#pq").value.toLowerCase().trim();
     const ss = D.sessions.filter(s => !q || [s.label, s.title, s.group, s.dir, s.loc, ...s.tags].join(" ").toLowerCase().includes(q));
     const cs = cmds.filter(([l]) => q && l.toLowerCase().includes(q));
-    const items = [...ss.map(s => ({s})), ...cs.map(c => ({c}))];
+    const ps = q ? pages.filter(p => pgFind(p, q)) : pages.slice(0, 8);      // last: Enter opens what it did
+    const items = [...ss.map(s => ({s})), ...cs.map(c => ({c})), ...ps.map(p => ({p}))];
     sel = Math.min(sel, Math.max(0, items.length - 1));
     $("#pres").innerHTML = (ss.length ? `<div class="sec">Sessions</div>` : "") + items.map((it, k) => it.s
       ? `<button class="it ${k === sel ? "on" : ""}" data-k="${k}"><span class="d ${it.s.state}"></span><span class="x">${esc(nm(it.s))}</span><small>${esc(it.s.group || it.s.dir)} · ${it.s.state === "busy" ? "working" : age(it.s.since)}</small></button>`
+      : it.p ? (k === ss.length + cs.length ? `<div class="sec">Pages</div>` : "") + `<button class="it ${k === sel ? "on" : ""}" data-k="${k}"><span class="x">${esc(it.p.title || it.p.target)}</span><small>${esc([String(it.p.dir || "").split("/").pop(), age(it.p.t)].filter(Boolean).join(" · "))}</small></button>`
       : (k === ss.length ? `<div class="sec">Commands</div>` : "") + `<button class="it ${k === sel ? "on" : ""}" data-k="${k}"><span class="x">${esc(it.c[0])}</span></button>`).join("")
       || `<div class="sec">Nothing matches</div>`;
     palette.items = items;
   };
-  const go = k => { const it = palette.items[k]; if (!it) return; closeOv(); it.s ? place(it.s.id, W().focus) : it.c[1](); };
+  const go = k => { const it = palette.items[k]; if (!it) return; closeOv(); it.s ? place(it.s.id, W().focus) : it.p ? pageOpen(it.p) : it.c[1](); };
   $("#pq").addEventListener("input", () => { sel = 0; draw(); });
   $("#pq").addEventListener("keydown", e => {
     if (e.key === "ArrowDown") { sel = Math.min(palette.items.length - 1, sel + 1); draw(); e.preventDefault(); }
@@ -8308,6 +8357,7 @@ $("#rlist").addEventListener("click", e => {
     const x = e.target.closest("[data-waitx]"), t = mTabOn() || W(), sp = waits(t).find(p => p.id === r.dataset.wait);
     if (x) waitOut(x.dataset.waitx, t); else if (sp) webSheet(sp.target, sp.title); return;
   }
+  if (r.dataset.pg) { const sp = ptSpec(r.dataset.pg); if (sp) PG_SHEET[sp.kind]?.({...sp, title: ptTitle(r.dataset.pg)}); return; }
   const i = slotOf(r.dataset.id);
   if (i >= 0 && !phone()) focusSlot(i); else place(r.dataset.id, W().focus, true);
 });
