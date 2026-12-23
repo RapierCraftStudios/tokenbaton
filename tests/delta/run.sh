@@ -4,11 +4,12 @@
 #   tests/delta/run.sh <script.mjs> [args]        BIN=<another checkout's bin> PORT=7462
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 PORT="${PORT:-7462}" BIN="${BIN:-$PWD/bin}" S="baton-test-delta-$PORT" H="$(mktemp -d /tmp/baton-delta-XXXXXX)" SP=""
 export TOKENBATON_HOME="$H" TOKENBATON_BOARD_TEST=1 TOKENBATON_TMUX_SOCKET="$S" TOKENBATON_BOARD_AUTOLABEL=0 TOKENBATON_COP_FAKE="$PWD/tests/stream/fake-claude.py" \
   TOKENBATON_ASKS_LOOP=0 TOKENBATON_TRACK_GH=0 BATON_STT_AUTOFETCH=0
 unset TMUX TMUX_PANE || true
-ss -ltn | grep -q "127.0.0.1:$PORT " && { echo "port $PORT is taken"; exit 2; }
+port_taken "$PORT" && { echo "port $PORT is taken"; exit 2; }
 stop() { [[ -n "$SP" ]] && { kill "$SP" 2>/dev/null || true; wait "$SP" 2>/dev/null || true; }; SP=""; }
 trap 'stop; tmux -L "$S" kill-server 2>/dev/null || true; rm -rf "$H"' EXIT
 start() { python3 "$BIN/tokenbaton-board-web" --bind 127.0.0.1 --port "$PORT" >>"$H/server.log" 2>&1 & SP=$!; }

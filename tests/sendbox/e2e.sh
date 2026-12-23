@@ -8,6 +8,7 @@
 # The browser (page.mjs) runs on Legion; LOCAL=1 runs it here at nice 19.   tests/sendbox/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I=sendbox
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="sendbox e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
@@ -16,7 +17,7 @@ PORT="${SENDBOX_PORT:-7597}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
 O="$(mktemp -d "$HOME/.cache/sendbox-XXXXXX")"
 trap 'nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$O"' EXIT
-while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+PORT="$(free_port "$PORT")"
 URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start"; exit 1; }
 BASE="${URL%%/?t=*}" TOK="$(cat "$H/board-web.token")" fails=0
 ok() { if eval "$2"; then echo "PASS  $1"; else echo "FAIL  $1"; fails=$((fails+1)); fi; }

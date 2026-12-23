@@ -9,6 +9,7 @@
 #   MODE=before ROOT=<export of an older tree> tests/mobcop/e2e.sh     the old page's behaviour, reported only
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$HERE/tests/port.sh"
 MODE="${MODE:-after}" ROOT="${ROOT:-$HERE}"
 cd "$ROOT"
 I=mobcop$MODE
@@ -19,7 +20,7 @@ PORT="${MOBCOP_PORT:-7557}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
 O="$(mktemp -d "$HOME/.cache/mobcop-XXXXXX")"
 trap 'cd "$ROOT"; nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; tmux -L "$S" kill-server 2>/dev/null; rm -rf "$O"' EXIT
-while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+PORT="$(free_port "$PORT")"
 export TOKENBATON_TEST_PROJECTS="$O"
 rm -rf "$H/copilot"                                   # a clean copilot state every run (test home only)
 mkdir -p "$O/ssb" "$O/tax"

@@ -5,12 +5,13 @@
 # The instance runs here; the browser on Legion at nice 19 (LOCAL=1: here at nice 19).   tests/usage-codex/page.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I=ucx
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="usage-codex e2e $$" TOKENBATON_TEST_HOURS=1 TOKENBATON_BOARD_AUTOLABEL=0
 PORT="${UCX_PORT:-7489}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
-while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+PORT="$(free_port "$PORT")"
 O="$(mktemp -d "$HOME/.cache/ucx-XXXXXX")"
 trap 'nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; tmux -L "$S" kill-server 2>/dev/null; rm -rf "$O"' EXIT
 nice -n19 python3 tests/usage-codex.py --summary "$O/summary.json" >/dev/null || { echo "FAIL tests/usage-codex.py"; exit 1; }

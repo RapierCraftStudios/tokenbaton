@@ -7,6 +7,7 @@
 # LOCAL=1 runs it here at nice 19.   tests/fullopen/e2e.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 node tests/fullopen/app.test.mjs
 I="${FULL_INSTANCE:-full}"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
@@ -22,6 +23,7 @@ echo '<!doctype html><title>Else</title><h1>full-open elsewhere</h1>' > "$W/else
 export TOKENBATON_REPORTS="$W/reports"
 HOST0="$(tailscale ip -4 2>/dev/null | head -1)"; HOST0="${HOST0:-100.105.62.23}" RP="$(( 7900 + RANDOM % 90 ))"
 export TOKENBATON_REPORTS_URL="http://$HOST0:$RP/"         # stands in for the report server (:7460) over the scratch reports
+PORT="$(free_port "$PORT")"
 URL="$(bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 HOST="$(sed -E 's#^https?://([^:/]+).*#\1#' <<< "$BASE")" XP="$(( 7700 + RANDOM % 200 ))"
 nice -n19 python3 -I -m http.server "$XP" --bind "$HOST" --directory "$W/elsewhere" >/dev/null 2>&1 & XPID=$!

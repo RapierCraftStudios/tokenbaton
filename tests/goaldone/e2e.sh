@@ -7,6 +7,7 @@
 #   tests/goaldone/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-goaldone TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-goaldone"
 export TOKENBATON_TEST_TMUX=baton-test-goaldone TOKENBATON_TEST_OWNER="${TOKENBATON_TEST_OWNER:-goaldone e2e $$ in $(basename "$PWD")}" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_BOARD_AUTOLABEL=0 TOKENBATON_COP_FAKE="$PWD/tests/tray/fake-cop.py"
@@ -15,10 +16,10 @@ PORT="${GOALDONE_PORT:-7527}" H="$TOKENBATON_TEST_HOME"
 trap 'nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1' EXIT
 up=
 for attempt in 1 2 3 4; do
-  while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+  PORT="$(free_port "$PORT")"
   URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start the test instance"; exit 1; }
   for i in $(seq 1 80); do
-    ss -ltnp 2>/dev/null | grep ":$PORT " | grep -q "pid=$(systemctl --user show -p MainPID --value "$TOKENBATON_TEST_UNIT")," && { up=1; break; }
+    port_held_by "$PORT" "$TOKENBATON_TEST_UNIT" && { up=1; break; }
     systemctl --user is-active --quiet "$TOKENBATON_TEST_UNIT" || break; sleep 0.5
   done
   [[ -n "$up" ]] && break; PORT=$((PORT+10))

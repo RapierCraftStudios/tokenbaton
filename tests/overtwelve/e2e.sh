@@ -5,6 +5,7 @@
 #   tests/overtwelve/e2e.sh [shotdir]          BEFORE=<commit>: only the screenshots, of the page as of that commit
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I=overtwelve
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="overtwelve e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
@@ -21,7 +22,7 @@ if [[ -n "${BEFORE:-}" ]]; then
 else
   nice -n19 node --test tests/overtwelve/unit.mjs || exit 1
 fi
-while ss -ltn 2>/dev/null | grep ":$PORT " >/dev/null; do PORT=$((PORT+10)); done
+PORT="$(free_port "$PORT")"
 URL="$(nice -n19 "$BIN/tokenbaton-board-test" start --port "$PORT" | tail -1)" || { echo "FAIL could not start"; exit 1; }
 BASE="${URL%%/?t=*}" TOK="$(cat "$H/board-web.token")"
 for i in $(seq 1 60); do curl -sf -o /dev/null -H "Cookie: bt=$TOK" "$BASE/api/sessions" && break; sleep 0.5; done

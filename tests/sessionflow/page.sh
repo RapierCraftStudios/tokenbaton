@@ -7,6 +7,7 @@
 # SHOT=<dir> keeps screenshots of the cards there.   tests/sessionflow/page.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I="${SFLOWPAGE_INSTANCE:-sflowpage}"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="sessionflow page $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
@@ -41,6 +42,7 @@ ready=""; for i in $(seq 1 30); do curl -sf -o /dev/null "http://$HOST:$CP/ping"
 L="$PWD/tests/sessionflow/fake-launch.sh"
 for i in $(seq 1 60); do [[ -x "$L" ]] && break; sleep 5; done
 [[ -x "$L" ]] || { echo "tests/sessionflow/fake-launch.sh is missing" >&2; exit 1; }
+PORT="$(free_port "$PORT")"
 URL="$(TOKENBATON_COP_FAKE="$PWD/tests/sessionflow/fake-cop.py" TOKENBATON_TEST_LAUNCH="$L" FAKE_DELAY=0.001 bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 TOK="$(cat "$H/board-web.token")"
 fails=0

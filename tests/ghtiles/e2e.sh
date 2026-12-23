@@ -9,6 +9,7 @@
 # tests/ghtiles/record.py and kept out of the repo) for screenshots only: SHOTS_ONLY=1.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I="${GHT_INSTANCE:-ght}"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="ghtiles e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
@@ -36,6 +37,7 @@ addEventListener("click", e => { if (e.target.closest("#root")) { e.preventDefau
 </body></html>
 HTML
 printf '<html><head>plain text, not a page\n' > "$W/reports/ghlinks/x.txt"
+PORT="$(free_port "$PORT")"
 URL="$(bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 RKEY="$(TOKENBATON_HOME="$H" python3 -c '
 import importlib.machinery as m, importlib.util as u

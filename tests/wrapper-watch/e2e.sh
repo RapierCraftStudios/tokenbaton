@@ -14,6 +14,7 @@
 #   tests/wrapper-watch/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 ROOT="$PWD"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-wwatch TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-wwatch"
 export TOKENBATON_TEST_TMUX=baton-test-wwatch TOKENBATON_TEST_OWNER="${TOKENBATON_TEST_OWNER:-wrapper watch e2e}" TOKENBATON_TEST_HOURS=1
@@ -23,6 +24,7 @@ PORT="${WWATCH_PORT:-7462}" H="$TOKENBATON_TEST_HOME" S=baton-test-wwatch
 R="$(mktemp -d "$HOME/.cache/wwatch-e2e-XXXXXX")"
 cleanup() { tmux -L "$S" kill-server 2>/dev/null; nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; pkill -f "$R/" 2>/dev/null; rm -rf "$R"; }
 trap cleanup EXIT
+PORT="$(free_port "$PORT")"
 URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start the test instance"; exit 1; }
 BASE="${URL%%/?t=*}"
 fails=0

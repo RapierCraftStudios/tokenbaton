@@ -10,10 +10,12 @@
 # The instance and its tmux server are removed at the end.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-batch TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-batch"
 export TOKENBATON_TEST_TMUX=baton-test-batch TOKENBATON_TEST_OWNER="${TOKENBATON_TEST_OWNER:-decisions batch e2e}" TOKENBATON_TEST_HOURS=1
 PORT="${BATCH_PORT:-7480}" H="$TOKENBATON_TEST_HOME" S=baton-test-batch
 O="$(mktemp -d /tmp/batch-e2e-XXXXXX)"
+PORT="$(free_port "$PORT")"
 URL="$(TOKENBATON_TEST_POST_DELAY=2 bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 trap 'bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$O"' EXIT
 for i in $(seq 1 40); do curl -s -o /dev/null "$BASE/" && break; sleep 0.5; done

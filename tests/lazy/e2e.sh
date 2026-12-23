@@ -6,6 +6,7 @@
 #   tests/lazy/e2e.sh [shotdir]          BASE=none: without the comparison
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 export TOKENBATON_TEST_OWNER="lazy e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1 TOKENBATON_BOARD_AUTOLABEL=0
 # only this run's own browser gets in: a page left open on Legion since an earlier run would sign itself in (tailnet trust) and save its old tabs here
 export TOKENBATON_BOARD_UNTRUSTED=legion
@@ -18,7 +19,7 @@ run() (        # run <name> <bin> <port> <before|after>: an instance of <bin>, s
   export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$1 TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$1" TOKENBATON_TEST_TMUX=baton-test-$1
   port="$3" h="$TOKENBATON_TEST_HOME"
   [[ "$port" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
-  while ss -ltn 2>/dev/null | grep ":$port " >/dev/null; do port=$((port+10)); done
+  port="$(free_port "$port")"
   trap 'nice -n19 "$2/tokenbaton-board-test" stop >/dev/null 2>&1' EXIT
   url="$(nice -n19 "$2/tokenbaton-board-test" start --port "$port" | tail -1)" || { echo "FAIL could not start"; exit 1; }
   base="${url%%/?t=*}" tok="$(cat "$h/board-web.token")"

@@ -8,6 +8,7 @@
 #   tests/shelf/e2e.sh [shotdir]          BASE=none: without the comparison
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 export TOKENBATON_TEST_OWNER="shelf e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1 TOKENBATON_BOARD_AUTOLABEL=0
 export TOKENBATON_TRACK_GH=0 TOKENBATON_GHT_EVERY=3 TOKENBATON_GHT_IDLE=20
 # only this run's own browser gets in: a page left open on Legion since an earlier run would sign itself in (tailnet trust) and save its old tabs here
@@ -23,7 +24,7 @@ run() (        # run <name> <bin> <port> <before|off|on>: an instance of <bin>, 
   export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$1 TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$1" TOKENBATON_TEST_TMUX=baton-test-$1
   port="$3" h="$TOKENBATON_TEST_HOME" w="$O/w-$1" ctl=""
   [[ "$port" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
-  while ss -ltn 2>/dev/null | grep ":$port " >/dev/null; do port=$((port+10)); done
+  port="$(free_port "$port")"
   export TOKENBATON_REPORTS="$w/reports"
   mkdir -p "$w/proj/.git"
   for p in launch usage signup pricing audit; do

@@ -10,6 +10,7 @@
 #   MODE=before ROOT=<export of an older tree> SHOT=<dir> tests/phonecop/e2e.sh     screenshots only, checks skipped
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$HERE/tests/port.sh"
 MODE="${MODE:-after}" ROOT="${ROOT:-$HERE}"
 cd "$ROOT"
 I="${PHONECOP_INSTANCE:-phonecop$MODE}"
@@ -22,7 +23,7 @@ PORT="${PHONECOP_PORT:-7537}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
 O="$(mktemp -d "$HOME/.cache/phonecop-XXXXXX")"
 trap 'cd "$ROOT"; nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$O"' EXIT
-while ss -ltn 2>/dev/null | grep ":$PORT " >/dev/null; do PORT=$((PORT+10)); done
+PORT="$(free_port "$PORT")"
 URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start"; exit 1; }
 BASE="${URL%%/?t=*}"
 for i in $(seq 1 60); do curl -sf -o /dev/null "$BASE/" && break; sleep 0.5; done

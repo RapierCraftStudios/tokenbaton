@@ -4,6 +4,7 @@
 # Phase on (pairing on, test keeper): e2e.py on, then the page's pairing on Legion. LOCAL=1: browser here at nice 19.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$HERE/tests/port.sh"
 cd "$HERE"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-owner TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-owner"
 export TOKENBATON_TEST_TMUX=baton-test-owner TOKENBATON_TEST_OWNER="owner-origin $$ in $(basename "$HERE")" TOKENBATON_TEST_HOURS=1
@@ -17,7 +18,7 @@ ln -s /usr/bin/python3 "$O/chrome-sim"     # the owner's browser, simulated from
 export OWNER_SIM_BROWSER="$O/chrome-sim"
 KP=""
 trap 'cd "$HERE"; [[ -n "$KP" ]] && kill "$KP" 2>/dev/null; nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$O"' EXIT
-while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+PORT="$(free_port "$PORT")"
 rc=0
 start() {
   URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start"; exit 1; }

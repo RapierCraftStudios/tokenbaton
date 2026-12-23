@@ -6,11 +6,13 @@
 #   tests/perfwatch/e2e.sh [--shots <dir>]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I="${PW_INSTANCE:-pw}"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="perfwatch e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
 PORT="${PW_PORT:-7488}" H="$TOKENBATON_TEST_HOME"
 SHOTS=""; [[ "${1:-}" == --shots ]] && SHOTS="$2"
+PORT="$(free_port "$PORT")"
 URL="$(bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 trap 'bin/tokenbaton-board-test stop >/dev/null 2>&1' EXIT
 fails=0

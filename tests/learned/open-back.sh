@@ -5,6 +5,7 @@
 # a desktop and at 390 px and approves it. The browser runs on Legion; LOCAL=1: here.   tests/learned/open-back.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I=openback
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="open-back $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
@@ -15,7 +16,7 @@ W="$(mktemp -d "$HOME/.cache/baton-openback.XXXXXX")"; mkdir -p "$W/reports/demo
 echo '<!doctype html><title>Demo</title><h1>demo</h1>' > "$W/reports/demo/index.html"
 export TOKENBATON_REPORTS="$W/reports"
 trap 'nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$W"' EXIT
-while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+PORT="$(free_port "$PORT")"
 URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start"; exit 1; }
 BASE="${URL%%/?t=*}" TOK="$(cat "$H/board-web.token")"
 for i in $(seq 1 60); do curl -sf -o /dev/null -H "Cookie: bt=$TOK" "$BASE/api/sessions" && break; sleep 0.5; done

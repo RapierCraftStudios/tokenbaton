@@ -4,9 +4,11 @@
 #   tests/sketch/drop.sh [--report]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I="${SKDROP_INSTANCE:-skdrop}" PORT="${SKDROP_PORT:-7781}"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="sketch drop $$" TOKENBATON_TEST_HOURS=1 TOKENBATON_BOARD_AUTOLABEL=0
+PORT="$(free_port "$PORT")"
 URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)"
 trap 'bin/tokenbaton-board-test stop >/dev/null 2>&1' EXIT
 TOKENBATON_HOME="$TOKENBATON_TEST_HOME" python3 tests/sketch/seed.py >/dev/null

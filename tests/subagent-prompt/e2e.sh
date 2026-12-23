@@ -6,10 +6,12 @@
 #   empty reply box (not '1. Yes'); a key pressed from baton reaches that pane. The instance is removed at the end.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-subprompt TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-subprompt"
 export TOKENBATON_TEST_TMUX=baton-test-subprompt TOKENBATON_TEST_OWNER="${TOKENBATON_TEST_OWNER:-subagent prompt e2e}" TOKENBATON_TEST_HOURS=1
 PORT="${SUBPROMPT_PORT:-7498}" H="$TOKENBATON_TEST_HOME" S=baton-test-subprompt
 O="$(mktemp -d /tmp/subprompt-e2e-XXXXXX)"
+PORT="$(free_port "$PORT")"
 URL="$(bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 trap 'bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$O"' EXIT
 fails=0

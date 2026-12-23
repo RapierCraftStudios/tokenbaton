@@ -5,11 +5,12 @@
 # http.server on scratch pages under ~/.cache, removed at the end. The browsers run on Legion, at idle priority (LOCAL=1: here).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I=pagebaseline
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="pagebaseline $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_BOARD_AUTOLABEL=0
-free() { local p=$1; while ss -ltn | grep -q ":$p "; do p=$((p+1)); done; echo "$p"; }
+free() { free_port "$1" 1; }
 W="$(mktemp -d "$HOME/.cache/baton-pagebaseline.XXXXXX")" PIDS=()
 trap 'kill "${PIDS[@]}" 2>/dev/null; nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$W"' EXIT
 export TOKENBATON_REPORTS="$W/reports"; mkdir -p "$W/reports/new"

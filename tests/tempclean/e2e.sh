@@ -14,11 +14,13 @@
 # Every check reads the server's own API and audit log. The instance and its tmux server are removed at the end.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I="${TC_NAME:-tc}"       # a second run at the same time: its own name and port (TC_NAME=tcp TC_PORT=7477)
 export TOKENBATON_TEST_UNIT="tokenbaton-board-test-$I" TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX="baton-test-$I" TOKENBATON_TEST_OWNER="tempclean e2e" TOKENBATON_TEST_HOURS=1
 PORT="${TC_PORT:-7476}" H="$TOKENBATON_TEST_HOME" S="baton-test-$I"
 O="$(mktemp -d /tmp/tc-e2e-XXXXXX)"
+PORT="$(free_port "$PORT")"
 URL="$(bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 trap 'bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$O"' EXIT
 fails=0

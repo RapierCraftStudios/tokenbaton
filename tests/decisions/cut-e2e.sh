@@ -10,6 +10,7 @@
 #   CUT_BIN=<another checkout>/bin            test that code instead (the bug, on the code before the fix)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 if [[ -z "${1:-}" ]]; then
   O="$(mktemp -d)"; "$0" 1400 > "$O/a" 2>&1 & a=$!; "$0" 390 > "$O/b" 2>&1 & b=$!
   wait $a; ra=$?; wait $b; rb=$?; cat "$O/a" "$O/b"; rm -rf "$O"; exit $((ra || rb))
@@ -18,7 +19,7 @@ W="$1" BIN="${CUT_BIN:-bin}" N="cut$1${CUT_BIN:+-other}"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$N TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$N"
 export TOKENBATON_TEST_TMUX=baton-test-$N TOKENBATON_TEST_OWNER="${TOKENBATON_TEST_OWNER:-decisions cut e2e}" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_BOARD_AUTOLABEL=0 TOKENBATON_COP_FAKE="$PWD/tests/tray/fake-cop.py" TOKENBATON_TEST_LAUNCH="$PWD/tests/sessionflow/fake-launch.sh" FAKE_DELAY=0.001
-PORT=$((7587 + (W == 390 ? 1 : 0) ${CUT_BIN:++ 3})); while ss -ltn | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+PORT=$((7587 + (W == 390 ? 1 : 0) ${CUT_BIN:++ 3})); PORT="$(free_port "$PORT")"
 TR="$HOME/.claude/projects/-baton-test-$N"       # the stand-in session's transcript, where baton looks for one
 trap 'nice -n19 "$BIN/tokenbaton-board-test" stop >/dev/null 2>&1; rm -rf "$TR"' EXIT
 URL="$(nice -n19 "$BIN/tokenbaton-board-test" start --port "$PORT" | tail -1)" || { echo "FAIL could not start the test instance"; exit 1; }

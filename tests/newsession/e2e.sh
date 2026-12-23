@@ -8,13 +8,14 @@
 #   tests/newsession/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 ROOT="$PWD" I=newsess
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="newsession e2e $$" TOKENBATON_TEST_HOURS=1 TOKENBATON_BOARD_AUTOLABEL=0
 export TOKENBATON_TEST_LAUNCH="$ROOT/tests/sessionflow/fake-launch.sh"
 PORT="${NEWSESS_PORT:-7487}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
-while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+PORT="$(free_port "$PORT")"
 O="$(mktemp -d "$HOME/.cache/newsess-XXXXXX")"
 trap 'nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; tmux -L "$S" kill-server 2>/dev/null; rm -rf "$O"' EXIT
 mkdir -p "$O/projects/app" "$O/bin" "$O/codex/sessions" "$H"

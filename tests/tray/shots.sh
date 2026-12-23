@@ -4,6 +4,7 @@
 #   MODE=before ROOT=/tmp/x tests/tray/shots.sh      -> $OUT/before-*.png     (OUT default /home/dev/reports/decisions-tray-2026-12-11)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$HERE/tests/port.sh"
 MODE="${MODE:-after}" ROOT="${ROOT:-$HERE}" OUT="${OUT:-/home/dev/reports/decisions-tray-2026-12-11}"
 cd "$ROOT"
 I="traysh$MODE"
@@ -13,7 +14,7 @@ export TOKENBATON_COP_FAKE="$HERE/tests/tray/fake-cop.py" TOKENBATON_BOARD_AUTOL
 PORT="${SHOTS_PORT:-7527}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 W="$(mktemp -d "$HOME/.cache/trayshots-XXXX")"; mkdir -p "$OUT"
 trap 'nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1 || true; rm -rf "$W"' EXIT
-while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+PORT="$(free_port "$PORT")"
 URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 for i in $(seq 1 60); do curl -sf -o /dev/null "$BASE/" && break; sleep 0.5; done
 TOK="$(cat "$H/board-web.token")"

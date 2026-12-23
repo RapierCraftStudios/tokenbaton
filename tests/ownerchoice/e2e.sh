@@ -5,11 +5,12 @@
 # the browser runs on Legion (legion-run, nice 19 and ionice idle; LOCAL=1: here).   tests/ownerchoice/e2e.sh [shotdir]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 N=choice
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$N TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$N"
 export TOKENBATON_TEST_TMUX=baton-test-$N TOKENBATON_TEST_OWNER="owner choice e2e $$" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_BOARD_AUTOLABEL=0 TOKENBATON_COP_FAKE="$PWD/tests/ownerchoice/fake-cop.py"
-PORT=7527; while ss -ltn | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+PORT=7527; PORT="$(free_port "$PORT")"
 TR="$HOME/.claude/projects/-baton-test-$N"       # the stand-in sessions' transcripts, where baton looks for them
 O="$(mktemp -d "$HOME/.cache/ownerchoice-XXXXXX")"
 trap 'nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$TR" "$O"' EXIT

@@ -7,9 +7,10 @@
 #   legion-run tests/restart/e2e.sh        NOPAGE=1: without the browser
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 PORT="${RESTART_PORT:-7496}" S="baton-test-restart-$$"
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
-ss -ltn 2>/dev/null | grep -q ":$PORT " && { echo "port $PORT is taken; RESTART_PORT=<port> to use another" >&2; exit 2; }
+port_taken "$PORT" && { echo "port $PORT is taken; RESTART_PORT=<port> to use another" >&2; exit 2; }
 mkdir -p "$HOME/.cache"; O="$(mktemp -d "$HOME/.cache/restart-XXXXXX")"
 trap 'tmux -L "$S" kill-server 2>/dev/null; rm -rf "$O"' EXIT
 trap 'exit 143' TERM INT

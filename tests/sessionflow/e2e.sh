@@ -6,6 +6,7 @@
 # live in $HOME/.cache/sflow-e2e-XXXX and are removed at the end with the instance.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 ROOT="$PWD"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-sflow TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-sflow"
 export TOKENBATON_TEST_TMUX=baton-test-sflow TOKENBATON_TEST_OWNER="${TOKENBATON_TEST_OWNER:-session flow e2e}" TOKENBATON_TEST_HOURS=1
@@ -15,10 +16,10 @@ H="$TOKENBATON_TEST_HOME" S=baton-test-sflow
 mkdir -p "$HOME/.cache"; F="$(mktemp -d "$HOME/.cache/sflow-e2e-XXXXXX")"
 cleanup() { nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$F" "$F-wt"; }
 trap cleanup EXIT
-held() { ss -ltnp 2>/dev/null | grep ":$PORT " | grep -q "pid=$(systemctl --user show -p MainPID --value "$TOKENBATON_TEST_UNIT"),"; }
+held() { port_held_by "$PORT" "$TOKENBATON_TEST_UNIT"; }
 up=
 for attempt in 1 2 3 4; do      # another instance may grab the port between the check and the bind: move on to the next
-  while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+  PORT="$(free_port "$PORT")"
   URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start the test instance"; exit 1; }
   for i in $(seq 1 80); do held && { up=1; break; }; systemctl --user is-active --quiet "$TOKENBATON_TEST_UNIT" || break; sleep 0.5; done
   [[ -n "$up" ]] && break

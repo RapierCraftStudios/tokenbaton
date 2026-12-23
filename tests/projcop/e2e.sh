@@ -6,13 +6,14 @@
 # SHOT=<dir> keeps its screenshots.   tests/projcop/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I="${PROJCOP_INSTANCE:-projcop}"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="projcop e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_COP_FAKE="$PWD/tests/tray/fake-cop.py" TOKENBATON_BOARD_AUTOLABEL=0
 PORT="${PROJCOP_PORT:-7463}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
-ss -ltn 2>/dev/null | grep -q ":$PORT " && { echo "port $PORT is taken (another test?); PROJCOP_PORT=<port> to use another" >&2; exit 2; }
+port_taken "$PORT" && { echo "port $PORT is taken (another test?); PROJCOP_PORT=<port> to use another" >&2; exit 2; }
 O="$(mktemp -d "$HOME/.cache/projcop-XXXXXX")"
 trap 'nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; tmux -L "$S" kill-server 2>/dev/null; rm -rf "$O"' EXIT
 export TOKENBATON_TEST_PROJECTS="$O"                 # the picker lists this folder's folders, not the real ~/Projects

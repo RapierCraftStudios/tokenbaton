@@ -13,11 +13,13 @@
 # The instance and its tmux server are removed at the end.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 N="${PICK_NAME:-pick}"        # another instance when that one is busy: PICK_NAME=pick2 PICK_PORT=7481
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$N TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$N"
 export TOKENBATON_TEST_TMUX=baton-test-$N TOKENBATON_TEST_OWNER="${TOKENBATON_TEST_OWNER:-decisions pick e2e}" TOKENBATON_TEST_HOURS=1
 PORT="${PICK_PORT:-7477}" H="$TOKENBATON_TEST_HOME" S=baton-test-$N
 O="$(mktemp -d /tmp/pick-e2e-XXXXXX)"
+PORT="$(free_port "$PORT")"
 URL="$(TOKENBATON_COP_FAKE="$PWD/tests/stream/fake-claude.py" FAKE_DELAY=0.001 TOKENBATON_TEST_QDELAY=2 bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 trap 'bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$O"' EXIT
 fails=0

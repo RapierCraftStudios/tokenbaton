@@ -14,6 +14,7 @@
 #   tests/tb-prompt/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 ROOT="$PWD"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-tbprompt TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-tbprompt"
 export TOKENBATON_TEST_TMUX=baton-test-tbprompt TOKENBATON_TEST_OWNER="${TOKENBATON_TEST_OWNER:-tb prompt e2e}" TOKENBATON_TEST_HOURS=1
@@ -23,6 +24,7 @@ PORT="${TBPROMPT_PORT:-7501}" H="$TOKENBATON_TEST_HOME" S=baton-test-tbprompt
 R="$(mktemp -d "$HOME/.cache/tbprompt-e2e-XXXXXX")"
 cleanup() { tmux -L "$S" kill-server 2>/dev/null; nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; pkill -f "$R/" 2>/dev/null; rm -rf "$R"; }
 trap cleanup EXIT
+PORT="$(free_port "$PORT")"
 URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start the test instance"; exit 1; }
 BASE="${URL%%/?t=*}"
 fails=0

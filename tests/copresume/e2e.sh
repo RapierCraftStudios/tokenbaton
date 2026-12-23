@@ -6,6 +6,7 @@
 #   MODE=before ROOT=<export of an older tree> tests/copresume/e2e.sh     the old page's behaviour, reported only
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$HERE/tests/port.sh"
 MODE="${MODE:-after}" ROOT="${ROOT:-$HERE}"
 cd "$ROOT"
 I=copresume$MODE
@@ -16,7 +17,7 @@ PORT="${COPRESUME_PORT:-7547}" H="$TOKENBATON_TEST_HOME"
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
 O="$(mktemp -d "$HOME/.cache/copresume-XXXXXX")"
 trap 'cd "$ROOT"; nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$O"' EXIT
-while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+PORT="$(free_port "$PORT")"
 URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start"; exit 1; }
 BASE="${URL%%/?t=*}"
 for i in $(seq 1 60); do curl -sf -o /dev/null "$BASE/" && break; sleep 0.5; done

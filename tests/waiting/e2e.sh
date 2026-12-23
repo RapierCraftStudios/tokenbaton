@@ -5,6 +5,7 @@
 #   tests/waiting/e2e.sh        (WAITING_PORT=<port>; SHOTS=<dir> with LOCAL=1 keeps screenshots)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I=waiting
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="waiting e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
@@ -13,7 +14,7 @@ export TOKENBATON_BOARD_AUTOLABEL=0 TOKENBATON_COP_FAKE="$PWD/tests/tray/fake-co
 export TOKENBATON_BOARD_UNTRUSTED=legion
 PORT="${WAITING_PORT:-7547}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
-while ss -ltn 2>/dev/null | grep ":$PORT " >/dev/null; do PORT=$((PORT+10)); done
+PORT="$(free_port "$PORT")"
 URL="$(nice -n19 bin/tokenbaton-board-test start --port "$PORT" | tail -1)" || { echo "FAIL could not start"; exit 1; }
 trap 'nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; tmux -L "$S" kill-server 2>/dev/null' EXIT
 BASE="${URL%%/?t=*}"

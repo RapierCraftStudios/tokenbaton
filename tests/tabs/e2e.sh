@@ -6,6 +6,7 @@
 #   tests/tabs/e2e.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I="${TABS_INSTANCE:-tabs}"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="tabs e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
@@ -15,6 +16,7 @@ W="$(mktemp -d "$HOME/.cache/baton-tabs-e2e.XXXXXX")"
 mkdir -p "$W/reports/demo" "$W/proj/.git" "$W/other/.git"
 echo '<!doctype html><title>Review</title><h1>review page</h1>' > "$W/reports/demo/index.html"
 export TOKENBATON_REPORTS="$W/reports"
+PORT="$(free_port "$PORT")"
 URL="$(bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 CP="$(( 7600 + RANDOM % 300 ))" SECRET="$(head -c 18 /dev/urandom | base64 | tr -d '/+=')" HOST="$(sed -E 's#^https?://([^:/]+).*#\1#' <<< "$BASE")"
 PT_HOME="$H" PT_SOCK="$S" PT_W="$W" PT_CTL_SECRET="$SECRET" nice -n19 python3 tests/panels/ctl.py "$HOST" "$CP" & CTLPID=$!

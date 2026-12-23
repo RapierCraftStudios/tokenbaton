@@ -112,6 +112,10 @@ case "${1:-}" in
     [[ "$port" == 7461 ]] && { echo "7461 is the real baton's port" >&2; exit 1; }
     front=(); [[ -n "$https" ]] && front=(--https-front "$FRONT" --https-port "$HTTPS_PORT")
     systemctl --user stop "$UNIT" 2>/dev/null || true
+    # someone else's server on this port would answer the test instead of this one (no pipe: tests/port.sh says why)
+    if [[ -n "$(ss -Hltn "sport = :$port" 2>/dev/null)" ]]; then
+      rm -f "$LOCK"; echo "port $port is taken by another program: not starting (--port <another>; tests/port.sh finds a free one)" >&2; exit 2
+    fi
     rm -rf "$TEST"; mkdir -p "$TEST"
     # shares: the account files. Never baton-*, board-*, copilot, panes: those are the test's own.
     for f in "$REAL"/*; do

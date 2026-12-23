@@ -11,10 +11,12 @@
 # The instance and its tmux server are removed at the end.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-idle TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-idle"
 export TOKENBATON_TEST_TMUX=baton-test-idle TOKENBATON_TEST_OWNER="${TOKENBATON_TEST_OWNER:-idle steer e2e}" TOKENBATON_TEST_HOURS=1
 PORT="${IDLE_PORT:-7478}" H="$TOKENBATON_TEST_HOME" S=baton-test-idle
 O="$(mktemp -d /tmp/idle-e2e-XXXXXX)"
+PORT="$(free_port "$PORT")"
 URL="$(TOKENBATON_COP_FAKE="$PWD/tests/stream/fake-claude.py" FAKE_DELAY=0.001 bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 trap 'bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$O"' EXIT
 fails=0

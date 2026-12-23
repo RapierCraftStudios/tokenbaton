@@ -5,9 +5,10 @@
 #   legion-run tests/copmsg/e2e.sh        (here: nice -n19 tests/copmsg/e2e.sh)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 PORT="${COPMSG_PORT:-7499}" S="baton-test-copmsg-$$"
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
-ss -ltn 2>/dev/null | grep -q ":$PORT " && { echo "port $PORT is taken; COPMSG_PORT=<port> to use another" >&2; exit 2; }
+port_taken "$PORT" && { echo "port $PORT is taken; COPMSG_PORT=<port> to use another" >&2; exit 2; }
 mkdir -p "$HOME/.cache"; O="$(mktemp -d "$HOME/.cache/copmsg-XXXXXX")" H="" PID=""
 H="$O/home"
 trap '[[ -n "$PID" ]] && kill "$PID" 2>/dev/null; tmux -L "$S" kill-server 2>/dev/null; wait 2>/dev/null; rm -rf "$O"' EXIT

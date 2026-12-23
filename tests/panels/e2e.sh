@@ -7,6 +7,7 @@
 #   tests/panels/e2e.sh [--shots <dir on the browser's machine>]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I="${PT_INSTANCE:-pt}"                # PT_INSTANCE=<x> PT_PORT=<n>: another instance, when this one is busy
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="panels e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
@@ -21,6 +22,7 @@ echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="1
 echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#00a888"/></svg>' > "$W/proj/.baton/icon.svg"
 echo 'not this one' > "$W/proj/brand/logo.txt"
 export TOKENBATON_REPORTS="$W/reports"
+PORT="$(free_port "$PORT")"
 URL="$(bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 CP="$(( 7600 + RANDOM % 300 ))" SECRET="$(head -c 18 /dev/urandom | base64 | tr -d '/+=')" HOST="$(sed -E 's#^https?://([^:/]+).*#\1#' <<< "$BASE")"
 PT_HOME="$H" PT_SOCK="$S" PT_W="$W" PT_CTL_SECRET="$SECRET" python3 tests/panels/ctl.py "$HOST" "$CP" & CTLPID=$!

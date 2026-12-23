@@ -9,11 +9,13 @@
 #   tests/reconnect/e2e.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I="${RCN_INSTANCE:-rcn}"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="reconnect e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
 PORT="${RCN_PORT:-7531}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I UNIT=$TOKENBATON_TEST_UNIT
 SINCE="$(date '+%Y-%m-%d %H:%M:%S')"
+PORT="$(free_port "$PORT")"
 URL="$(bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 LOG="$(mktemp)"
 trap 'bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -f "$LOG"' EXIT

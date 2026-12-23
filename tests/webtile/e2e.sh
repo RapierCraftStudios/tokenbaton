@@ -7,12 +7,13 @@
 #   PROBE=1: print what the browser says about each frame (console errors)      SHOT=<dir>: screenshots
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I=webtile
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="webtile $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_BOARD_AUTOLABEL=0
 PORT="${WEBTILE_PORT:-7547}" H="$TOKENBATON_TEST_HOME"
-while ss -ltn | grep -q ":$PORT "; do PORT=$((PORT+10)); done
+PORT="$(free_port "$PORT")"
 W="$(mktemp -d "$HOME/.cache/baton-webtile.XXXXXX")" OUTPID=
 trap 'kill $OUTPID 2>/dev/null; nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$W"' EXIT
 python3 tests/webtile/fixture.py "$W/reports/gallery"

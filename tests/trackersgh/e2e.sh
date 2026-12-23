@@ -8,6 +8,7 @@
 #  2. speed: /api/sessions p95 with the poller off vs on with active trackers; on <= off * 1.15 + 2 ms
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 I="${TRACKERSGH_INSTANCE:-trackersgh}"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="trackersgh e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
@@ -28,7 +29,7 @@ stop() { bin/tokenbaton-board-test stop >/dev/null 2>&1 || true; }
 trap 'stop; rm -rf "$(dirname "$G")"' EXIT
 start() {   # start [TRACK_GH value]: a fresh instance, a fresh fake gh log
   stop; rm -f "$G/calls.log"
-  for i in $(seq 1 60); do ss -ltn "sport = :$PORT" | grep -q LISTEN || break; sleep 0.5; done   # the old one let go of the port
+  for i in $(seq 1 60); do port_taken "$PORT" || break; sleep 0.5; done   # the old one let go of the port
   export TOKENBATON_TRACK_GH="$1"
   for try in 1 2 3; do
     URL="$(TOKENBATON_HOME="$A/acc" bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"

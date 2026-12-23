@@ -9,7 +9,8 @@
 # Never touches the default socket, the real unit or the real baton.   nice -n19 ionice -c3 tests/tmux-restart/run.sh
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-ID=tbrestart-$$ PORT=${PORT:-7497}
+. "$ROOT/tests/port.sh"
+ID=tbrestart-$$ PORT="$(free_port "${PORT:-7497}")"
 UNITDIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 H=$(mktemp -d) fails=0
 T() { tmux -L "$ID" "$@"; }

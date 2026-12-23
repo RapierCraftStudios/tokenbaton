@@ -7,12 +7,14 @@
 # Before the browser: the page and baton's scripts go out compressed (brotli/gzip) and revalidate with a 304; JSON is gzipped.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/port.sh
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-perf TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-perf"
 export TOKENBATON_TEST_TMUX=baton-test-perf TOKENBATON_TEST_OWNER="perf e2e" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_TEST_LOCK="$HOME/.cache/tokenbaton-board-test-perf.lock" TOKENBATON_TEST_FRONT=7483 TOKENBATON_TEST_HTTPS_PORT=7484
 export TOKENBATON_COP_FAKE="$PWD/tests/stream/fake-claude.py" FAKE_DELAY=0.02
 export TOKENBATON_BOARD_AUTOLABEL=0      # no Haiku calls for 40 stand-ins (and no "labeling…" churn while measuring)
 PORT="${PERF_PORT:-7482}" H="$TOKENBATON_TEST_HOME" S=baton-test-perf
+PORT="$(free_port "$PORT")"
 URL="$(bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
 trap 'bin/tokenbaton-board-test stop >/dev/null 2>&1' EXIT
 for i in $(seq 1 30); do curl -sf -o /dev/null -H "Cookie: bt=$(cat "$H/board-web.token")" "$BASE/api/ws" && break; sleep 0.5; done
