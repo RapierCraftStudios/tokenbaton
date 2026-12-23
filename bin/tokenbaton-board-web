@@ -7190,7 +7190,7 @@ then put each decision in its own ask block, then any background as plain text (
 ```baton-action
 {"do": "ask", "id": "q1", "title": "Merge #44037 now?", "context": "2-3 lines: what it is and what's at stake",
  "options": [{"label": "Squash-merge", "desc": "merges once CI is green; the release goes out tonight"},
-             {"label": "Wait for review", "desc": "holds the PR until Sam reviews it, likely tomorrow"}],
+             {"label": "Wait for review", "desc": "holds the PR until Sam reviews it, likely tomorrow", "then": "nothing"}],
  "recommend": "Squash-merge", "to": "%38",
  "cards": [{"do": "send", "to": "%38", "text": "Squash-merge #44037 once CI is green.", "for": "Squash-merge"}]}
 ```
@@ -7200,6 +7200,10 @@ then put each decision in its own ask block, then any background as plain text (
    takes a free-text answer. "cards" are the ordinary cards that carry an option out; "for" ties a card to the
    option it performs (the label). Option cards never run on their own, not even in auto mode: only the user's
    click on that option runs that option's cards, and the other options' cards are dropped.
+   Every option says what its pick sets off: a card of its own (a send, a new session, or a message to another copilot:
+   {"do": "copilot", "op": "message", "to": "main", "text": "...", "for": "<that option>"}), or "then": "nothing" (no
+   action needed: later, keep as is), or "then": "copilot" (you do it yourself once the answer reaches you). Prefer a
+   card. An answer ending "the copilot takes it from here" ran no card: carry that option out in that same turn.
 
 Sketches: when a picture explains better than prose (options side by side, an architecture, a flow, a timeline),
 draw it. A ```baton-sketch``` block holds Excalidraw skeleton elements; baton draws it as a tile in the tab on screen
@@ -8124,6 +8128,8 @@ def _card_sum(c):
         what = " ".join(str(c.get(k)) for k in ("kind", "target", "until") if c.get(k))
     elif do == "open" and c.get("kind"):
         what = f"{c['kind']} {c.get('title') or c.get('src') or c.get('target', '')}"[:120] + (f" in tab {c['tab']}" if c.get("tab") else "")
+    elif do == "copilot":
+        tgt, what = c.get("copilot") or "", re.sub(r"\s+", " ", str(c.get("text", "")))[:90]
     else:
         what = c.get("op", "") or ""
     return tgt, what
@@ -8354,6 +8360,9 @@ def cop_actions_section():
             tk = tasks.get((tgt, str(a.get("text") or a.get("prompt") or "")[:200])) if rec["status"] == "executed" else None
             if tk:
                 status += f" · task {tk['id']} {tk['state']}"
+            if rec["status"] == "pending" and ask and a.get("gaps"):
+                status += (" · no card and no \"then\" for: " + " | ".join(a["gaps"])
+                           + " (picking one runs nothing: re-ask this id with a card or \"then\" for each)")
             if rec["status"] == "pending" and not ask and (b := exit_tray_blocked(rec["id"])):
                 status += f" · BLOCKED: {b} ({EXIT_BLOCKED_HINT})"
         elif a.get("invalid"):                          # never reached the owner's tray: nothing waits on them
@@ -8725,19 +8734,43 @@ def ask_rec(rec, opts):
     return best
 
 
+def ask_then(o):
+    """what an option without a card says its pick sets off: "none" (no action needed), "copilot" (the copilot does it) or ''"""
+    t = re.sub(r"[^a-z]+", " ", str(o.get("then") or "").lower()).strip() if isinstance(o, dict) else ""
+    return "none" if t in ("nothing", "none", "no action", "no action needed") else "copilot" if t in ("copilot", "you", "me") else ""
+
+
+def cop_msg_card(a):
+    """a message to another copilot as an option's card: it goes out when the owner picks that option (cop_pick_run)"""
+    card = {"do": "copilot", "op": "message", "why": str(a.get("why", ""))[:240], "from_cop": cop_key() or "",
+            "text": _wclean(str(a.get("text") or ""), PCOP_MSG_MAX * PCOP_MSG_PARTS), "dest": "", "copilot": ""}
+    try:
+        if a.get("op") != "message":
+            raise ValueError("a copilot card can only be a message")
+        if not card["text"]:
+            raise ValueError("empty message")
+        dest = pcop_mto(a.get("to") or ("main" if cop_key() else ""))
+        card.update(dest=(dest or {}).get("key") or "main", copilot=(dest or {}).get("name") or "the main copilot")
+        if ((dest or {}).get("key") or "") == card["from_cop"]:
+            raise ValueError("a copilot can't message itself")
+    except ValueError as ex:
+        card["invalid"] = str(ex)
+    return card
+
+
 def cop_ask(a, live):
     """an ask block: the question card, then its own cards (each tagged with the question, and with the option it
     carries out when "for" names one)"""
     qid = pcop_id(re.sub(r"[^A-Za-z0-9_-]", "", str(a.get("id") or ""))[:16] or "q")
-    opts, descs = [], []
+    opts, descs, then = [], [], []
     for o in (a.get("options") or [])[:6]:           # "label" or {"label": ..., "desc": one line on what it does}
         lab, desc = (o.get("label") or o.get("option") or "", o.get("desc") or o.get("description") or "") if isinstance(o, dict) else (o, "")
         lab = re.sub(r"\s+", " ", str(lab)).strip()[:120]
         if lab and lab not in opts:
-            opts.append(lab); descs.append(re.sub(r"\s+", " ", str(desc)).strip()[:200])
+            opts.append(lab); descs.append(re.sub(r"\s+", " ", str(desc)).strip()[:200]); then.append(ask_then(o))
     rec = str(a.get("recommend", ""))[:300]
     q = {"do": "ask", "q": qid, "title": str(a.get("title", ""))[:120], "context": str(a.get("context", ""))[:600],
-         "recommend": rec, "rec": ask_rec(rec, opts), "options": opts, "descs": descs, "to": str(a.get("to") or "")[:8],
+         "recommend": rec, "rec": ask_rec(rec, opts), "options": opts, "descs": descs, "then": then, "to": str(a.get("to") or "")[:8],
          "why": str(a.get("why", ""))[:240]}
     if a.get("supersedes"):
         q["supersedes"] = [str(x)[:24] for x in (a["supersedes"] if isinstance(a["supersedes"], list) else [a["supersedes"]])][:4]
@@ -8748,7 +8781,7 @@ def cop_ask(a, live):
     out = [q]
     for c in (a.get("cards") or [])[:6]:
         if isinstance(c, dict) and c.get("do") != "ask":
-            card = cop_card(c, live)
+            card = cop_msg_card(c) if c.get("do") == "copilot" else cop_card(c, live)
             if card:
                 card["q"] = qid
                 f = re.sub(r"\s+", " ", str(c.get("for") or "")).strip()[:120]
@@ -8756,6 +8789,9 @@ def cop_ask(a, live):
                 if f:                                  # the option label as shown (spacing and case as the button has it)
                     card["for"] = f
                 out.append(card)
+    tied = {c.get("for") for c in out[1:] if not c.get("invalid")}
+    if gaps := [o for o, t in zip(opts, then) if not t and o not in tied]:
+        q["gaps"] = gaps                                # told to the copilot in ACTIONS; the owner gets the question all the same
     return out
 
 
@@ -8783,7 +8819,7 @@ def cop_questions_add(acts, aid):
                         k["q"] = qid
             mine.add(qid)
             rec = {"title": c["title"], "context": c["context"], "recommend": c["recommend"], "rec": c.get("rec", -1),
-                   "options": c["options"], "descs": c.get("descs", []), "to": c.get("to", ""), "sketch": c.get("sketch", ""),
+                   "options": c["options"], "descs": c.get("descs", []), "then": c.get("then", []), "to": c.get("to", ""), "sketch": c.get("sketch", ""),
                    "cards": [dict(x) for x in acts if x.get("q") == qid and x.get("do") != "ask"]}    # whole: a pick runs them from here
             old = open_q.get(qid)
             if old is not None:                        # an update in place
@@ -8815,7 +8851,8 @@ def cop_question_answer(qid, text, server=False, pick="", words=None):
     words: the page says the answer came from the free-text box (True) or not. Only then, or on the server path with no
     pick, are the cards superseded: a click on an option runs its cards on the page, which sends no pick there (pages
     from before 2026-12-16 19:30), and superseding them here blocked that run (q102-q104, 2026-12-16).
-    Returns {"ran": [{do, to, done|error}]} or {}."""
+    A message to another copilot always goes out from here, whoever runs the other cards.
+    Returns {"ran": [{do, to, done|error}]} or {}, with "then": "none" when the pick needs no action."""
     res, take = {}, []
 
     def m(qs):
@@ -8839,10 +8876,13 @@ def cop_question_answer(qid, text, server=False, pick="", words=None):
         if res["pick"]:                                # the pick's labels: as shown, and as first asked (an owner edit renames)
             pk, opts, orig = res["pick"], list(q.get("options") or []), list((q.get("edited") or {}).get("orig") or [])
             res["picked"] = {pk} | ({orig[opts.index(pk)]} if pk in opts and len(orig) == len(opts) else set())
-        if server:
+            then = q.get("then") or []
+            if pk in opts and len(then) == len(opts) and then[opts.index(pk)] == "none":
+                res["then"] = {"then": "none"}
+        if server or res["pick"]:
             for c in q.get("cards") or []:
-                if not c.get("ran"):
-                    c["ran"] = "picked" if pick and c.get("for") == pick else "dropped"
+                if not c.get("ran") and (server or c.get("do") == "copilot"):
+                    c["ran"] = "picked" if res["pick"] and c.get("for") == res["pick"] else "dropped"
                     take.append(dict(c, q=c.get("q") or qid))
     cop_questions(m)
     if "already" in res:
@@ -8860,11 +8900,14 @@ def cop_question_answer(qid, text, server=False, pick="", words=None):
             for c in ds().pending(kind="card"):
                 if c["body"].get("q") == qid and c["raised_at"] >= res["t"] - 5:
                     dec_note(c["id"], "superseded", by="owner", how="answer", reason=FREE_TEXT)
-    if not server:
-        return {}
-    out = []
+    then = res.get("then") or {}
+    if not server and not take:
+        return then
+    out, pick = [], res["pick"]
     for c in take:
         if c["ran"] == "dropped":
+            if not server:                             # the page logs the cards it drops
+                continue
             if not pick:                               # own words: superseded by the answer, not the owner's no
                 cop_log(ev="supersede", card={k: v for k, v in c.items() if k != "ran"}, pick="(own words)", reason=FREE_TEXT)
                 if card_cid(c):
@@ -8881,10 +8924,10 @@ def cop_question_answer(qid, text, server=False, pick="", words=None):
             r = claim_done(r)
             if not dup:
                 cop_log(ev="approve", card={**c, "done": r}, pick=pick)
-            out.append({"do": c.get("do"), "to": c.get("to", ""), "done": r, **({"dup": True} if dup else {})})
+            out.append({"do": c.get("do"), "to": c.get("to") or c.get("copilot", ""), "done": r, **({"dup": True} if dup else {})})
         except Exception as ex:                        # noqa: BLE001 — reported to the page and the copilot
             cop_log(ev="pick-failed", card=c, pick=pick, error=str(ex)[:200])
-            out.append({"do": c.get("do"), "to": c.get("to", ""), "error": str(ex)[:200]})
+            out.append({"do": c.get("do"), "to": c.get("to") or c.get("copilot", ""), "error": str(ex)[:200]})
 
     def keep(qs):                                      # a retry after a lost reply learns what the first answer did
         q = next((x for x in reversed(qs) if x["id"] == qid), None)
@@ -8892,15 +8935,20 @@ def cop_question_answer(qid, text, server=False, pick="", words=None):
             q["ran"] = out
     if out:
         cop_questions(keep)
-    return {"ran": out, **({"norec": True} if res.get("norec") else {})}
+    return {"ran": out, **then, **({"norec": True} if res.get("norec") else {})}
 
 
 def cop_pick_run(c, qid, pick):
     """one card of the owner's pick, carried out the way the page does on approve"""
     do = c.get("do")
+    if do == "copilot" and not c.get("invalid"):
+        pcop_message(pcop_get(c["from_cop"]) if c.get("from_cop") else None, c.get("dest"), c.get("text"))
+        return "message queued"
     s = find(c.get("to", "")) if c.get("to") else None
     if c.get("to") and not s:
         raise ValueError("that session is gone")
+    if c.get("invalid"):                               # it couldn't run when it was proposed: the answer says why
+        raise ValueError(str(c["invalid"]))
     if s and TEST_MODE and s.id not in test_own():
         raise ValueError("test instance: not a test session")
     if do == "send":

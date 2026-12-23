@@ -184,5 +184,57 @@ th = [threading.Thread(target=lambda: outs.append(bw.cop_question_answer("qc", "
 check("five concurrent picks: one runs, four are repeats", sum("ran" in o for o in outs) == 1 and sum("already" in o for o in outs) == 4, outs)
 check("its card ran exactly once", typed[n0:] == [("%51", "do both", True)], typed[n0:])
 
+# ── an option without a card (audit 2026-12-22, item 8: 31 of 294 answers said "no card was tied to this option: nothing was
+# sent", for "Later" as for work the copilot then did itself) ──
+import json
+
+
+def ask(qid, **kw):
+    acts = bw.cop_actions("```baton-action\n" + json.dumps({"do": "ask", "id": qid, "title": "Now?", **kw}) + "\n```")
+    bw.cop_questions_add(acts, "turn-" + qid)
+    bw.cop_log(ev="turn", msg="w", actions=acts)
+    return acts
+
+
+send = {"do": "send", "to": "%51", "text": "go on", "for": "Now"}
+a8 = ask("qt", options=[{"label": "Now"}, {"label": "Later", "then": "nothing"}, {"label": "You do it", "then": "copilot"}, "Hm"], cards=[send])
+check("an option says what its pick sets off", a8[0]["then"] == ["", "none", "copilot", ""], a8[0])
+check("only an option with neither a card nor \"then\" is a gap", a8[0].get("gaps") == ["Hm"], a8[0].get("gaps"))
+check("ACTIONS tells the copilot which option that is", re.search(r'no card and no "then" for: Hm \(', bw.cop_actions_section()), bw.cop_actions_section())
+check("the owner gets that question all the same", any(q["id"] == "qt" and q["state"] == "open" for q in bw.cop_questions()))
+check("a pick that needs no action says so", bw.cop_question_answer("qt", "Later", True, "Later") == {"ran": [], "then": "none"})
+ask("qt2", options=[{"label": "Later", "then": "nothing"}, {"label": "You do it", "then": "copilot"}])
+check("...on the page's own path too", bw.cop_question_answer("qt2", "Later", False, "Later", False) == {"then": "none"})
+ask("qt3", options=[{"label": "Later", "then": "nothing"}, {"label": "You do it", "then": "copilot"}])
+check("one the copilot carries out itself doesn't", bw.cop_question_answer("qt3", "You do it", True, "You do it") == {"ran": []})
+bad8 = ask("qt4", options=["Now"], cards=[dict(send, to="%99")])
+check("a card that can't run is no card for its option", bad8[0].get("gaps") == ["Now"], bad8[0])
+r = bw.cop_question_answer("qt4", "Now", True, "Now")["ran"]
+check("...and its pick says why it didn't run", r and "gone" in r[0].get("error", ""), r)
+check("the copilot is told: a card, or \"then\"", '"then": "nothing"' in bw.COP_SYSTEM and '"then": "copilot"' in bw.COP_SYSTEM
+      and "the copilot takes it from here" in bw.COP_SYSTEM)
+
+# ── a message to another copilot as an option's card ──
+sent8 = []
+real_mto, real_msg = bw.pcop_mto, bw.pcop_message
+bw.pcop_mto = lambda to: {"key": "k-acme", "name": "Acme"} if to in ("Acme", "k-acme") else (_ for _ in ()).throw(ValueError(f"no open project copilot {to!r}"))
+bw.pcop_message = lambda frm, to, text, hop=0: sent8.append((frm, to, text)) or "message 1 to Acme queued: ..."
+msg8 = {"do": "copilot", "op": "message", "to": "Acme", "text": "start  the\nrelease", "for": "Tell Acme"}
+opts8 = ["Tell Acme", {"label": "Later", "then": "nothing"}]
+a9 = ask("qm", options=opts8, cards=[msg8])
+check("a copilot message can be an option's card", a9[1]["for"] == "Tell Acme" and a9[1]["dest"] == "k-acme" and not a9[1].get("invalid") and not a9[0].get("gaps"), a9)
+check("nothing goes out before the pick", not sent8)
+check("...and it goes out with it, once, also when the page runs the other cards", bw.cop_question_answer("qm", "Tell Acme", False, "Tell Acme", False)
+      == {"ran": [{"do": "copilot", "to": "Acme", "done": "message queued"}]} and sent8 == [(None, "k-acme", "start the release")], sent8)
+bw.cop_question_answer("qm", "Tell Acme", False, "Tell Acme", False)
+check("a repeat sends nothing", len(sent8) == 1)
+ask("qm2", options=opts8, cards=[msg8])
+check("another pick doesn't send it", bw.cop_question_answer("qm2", "Later", False, "Later", False) == {"ran": [], "then": "none"} and len(sent8) == 1)
+ask("qm3", options=opts8, cards=[msg8])
+check("nor do own words", bw.cop_question_answer("qm3", "not yet", False, "", True) == {} and len(sent8) == 1)
+check("a message to nobody can't run, and says why", "no open project copilot" in ask("qm4", options=["x"], cards=[dict(msg8, to="Nope")])[1].get("invalid", ""))
+check("auto mode never sends it", bw.aa_decide(a9[1], classify=fake, types={})["rule"] == "question")
+bw.pcop_mto, bw.pcop_message = real_mto, real_msg
+
 print(f"\n{'all passed' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)

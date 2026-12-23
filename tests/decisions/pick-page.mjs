@@ -138,6 +138,22 @@ try {
   check("q3: one ANSWER, and it says the card ran", await ans("q3") === 1 && /: Go \(I approved the card for it\)$/.test(m3), [m3, await ans("q3")]);
   check("q3: the picked card reads sent, the other is dropped", await ev(`(() => { const a = COP.items[COP.items.length - 1].acts; return a[1].done === "sent" && a[2].dismissed && !a[2].done; })()`));
   check("q3: the reply's label reads the answer", await until(`/· answered: Go$/.test(document.querySelector('#coplog .clab[title^="ask: Keep"]')?.title || "")`, 3000).catch(() => false));
+
+  // q5-q7: options without a card on this page (audit 2026-12-22, item 8)
+  const pickIn = async (q, label) => { const id = await until(`decItems().find(x => x.kind === "question" && x.q === "${q}")?.id`, 5000), B = `#copdec .deci[data-id="${id}"]`;
+    await until(`!!document.querySelector('${B} [data-dec="answer"]')`, 5000); await sleep(400); await clicks(B, label, 1, 0);
+    return until(`__msgs.find(m => m.startsWith("ANSWER [${q}]")) || ""`, 8000); };
+  const m5 = await pickIn("q5", "Later");
+  check("q5: 'Later' reads as noted, not as a failure", m5 === "ANSWER [q5] Restart tonight?: Later (noted: no action needed)", m5);
+  const m6 = await pickIn("q6", "Slow it down");
+  check("q6: an option the copilot carries out itself says so", m6 === "ANSWER [q6] Slow the loop down?: Slow it down (noted; the copilot takes it from here)", m6);
+  await ev(`(() => { COP.items.push({k: "you", t: "ship?"}, {k: "ai", at: Date.now() / 1000 - 900, doneAt: Date.now() - 800000, t: "One more.", acts: [
+      {do: "ask", q: "q7", title: "Ship the page?", options: ["Ship it", "Hold"], to: ${JSON.stringify(T)}, why: ""},
+      {do: "send", to: ${JSON.stringify(T)}, q: "q7", for: "Ship it", text: "PICK-E2E q7 stale", state: "idle", why: ""}]}); copDraw(); DEC.v++; decDraw(); return 1; })()`);
+  const m7 = await pickIn("q7", "Ship it today");
+  check("q7: renamed in the tray: its card runs from the record, and the note says so", m7 === "ANSWER [q7] Ship the page?: Ship it today (I approved the card for it)", m7);
+  check("q7: the reply's own copy of the card doesn't stay open", await ev(`(() => { const c = COP.items[COP.items.length - 1].acts[1]; return !!(c.done || c.dismissed); })()`));
+  check("no answer says 'nothing was sent' for a picked option", await ev(`!__msgs.some(m => /no card was tied/.test(m))`));
   console.log("FB " + JSON.stringify(await ev(`__fb`)));
 
   // after a reload: q1 isn't offered again; a reply carrying it (as a reloaded or automatic turn) shows it answered

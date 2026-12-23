@@ -2026,7 +2026,7 @@ function actLine(it) {
     ${reads.length ? (f ? f.reads.map(r => `<div><b>Read</b> ${esc(r.kind)} ${esc(named(r.target))} · ${ktok(r.tok)} tok${r.ok ? "" : " · nothing found"}</div><pre class="cactr">${esc(r.text)}</pre>`).join("")
       : `<div class="small">loading what it received…</div>`) : `<div class="small">It read nothing beyond the snapshot.</div>`}</div>` : ""}</div>`;
 }
-const DO_LABEL = {archive: "Archive", unarchive: "Unarchive", send: "Send prompt", draft: "Draft into reply box", new: "Start session", open: "Open as tile", label: "Rename / regroup", key: "Answer prompt", tab: "Tabs", layout: "Tiles",
+const DO_LABEL = {copilot: "Message a copilot", archive: "Archive", unarchive: "Unarchive", send: "Send prompt", draft: "Draft into reply box", new: "Start session", open: "Open as tile", label: "Rename / regroup", key: "Answer prompt", tab: "Tabs", layout: "Tiles",
   goal: "New goal", spawn: "Start goal session", spawn_many: "Start sessions in parallel", stop: "Interrupt", close: "Close session",
   retry: "Retry task", reassign: "Reassign task", answer: "Answer question", goal_done: "Goal done", watch: "Watch", unwatch: "Stop watching", exit: "End session"};
 const GOAL_DO = new Set(["spawn", "spawn_many", "stop", "close", "retry", "reassign", "answer", "goal_done"]);
@@ -3478,12 +3478,13 @@ function askLockNow(box, o, S) {
 async function copAnswer(S) {       // one answer per question, once: the server takes the first (any tab, any retry)
   // the pick is the owner's approval: the picked option's cards run now, however old the reply (no outdated gate).
   // S.cards: that option's cards on this page; null: none here (shown from its record), so the server runs the
-  // record's cards for the pick. S.oi < 0: an answer in the owner's own words
-  const {qid, title, pick: text, cards} = S, opt = S.oi >= 0 ? text : undefined, redraw = () => { copDraw(); copQsDraw(); };
+  // record's cards for the pick. None that can run here for an option picked (its label was edited in the tray, it was asked
+  // again since, its card couldn't run): the record decides too, before anyone says there was no card. S.oi < 0: own words
+  const {qid, title, pick: text, cards} = S, opt = S.oi >= 0 ? text : undefined, srv = !cards || (opt !== undefined && !cards.length), redraw = () => { copDraw(); copQsDraw(); };
   let j;
   // a click (or Run) always names its option (pick) and never says words: the server supersedes option cards only
   // for words: true, so a click's cards are never blocked, whatever the free-text box holds (q102-q104, 2026-12-16)
-  try { j = await api("/api/copilot/question", Object.assign({id: qid, op: "answer", text, words: opt === undefined, pick: opt || ""}, cards ? {} : {server: true})); }
+  try { j = await api("/api/copilot/question", Object.assign({id: qid, op: "answer", text, words: opt === undefined, pick: opt || ""}, srv ? {server: true} : {})); }
   catch (e) { S.st = "error"; S.err = e.message; redraw(); return; }
   COP.qs = j.questions || []; COP.qsT = Date.now();
   let prev = null;
@@ -3502,14 +3503,18 @@ async function copAnswer(S) {       // one answer per question, once: the server
   if (S.q) {                                            // a reply's ask: answered, the other options' cards dropped
     S.q.answered = text;
     // own words: the cards are superseded by the answer (not your no to them; the learner never counts it)
+    const mine = opt === undefined ? [] : [opt, (S.q.options || [])[S.oi]];
     for (const [i, c] of COP.items[S.mi].acts.entries()) if (!(cards || []).some(x => x.ci === i) && c.q === qid && c.do !== "ask" && !c.done && !c.dismissed && !c.busy) {
-      c.dismissed = true; if (opt === undefined) { c.superseded = "free-text answer"; copLogCard("supersede", c); } else copLogCard("dismiss", c); }
+      if ((srv || c.do === "copilot") && mine.includes(c.for)) {     // the pick's own card: the server ran it, or says why not
+        const r = (prev || j.ran || []).find(r => r.do === c.do); if (r?.done) c.done = r.done; else if (r) c.invalid = c.invalid || r.error; continue; }
+      c.dismissed = true; if (srv && opt !== undefined) continue;    // the server logged it
+      if (opt === undefined) { c.superseded = "free-text answer"; copLogCard("supersede", c); } else copLogCard("dismiss", c); }
   }
   redraw();
   const note = opt === undefined ? " (my own words, not one of the options: none of the option cards ran, nothing was sent to the session)"
     : bad.length ? ` (${ran ? `${ran} of its cards ran; ` : ""}${bad.length > 1 ? bad.length + " cards" : "its card"} didn't: ${bad.join("; ")}${ran ? "" : "; nothing was sent"})`
     : ran ? ` (I approved ${ran > 1 ? "its " + ran + " cards" : "the card for it"})`
-    : j.norec ? " (baton has no record of this question's cards: nothing was sent)" : " (no card was tied to this option: nothing was sent)";
+    : j.norec ? " (baton has no record of this question's cards: nothing was sent)" : j.then === "none" ? " (noted: no action needed)" : " (noted; the copilot takes it from here)";
   const said = S.said && S.said !== text ? ` — in my words: “${String(S.said).replace(/\s+/g, " ").slice(0, 600)}”` : "";
   const msg = `ANSWER [${qid}] ${title}: ${text}${note}${said}`;
   const qc = copOfQ(qid);
@@ -3698,7 +3703,7 @@ function copQClick(e) {
   if (e.target.closest("[data-qo],[data-qsend],[data-qdis]") && (q.answered || q.qdismissed || S0 || box.classList.contains("locked"))) return true;
   const start = (pick, oi, o, said) => {
     const it = mi >= 0 ? COP.items[mi] : null;
-    const cards = !it ? null : oi < 0 ? [] : it.acts.flatMap((c, i) => c.q === qid && c.do !== "ask" && c.for === pick && !c.done && !c.dismissed && !c.invalid ? [{mi, ci: i}] : []);
+    const cards = !it ? null : oi < 0 ? [] : it.acts.flatMap((c, i) => c.q === qid && c.do !== "ask" && c.do !== "copilot" && c.for === pick && !c.done && !c.dismissed && !c.invalid ? [{mi, ci: i}] : []);
     const S = {qid, title: q.title, pick, oi, cards, st: "sending", tries: 1, t0: Date.now(), mi, q: it ? q : null, rec, said};
     if (it) q.qst = S; else COP.qst[qid + "@" + q.t] = S;
     askLockNow(box, o, S);                                // within the frame of the click
@@ -3757,6 +3762,7 @@ function cardHTML(c, mi, ci, opt) {      // opt: a question's option card: no bu
   const body = left + (c.do === "goal" || GOAL_DO.has(c.do) ? `<div class="gbody">${goalBody(c, s)}</div>` : c.do === "send" || c.do === "draft" ? `<textarea class="cbody" rows="${Math.min(8, 1 + (c.text.match(/\n/g) || []).length + Math.ceil(c.text.length / 60))}">${esc(c.text)}</textarea>`
     : c.do === "new" ? `<textarea class="cbody" rows="3">${esc(c.prompt)}</textarea>${[newHx(c), c.name && "name " + esc(c.name), c.group && "group " + esc(c.group), c.worktree && "new worktree off origin/main", c.track && tkName(c.track)].filter(Boolean).join(" · ").replace(/^(.+)$/, '<div class="cline small">$1</div>')}`
     : c.do === "exit" ? `<div class="cline">sends /exit once it is idle, its git checkout clean and every commit pushed</div>${s && s.cwd ? `<div class="cline small">${esc(s.cwd)}${s.branch ? " · " + esc(s.branch) : ""}</div>` : ""}`
+    : c.do === "copilot" ? `<div class="cline">to ${esc(c.copilot || "")}: ${esc(c.text)}</div>`
     : c.do === "watch" ? `<div class="cline">${esc(c.shown || [c.kind, c.target, c.until].filter(Boolean).join(" "))}</div>`
     : c.do === "unwatch" ? `<div class="cline">${esc(c.id)} ${esc(watchSum((D.watches || []).find(w => w.id === c.id)))}</div>`
     : c.do === "label" ? `<div class="cline">${esc(c.label || "(keep name)")} · group ${esc(c.group || "(keep)")}</div>`
@@ -4724,7 +4730,7 @@ async function decAnswer(x, oi, text, said) {        // a question, exactly as t
     const A = I[mi].acts || [], ci = A.findIndex(a => a.do === "ask" && a.q === x.q && !a.answered && !a.qdismissed && !askState(a));
     if (ci < 0) continue;
     if (!A.some(c => c.q === x.q && c.do !== "ask")) break;            // no option cards here: the server runs its record's
-    const q = A[ci], cards = oi < 0 ? [] : A.flatMap((c, i) => c.q === x.q && c.do !== "ask" && c.for === pick && !c.done && !c.dismissed && !c.invalid ? [{mi, ci: i}] : []);
+    const q = A[ci], cards = oi < 0 ? [] : A.flatMap((c, i) => c.q === x.q && c.do !== "ask" && c.do !== "copilot" && c.for === pick && !c.done && !c.dismissed && !c.invalid ? [{mi, ci: i}] : []);
     const S = q.qst = {qid: x.q, title: x.title, pick, oi, cards, st: "sending", tries: 1, t0: Date.now(), mi, q, rec: null, said};
     COP.v++; decDraw(); await copAnswer(S);
     if (S.st === "error") { delete q.qst; decFail(x, S.err || "didn't go through"); }

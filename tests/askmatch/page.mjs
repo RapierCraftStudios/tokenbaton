@@ -92,7 +92,8 @@ try {
   const askk = {do: "ask", id: "qk", title: "Template OK?", options: ["Template OK", "Changes needed"], to: I3,
     cards: [{do: "send", to: I3, text: "QCARD click local ok", for: "Template OK", why: "click ok"}, {do: "send", to: I3, text: "QCARD click local changes", for: "Changes needed", why: "click changes"}]};
   await ev(`copSend(${Q("[sflow:" + b64([askk]) + "]")}), 1`);
-  const kid = await until(`(decItems().find(x => x.q === "qk" && x.kind === "question") || {}).id`, 20000, 100);
+  // the server's item, not the page's own stand-in for it: that one's id goes when the server's arrives (a race, 2026-12-23)
+  const kid = await until(`(decItems().find(x => x.q === "qk" && x.kind === "question" && !x.local) || {}).id`, 20000, 100);
   check("desktop: the chat's ask qk reaches the tray", !!kid, kid);
   for (const [k, q, words] of [[kid, "qk", "Changes needed: tighten the hero, I think the template is"], [ids.qe, "qe", "Template OK but uh"]]) {
     const K = `${D} .deci[data-id="${k}"]`;

@@ -10,6 +10,8 @@
 #   q2 answered in the owner's own words: nothing reaches the pane, both cards are logged superseded ("free-text answer"),
 #      not dismissed: the owner didn't say no to them (b937980)
 #   q3 picked in a 30-minute-old reply on the page: its card reaches the pane, once
+#   q5 'Later' needs no action, q6 the copilot carries out itself: the note says so, never "nothing was sent"
+#   q7 its option was renamed in the tray after the page got its reply: the record's card runs, once, and the note says it ran
 #   the server passes each ANSWER to the copilot once (stand-in copilot: tests/stream/fake-claude.py)
 # The instance and its tmux server are removed at the end.
 set -euo pipefail
@@ -48,6 +50,9 @@ json.dump([rec("q1", "Say '~18' or 'around twenty' sessions?", ["Around twenty",
            rec("q2", "Show the PR counts?", ["Show them", "Round them"],
                [card("q2", "Show them", "PICK-E2E q2 show"), card("q2", "Round them", "PICK-E2E q2 round")]),
            rec("q3", "Keep the failing-check admission?", ["Go", "Cut it"], []),
+           {**rec("q5", "Restart tonight?", ["Restart", "Later"], [card("q5", "Restart", "PICK-E2E q5 restart")]), "then": ["", "none"]},
+           rec("q6", "Slow the loop down?", ["Slow it down", "Leave it"], []),
+           rec("q7", "Ship the page?", ["Ship it today", "Hold"], [card("q7", "Ship it today", "PICK-E2E q7 ship")]),
            rec("q4", "Both?", ["Both", "One"], [card("q4", "Both", "PICK-E2E q4 both"), card("q4", "One", "PICK-E2E q4 one")])], open(f, "w"))
 PY
 echo "   stand-in session $T; page against $BASE"
@@ -65,6 +70,8 @@ ok '[[ "$(grep -c "^PICK-E2E q1 say about 18$" <<<"$got")" == 1 ]]' "q1: the pic
 ok '! grep -q "q1 keep around twenty" <<<"$got"' "q1: the other option's card did not"
 ok '! grep -q "PICK-E2E q2" <<<"$got"' "q2: own words: nothing reached the session"
 ok '[[ "$(grep -c "^PICK-E2E q3 keep the admission$" <<<"$got")" == 1 ]] && ! grep -q "q3 cut" <<<"$got"' "q3: the old reply's picked card reached the session, once"
+ok '! grep -q "PICK-E2E q5" <<<"$got"' "q5: 'Later' sent nothing"
+ok '[[ "$(grep -c "^PICK-E2E q7 ship$" <<<"$got")" == 1 ]] && ! grep -q "q7 stale" <<<"$got"' "q7: the renamed option's card reached the session, once, from the record"
 log() { python3 - "$H/copilot/log.jsonl" "$@" <<'PY'
 import json, sys
 f, ev, q, o = sys.argv[1:]
@@ -78,7 +85,7 @@ ok '[[ "$(log dismiss q1 "Around twenty")" == "1 "* ]]' "q1: the other option lo
 ok '[[ "$(log supersede q2 "Show them")" == "1 "* && "$(log supersede q2 "Round them")" == "1 "* ]]' "q2: both cards logged superseded by the answer, once each"
 ok '[[ "$(log dismiss q2 "Show them")$(log dismiss q2 "Round them")$(log approve q2 "Show them")$(log approve q2 "Round them")" == "0 0 0 0 " ]]' "q2: neither logged dismissed or approved"
 st="$(python3 -c 'import json,sys; print(" ".join(q["id"] + "=" + q["state"] for q in json.load(open(sys.argv[1]))))' "$H/copilot/questions.json")"
-ok '[[ "$st" == "q1=answered q2=answered q3=answered q4=open" ]]' "every question the page answered is answered on the server ($st)"
+ok '[[ "$st" == "q1=answered q2=answered q3=answered q5=answered q6=answered q7=answered q4=open" ]]' "every question the page answered is answered on the server ($st)"
 r="$(api /api/copilot/question '{"id": "q1", "op": "answer", "text": "About 18", "server": true, "pick": "About 18"}')"
 sleep 1
 ok '[[ "$r" == *'"'"'"already": "About 18"'"'"'* && "$r" != *'"'"'"ran"'"'"'* && "$(grep -c "q1 say about 18" "$O/t")" == 1 ]]' "a second pick of q1 runs nothing and says it was already answered"
