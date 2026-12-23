@@ -252,6 +252,27 @@ check("a label card for another project's session doesn't count", lab4.get("inva
 with bw.cop_in(A):
     snap = bw.cop_snapshot("", [], tabs=[{"name": "Web", "kind": "group", "rule": "Acme Web", "ids": ["%2"]},
                                          {"name": "Infra", "kind": "group", "rule": "Infra", "ids": ["%4"]}])
+# tabs the owner put together ("What fills this tab…", kind "rules", 2026-12-23): theirs by name only, while they take in no foreign session
+GRP.update({"%5": "Acme Web", "%2": "Acme Web", "%3": "Infra"})
+FILL = lambda name, inn, out=(), pins=(), ids=(): {"name": name, "kind": "rules", "fill": {"in": [list(r) for r in inn], "out": [list(r) for r in out], "pins": list(pins)}, "ids": list(ids)}
+AC, AW = ("project", "~/Projects/Acme"), ("group", "Acme Web")
+with bw.cop_in(A):
+    rs = bw.cop_snapshot("", [], tabs=[FILL("App", [AC], [AW]), FILL("Mix", [AC, ("group", "Infra")]), FILL("Pin", [AC], [], ["%3"]), FILL("Held", [AC], [], [], ["%1", "%3"]),
+                                       FILL("Less", [("project", "~/Projects")], [("group", "Infra"), ("group", "Billing"), ("project", "~/Projects/Studio")]), FILL("Far", [("group", "Infra")])])
+    f = {n: TT(op="show", tab=n) for n in ("App", "Mix", "Pin", "Held")}
+    f["made"], f["close"] = TT(op="create", kind="rules", rule="~/Projects/Studio", name="Sly"), TT(op="close", tab="App")
+    fo = {n: bw.cop_card({"do": "open", "kind": "web", "target": "https://example.com/x", "title": "x", "tab": n}, live) for n in ("App", "Mix")}
+    bw.pcop_scope(list(f.values()) + list(fo.values()))
+check("a tab with several rules, all its sessions this project's: shown, by its name", not f["App"].get("invalid") and (f["App"]["kind"], f["App"]["rule"], f["App"]["tab"]) == ("rules", "", "App"), f["App"])
+for n in ("Mix", "Pin", "Held"):
+    check(f"…one that takes in, pins or holds another project's session ({n}): refused, naming it", "%3" in str(f[n].get("invalid")), f[n])
+check("a copilot can't make one, nor close one", f["made"].get("invalid") and f["close"].get("invalid"), [f["made"], f["close"]])
+check("an open card into it: by its name; into the mixed one: refused", not fo["App"].get("invalid") and (fo["App"]["ptabk"], fo["App"]["ptabn"]) == ("rules", "App") and "%3" in str(fo["Mix"].get("invalid")), fo)
+check("the snapshot says what fills it, and leaves out a tab of others only", "App: fills itself from project ~/Projects/Acme, without group Acme Web" in rs.replace("App:  ", "App: ") and "Far:" not in rs, [l for l in rs.splitlines() if "fills itself" in l])
+check("what a fill takes in: include, leave out, pin", bw.pcop_tab_members("rules", "", {"rule": "~/Projects/Acme", "sessions": [], "key": "x"}, {"%1": {"cwd": "~/Projects/Acme"}, "%2": {"cwd": "~/Projects/Acme"}, "%3": {"cwd": "~/x"}}, (),
+      bw.tab_fill(FILL("x", [AC], [AW], ["%3"])))[0] == ["%1", "%3"])
+check("a broken fill takes in nothing", bw.tab_fill({"fill": {"in": [["x"], 3, ["odd", "y"]], "out": None, "pins": None}}) == {"in": [], "out": [], "pins": []})
+GRP.pop("%5"); GRP["%3"] = "Billing"
 # open cards with an explicit tab (2026-12-18: three Website pages opened in the AlterLab tab): the named tab wins when
 # pcop_tab would let it switch there; anything else refused with a reason, never redirected
 GRP.update({"%5": "Acme Web", "%3": "Infra"})

@@ -12,7 +12,7 @@ const src = [
   grab(/const MAX_TILES = \d+;/),
   grab(/const isPt = [^\n]+/),
   grab(/const inProj = [^\n]+/),
-  grab(/const tabMatch = [^\n]+\n[^\n]+/),
+  grab(/const tabMatch = [^\n]+\n[^\n]+/), grab(/function tabRule\([\s\S]*?\n}\n/),
   grab(/const artTab = [^\n]+/),
   grab(/const tabFits = [^\n]+/),
   grab(/function roomTab\([\s\S]*?\n}\n/),

@@ -75,7 +75,7 @@ async function offDesktop(B) {
   await blur(B); await press(B, "x", "KeyX", 88, true); r.altX = await B.ev(PINS("Shop")); r.hidden = await B.ev(`${T("Shop")}.hidden.map(${NAME})`);
   await blur(B); await press(B, "e", "KeyE", 69, true); r.equal = await B.ev(RECTS); await blur(B); await press(B, "r", "KeyR", 82, true); r.retiled = await B.ev(RECTS);
   await B.ev(`setLayout("3x2"), 1`); await sleep(600); r.fixed = await B.ev(RECTS); await B.ev(`setLayout("auto"), 1`); await sleep(600); r.auto = await B.ev(RECTS);
-  r.menu = await click(B, `#tabs .tab[data-tab="${await B.ev(`${T("Shop")}.id`)}"]`, "right") && await B.ev(`[...document.querySelectorAll("#ov .menu button")].filter(e => e.dataset.tc !== "shelf").map(e => e.textContent)`); await esc(B);
+  r.menu = await click(B, `#tabs .tab[data-tab="${await B.ev(`${T("Shop")}.id`)}"]`, "right") && await B.ev(`[...document.querySelectorAll("#ov .menu button")].filter(e => !["shelf", "fill"].includes(e.dataset.tc)).map(e => e.textContent)`); await esc(B);
   r.toMine = await click(B, `#tabs .tab[data-tab="${await B.ev(`${T("Mine")}.id`)}"]`); r.mine = await B.ev(RECTS); r.mineBar = await B.ev(TABS);
   await B.ev(`setLayout("2"), 1`); await sleep(500); r.mineFixed = [await B.ev(RECTS), await B.ev(`${T("Mine")}.extra?.map(${NAME})`)]; await B.ev(`setLayout("auto"), 1`); await sleep(500); r.mineAuto = await B.ev(RECTS);
   await B.ev(`place(D.sessions.find(s => nm(s) === "docs refresh").id), 1`); await sleep(600); r.placed = await B.ev(RECTS);

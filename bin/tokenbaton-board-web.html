@@ -2055,7 +2055,7 @@ function tabCardText(c) {
     return `new tab <b>${esc(c.name || c.rule)}</b> · ${c.kind === "manual" ? "fixed set" : "fills itself from " + esc(c.kind) + " " + esc(c.rule)}`
       + `<div class="small">${ids.length} session${ids.length === 1 ? "" : "s"} now${ids.length ? ": " + ids.slice(0, 12).map(id => esc(nm(byId(id) || {loc: id}))).join(", ") : ""}${ids.length > 12 ? " (first 12 shown as tiles)" : ""}</div>`;
   }
-  if (c.op === "show") { const have = c.rule ? ws.tabs.some(t => t.kind === c.kind && String(t.rule || "").replace(/\/+$/, "") === String(c.rule).replace(/\/+$/, "")) : true;
+  if (c.op === "show") { const have = !c.rule || ruleFind(c.kind, c.rule, c.pcop && c.proj);
     return c.rule ? `bring up the ${esc(c.kind)} tab for <b>${esc(c.rule)}</b>${have ? "" : " (created: it isn't open yet)"}` : `switch the view to tab <b>${esc(c.tab)}</b>`; }
   if (c.op === "move") return `move <b>${esc(nm(byId(c.id) || {loc: c.id}))}</b> into tab <b>${esc(c.tab)}</b>`;
   if (c.op === "remove") return `take <b>${esc(nm(byId(c.id) || {loc: c.id}))}</b> out of tab <b>${esc(c.tab)}</b> (it keeps running)`;
@@ -3238,7 +3238,7 @@ async function ghOpensCheck(stamp) {
     if (it.t <= A.since || A.h[it.id]) continue;
     A.h[it.id] = 1; ch = true;
     const tab = (it.pids || []).map(p => ws.tabs.find(t => tabIds(t).includes(p))).find(Boolean)
-      || (it.dir && ws.tabs.find(t => t.kind === "project" && inProj(t.rule, it.dir))) || null;
+      || (it.dir && ws.tabs.find(t => tabMatch(t, {cwd: it.dir, group: "\0"}))) || null;
     if (phone()) { toast(`⎇ ${it.title || it.target}: ${it.why} · tap to open`, false, 8000); const el = $("#toast"); el.classList.add("act"); el.onclick = () => { el.classList.add("hidden"); ghSheet(it.target); }; continue; }
     const held = ptHolders("@gh:" + ghKey(it.target));
     if (held.length) { toast(`⎇ ${it.title || it.target}: ${it.why}`); continue; }
@@ -4222,7 +4222,7 @@ async function copSend(msg, opt = {}) {
   COP.items.push({k: "you", t: opt.shown || msg, corr: !!opt.corr}); const a = {k: "ai", t: "", acts: [], status: "thinking…", at: Date.now() / 1000, live: true, run, n: 0, msg}; COP.items.push(a);
   COP.stick = true; $("#coplatest").hidden = true; copAppend(2);
   const body = JSON.stringify({msg, run, focus, tiles, images, ...(COP.cur ? {cop: COP.cur} : {}),
-    tabs: ws.tabs.map(t => ({name: t.name, kind: t.kind, rule: t.rule || "", on: t.id === curTab().id, ids: tabIds(t).filter(id => !isPt(id)), panels: ptOf(t), art: !!t.art}))});
+    tabs: ws.tabs.map(t => ({name: t.name, kind: t.kind, rule: t.rule || "", on: t.id === curTab().id, ids: tabIds(t).filter(id => !isPt(id)), panels: ptOf(t), art: !!t.art, fill: t.fill}))});
   await copFollow(a, sig => fetch("/api/copilot", {method: "POST", signal: sig, headers: BH(), body}));
 }
 // the events of one turn into its reply item (the page's own turn: POST /api/copilot, or its catch-up: GET /api/copilot/run)
@@ -4452,12 +4452,12 @@ async function copApprove(mi, ci, btn, pick) {
     else if (c.do === "tab") {
       const cur = ws.tab;
       if (c.pcop && c.proj) {        // a project copilot's tab: still only its own project's sessions now (the server checked when it was raised)
-        const t0 = c.op === "close" ? tabByName(c.tab) : {kind: c.kind, rule: c.rule, slots: []};
-        if (t0 && c.op === "close" && t0.kind === "project" && t0.rule === c.proj) throw new Error("not a tab this project copilot may create or close");
+        const t0 = c.op === "close" || c.kind === "rules" ? tabByName(c.tab) : {kind: c.kind, rule: c.rule, slots: []};
+        if (t0 && c.op === "close" && (t0.fill || t0.kind === "project" && t0.rule === c.proj)) throw new Error("not a tab this project copilot may create or close");
         pcopTabCheck(c.proj, t0);
       }
       if (c.op === "show") {
-        const r = c.rule ? ruleTab(c.kind, c.rule, c.name) : {t: tabByName(c.tab)}; if (!r.t) throw tabGone(c.tab);
+        const r = c.rule ? ruleTab(c.kind, c.rule, c.name, c.pcop && c.proj) : {t: tabByName(c.tab)}; if (!r.t) throw tabGone(c.tab);
         if (ws.mode !== "term") setMode("term");
         switchTab(r.t.id); c.done = (r.made ? "tab created: " : "switched to tab ") + r.t.name;
       } else if (c.op === "create") {
@@ -5671,11 +5671,11 @@ const reopen = (t, id) => !!t.hidden?.includes(id) && (t.hidden = t.hidden.filte
 const HIDGONE = new Map(), HID_GRACE = 60000;    // id -> since when it has had no session
 function hiddenGc(at = Date.now()) {
   if (POP || !D.all?.length || (WS_SYNC && !wsSynced)) return;
-  const gone = new Set(ws.tabs.flatMap(t => t.hidden || []).filter(id => !byId(id)));
+  const gone = new Set(ws.tabs.flatMap(t => [...(t.hidden || []), ...(t.fill?.pins || [])]).filter(id => !byId(id)));
   for (const id of HIDGONE.keys()) if (!gone.has(id)) HIDGONE.delete(id);
   for (const id of gone) if (!HIDGONE.has(id)) HIDGONE.set(id, at);
   const old = id => at - HIDGONE.get(id) >= HID_GRACE; let ch = false;     // (NaN for one that is there: kept)
-  for (const t of ws.tabs) if (t.hidden?.some(old)) { t.hidden = t.hidden.filter(id => !old(id)); ch = true; }
+  for (const t of ws.tabs) for (const [o, k] of [[t, "hidden"], [t.fill, "pins"]]) if (o?.[k]?.some(old)) { o[k] = o[k].filter(id => !old(id)); ch = true; }
   if (ch) saveWs();
 }
 async function archive(id, on = true) {
@@ -5795,7 +5795,16 @@ function untile(i) {
 // folder boundaries only: ~/Projects/X never takes ~/Projects/XFoo. The one project test: proj_takes on the server is the same.
 const inProj = (dir, cwd) => { const d = String(dir || "").replace(/\/+$/, ""), c = String(cwd || ""); return !!d && !!c && [d, d + "-wt"].some(p => c === p || c.startsWith(p + "/")); };
 const tabMatch = (t, s) => t.kind === "group" ? (s.group || "Ungrouped") === t.rule
-  : t.kind === "project" ? inProj(t.rule, s.cwd) : false;
+  : t.kind === "project" ? inProj(t.rule, s.cwd) : t.kind === "rules" && !!tabRule(t, s);
+// a tab with several rules (kind "rules", made by "What fills this tab…", bin/page/fill.js) has t.fill = {in, out, pins}: rules
+// [kind, rule] to take in and to leave out, and session ids. tabRule: the rule by which tab t takes s, or null. A pin wins, then
+// what is left out, then a rule of kind top, then the longest
+function tabRule(t, s, top = "project") {
+  const f = t.fill, hit = l => l.filter(([kind, rule]) => tabMatch({kind, rule}, s));
+  if (!f) return tabMatch(t, s) ? [t.kind, t.rule] : null;
+  return f.pins.includes(s.id) ? ["pin", ""] : hit(f.out).length ? null : hit(f.in).sort((a, b) => (b[0] === top) - (a[0] === top) || b[1].length - a[1].length)[0] || null;
+}
+const fillSay = t => t.fill ? [t.fill.in.map(r => r.join(" ")).join(" + "), t.fill.out.length && "without " + t.fill.out.map(r => r.join(" ")).join(", "), t.fill.pins.length && t.fill.pins.length + " pinned"].filter(Boolean).join(", ") : t.kind + " " + t.rule;
 // an artifact tab: a manual tab made for pages (art, the Board) or holding only panel tiles. Sessions never land there by themselves.
 const artTab = t => (!t.kind || t.kind === "manual") && (!!t.art || !!t.board || ((t.slots.length > 0 || t.shelf?.length > 0) && t.slots.every(sl => isPt(sl.pin))));
 // where a page a session announced opens:
@@ -5808,9 +5817,9 @@ function artHome(tabs, a, s) {
   const named = n => tabs.find(t => t.name.toLowerCase() === String(n).slice(0, 32).toLowerCase());   // (ptNewTab cuts names at 32)
   if (a.tab) return {tab: named(a.tab) || null, name: a.tab};
   const room = t => t.shelf || t.slots.filter(sl => sl.pin).length < MAX_TILES;
-  const cwd = s?.cwd || a.dir, own = named(a.title || "page");
-  const take = [...(s ? tabs.filter(t => t.kind === "group" && tabMatch(t, s)) : []),
-    ...tabs.filter(t => t.kind === "project" && inProj(t.rule, cwd)).sort((x, y) => String(y.rule).length - String(x.rule).length), ...(own && artTab(own) ? [own] : [])];
+  const own = named(a.title || "page"), x = {group: "\0", ...s, cwd: s?.cwd || a.dir};      // no session: no group's
+  const by = tabs.map(t => [t, tabRule(t, x, "group")]).filter(e => e[1]), of = k => by.filter(e => e[1][0] === k);
+  const take = [...of("pin"), ...of("group"), ...of("project").sort((x, y) => y[1][1].length - x[1][1].length)].map(e => e[0]).concat(own && artTab(own) ? own : []);
   const to = take.find(room) || take[0];
   return to ? {tab: to} : {tab: null, name: a.title || "page"};
 }
@@ -5819,8 +5828,8 @@ function artHome(tabs, a, s) {
 // tab, else another normal manual tab with room; {tab: null}: make one. Pure: tests/tabs/placement.mjs runs it.
 function newHome(tabs, s, curId) {
   const smart = s ? tabs.filter(t => t.kind && t.kind !== "manual" && tabMatch(t, s)) : [];
-  if (smart.length) return {tab: smart.find(t => t.id === curId)
-    || [...smart].sort((a, b) => (b.kind === "project") - (a.kind === "project") || String(b.rule).length - String(a.rule).length)[0], smart: true};
+  const by = new Map(smart.map(t => [t, tabRule(t, s)])), pr = t => by.get(t)[0] === "project";
+  if (smart.length) return {tab: smart.find(t => t.id === curId) || [...smart].sort((a, b) => pr(b) - pr(a) || by.get(b)[1].length - by.get(a)[1].length)[0], smart: true};
   const ok = t => (!t.kind || t.kind === "manual") && !artTab(t) && t.slots.filter(sl => sl.pin).length < MAX_TILES;
   const cur = tabs.find(t => t.id === curId);
   return {tab: cur && ok(cur) ? cur : tabs.find(ok) || null, smart: false};
@@ -5857,9 +5866,9 @@ function tabIds(t, all = phone()) {      // all: also the sessions whose tile yo
 function tabHtml(t, k) {
   const ids = tabIds(t); let ask = 0, idle = 0;
   for (const id of ids) { const st = byId(id)?.state; if (st === "ask") ask++; else if (st === "idle") idle++; }
-  const out = POPLIVE.has("tab:" + t.id);
-  return `<div class="tab ${out ? "popd" : ""}" draggable="true" data-tab="${t.id}" title="${out ? "In its own window · " : ""}${k < 9 ? "Alt+Shift+" + (k + 1) : ""}${t.kind !== "manual" ? " · fills itself: " + esc(t.kind) + " " + esc(t.rule) : ""}">
-      ${t.kind === "project" ? projIcon(t.rule) || `<span class="tk">~</span>` : t.dir ? projIcon(t.dir) : t.kind !== "manual" ? `<span class="tk">#</span>` : ""}<span class="tn">${esc(t.name)}</span><span class="tc">${ids.length + waits(t).length + (t.shelf?.length || 0)}</span>${tabUpd(t) ? `<b class="tupd" title="A page in this tab changed">●</b>` : ""}
+  const out = POPLIVE.has("tab:" + t.id), r0 = t.fill?.in[0] || [t.kind, t.rule], pj = r0[0] === "project" && r0[1];
+  return `<div class="tab ${out ? "popd" : ""}" draggable="true" data-tab="${t.id}" title="${out ? "In its own window · " : ""}${k < 9 ? "Alt+Shift+" + (k + 1) : ""}${t.kind !== "manual" ? " · fills itself: " + esc(fillSay(t)) : ""}">
+      ${pj ? projIcon(pj) || `<span class="tk">~</span>` : t.dir ? projIcon(t.dir) : t.kind !== "manual" ? `<span class="tk">#</span>` : ""}<span class="tn">${esc(t.name)}</span><span class="tc">${ids.length + waits(t).length + (t.shelf?.length || 0)}</span>${tabUpd(t) ? `<b class="tupd" title="A page in this tab changed">●</b>` : ""}
       ${ask ? `<b class="tw ask">${ask}</b>` : ""}${idle ? `<b class="tw">${idle}</b>` : ""}
       <button class="tpop" data-tpop="${t.id}" title="${out ? "In its own window: bring it forward" : "Pop out into its own window (or drag the tab out of baton)"}">⧉</button>
       ${ws.tabs.length > 1 ? `<button class="tx" data-tx="${t.id}" title="Close tab (sessions keep running)">×</button>` : ""}</div>`;
@@ -5933,7 +5942,7 @@ function tabList(mobile) {               // ⋯: every tab in one list, the one 
   const cur = mobile ? mTabOn()?.id || "" : curTab().id;
   const row = (id, name, n, sub) => `<button data-tl="${esc(id)}" class="${id === cur ? "on" : ""}" ${id === cur ? `aria-current="page"` : ""}><span class="tlm">${id === cur ? "●" : ""}</span>${esc(name)} <small>${n} session${n === 1 ? "" : "s"}${sub ? " · " + esc(sub) : ""}${id === cur ? " · on screen" : ""}</small></button>`;
   overlay(`<div class="form" style="padding-bottom:4px"><h2>Tabs · ${ws.tabs.length}</h2></div><div class="menu tlist">${mobile ? row("", "All sessions", D.sessions.length, "") : ""}${ws.tabs.map(t =>
-      row(t.id, t.name, tabIds(t).filter(id => !isPt(id)).length, t.kind && t.kind !== "manual" ? t.kind + " " + t.rule : "")).join("")}</div>`, "tabsdlg", e => {
+      row(t.id, t.name, tabIds(t).filter(id => !isPt(id)).length, t.kind && t.kind !== "manual" ? fillSay(t) : "")).join("")}</div>`, "tabsdlg", e => {
     const b = e.target.closest("[data-tl]"); if (!b) return; closeOv();
     if (mobile) mTabSet(b.dataset.tl); else switchTab(b.dataset.tl, true);
   });
@@ -6018,28 +6027,36 @@ function addTab(t) {
 }
 // a project copilot's tab (its tab cards, and its open cards' "tab"): a project or group tab that takes in only sessions
 // of its own folder (or its -wt/ worktrees), checked again now; throws why it is refused
+const pcopOut = (proj, t) => [...D.sessions.filter(s => tabMatch(t, s)).map(s => s.id), ...tabIds(t)].filter(id => !isPt(id) && !inProj(proj, byId(id)?.cwd));
 function pcopTabCheck(proj, t0) {
   if (!t0) return;
   if (!t0.kind || t0.kind === "manual" || artTab(t0)) throw new Error(`${t0.name ? "tab " + t0.name : "that tab"} is not a project or group tab of ${proj}'s sessions`);
-  const own = id => { const s = byId(id); return !!s && inProj(proj, s.cwd); };
-  const out = [...D.sessions.filter(s => tabMatch(t0, s)).map(s => s.id), ...tabIds(t0)].filter(id => !isPt(id) && !own(id));
+  const out = pcopOut(proj, t0);
   if (out.length) throw new Error(`that tab would take in sessions outside ${proj} (${out.slice(0, 3).map(id => (byId(id) && nm(byId(id))) || id).join(", ")})`);
 }
 // the tab a project copilot's open card goes to: the one the server resolved (ptab rule, ptabk kind, ptabn name), made if
 // missing; its own project tab as it always was; never another tab, never silently a different one
 function pcopOpenTab(c) {
-  const kind = c.ptabk || "project", norm = r => String(r || "").replace(/\/+$/, "");
-  if (kind === "project" && norm(c.ptab) === norm(c.proj)) return ruleTab("project", c.ptab, c.ptabn || c.tab).t;
-  const named = c.ptabn && tabByName(c.ptabn), t0 = ws.tabs.find(t => t.kind === kind && norm(t.rule) === norm(c.ptab));
-  if (named && named !== t0) throw new Error(`tab ${named.name} is not the ${kind} tab ${c.ptab}: not opened`);
-  pcopTabCheck(c.proj, t0 || {kind, rule: c.ptab, slots: []});
-  return ruleTab(kind, c.ptab, c.ptabn || c.tab).t;
+  const kind = c.ptabk || "project", named = c.ptabn && tabByName(c.ptabn), s = c.to && byId(c.to);
+  let t = kind === "rules" ? named?.fill && named : ruleFind(kind, c.ptab, c.proj);
+  if (kind === "rules" && !t) throw tabGone(c.ptabn);
+  if (kind !== "project" || normRule(c.ptab) !== normRule(c.proj)) {
+    if (named && named !== t) throw new Error(`tab ${named.name} is not the ${kind} tab ${c.ptab}: not opened`);
+    pcopTabCheck(c.proj, t || {kind, rule: c.ptab, slots: []});
+  }
+  t ||= ruleTab(kind, c.ptab, c.ptabn || c.tab, c.proj).t;
+  if (s && t.fill && !tabMatch(t, s)) throw new Error(`tab ${t.name} leaves that session out`);
+  return t;
 }
-// the project or group tab whose rule is exactly this one ({t, made}); made (and the view moved there) when missing
-function ruleTab(kind, rule, name) {
-  const norm = r => String(r || "").replace(/\/+$/, ""), t = ws.tabs.find(t => t.kind === kind && norm(t.rule) === norm(rule));
+const normRule = r => String(r || "").replace(/\/+$/, "");
+// the project or group tab whose rule is exactly this one, else a tab that takes it in among other rules (for a project copilot: only
+// while all it holds is that project's). ruleTab: made (and the view moved there) when missing
+const ruleFind = (kind, rule, proj) => ws.tabs.find(t => t.kind === kind && normRule(t.rule) === normRule(rule))
+  || ws.tabs.find(t => t.fill?.in.some(r => r[0] === kind && normRule(r[1]) === normRule(rule)) && !(proj && pcopOut(proj, t).length));
+function ruleTab(kind, rule, name, proj) {
+  const t = ruleFind(kind, rule, proj);
   if (t) return {t, made: false};
-  const id = addTab({name: name || norm(rule).split("/").pop() || "Tab", kind, rule: norm(rule)});
+  const id = addTab({name: name || normRule(rule).split("/").pop() || "Tab", kind, rule: normRule(rule)});
   return {t: ws.tabs.find(t => t.id === id), made: true};
 }
 function closeTab(id) {

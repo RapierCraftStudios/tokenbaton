@@ -6508,25 +6508,48 @@ def pcop_open_tab(c, ctx, info, acts=()):
             why = gwhy
     if why:
         return f"tab {name}: " + why
-    c.update(ptab=t["rule"], ptabk=t["kind"], ptabn=str(t.get("name") or name)[:40])
+    c.update(ptab=t["rule"] or name, ptabk=t["kind"], ptabn=str(t.get("name") or name)[:40])
     return ""
 
 
 _pcop_tabs = {}           # project copilot key -> the tabs its page sent with its last turn (name, kind, rule, ids, art)
 
 
-def pcop_tab_members(kind, rule, ctx, info, acts=()):
-    """(ids, ids outside this project copilot) of the live sessions a group or project tab would take in. A label card
-       in the same turn counts as applied (group sessions and make their tab in one go)."""
+def tab_fill(t):
+    """the rules of a tab the owner put together ("What fills this tab…"; kind "rules"): {in, out: [(kind, rule)], pins: [ids]}"""
+    f = t.get("fill") if isinstance(t.get("fill"), dict) else {}
+    rules = lambda k: [(str(r[0]), str(r[1])) for r in (f.get(k) or []) if isinstance(r, list) and len(r) == 2 and r[0] in ("group", "project")][:60]
+    return {"in": rules("in"), "out": rules("out"), "pins": [str(p) for p in f.get("pins") or []][:60]}
+
+
+def tab_says(t):
+    """what fills a tab, for a copilot"""
+    if t.get("kind") in ("group", "project"):
+        return f" fills itself from {t.get('kind')} {t.get('rule')}"
+    if t.get("kind") != "rules":
+        return " manual"
+    f = tab_fill(t)
+    said = lambda rs: ", ".join(f"{k} {r:.120}" for k, r in rs[:12])
+    return (" fills itself from " + (said(f["in"]) or "no rule") + (f", without {said(f['out'])}" if f["out"] else "")
+            + (f", pinned {', '.join(f['pins'][:12])}" if f["pins"] else "") + " (the owner's own choice: show it by its name)")
+
+
+def pcop_tab_members(kind, rule, ctx, info, acts=(), fill=None):
+    """(ids, ids outside this project copilot) of the live sessions a group or project tab, or one with several rules
+       (kind "rules", fill), would take in. A label card in the same turn counts as applied (group sessions and make
+       their tab in one go)."""
     meta = meta_load()["panes"]
     grp = {pid: str(meta.get(pid, {}).get("group") or "") for pid in info}
     for a in acts or ():
         if a.get("do") == "label" and not a.get("invalid") and "group" in a and str(a.get("to") or "") in info:
             grp[str(a["to"])] = str(a.get("group") or "")
-    if kind == "group":
-        ids = [p for p in info if (grp.get(p) or "Ungrouped") == rule]
+    def takes(k, r, p):
+        return (grp.get(p) or "Ungrouped") == r if k == "group" else proj_takes(pcop_tilde(r), pcop_tilde(info[p].get("cwd", "")))
+    if kind == "rules":                            # as the page's tabRule: a pin wins, then what is left out
+        ids = [p for p in info if p in fill["pins"] or any(takes(k, r, p) for k, r in fill["in"])
+               and not any(takes(k, r, p) for k, r in fill["out"])]
     else:
-        ids = [p for p in info if proj_takes(pcop_tilde(rule), pcop_tilde(info[p].get("cwd", "")))]
+        ids = [p for p in info if takes(kind, rule, p)]
     return ids, [p for p in ids if not pcop_owner(p, ctx, info)]
 
 
@@ -6549,6 +6572,8 @@ def pcop_tab(c, ctx, info=None, acts=()):
         if t.get("art") or [p for p in (t.get("panels") or []) if p]:
             return f"tab {name} holds pages or panel tiles: closing it is the main copilot's"
         kind = t.get("kind") or "manual"
+        if kind == "rules":
+            return f"the owner chose what fills tab {name}: closing it is the main copilot's"
         if kind not in ("group", "project"):
             return f"tab {name} is a manual tab: closing it is the main copilot's"
         if kind == "project" and not pcop_in_rule(t.get("rule") or "", own):
@@ -6575,6 +6600,13 @@ def pcop_tab(c, ctx, info=None, acts=()):
         if t and t.get("kind") in ("group", "project") and not t.get("art"):
             kind, rule = t["kind"], str(t.get("rule") or "")
             c["name"] = t.get("name")
+        elif t and t.get("kind") == "rules":        # one the owner put together: shown while it takes in only this project's sessions
+            ids, out = pcop_tab_members("rules", "", ctx, info, acts, tab_fill(t))
+            out = sorted({*out, *(i for i in map(str, t.get("ids") or []) if re.fullmatch(r"%\d+", i) and not pcop_owner(i, ctx, info))})
+            if out:
+                return f"tab {nm} holds sessions outside {own} ({', '.join(out[:4])})"
+            c.update(kind="rules", rule="", tab=t.get("name"), name=t.get("name"), ids=[], id="")
+            return ""
         else:
             return f"you can switch only to your own project's tab ({ctx['name']}, {own}) or a tab of only its sessions, not {nm or 'that tab'}: {form}"
     if kind == "project":
@@ -7619,6 +7651,7 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
                       "in full; read one for details): ") + ", ".join(archived))
     if tabs and ctx:                               # a project copilot: the tabs of its own folder or sessions
         tabs = [t for t in tabs if isinstance(t, dict) and ((t.get("kind") == "project" and pcop_in_rule(t.get("rule") or "", ctx["rule"]))
+                or any(k == "project" and pcop_in_rule(r, ctx["rule"]) for k, r in tab_fill(t)["in"])
                 or set(map(str, t.get("ids") or [])) & mine
                 or (t.get("kind") == "group" and not t.get("art") and set(map(str, t.get("ids") or [])) <= mine))]
     if ctx and tabs is not None:                   # what its tab cards this turn may close or switch to (pcop_tab)
@@ -7626,7 +7659,7 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
     if tabs:
         lines += ["", "TABS (terminal view; * = the one on screen):"]
         for t in tabs[:30]:
-            rule = f" fills itself from {t.get('kind')} {t.get('rule')}" if t.get("kind") in ("group", "project") else " manual"
+            rule = tab_says(t)
             pts = [p for p in (t.get("panels") or []) if isinstance(p, dict)][:12]
             ids = [i for i in map(str, t.get("ids", [])) if not i.startswith("@")][:12]
             lines.append(f"- {'*' if t.get('on') else ' '}{t.get('name')!s:.40}:{rule}{' (artifact tab)' if t.get('art') else ''}; "
@@ -8536,6 +8569,8 @@ def cop_card(a, live):
         card.update(op=op, name=str(a.get("name", ""))[:40], tab=str(a.get("tab", ""))[:40], kind=a.get("kind", "" if op == "show" else "manual"),
                     rule=str(a.get("rule", ""))[:200], ids=[i for i in map(str, a.get("ids") or []) if i in live][:12],
                     id=str(a.get("id", "")))
+        if card["kind"] == "rules":                # a tab the owner put together: by its name only
+            card["rule"] = ""
         if op not in ("create", "show", "move", "remove", "rename", "close"):
             card["invalid"] = "unknown tab op"
         elif op == "show" and not card["tab"] and not (card["kind"] in ("group", "project") and card["rule"]):
@@ -19733,7 +19768,7 @@ class H(BaseHTTPRequestHandler):
             pv = (q.get("pv") or [""])[0]
             return self.static(os.path.join(HERE, "tokenbaton-board-web.html"), "text/html; charset=utf-8", extra=ISOLATED,
                                cache="private, max-age=86400, immutable" if pv and pv == ui_version() else "no-cache")
-        if u.path in ("/page/usage.js", "/page/mainlist.js", "/page/work.js", "/page/menus.js", "/page/owner.js", "/page/shelf.js"):   # each loaded when it is first used
+        if u.path in ("/page/usage.js", "/page/mainlist.js", "/page/work.js", "/page/menus.js", "/page/owner.js", "/page/fill.js", "/page/shelf.js"):   # each loaded when it is first used
             return self.static(os.path.join(HERE, "page", os.path.basename(u.path)), "text/javascript", extra=ISOLATED)
         if u.path == "/voice/missing":                     # voice files not fetched yet (?retry=1: fetch them now)
             return self.json(voice_status(retry=(q.get("retry") or [""])[0] == "1"))
@@ -20890,7 +20925,7 @@ def https_url():
 def ui_version():
     """changes whenever the page or this server changes on disk"""
     try:
-        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web", "tokenbaton-delta", "page/usage.js", "page/mainlist.js", "page/shelf.js", "page/work.js", "page/menus.js", "page/owner.js",
+        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web", "tokenbaton-delta", "page/usage.js", "page/mainlist.js", "page/shelf.js", "page/work.js", "page/menus.js", "page/owner.js", "page/fill.js",
                                                                                    "voice/voice.js", "voice/vocab.js", "voice/keys.js", "voice/cache.js", "voice/stt-worker.js", "voice/stream-worker.js",
                                                                                    "voice/capture-worklet.js", "voice/models.json")) * 1000)
     except OSError:

@@ -7,7 +7,7 @@ import vm from "node:vm";
 
 const html = readFileSync(new URL("../../bin/tokenbaton-board-web.html", import.meta.url), "utf8");
 const grab = re => { const m = html.match(re); assert.ok(m, "not found in the page: " + re); return m[0]; };
-const SRC = [/const MAX_TILES = \d+;/, /const isPt = [^\n]+/, /const inProj = [^\n]+/, /const tabMatch = [^\n]+\n[^\n]+/, /function nslots\([^\n]+/, /function tabIds\([\s\S]*?\n}\n/,
+const SRC = [/const MAX_TILES = \d+;/, /const isPt = [^\n]+/, /const inProj = [^\n]+/, /const tabMatch = [^\n]+\n[^\n]+/, /function tabRule\([\s\S]*?\n}\n/, /function nslots\([^\n]+/, /function tabIds\([\s\S]*?\n}\n/,
   /function assign\([\s\S]*?\n}\n/, /const tabLeft = [^\n]+/, /const leafSwap = [^\n]+/, /function moreIn\([\s\S]*?\n}\n/, /const reopen = [^\n]+/, /const HIDGONE = [^\n]+/,
   /function hiddenGc\([\s\S]*?\n}\n/, /function place\([\s\S]*?\n}\n/, /function untile\([\s\S]*?\n}\n/].map(grab).join("\n");
 

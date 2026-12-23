@@ -8,7 +8,7 @@ import vm from "node:vm";
 const html = readFileSync(new URL("../../bin/tokenbaton-board-web.html", import.meta.url), "utf8");
 const grab = re => { const m = html.match(re); assert.ok(m, "not found in the page: " + re); return m[0]; };
 const SRC = [/const MAX_TILES = \d+;/, /const isPt = [^\n]+/, /const ptSpec = [^\n]+/, /const ptHash = [^\n]+/, /const ptHolders = [^\n]+/, /const waits = [\s\S]*?\nfunction ptGc\([^\n]+/,
-  /const tabFits = [^\n]+/, /function ptOpen\([\s\S]*?\n}\n/, /const inProj = [^\n]+/, /const tabMatch = [^\n]+\n[^\n]+/, /const artTab = [^\n]+/, /function artHome\([\s\S]*?\n}\n/,
+  /const tabFits = [^\n]+/, /function ptOpen\([\s\S]*?\n}\n/, /const inProj = [^\n]+/, /const tabMatch = [^\n]+\n[^\n]+/, /function tabRule\([\s\S]*?\n}\n/, /const artTab = [^\n]+/, /function artHome\([\s\S]*?\n}\n/,
   /const ART = [^\n]+/, /async function artCheck\([\s\S]*?\n}\n/, /function nslots\([^\n]+/, /function tabIds\([\s\S]*?\n}\n/, /function assign\([\s\S]*?\n}\n/, /const tabLeft = [^\n]+/,
   /const leafSwap = [^\n]+/, /const tabEmpty = [^\n]+/].map(grab).join("\n");
 

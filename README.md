@@ -280,6 +280,9 @@ baton (the web console, `bin/tokenbaton-board-web`) tiles more than terminals. A
 it drags, resizes and snaps like a terminal tile, its place is kept per tab, and it counts toward the tab's 12 tiles.
 A tab can keep its pages (web, GitHub and sketch tiles) on a **shelf** instead: right-click the tab, "Pages: tiles". They
 become a row of names under the tab bar, outside the 12; a click opens one over the tab, Esc puts it back (`tests/shelf`).
+A tab fills itself from one folder or group, or from several: right-click it, **What fills this tab…**, tick what to take in
+and what to leave out ("AlterLab without Release"), and pin single sessions. A pin wins over "leave out". One rule alone is
+the plain project or group tab it always was (`bin/page/fill.js`, `tests/tabfill`).
 Kinds come from a small registry (`batonPanels.register(name, def)` in the page), so more can be added later:
 
 - **sketch**: a copilot drawing (a ```` ```baton-sketch ```` block). It opens as a tile in the tab on screen and is
