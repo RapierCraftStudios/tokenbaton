@@ -1253,7 +1253,7 @@ body.popwin .body,body.popwin .body.norail,body.popwin .body.norail.copon{grid-t
 .copaab{width:auto!important;padding:0 6px;font-family:var(--mono)!important;font-size:var(--cs)!important}
 #copautob{width:auto;min-width:28px;padding:0 4px;gap:2px;display:inline-flex;align-items:center;justify-content:center}
 #copautob>b{font-family:var(--mono)!important;font-size:var(--cs)!important;color:var(--acc)}
-#copautob .cstale{position:static;min-width:0;height:auto;padding:0;margin-left:4px;border-radius:0;font:600 11.5px/1 var(--mono)!important;white-space:nowrap}   /* cards waiting on you 5+ min (n·age): text in the button, not a corner badge that ran across AUTO (live 2026-12-13) */
+#copautob .cstale{position:static;min-width:0;height:auto;padding:0;margin-left:4px;border-radius:0;font:600 11.5px/1 var(--mono)!important;white-space:nowrap}   /* cards waiting on you 5+ min (n·age): text in the button */
 .coph .copdecb{display:none!important}
 .copmorem{display:flex;flex-direction:column;border-bottom:1px solid var(--line2);background:var(--bg)}
 .copmorem button{text-align:left;padding:0 12px;min-height:var(--ctap);color:var(--body)} .copmorem button:hover{background:var(--hover)}
@@ -1569,7 +1569,8 @@ body.popwin .talk{display:none!important}
   </header>
   <div class="hmenu hidden" id="hmenu" role="menu" aria-label="More">
     <div class="hmsec"><span class="hml">Sessions</span><div class="counts" id="counts"></div></div>
-    <div class="hmsec hmlay"><span class="hml">Layout</span><div class="layouts" id="layouts"></div></div>
+    <div class="hmsec hmlay"><span class="hml">Layout</span><div class="layouts" id="layouts"></div>
+      <button class="hmi" data-hm="mainlist" role="menuitemcheckbox" aria-checked="false" style="margin:0 -10px -8px;width:auto;align-self:stretch"><span>Main + list layout</span><small>off</small></button></div>
     <div class="hmsec hmfs"><span class="hml">Terminal text</span><div class="fsz" id="fsz" title="Terminal text size (Alt + / Alt −)"><button data-fs="-1" role="menuitem" aria-label="Smaller terminal text">A−</button><span id="fsv"></span><button data-fs="1" role="menuitem" aria-label="Larger terminal text">A+</button></div></div>
     <button class="hmi hmtouch" data-hm="jump" role="menuitem"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2.5a4.5 4.5 0 110 9 4.5 4.5 0 010-9zM10.5 10.5l3 3"/></svg><span>Jump to a session</span><small>Ctrl+K</small></button>
     <button class="hmi" data-hm="speed" role="menuitem"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 12a5.5 5.5 0 1111 0M8 12l3-4"/></svg><span>Speed</span><small id="hmspeed"></small></button>
@@ -1800,8 +1801,7 @@ if (!ws.tabs) {                       // tabs: each one is its own set of tiles;
 const WS_LOCAL = ["mode", "rail", "tab"];   // per device: which view, rail and tab you are looking at
 const DEV = LS("baton.dev", null) || (() => { const d = Math.random().toString(36).slice(2, 10); localStorage.setItem("baton.dev", JSON.stringify(d)); return d; })();
 let wsT = LS("baton.wst", 0), wsPush = 0, wsSynced = false, wsBusy = false, wsLast = "";
-// how much real work a layout holds: only pins of sessions that are alive count, so a stale browser full of
-// tabs for long-gone sessions can never win over the shared layout
+// how much real work a layout holds: only pins of live sessions count, so a stale browser never wins over the shared layout
 const wsScore = w => (w?.tabs || []).reduce((n, t) => { const live = (t.slots || []).filter(sl => sl.pin && (byId(sl.pin) || isPt(sl.pin))).length, proj = t.kind && t.kind !== "manual";
   return n + (live || proj ? 1 + live + (proj ? 2 : 0) : 0); }, 0);
 const wsShared = () => Object.fromEntries(Object.entries(ws).filter(([k]) => !WS_LOCAL.includes(k)));
@@ -5981,7 +5981,7 @@ function assign() {
   if (ws.mode !== "inbox" && w.kind && w.kind !== "manual" && w.layout === "auto") {   // smart tab: its tiles are the sessions that match its rule
     const want = D.sessions.filter(s => tabMatch(w, s) && !(w.hidden || []).includes(s.id)).map(s => s.id);
     // + archived ones you opened, panel tiles. Before the first answer (a page just loaded, drawn from the copy kept on this device) every tile
-    // stays: that copy can lack a new session or its group, and the tab was then filled again in list order on a reload
+    // stays: that copy can lack a new session or its group
     const keep = w.slots.filter(sl => !booted || want.includes(sl.pin) || PEEK.has(sl.pin) || isPt(sl.pin));
     w.slots = keep; if (booted && w.wait) waitFill(w);
     for (const id of want) if (!keep.some(sl => sl.pin === id) && keep.length < MAX_TILES) keep.push({pin: id, cur: id});
@@ -6713,7 +6713,7 @@ $("#hmenu").addEventListener("keydown", e => {
 $("#hmenu").addEventListener("click", e => {
   const b = e.target.closest("[data-hm]");
   if (!b) { if (e.target.closest(".lay, [data-fs]")) requestAnimationFrame(() => HM.open && hmFill()); return; }
-  const k = b.dataset.hm, prev = HM.prev; hmOpen(false);
+  const k = b.dataset.hm, prev = HM.prev; if (k === "mainlist") return mainList().then(m => m?.toggle()); hmOpen(false);
   if (k === "theme") themePicker();
   else if (k === "jump") palette();
   else if (k === "speed") pfToggle(true);
@@ -6799,8 +6799,7 @@ function renderWs(full) {
   el.classList.toggle("maxed", w.max !== null && w.max < n);
   el.classList.toggle("tiling", auto);
   if (full || el.dataset.kind !== kind || el.dataset.lay !== w.layout) {
-    // terminal tiles stay put from terminals to terminals (another tab or layout picks what it needs from them below,
-    // and the rest wait aside in TILES); everything else starts over
+    // terminal tiles stay put from terminals to terminals (the rest wait aside in TILES); everything else starts over
     const stay = kind === "term" && el.dataset.kind === "term";
     for (const c of [...el.children]) if (!(stay && c.classList.contains("tile"))) tileKeep(c) || c.remove();
     el.dataset.kind = kind; el.dataset.lay = w.layout;
@@ -6853,8 +6852,7 @@ function renderWs(full) {
   skfSync();
   if (!isAuto() && $(".gutter", el)) { cancelAnimationFrame(gutRaf); gutRaf = requestAnimationFrame(placeGutters); }  // measure after the frame, not mid-update
 }
-// terminal tiles that left the screen (another tab, the Waiting view, a closed tile) are kept, detached, for a while:
-// coming back shows them at once, with their screen and scrollback, instead of rebuilding and refetching everything
+// terminal tiles that left the screen (another tab, the Waiting view, a closed tile) are kept, detached, for a while
 const TILES = new Map(), TILES_MAX = 24;
 function tileKeep(p) {
   const k = p.dataset.key;
@@ -7996,7 +7994,7 @@ function intervals() {           // per pane: [{from,to,state}] over the event l
 }
 // ── usage and spend (bin/tokenbaton-usage scans every transcript; /api/usage) ──
 let USAGE = null;
-// Its HTML (usageHtml) is bin/page/usage.js, fetched when Overview first opens: the first load doesn't pay for it.
+// its HTML (usageHtml) is bin/page/usage.js, fetched when Overview first opens
 let usageJs = null, usageErr = false;
 const usageLoad = () => usageJs ??= new Promise((ok, no) => {
   const x = document.createElement("script"); x.src = "/page/usage.js"; x.onload = ok; x.onerror = no; document.head.append(x);
@@ -8809,6 +8807,9 @@ function pttName() {               // (a declaration: the copilot's composer ren
 const pttLabels = () => document.querySelectorAll("[data-pttt]").forEach(e => { const t = e.dataset.pttt.replace("{k}", pttName()); e.tagName === "SMALL" ? e.textContent = t : e.title = t; });
 pttLabels();
 window.batonPttLabels = pttLabels;
+// the opt-in "Main + list" layout: its code comes only when it is on
+const mainList = () => import("/page/mainlist.js").catch(e => toast("Main + list didn't load: " + e.message, true));
+if (LS("baton.mainlist")) mainList();
 const voiceLoad = () => VOICE ??= import("/voice/voice.js").then(m => m.default).catch(e => { VOICE = null; toast("Voice didn't load: " + e.message, true); throw e; });
 window.batonVoiceHost = {
   esc, toast: (msg, err) => toast(msg, err, err ? 8000 : 0),      // voice errors stay up long enough to read

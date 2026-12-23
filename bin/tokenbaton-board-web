@@ -19600,8 +19600,8 @@ class H(BaseHTTPRequestHandler):
             pv = (q.get("pv") or [""])[0]
             return self.static(os.path.join(HERE, "tokenbaton-board-web.html"), "text/html; charset=utf-8", extra=ISOLATED,
                                cache="private, max-age=86400, immutable" if pv and pv == ui_version() else "no-cache")
-        if u.path == "/page/usage.js":                     # Overview's usage section, loaded when Overview first opens
-            return self.static(os.path.join(HERE, "page", "usage.js"), "text/javascript", extra=ISOLATED)
+        if u.path in ("/page/usage.js", "/page/mainlist.js"):   # loaded when Overview first opens; when the "Main + list" setting is on
+            return self.static(os.path.join(HERE, "page", os.path.basename(u.path)), "text/javascript", extra=ISOLATED)
         if u.path == "/voice/missing":                     # voice files not fetched yet (?retry=1: fetch them now)
             return self.json(voice_status(retry=(q.get("retry") or [""])[0] == "1"))
         if u.path.startswith("/voice/") or u.path.startswith("/stt/"):
@@ -20757,7 +20757,7 @@ def https_url():
 def ui_version():
     """changes whenever the page or this server changes on disk"""
     try:
-        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web", "tokenbaton-delta", "page/usage.js",
+        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web", "tokenbaton-delta", "page/usage.js", "page/mainlist.js",
                                                                                    "voice/voice.js", "voice/vocab.js", "voice/keys.js", "voice/cache.js", "voice/stt-worker.js", "voice/stream-worker.js",
                                                                                    "voice/capture-worklet.js", "voice/models.json")) * 1000)
     except OSError:
