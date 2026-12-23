@@ -94,7 +94,8 @@ m = load()
 m.wq_load()
 check("cut short in its turn: back first, marked", m._auto_q[0]["eid"] == mid and m._auto_q[0]["again"] == 1, m._auto_q)
 _, lines = m.auto_lines([dict(m._auto_q[0])], m.auto_settings())
-check("its line says it is sent again", "hold the release" in lines[0] and "sent again: baton restarted" in lines[0], lines)
+check("its line says it is sent again, and its original time", "hold the release" in lines[0] and "sent again: baton restarted" in lines[0]
+      and f"RESENT after a baton restart, original time {m.when_(m._auto_q[0]['t'])}" in lines[0], lines)
 with m._auto_lock:
     evs = m.wq_take(lambda e: e["kind"] == "msg")
 m.pcop_mcheck(m.auto_settings())
@@ -167,6 +168,48 @@ for n in range(m.WAKEQ_TRIES + 1):
         m.wq_take(lambda e: True)
     m = load(); m.wq_load()
 check(f"given up after {m.WAKEQ_TRIES} restarts in its turn", not m._auto_q and rec(m, mid4)["status"] == "failed", (m._auto_q, rec(m, mid4)))
+
+# (9b) a late restart (2026-12-23, 09:37: two messages from the night before, both reported failed, went out 14 h late)
+m._auto_q[:] = []
+now = time.time()
+ev = lambda i, age, **k: {"t": now - age, "kind": "msg", "id": "", "task": i, "mid": i, "eid": i, "part": 1, "parts": 1, "cop": A["key"],
+                          "hop": 1, "from": "main", "from_key": "", "text": f"text of {i}", **k}
+old = lambda i, age, **k: m.pcop_mrec(i, t=now - age, from_key="", to_key=A["key"], to="Acme", text=f"text of {i}", status="queued", at=now - age, **k)
+two = [ev("oldparts", 7200, part=n, parts=2, task=f"oldparts.{n}", eid=f"oldparts.{n}") for n in (1, 2)]
+for i, age in (("oldqueue", 14 * 3600), ("oldparts", 7200), ("newfail1", 60), ("newdeliv", 60), ("fresh001", 60), ("freshfly", 120), ("edge0029", 29 * 60)):
+    old(i, age)
+m.pcop_mrec("newfail1", status="failed", why="the turn failed", told="failed")
+m.pcop_mrec("newdeliv", status="delivered", told="delivered")
+json.dump({"fly": [ev("oldfly01", 14 * 3600, cop="", **{"from": "Acme", "from_key": A["key"]}), ev("freshfly", 120)],      # oldfly01: its record was trimmed
+           "q": [ev("oldqueue", 14 * 3600), *two, ev("newfail1", 60), ev("newdeliv", 60), ev("fresh001", 60), ev("edge0029", 29 * 60),
+                 {"t": now - 7200, "kind": "move", "id": "%1", "label": "one", "cop": "", "eid": "move2h"}]}, open(m.WAKEQ_F, "w"))
+m = load()
+m.wq_load()
+check("late restart: only the fresh messages and the wake event come back", [e["eid"] for e in m._auto_q] == ["freshfly", "fresh001", "edge0029", "move2h"], m._auto_q)
+check("... the others are off the disk too", [e["eid"] for e in disk(m)["q"]] == ["freshfly", "fresh001", "edge0029", "move2h"] and not disk(m)["fly"], disk(m))
+check("old, in parts, cut short, already failed: 'expired at restart'",
+      all(rec(m, i).get("status") == "expired" and rec(m, i)["why"].startswith("expired at restart") for i in ("oldqueue", "oldparts", "oldfly01", "newfail1")),
+      [rec(m, i) for i in ("oldqueue", "oldparts", "oldfly01", "newfail1")])
+check("a delivered one stays delivered, a fresh one queued", [rec(m, i).get("status") for i in ("newdeliv", "fresh001", "freshfly")] == ["delivered", "queued", "queued"])
+r = rec(m, "oldfly01")
+check("a trimmed record is rebuilt with its sender and time", (r.get("from_key"), r.get("to"), r.get("t")) == (A["key"], "the main copilot", now - 14 * 3600), r)
+m.pcop_mcheck(m.auto_settings())
+check("the first check leaves all that as it is", rec(m, "oldqueue")["status"] == "expired" and rec(m, "fresh001")["status"] == "queued")
+_, lines = m.auto_lines([dict(e) for e in m._auto_q], m.auto_settings())
+check("all that is still sent says RESENT and its original time", len(lines) == 4 and all(
+      f"RESENT after a baton restart, original time {m.when_(e['t'])}" in l for e, l in zip(m._auto_q, lines)), lines)
+check("only the one cut short says sent again", ["sent again" in l for l in lines] == [True, False, False, False], lines)
+sec = m.pcop_msgs_section()
+check("main reads what expired under COPILOT MESSAGES", all(f"message {i} to Acme" in sec for i in ("oldqueue", "oldparts", "newfail1"))
+      and sec.count("- EXPIRED") == 3 and "expired at restart: it was 840 min old" in sec and "already failed (the turn failed)" in sec, sec)
+check("... once", m.pcop_msgs_section() == "")
+with m.cop_in(A):
+    sec = m.pcop_msgs_section()
+check("the project copilot reads its own, with the original date", "oldfly01 to the main copilot" in sec and m.when_(now - 14 * 3600) in sec and "may have seen it" in sec, sec)
+with m._auto_lock:
+    m._auto_q.append({"t": now, "kind": "move", "id": "%9", "label": "new", "cop": ""})
+_, lines = m.auto_lines([dict(m._auto_q[-1])], m.auto_settings())
+check("what was queued after the restart has no such label", "RESENT" not in lines[0], lines)
 
 # (10) a file cut in half doesn't stop the start
 open(m.WAKEQ_F, "w").write('{"q": [{"t"')

@@ -2172,6 +2172,7 @@ async function copAutoSync(force, quiet) {
   (j.msgs || []).forEach(m => {                    // a message this copilot sent that just failed: say so now, not only in the chat
     const k = m.id + ":" + m.status;
     if (m.status === "failed" && (m.from_key || "") === COP.cur && AUTO.msgSeen && !AUTO.msgSeen.has(k)) toast(`Copilot message to ${named(m.to || "")} failed: ${m.why || "not delivered"}`);
+    if (m.status === "expired" && (m.from_key || "") === COP.cur && AUTO.msgSeen && !AUTO.msgSeen.has(k)) toast(`Copilot message to ${named(m.to || "")} not sent: ${m.why || "expired at restart"}`);
   });
   AUTO.msgSeen = new Set((j.msgs || []).map(m => m.id + ":" + m.status));
   // ids can land out of order (a cleanup entry while a wake turn runs): anything this page hasn't seen yet is new
@@ -3938,6 +3939,7 @@ function msgLine(id, to, why) {                   // why: refused at once, as it
   const hm = t => t ? new Date(t * 1000).toTimeString().slice(0, 5) : "";
   const late = m.status === "queued" && m.t && Date.now() / 1000 - m.t > 600;
   const [cls, t] = m.status === "failed" ? ["bad", `✕ message to ${who} failed: ${m.why || "not delivered"}`]
+    : m.status === "expired" ? ["bad", `✕ message to ${who} not sent: ${m.why || "expired at restart"}`]
     : m.status === "delivered" && (m.sent || m.len || 0) < (m.len || 0) ? ["warn", `→ message to ${who}: delivered ${hm(m.at)}, cut at ${m.sent} of ${m.len} chars`]
     : m.status === "delivered" && (m.got || 1) < (m.parts || 1) ? ["warn", `→ message to ${who}: delivered ${hm(m.at)}, only ${m.got} of ${m.parts} parts`]
     : m.status === "delivered" ? ["", `→ message to ${who}: delivered ${hm(m.at)}${(m.parts || 1) > 1 ? ` (${m.parts} parts)` : ""}`]

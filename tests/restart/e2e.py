@@ -91,7 +91,8 @@ check("after the restart it isn't failed", rec("queued-1").get("status") in ("qu
 scale(0.02)
 check("... and is delivered", wait(lambda: rec("queued-1").get("status") == "delivered"), rec("queued-1"))
 p = prompts("queued-1")
-check("... once, not marked as sent again", len(p) == 1 and "sent again" not in p[0], len(p))
+check("... once, labelled resent with its time, not as sent again", len(p) == 1 and "sent again" not in p[0]
+      and "RESENT after a baton restart, original time " in p[0], len(p))
 
 for tag, sig, group, what in (("term-1", signal.SIGTERM, True, "SIGTERM to the server and its copilot"), ("kill-1", signal.SIGKILL, True, "kill -9")):
     print(f"== {what}, in the turn that carries it")

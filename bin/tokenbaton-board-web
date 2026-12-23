@@ -6722,6 +6722,14 @@ def pcop_rid(e):
     return e.get("mid") or e.get("task")
 
 
+def pcop_mfields(e):
+    """a delivery record's own fields, from a queued message event whose record is gone"""
+    k = e.get("cop") or ""
+    text = str(e.get("text") or "")
+    return {"t": e["t"], "from_key": e.get("from_key") or "", "to_key": k, "text": text[:160], "len": len(text), "sent": len(text),
+            "parts": e.get("parts") or 1, "to": ((pcop_get(k) or {}).get("name") or k) if k else "the main copilot"}
+
+
 PCOP_MSG_KEEP = 40            # delivery records kept in the auto feed
 PCOP_MSG_LATE = 600           # a message still queued after this long is reported to its sender as late
 
@@ -6736,7 +6744,7 @@ def pcop_mrec(mid, **upd):
         if r is None:
             r = {"id": mid}
             ms.append(r)
-        if r.get("status") in ("delivered", "failed") and upd.get("status") == "queued":
+        if r.get("status") in ("delivered", "failed", "expired") and upd.get("status") == "queued":
             return                                 # a final state never goes back
         r.update(upd)
         # an older one stays while it is on its way or its sender hasn't heard its fate (at most 4x as many in all)
@@ -6797,8 +6805,13 @@ pcop_mcheck.booted = False
 _PCOP_BOOT = time.time()
 
 
+def when_(t):
+    """a time that may be yesterday's: '22 Dec 19:49'"""
+    return time.strftime("%d %b %H:%M", time.localtime(t))
+
+
 def pcop_msgs_section():
-    """for the sender's snapshot: its messages whose fate it hasn't heard yet (failed, delivered, or late), once each"""
+    """for the sender's snapshot: its messages whose fate it hasn't heard yet (failed, expired, delivered, or late), once each"""
     me, now = cop_key(), time.time()
     out, seen = [], []
     for m in auto_feed().get("msgs", []):
@@ -6811,6 +6824,9 @@ def pcop_msgs_section():
         if st_ == "failed":
             out.append(f"- FAILED: your {hm} message {m['id']} to {m.get('to')} (\"{m.get('text', '')[:80]}\"): "
                        f"{m.get('why') or 'not delivered'}. It did NOT arrive: tell the owner, or send it again if that can help")
+        elif st_ == "expired":
+            out.append(f"- EXPIRED: your {when_(m.get('t') or now)} message {m['id']} to {m.get('to')} (\"{m.get('text', '')[:80]}\"): "
+                       f"{m.get('why') or 'expired at restart'}. It was NOT sent after the restart: write a new one only if it still matters")
         elif st_ == "delivered":
             at, n, got = time.strftime('%H:%M', time.localtime(m.get('at') or now)), m.get("parts") or 1, m.get("got") or 1
             ln, sent = m.get("len") or 0, m.get("sent") or m.get("len") or 0
@@ -12291,8 +12307,12 @@ AUTO_RISKY_SCREEN = re.compile(r"deploy|\brelease\b|force[- ]?push|production|\b
 # whenever either changed: what is said to be queued is on disk. An event leaves the file only once the turn that
 # carried it ended (wq_done), so after a restart, clean or not, it is delivered again: at least once. Every event has an
 # id ("eid"); one the feed already shows as delivered, or that is there twice, is dropped when the file is read.
+# A copilot's message that is over WAKEQ_MSG_S old, or that was already reported failed, is not sent either: its record says
+# 'expired' (2026-12-23: a rolled-back version left the file behind; the next go-live, 14 h later, sent two messages from it
+# that had been reported failed. Their records were trimmed from the feed by then, so only the age could tell).
 WAKEQ_F = os.path.join(COP_DIR, "wakeq.json")
-WAKEQ_KEEP_S = 86400          # an event older than this is no news after a restart; a copilot's message never gets too old
+WAKEQ_KEEP_S = 86400          # an event older than this is no news after a restart
+WAKEQ_MSG_S = 1800            # nor is a copilot's message older than this: it expires, and its sender is told (2026-12-23)
 WAKEQ_TRIES = 5               # restarts in the middle of its turn before an event is given up (it may be what kills baton)
 _auto_fly = []                # events a turn running now carries (under _auto_lock)
 _wq = {"on": False, "sig": None}      # on: wq_load ran (the server itself; a test or tool that imports this file never writes)
@@ -12334,8 +12354,9 @@ def wq_save():
 
 def wq_load(now=None):
     """once, at start, before anything queues: what the last run hadn't delivered goes back in the queue, first what its
-    turns were carrying (marked 'again': the copilot may have seen it). Returns how many events came back"""
-    now, back, gone, seen = now or time.time(), [], [], set()
+    turns were carrying (marked 'again': the copilot may have seen it). All are marked 'resent': their line gives their
+    original time. An old or already failed copilot message expires instead. Returns how many events came back"""
+    now, back, gone, seen, dead = now or time.time(), [], [], set(), {}
     try:
         d = json.load(open(WAKEQ_F))
         d = d if isinstance(d, dict) else {}
@@ -12346,15 +12367,27 @@ def wq_load(now=None):
         d = {}
     feed = auto_feed()
     told = {e.get("eid") for w in feed["wakes"] for e in w.get("events") or [] if isinstance(e, dict)}
-    final = {m.get("id") for m in feed.get("msgs", []) if m.get("status") in ("delivered", "failed")}
+    recs = {m.get("id"): m for m in feed.get("msgs", [])}
     for k in ("fly", "q"):
         for e in d.get(k) or []:
             if not isinstance(e, dict) or not e.get("eid") or not e.get("kind") or not isinstance(e.get("t"), (int, float)):
                 continue
             msg = e["kind"] == "msg"
-            if e["eid"] in seen or e["eid"] in told or (msg and pcop_rid(e) in final) or (not msg and now - e["t"] > WAKEQ_KEEP_S):
+            r = recs.get(pcop_rid(e), {}) if msg else {}
+            if e["eid"] in seen or r.get("status") in ("delivered", "expired"):
+                continue
+            if r.get("status") == "failed":
+                dead.setdefault(pcop_rid(e), (e, f"it had already failed ({r.get('why') or 'not delivered'})"))
+                continue
+            if e["eid"] in told or (not msg and now - e["t"] > WAKEQ_KEEP_S):
+                continue
+            if msg and now - e["t"] > WAKEQ_MSG_S:
+                dead.setdefault(pcop_rid(e), (e, f"it was {int((now - e['t']) // 60)} min old (limit {WAKEQ_MSG_S // 60} min)"
+                                              + ("; the restart cut short the update that carried it, so its copilot may have seen it"
+                                                 if k == "fly" else "")))
                 continue
             seen.add(e["eid"])
+            e["resent"] = True
             for x in ("said", "skey", "quiet"):       # looked up again: a text's hash means nothing to another process
                 e.pop(x, None)
             if k == "fly":
@@ -12368,6 +12401,11 @@ def wq_load(now=None):
         _wq.update(on=True, sig=None)
     for rid in {pcop_rid(e) for e in gone if e["kind"] == "msg"}:
         pcop_mrec(rid, status="failed", why=f"not delivered: baton stopped {WAKEQ_TRIES} times while it was being delivered", at=now)
+    for rid, (e, why) in dead.items():
+        old = {} if rid in recs else pcop_mfields(e)       # its record may be trimmed: the sender must still see whose it was
+        pcop_mrec(rid, **old, status="expired", why=f"expired at restart: {why}", at=now)
+    if dead:
+        print(f"wake queue: {len(dead)} copilot messages expired at restart, not sent: {', '.join(dead)}", flush=True)
     if back or gone:
         print(f"wake queue: {len(back)} events from before the restart ({sum(e['kind'] == 'msg' for e in back)} copilot messages, "
               f"{sum(bool(e.get('again')) for e in back)} cut short in their turn)" + (f", {len(gone)} given up" if gone else ""), flush=True)
@@ -13306,7 +13344,7 @@ def auto_mark_said(evs):
                 _woke_said[e["id"]] = (ts, hash(text))
 
 
-WAKE_AGAIN = " (sent again: baton restarted during the update that first carried it. If you already acted on it, don't repeat it)"
+WAKE_AGAIN = "; sent again: baton restarted during the update that first carried it. If you already acted on it, don't repeat it)"
 
 
 def auto_lines(evs, st):
@@ -13370,7 +13408,8 @@ def auto_lines(evs, st):
                              f"not the user"
                              + ("; its parts follow in order: read them as one message" if e.get("part") == 1 and (e.get("parts") or 1) > 1 else "")
                              + f"): \"{_wclean(e.get('text'), max(PCOP_MSG_MAX, len(str(e.get('text') or ''))))}\""}[e["kind"]]
-                     + (WAKE_AGAIN if e.get("again") else ""))
+                     + (f" (RESENT after a baton restart, original time {when_(e['t'])}" + (WAKE_AGAIN if e.get("again") else ")")
+                        if e.get("resent") or e.get("again") else ""))
     return evs, lines
 
 
