@@ -34,6 +34,8 @@ try {
   if (before) { await ev(`COP.open || copToggle(true), 1`); await until(`!!document.getElementById("coplog") && !COP.loading`, 15000); }
   check("a phone opens into the chat", await until(`COP.open && !!document.getElementById("coplog") && !COP.loading`, 15000));
   if (stage === "full") await until(`decItems().length >= 20 && (D.trackers || []).filter(k => !tkClosed(k)).length >= 10 && goalList().length >= 1`, 30000, 250);
+  if (stage === "empty") { await until(`Array.isArray(D.sessions) && !!D.decisions`, 15000); await sleep(500);
+    check("an empty tray, nothing said yet: no badges", await ev(`!document.querySelector("#copbar [data-sheet]")`), await ev(`document.getElementById("copbar").innerHTML`)); }
   for (const m of ["how is the release going", "and the invoices?"]) { const n0 = await ev(`COP.items.length`); await ev(`copSend(${Q(m)}), 1`);
     await until(`COP.items.length > ${n0} + 1 && !COP.busy && !COP.items.at(-1).live`, 30000, 200); }
   await ev(`(() => { document.getElementById("toast")?.classList.add("hidden"); const l = document.getElementById("coplog"); l.scrollTop = l.scrollHeight; return 1; })()`); await sleep(500);
@@ -48,7 +50,11 @@ try {
   }
   await b.viewport(390, 844, true); await sleep(400);
   let v = await ev(VIEW);
-  if (stage === "empty") check("an empty tray: no badges", v.badges.length === 0, v.badges);
+  if (stage === "empty") {      // the two messages are on the asks ledger (b727c3c): Status, and nothing waits on the owner
+    await until(`(D.asks?.lines || []).length === 2 && !!document.querySelector('#copbar [data-sheet="status"]')`, 10000);
+    v = await ev(VIEW);
+    check("an empty tray after two messages: only Status, for the asks they made; nothing waits on you", v.badges.length === 1 && v.badges[0].startsWith("status") && await ev(`foldMeta().dec.n === 0 && (s => s.asks === 2 && !s.trk && !s.tasks && !s.goals && !s.watches)(statMeta())`), [v.badges, await ev(`foldMeta()`)]);
+  }
   else {
     check("a full tray: two targets, waiting on you (with its count) and status", v.badges.length === 2 && /^dec\*?:\d+$/.test(v.badges[0]) && v.badges[1].startsWith("status"), v.badges);
     check("waiting on you stands out (a session asking, open questions) and names the next item", v.badges[0].startsWith("dec*") && await ev(`document.querySelector('#copbar [data-sheet="dec"] span').textContent.length > 5`), v.badges);
@@ -82,6 +88,18 @@ try {
     return {toast: [t.top, t.bottom].map(Math.round), input: !!t.height && over(t, i), last: !!t.height && over(t, last), shown: t.height > 0}; })()`);
   check("a toast covers neither the input box nor the conversation's last line", t.shown && !t.input && !t.last, t);
   await shot(`toast-${stage}`);
+  // a session's note ("finished · your move", "needs you"): it takes taps, so it covers none of the chat's own buttons
+  if (stage === "full") for (const [w, h] of [[390, 844], [360, 780]]) {
+    await b.viewport(w, h, true); await sleep(300);
+    await ev(`(() => { document.getElementById("toast").classList.add("hidden"); document.getElementById("notes").innerHTML = ""; const s = D.sessions; pop({id: s[0].id, to: "idle"}); pop({id: s[1].id, to: "ask"}); return 1; })()`); await sleep(400);
+    const nt = await ev(`(() => { const N = [...document.querySelectorAll("#notes .note")].map(e => e.getBoundingClientRect()), l = document.getElementById("coplog").getBoundingClientRect();
+      const free = e => { const r = e.getBoundingClientRect(), h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!h && e.contains(h); };
+      return {n: N.length, on: N.every(r => r.height > 0 && r.top >= 0 && r.left >= 0 && r.right <= innerWidth), covered: [...document.querySelectorAll("#copbar [data-sheet], #copin, #copgo, #copmenu")].filter(e => e.getClientRects().length && !free(e)).map(e => e.dataset.sheet || e.id),
+        last: N.some(r => r.bottom > Math.min(l.bottom, innerHeight) - 28), at: N.map(r => [r.top, r.bottom].map(Math.round))}; })()`);
+    check(`${w}x${h}: a session's note covers no button of the chat, nor its input box or last line`, nt.n === 2 && nt.on && !nt.covered.length && !nt.last, nt);
+    if (w === 390) await shot("note-full");
+  }
+  await b.viewport(390, 844, true); await sleep(300); await ev(`document.getElementById("notes").innerHTML = "", 1`);
   // the menu: the views and the session filters (no tab rows on a phone)
   await ev(`document.getElementById("toast").classList.add("hidden"), 1`);
   await tap(`document.getElementById("copmenu")`); await sleep(300);
