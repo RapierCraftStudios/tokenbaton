@@ -3278,13 +3278,26 @@ def codex_items(path):
     return out
 
 
+_tp_was = {}                              # session id -> (when its folders were walked, the transcripts found)
+TP_WALK_S = 30                            # s: as _bg_where, how late a transcript begun in another folder can be seen
+
+
 def transcript_path(sid):
+    """a session's transcript (the newest, when several project folders hold one). The walk of every project folder
+    (760 of them, 5 ms, asked 5 times a second by the monitor's checks: 2026-12-23) is kept for TP_WALK_S; what it found
+    is looked at again each time, and nothing found is never kept"""
     if not sid or not re.fullmatch(r"[0-9a-f-]{36}", sid):
         return None
     if sid in _cx_paths:
         return codex_rollout(sid)
     if sid in _pi_paths:
         return pi_session(sid)
+    now, was = time.time(), _tp_was.get(sid)
+    if was and 0 <= now - was[0] < TP_WALK_S:
+        try:
+            return max(was[1], key=os.path.getmtime)
+        except OSError:                   # one of them is gone: walk again
+            pass
     hits = []
     for base in [os.path.expanduser("~/.claude")] + sorted(
             os.path.join(HOME, d) for d in os.listdir(HOME) if d.startswith(".claude-")):
@@ -3297,6 +3310,10 @@ def transcript_path(sid):
                 hits.append(f)
         if hits:
             break
+    if hits:
+        if len(_tp_was) > 500:
+            _tp_was.clear()
+        _tp_was[sid] = (now, hits)
     return max(hits, key=os.path.getmtime) if hits else (codex_rollout(sid) or pi_session(sid))
 
 
