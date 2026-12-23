@@ -8107,6 +8107,7 @@ $("#tabs").addEventListener("drop", e => {
   const el = e.target.closest(".tab"); if (!drag || !el) return;
   const to = ws.tabs.find(t => t.id === el.dataset.tab), from = curTab();
   const wasTile = drag.from !== undefined, id = drag.id || from.slots[drag.from]?.pin; drag = null; if (!id || !to) return;
+  if (!isPt(id) && (to.kind === "group" || to.fill?.in.some(r => r[0] === "group"))) { menusJs().then(m => m.regroup(to, id, wasTile && from), e => toast("Not moved: " + e.message, true)); return; }
   if (to.kind !== "manual") { toast("That tab fills itself from its rule; drop into a plain tab", true); return; }
   if (!to.slots.some(sl => sl.pin === id)) { if (to.slots.length >= MAX_TILES) return toast("That tab is full", true); to.slots.push({pin: id, cur: id}); }
   if (wasTile && from !== to) {                    // a tile moves; a session from the list is just added

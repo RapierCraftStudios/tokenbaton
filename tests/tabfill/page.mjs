@@ -34,7 +34,8 @@ const RECTS = `[...document.querySelectorAll("#ws > .panel")].filter(p => p.offs
 const quiet = B => B.ev(`document.querySelector("#notes").textContent = "", document.querySelector("#toast").className = "toast hidden", 1`), snap = async (B, n) => { await quiet(B); await B.shot(n); };
 // a session that has just started, as /api/new hands it to the page
 const started = async (B, id) => { await B.until(`!!byId(${J(id)})`, 25000); await B.ev(`(pendingNew.push(${J(id)}), poll().then(() => 1))`); await sleep(1500); };
-const meta = (B, id, label, group) => B.ev(`api("/api/meta", ${J({id, label, group})}).then(() => poll()).then(() => 1)`);
+const meta = async (B, id, label, group) => { await B.ev(`api("/api/meta", ${J({id, label, group})}).then(() => poll()).then(() => 1)`);   // and the page has it: its first answer can be from before
+  if (!await B.until(`nm(byId(${J(id)})) === ${J(label)} && (byId(${J(id)}).group || "") === ${J(group)}`, 10000)) throw new Error("the page never got the name and group of " + label); };
 
 // "Shop" (the folder ~/…/proj): 8 sessions, 3 of them in the group Release; three more in Servers, elsewhere; the seeded ones besides
 const WORK = [["checkout totals", "Shop"], ["search filters", "Shop"], ["pricing copy", "Shop"], ["invoice export", "Shop"], ["signup form", "Shop"], ["release notes", "Release"], ["release CI", "Release"], ["tag 2.4", "Release"]], OPS = [["disk alerts", "Servers"], ["backup job", "Servers"], ["dns move", "Servers"]];

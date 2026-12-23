@@ -285,6 +285,8 @@ become a row of names under the tab bar, outside the 12; a click opens one over 
 A tab fills itself from one folder or group, or from several: right-click it, **What fills this tab…**, tick what to take in
 and what to leave out ("AlterLab without Release"), and pin single sessions. A pin wins over "leave out". One rule alone is
 the plain project or group tab it always was (`bin/page/fill.js`, `tests/tabfill`).
+Drop a session on a tab that takes in a group and it joins that group; **Undo** in the message puts it back. A folder's tab
+still refuses: dragging can't change a session's folder (`regroup` in `bin/page/menus.js`, `tests/regroup`).
 Kinds come from a small registry (`batonPanels.register(name, def)` in the page), so more can be added later:
 
 - **sketch**: a copilot drawing (a ```` ```baton-sketch ```` block). It opens as a tile in the tab on screen and is
