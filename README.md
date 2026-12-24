@@ -424,7 +424,7 @@ waits for you if baton restarts first, and a card, or an edit to one, may reach 
 the mask in place of the key: paste a key into the session itself. The shapes, and what
 is left alone (commit SHAs, UUIDs, digests, URLs without a credential), are in `bin/secretmask.py`. Session transcripts are the
 harness's own files and are not touched. `tokenbaton-redact` finds what was stored before (a dry run; `--apply` masks it in
-place, `--backups` takes in the go-live backups). Test: `tests/secret-mask.py`.
+place, `--backups` takes in the go-live backups and refreshes the hashes `snap.py restore` checks). Test: `tests/secret-mask.py`.
 
 Headers can be forged by a local process, so that labelling stops honest or careless agents. **Owner pairing** is the
 real fix (off by default): with it on, only a paired device's cookie plus its CSRF token counts as you. The device

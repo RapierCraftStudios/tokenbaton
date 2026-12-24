@@ -5,7 +5,7 @@ is made up at run time. No server, no tmux.        python3 tests/secret-mask.py"
 import os, sys
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path[:] = [p for p in sys.path if os.path.realpath(p or ".") != HERE]      # tests/typing.py is not the stdlib's
-import base64, glob, gzip, importlib.machinery, importlib.util, json, random, shutil, sqlite3, string, subprocess, tempfile, time
+import base64, glob, gzip, hashlib, importlib.machinery, importlib.util, json, random, shutil, sqlite3, string, subprocess, tempfile, time
 
 BIN = os.path.join(HERE, "..", "bin")
 T = tempfile.mkdtemp(prefix="baton-secret-mask-")
@@ -205,6 +205,23 @@ try:
     db.execute("DELETE FROM items WHERE id LIKE 'd%'")
     db.commit()
     db.close()
+
+    # a go-live snapshot: state/, record.json beside it, and the hashes snap.py restore compares before it restores
+    G = O + "/backups/golive-1"
+    record = {"t": 1.5, "watches": {"w1": {"text": say}}, "items": {"c:1": ["open", 3]}, "page_watches": ["w1"]}
+    w("backups/golive-1/record.json", json.dumps(record))
+    w("backups/golive-1/state/copilot/activity.jsonl", json.dumps({"q": say}) + "\n")
+    w("backups/golive-1/state/copilot/usage.txt", "7")          # hashed, and no file this tool masks
+    sdb = sqlite3.connect(G + "/state/baton-decisions.db")
+    sdb.execute("CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT)")
+    sdb.execute("INSERT INTO items VALUES ('c:1', ?)", (say,))
+    sdb.commit(); sdb.close()
+    HASHED = ("copilot/asks.json", "copilot/activity.jsonl", "copilot/usage.txt", "baton-decisions.db")
+    sha256 = lambda f: hashlib.sha256(open(f"{G}/state/{f}", "rb").read()).hexdigest()
+    w("backups/golive-1/hashes.json", json.dumps({f: sha256(f) for f in HASHED}))
+    hashes = lambda: json.load(open(G + "/hashes.json"))
+    snap_ok = lambda: all(sha256(f) == h for f, h in hashes().items())            # snap.py restore's own check
+    check("the snapshot passes snap.py's check before", snap_ok())
     before = {f: open(f, "rb").read() for f in glob.glob(O + "/**/*", recursive=True) if os.path.isfile(f)}
 
     def redact(*a):
@@ -232,9 +249,26 @@ try:
     db.close()
     left = held(O)
     check("nothing outside the backups has any part of it, deleted rows included (but a line still being written)",
-          sorted(left) == ["backups/golive-1/state/copilot/asks.json", "board-web.token"], left)
+          sorted(left) == ["backups/golive-1/record.json", "backups/golive-1/state/baton-decisions.db", "backups/golive-1/state/copilot/activity.jsonl",
+                           "backups/golive-1/state/copilot/asks.json", "board-web.token"], left)
+    hs = open(G + "/hashes.json").read()
+    rc, out = redact("--backups")
+    check("--backups, a dry run: names record.json and the hashes, writes neither", rc == 0 and "backups/golive-1/record.json  (zoho 1)" in out
+          and "would refresh 3 hashes" in out and open(G + "/hashes.json").read() == hs and json.load(open(G + "/record.json")) == record, S.mask(out))
     rc, out = redact("--apply", "--backups")
     check("--backups: the copies too", rc == 0 and held(O) == ["board-web.token"], S.mask(out))
+    check("record.json is masked, the rest of it as it was", json.load(open(G + "/record.json")) == S.mask_obj(record) != record)
+    check("a masked snapshot still passes snap.py's hash check", snap_ok() and list(hashes()) == list(HASHED)
+          and [f for f in HASHED if hashes()[f] != json.loads(hs)[f]] == [f for f in HASHED if f != "copilot/usage.txt"])
+    w("backups/golive-1/hashes.json", hs)                       # masked by the tool as it was before: its hashes are stale
+    rc, out = redact("--apply", "--backups")
+    check("... also one that an earlier run masked", rc == 0 and "nothing to mask" in out and "refreshed 3 hashes" in out and snap_ok(), S.mask(out))
+    w("backups/golive-1/state/copilot/usage.txt", "8")
+    hs = open(G + "/hashes.json").read()
+    rc, out = redact("--apply", "--backups")
+    check("a file changed by something else is named, and its hash stays", rc == 1 and "not by this tool: copilot/usage.txt" in out
+          and open(G + "/hashes.json").read() == hs and not snap_ok(), S.mask(out))
+    w("backups/golive-1/state/copilot/usage.txt", "7")
     rc, out = redact("--apply", "--backups")
     check("again: nothing to mask, no copy left behind", rc == 0 and "nothing to mask" in out and not glob.glob(O + "/**/*.redact", recursive=True), S.mask(out))
 finally:

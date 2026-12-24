@@ -3,7 +3,8 @@
 
   tokenbaton-redact                  what it would mask: counts per file and kind, and the ledger lines. Writes nothing
   tokenbaton-redact --apply          mask them, in place
-  tokenbaton-redact --backups ...    the copies of these files under $TOKENBATON_HOME/backups too
+  tokenbaton-redact --backups ...    the copies of these files under $TOKENBATON_HOME/backups too, with a go-live snapshot's record.json,
+                                     and its hashes.json made to match (snap.py restore refuses a snapshot that doesn't)
 
 Run it after the server that masks on the way in is live: an older one still has the text in memory and writes it back.
 It never prints a match and never makes a copy of one: no backup, and a temporary file only ever holds masked text.
@@ -12,9 +13,11 @@ How: a log (.jsonl) is overwritten where it stands, each line keeping its length
 server appends meanwhile and the places its readers remember stay right. A .json file is replaced in one step, and only if
 nobody changed it since it was read. The asks ledger is changed under its own lock. The databases are updated in one
 transaction each, with secure_delete, and their write-ahead log is emptied. Then everything is read again.
+In a snapshot only the hash of a file this tool masks is refreshed, also one an earlier run masked; any other file that isn't
+what its hash says is damage: it is named, and its hash stays.
 
-Exit: 0 nothing (left) to mask, or a dry run; 1 something is left (busy or changing: run it again)."""
-import collections, contextlib, fcntl, glob, gzip, json, os, re, sqlite3, sys
+Exit: 0 nothing (left) to mask, or a dry run; 1 something is left (busy or changing: run it again), or a snapshot is damaged."""
+import collections, contextlib, fcntl, glob, gzip, hashlib, json, os, re, sqlite3, sys
 
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
 import secretmask
@@ -22,7 +25,7 @@ import secretmask
 ACC = os.environ.get("TOKENBATON_HOME") or os.path.expanduser("~/.claude-accounts")
 FILES = ("baton-cop-tasks.json*", "baton-sendq.json*", "baton-unarchive.jsonl", "board-web*.json*", "board-events.jsonl", "baton-ws.*json*",
          "board-snapshot.json.gz*", "copilot/*.json", "copilot/*.jsonl", "copilot/*.tmp", "copilot/history/*.json*", "copilot/p/*/*.json*",
-         "copilot/memory/*.md", "copilot/p/*/memory/*.md")
+         "copilot/memory/*.md", "copilot/p/*/memory/*.md", "record.json")      # the last: only in a go-live snapshot, beside state/
 DBS = ("baton-decisions.db", "copilot/topics.db")
 STR = re.compile(r'("(?:[^"\\]|\\.)*+")(\s*:)?', re.S)                # a JSON string; with the colon, a key
 SHORTER = (secretmask.MARK, "[masked]", "*")
@@ -175,6 +178,57 @@ def run(roots, apply):
     return found, ok
 
 
+def sha(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def rehash(snap, apply, masked=()):
+    """snap's hashes.json against its state/: (files masked since it was written, or in masked: apply writes their new hash;
+    files that are gone, or changed though this tool never writes them: left as they are)"""
+    p, state = os.path.join(snap, "hashes.json"), os.path.join(snap, "state")
+    with open(p) as f:
+        want = json.load(f)
+    ours = {os.path.relpath(f, state) for f in targets(state)} | set(DBS)
+    new, bad = {}, []
+    for f, h in want.items():
+        path = os.path.join(state, f)
+        now = sha(path) if os.path.isfile(path) else None
+        if now and f in ours and (now != h or path in masked):
+            new[f] = now
+        elif now != h:
+            bad.append(f)
+    if apply and new:
+        tmp = p + ".redact"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, os.stat(p).st_mode & 0o777), "w") as f:
+            json.dump({**want, **new}, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    return sorted(new), sorted(bad)
+
+
+def rehash_all(roots, apply, masked=()):
+    """whether every snapshot among roots passes snap.py's hash check (a dry run: would, once applied)"""
+    ok = True
+    for snap in roots:
+        if not os.path.exists(os.path.join(snap, "hashes.json")):
+            continue
+        name = os.path.relpath(snap, ACC)
+        try:
+            new, bad = rehash(snap, apply, masked)
+        except (OSError, ValueError, AttributeError) as ex:
+            ok = False
+            print(f"{name}/hashes.json: {type(ex).__name__}: {ex}", file=sys.stderr)
+            continue
+        if new:
+            print(f"{'refreshed' if apply else 'would refresh'} {len(new)} hashes  {name}/hashes.json  ({', '.join(new)})")
+        if bad:
+            ok = False
+            print(f"{name}: not what hashes.json says, and not by this tool: {', '.join(bad)}", file=sys.stderr)
+    return ok
+
+
 def ledger_lines(root):
     try:
         with open(os.path.join(root, "copilot", "asks.json")) as f:
@@ -204,6 +258,7 @@ def main(argv):
         print("ledger lines: " + ", ".join(ids))
     if not found:
         print("nothing to mask")
+    ok = rehash_all(roots[1:], apply, found) and ok
     if not apply:
         if found:
             print("nothing was written; --apply masks them")
