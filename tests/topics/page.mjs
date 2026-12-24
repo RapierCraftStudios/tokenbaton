@@ -12,7 +12,7 @@ if (phone) await B.cdp("Emulation.setTouchEmulationEnabled", {enabled: true, max
 const blk = o => "\n```baton-action\n" + JSON.stringify(o) + "\n```\n";
 const say = (msg, text) => B.ev(`copSend(${JSON.stringify(`${msg} [text:${Buffer.from(text).toString("base64")}]`)}), 1`);
 const log = () => B.ev(`document.getElementById("coplog").innerText`);
-const wakes = async () => { await B.ev(`localStorage.setItem("baton.autoseen", "1"), 1`); await open(); await B.until(`COP.items.filter(i => i.k === "wake").length >= 3`, 15000); };    // the page has seen none of the seeded updates
+const wakes = async () => { await B.ev(`localStorage.setItem("baton.autoseen", "1"), 1`); await open(); await B.ev(`AUTO.seq = 1, AUTO.known = null, copAutoSync(true).then(() => 1)`); await B.until(`COP.items.filter(i => i.k === "wake").length >= 3`, 15000); };    // the page has seen none of the seeded updates; asked again once the history is in, which replaces what came before it
 const open = async () => { await B.goto(); await B.until(`booted`, 30000); await B.ev(`COP.open || copToggle(true), 1`); await B.until(`COP.open && !!COP.items && !COP.loading`, 15000); };
 await open();
 
