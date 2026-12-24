@@ -16,9 +16,9 @@ fails = []
 ok = lambda c, msg: (print(("PASS " if c else "FAIL ") + msg), c or fails.append(msg))
 m.board.tmux = lambda *a: ""
 ago = lambda sec: datetime.datetime.now() - datetime.timedelta(seconds=sec)
-A = types.SimpleNamespace(id="%1", state="idle", since=ago(400), body=["● Done."], title="Alpha", job="")
-B = types.SimpleNamespace(id="%2", state="idle", since=ago(400), body=["● Done."], title="Beta", job="")
-C = types.SimpleNamespace(id="%3", state="job", since=ago(10), body=["● Waiting on CI"], title="Gamma", job="the CI run")
+A = types.SimpleNamespace(id="%1", state="idle", since=ago(400), body=["● Done."], title="Alpha", job="", draft="")
+B = types.SimpleNamespace(id="%2", state="idle", since=ago(400), body=["● Done."], title="Beta", job="", draft="")
+C = types.SimpleNamespace(id="%3", state="job", since=ago(10), body=["● Waiting on CI"], title="Gamma", job="the CI run", draft="")
 SS = [A, B, C]
 m._cache = SS
 m.sessions = lambda fresh=False: SS
@@ -160,7 +160,7 @@ ok("%1" not in ids(h) and "%2" in ids(h), f"in a running wake turn: held ({ids(h
 m._wake_ids.clear()
 
 # 8) cost: the idle scan over 40 sessions with the tray cached stays under 1 ms
-many = [types.SimpleNamespace(id=f"%{i}", state="idle" if i % 2 else "busy", since=ago(400), body=["x"], title=f"s{i}", job="")
+many = [types.SimpleNamespace(id=f"%{i}", state="idle" if i % 2 else "busy", since=ago(400), body=["x"], title=f"s{i}", job="", draft="")
         for i in range(10, 50)]
 m._cache = SS + many
 m.sessions_last = lambda: SS + many

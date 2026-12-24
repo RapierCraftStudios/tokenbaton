@@ -143,14 +143,15 @@ check("no marker anywhere in Topics either", !/\[\[t:/.test((await text()).repla
 
 // the old views, and Decisions' links
 const bar = () => phone ? B.ev(`document.querySelector('#copbar [data-sheet="status"]')?.textContent || ""`) : B.ev(`${Q("#copstat")}.classList.contains("hidden") ? "" : ${Q("#copstat .csbar")}.innerText`);
+const barIs = async on => { for (let i = 0; i < 40 && !!await bar() !== on; i++) await sleep(150); return !!await bar() === on; };
 check("three trackers, and no Status line for them", await B.ev(`D.trackers.length >= 3`) && !await bar(), await bar());
 await tap("#coptopicsb"); check("Topics can bring them back", await tap(V + "[data-old]", "Show them in Status") && await has(".tpb", "Status also shows trackers") && await fits(), await text(".tpb"));
 if (phone) check("…big enough for a finger", !(await big()).length, await big());
-await tap("#copchat"); await sleep(400); check("Status is there", !!await bar(), await bar());
+await tap("#copchat"); check("Status is there", await barIs(true), await bar());
 await B.ev(phone ? `bsOpen("status"), 1` : `WAIT.stat || ${Q("#copstat .csbar")}.click(), 1`);
 check("…with the trackers", await B.until(`document.querySelectorAll("#coptrack .tk").length >= 3`, 8000)); if (phone) await B.ev(`bsClose(), 1`);
-await tap("#coptopicsb"); await tap(V + "[data-old]", "Hide them"); await has(".tpb", "hidden from Status"); await tap("#copchat"); await sleep(400);
-check("hidden again, the strip with it", !await bar() && await B.ev(`!document.querySelector("#coptrack .tk")`), await bar());
+await tap("#coptopicsb"); await tap(V + "[data-old]", "Hide them"); await has(".tpb", "hidden from Status"); await tap("#copchat");
+check("hidden again, the strip with it", await barIs(false) && await B.ev(`!document.querySelector("#coptrack .tk")`), await bar());
 await say("anything else?", "[[t:k2]] One more.\n" + blk({do: "ask", id: "q5", title: "Keep the old index?", options: ["Keep", "Drop"]}));
 check("a question in Decisions names its topic", await B.until(`!COP.busy && decItems().some(x => x.q === "q5" && x.topic?.[1] === "Search latency")`, 25000), await B.ev(`decItems().map(x => [x.id, x.topic])`));
 await B.ev(phone ? `decSheet(true), 1` : `WAIT.open || ${Q("#copwait .cwbar")}.click(), 1`); await sleep(300);

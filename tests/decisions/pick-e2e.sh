@@ -99,7 +99,7 @@ api /api/copilot '{"msg": "ANSWER [q2] Show the PR counts?: Round them\nANSWER [
 api /api/copilot '{"msg": "ANSWER [q2] Show the PR counts?: Round them\n\nCORRECTION (I stopped your previous answer to add this; it wins where it conflicts):\n- [answer q2] ANSWER [q2] Show the PR counts?: Round them"}' >/dev/null
 n2="$(python3 - "$H/copilot/log.jsonl" <<'PY'
 import json, sys
-print(" ".join(str(d["msg"].count("ANSWER [q2]")) for d in map(json.loads, open(sys.argv[1])) if d.get("ev") == "turn"))
+print(" ".join(str(d["msg"].count("ANSWER [q2]")) for d in map(json.loads, open(sys.argv[1])) if d.get("ev") == "turn" and not d["msg"].startswith("BATON WAKE")))     # an automatic update may come in between
 PY
 )"
 ok '[[ "$n2" == "1 0" ]]' "the server delivers an answer once: in one message, and again later (ANSWER [q2] per turn: $n2)"

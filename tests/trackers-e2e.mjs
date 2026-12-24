@@ -82,12 +82,16 @@ try {
   await shot("mobile-360-expanded");
   await ev(`document.querySelector('[data-tk="k2"] .tkh').click(); 1`);
 
-  // ── collapse ──
+  // ── collapse: on a desktop; a phone's status sheet always shows the list (06079c0) ──
+  await ev(`document.querySelector("[data-tkfold]")?.click(); 1`);
+  check("360 px: the list stays open", await ev(`!!document.querySelector("#coptrack .tk")`));
+  await size(1440, 900);
+  await until(`!narrow() && document.querySelector("#coptrack .tk")`, 3000);
   await ev(`document.querySelector("[data-tkfold]").click(); 1`);
   check("collapses to one bar with the counts", await ev(`!document.querySelector("#coptrack .tk") && /3/.test(document.querySelector("#coptrack .trn").textContent) && /1 blocked/.test(document.querySelector("#coptrack").textContent)`));
-  await shot("mobile-360-collapsed", {x: 0, y: (await rect("#coptrack")).y - 40, width: 360, height: 120});
+  await shot("desktop-collapsed", {...(await rect("#cop")), height: 200});
   await ev(`document.querySelector("[data-tkfold]").click(); 1`);
-  await size(1440, 900);
+  check("and opens again", await ev(`!!document.querySelector("#coptrack .tk")`));
 
   // ── live: the linked timer watch fires in the server, baton updates k1 by itself ──
   const live = await until(`(() => { const k = (D.trackers || []).find(k => k.id === "k1"); return k && k.upd_by === "baton" && /watch w[0-9]+ (info|success)/.test(k.note) ? k.note : null; })()`, 120000, 1000).catch(() => null);
