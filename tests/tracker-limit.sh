@@ -92,6 +92,24 @@ ok(sec.startswith("ACTIVE TRACKERS: none") and "FAILED: tracker pa233-k98" in se
 ok(m.cop_act_public({"t": now, "track": [{"op": "failed", "id": "x", "error": "e"}]}, log_tail=[])["track"][0]["op"] == "failed",
    "the activity record carries track notes (a reloaded reply still shows the red line)")
 
+# ── the 100 records kept in all: closed ones make room, the longest ended first; an open one is never dropped ──
+was = m.trackers()["trackers"]
+rec = lambda i, st, ended=None: {"id": i, "title": i, "stages": [], "stage": "", "status": st, "links": {}, "since": now, "upd": now, "hist": [],
+                                 **({"ended": ended} if ended else {})}
+def fill(d, xs):
+    d["trackers"] = xs
+m.trackers(lambda d: fill(d, [rec("old-open", "on track"), rec("old-stale", "waiting") | {"upd": now - 9 * 86400}]
+                          + [rec(f"c{i}", "done", now - 5000 + (i * 37) % 110) for i in range(110)] + [rec("new-open", "blocked")]))
+ids = [k["id"] for k in m.trackers()["trackers"]]
+ok(len(ids) == 100 and ids[:2] == ["old-open", "old-stale"] and ids[-1] == "new-open", f"100 kept, the oldest open ones among them ({len(ids)}, {ids[:2]})")
+ends = {f"c{i}": (i * 37) % 110 for i in range(110)}
+ok(sorted(ends[i] for i in ids if i in ends) == list(range(13, 110)), "the closed ones dropped are the 13 that ended first, not the first made")
+ok([i for i in ids if i in ends] == [i for i in ends if ends[i] >= 13], "the order stays as it was")
+m.trackers(lambda d: fill(d, [rec(f"o{i}", "on track") for i in range(120)] + [rec("shut", "done", now)]))
+ids = [k["id"] for k in m.trackers()["trackers"]]
+ok(ids == [f"o{i}" for i in range(120)], f"120 open across copilots: every one is kept ({len(ids)})")
+m.trackers(lambda d: fill(d, was))
+
 # ── a card's "track" before the tracker exists ──
 with m.cop_in(A):
     acts = m.pcop_scope([{"do": "new", "dir": "~/Projects/alterlab", "name": "x", "track": "k80", "prompt": "p"}], A, {})

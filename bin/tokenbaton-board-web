@@ -16275,6 +16275,7 @@ TRACK_PEND = 86400        # a new session's "track" naming a tracker not made ye
 TRACK_FAIL_KEEP = 86400   # a refused track block waits this long for the next snapshot to report it
 TRACK_HIST = 40           # history entries kept per tracker
 TRACK_KEEP = 7 * 86400    # closed trackers stay reachable under "done" this long
+TRACK_FILE = 100         # records kept in all, every copilot together: closed ones make room, never an open one
 TRACK_LINKS = ("sessions", "tasks", "watches", "prs", "runs", "urls")
 TRACK_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,20}")
 _track_lock = threading.Lock()
@@ -16289,8 +16290,10 @@ def trackers(mut=None):
         if mut:
             r = mut(d)
             now = time.time()
-            d["trackers"] = [k for k in d["trackers"]
-                             if k["status"] not in TRACK_CLOSED or now - k.get("ended", now) < TRACK_KEEP][-100:]
+            ks = [k for k in d["trackers"] if k["status"] not in TRACK_CLOSED or now - k.get("ended", now) < TRACK_KEEP]
+            shut = sorted((k for k in ks if k["status"] in TRACK_CLOSED), key=lambda k: k.get("ended", now))
+            over = {id(k) for k in shut[:max(0, len(ks) - TRACK_FILE)]}      # the ones that ended first
+            d["trackers"] = [k for k in ks if id(k) not in over]
             for x, age in (("pending", TRACK_PEND), ("failed", TRACK_FAIL_KEEP)):
                 if x in d:
                     d[x] = [e for e in d[x] if now - e.get("t", 0) < age][-50:]
