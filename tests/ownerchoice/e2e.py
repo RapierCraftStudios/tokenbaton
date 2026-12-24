@@ -98,6 +98,9 @@ check("…its snapshot says the decision is pending, with the options", w and re
 check("…with the turn end itself in the same update", w and "finished its turn" in w[0][1].rpartition("BATON WAKE")[2], w and w[0][1][-900:])
 t1 = time.time()
 turn("b")
+# the owner presses a key in that session's tile: the item stays, and says the copilot leaves it to them (page.mjs)
+api("/api/input", {"id": P["a"], "keys": [{"key": "BSpace"}]})
+check("the item stays and is marked while the owner is in the session", wait(lambda: tray() and tray()[0].get("here"), 10), tray())
 
 # the page, at both widths at once, while the plain turn end waits out its minute
 nice = ["nice", "-n19", "ionice", "-c3"]
@@ -130,4 +133,31 @@ for W, p in pages.items():
 open(f"{out}/reply-a", "w").write("Done: the PR is open.")
 turn("a", "Option (a), go.")
 check("the owner's reply in the session takes it out of the tray", wait(lambda: not tray(), 30), tray())
+
+# the owner is in the session (the reply box) when it puts a decision: nothing until they have been away for the 15 minutes
+# (here 27 s: every wait is scaled), then one item and one wake, however often the session ends its turn
+time.sleep(6)
+SCALE = 0.03
+api("/api/copilot/auto/settings", {"scale": SCALE})
+AGAIN = "Which page do you want?\n- **(a)** The blue one.\n- **(b)** The green one.\n\nI recommend (b)."
+open(f"{out}/reply-a", "w").write(AGAIN)
+last = lambda c: c[1].rpartition("BATON WAKE")[2]
+asks = lambda: [c for c in calls()[n1:] if "The blue one" in last(c)]
+n1, t2 = len(calls()), time.time()
+api("/api/send", {"id": P["a"], "text": "show me the pages", "queue": 1})
+wait(lambda: AGAIN[-20:] in open(f"{tr}/11111111-2222-4333-8444-0000000c00{ord('a'):x}.jsonl").read().replace("\\n", "\n"), 25)
+time.sleep(5)
+turn("b")                                          # another session's plain turn end wakes the copilot: what does it read?
+w = wait(lambda: [c for c in calls()[n1:] if "Merged as 9c1f2ab" in last(c)], 15)
+check("the copilot's snapshot says 'owner is in this session'", w and re.search(r"launch plan\" (\[shop\] )?your move, owner is in this session", w[0][1]), w and w[0][1][-2500:])
+check("…and nothing of a pending decision", w and not re.search(r"launch plan\".*PENDING OWNER DECISION|PENDING OWNER DECISION since", w[0][1]))
+if time.time() - t2 < 900 * SCALE:
+    check("no tray item and no wake while they are there", not tray() and not asks(), (tray(), asks()))
+it = wait(tray, 40)
+check("they left: the item comes, after the wait", it and time.time() - t2 >= 900 * SCALE - 1 and it[0]["rec"] == "b" and not it[0].get("here"), (time.time() - t2, it))
+check("…with a wake", wait(asks, 15), calls()[n1:])
+for _ in range(2):
+    turn("a", "<task-notification>the job reported</task-notification>")
+    time.sleep(10)
+check("two more turn ends with the same decision: still one wake, one item", len(asks()) == 1 and len(tray()) == 1, ([last(c)[:400] for c in asks()], tray()))
 sys.exit(1 if fails else 0)

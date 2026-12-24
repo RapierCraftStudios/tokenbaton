@@ -20,6 +20,7 @@ try {
   say("it names the session and what it asked", /launch plan/i.test(r.text) && /The owner can choose one of these/.test(r.text), r.text);
   say("the three options are quoted", r.li.length === 3 && /^a ?Allow that one override/.test(r.li[0]) && /^b ?Keep the advisory/.test(r.li[1]) && /^c ?Approve patching/.test(r.li[2]), r.li);
   say("only (a) is marked recommended", r.rec === 1 && /recommended/i.test(r.li[0]), r.li);
+  say("it says the copilot leaves it to the owner, who is in that session", /You are in this session: the copilot leaves it to you/.test(r.text), r.text);
   say("it can be opened, dismissed and snoozed, not retracted or edited", /Open session/.test(r.go) && r.dismiss && !r.retract && !r.edit && (!phone || r.goH >= 34), r);
   await shot(`choice-${W}`);
   await ev(`document.querySelector('${I} .deca [data-dec="go"]').click(), 1`);
