@@ -65,7 +65,8 @@ function list() {
 }
 // how the chat shows automatic updates: one line each only once the filing was checked (the server holds it to that)
 const prefs = () => `<div class="tpe"><div>Automatic updates show in the chat ${L.short ? "as one line that opens their topic" : "in full"}.</div>${L.short || !L.unready
-  ? `<div class="tpa"><button class="btn" data-short="${L.short ? "" : 1}">${L.short ? "Show them in full" : "Show one line each"}</button></div>` : `<small>One line each comes when the filing is good enough: ${esc(L.unready)}.</small>`}</div>`;
+  ? `<div class="tpa"><button class="btn" data-short="${L.short ? "" : 1}">${L.short ? "Show them in full" : "Show one line each"}</button></div>` : `<small>One line each comes when the filing is good enough: ${esc(L.unready)}.</small>`}
+  <div style="margin-top:14px">${L.old ? "Status also shows trackers, task results and asks." : "Trackers, task results and asks are hidden from Status."}</div><div class="tpa"><button class="btn" data-old="${L.old ? "" : 1}">${L.old ? "Hide them" : "Show them in Status"}</button></div></div>`;
 // one ledger line: your words, who has it, and your buttons
 function ask(x) {
   const open = akOpen(x);
@@ -234,6 +235,7 @@ el.addEventListener("click", async e => {
   if (d.move) return pick("Move to", id !== UNFILED, to => op({op: "move", msg: +d.move, id: to}, "Not moved"));
   if (d.pin !== undefined) return op({op: "pin", id, on: !!d.pin}, "Not changed");
   if (d.short !== undefined) return op({op: "short", on: !!d.short}, "Not changed");
+  if (d.old !== undefined) return op({op: "old", on: !!d.old}, "Not changed");
   if (d.apart) return op({op: "apart", id: d.apart}, "Not taken out");
   if (d.keep) return op({op: "keep", id: d.keep}, "Not changed");
   if (d.merge !== undefined) { const at = id; return pick(`Merge “${esc(named(T.title))}” into`, false, async to => { if (await op({op: "merge", id: at, into: to}, "Not merged") && id === at) go(to); }); }

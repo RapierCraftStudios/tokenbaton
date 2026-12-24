@@ -55,6 +55,7 @@ try {
   await P.ev(`setMode("inbox"), 1`); check("the waiting list has its lines", await P.until(`$$(".wll .wsu").length > 10 && $$(".wll .wr.idle .wsu").every(x => x.textContent.trim())`, 6000), await P.ev(`$$(".wll .wsu").map(x => x.textContent).slice(0, 5)`));
   if (shots) await P.shot(`${shots}/waiting-${w}.png`);
   await P.ev(`copToggle(true), 1`); await sleep(500);
+  await P.ev(`api("/api/topic", {op: "old", on: true}).then(() => poll()), 1`); await P.until("oldV()", 8000);     // hidden unless asked for
   if (phone) await P.ev(`bsOpen("status"), 1`); else await P.ev(`WAIT.stat || $("#copstat .csbar").click(), 1`);
   check("the status block opens with trackers, asks and tasks", await P.until(`$$("#coptrack .tk").length > 5 && $$("#copasks .ak").length > 5 && $("#coptasks .trn")`, 6000), await P.ev(`[$$("#coptrack .tk").length, $$("#copasks .ak").length, statOpen(), SY.hv]`));
   await P.ev(`$("#coptrack [data-tk] .tkh").click(), 1`); check("a tracker opens with its history", await P.until(`$$("#coptrack .tkhist > div").length === 20`, 3000));

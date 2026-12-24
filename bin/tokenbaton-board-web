@@ -1458,7 +1458,7 @@ def _body_build():
             "coptasks": cop_tasks_public(), "ws": ws_stamp(),
             "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(), "ghts": ght_stamp(),
             "watches": watches_public(), "trackers": trackers_public(), "asks": asks_public(), "decisions": decisions_public(), "dstore": dec_stamp(),
-            "copilots": pcop_public(), "topics": {"v": TOPICS.ver, "short": bool(TOPICS.pref("short"))}}
+            "copilots": pcop_public(), "topics": {"v": TOPICS.ver, "short": bool(TOPICS.pref("short")), "old": bool(TOPICS.pref("old"))}}
     strs = {k: _sec_json(k, v) for k, v in live.items()}
     head = strs.pop("now")
     if strs != _rest_was[0] or frag != _rest_was[1]:
@@ -10506,7 +10506,7 @@ def goals_closed():
 
 def decisions_public():
     try:
-        return decisions_build()
+        return dec_topics(decisions_build())
     except Exception as e:                       # the tray never breaks /api/sessions
         print("decisions:", e, file=sys.stderr, flush=True)
         return {"items": [], "later": [], "n": 0}
@@ -18420,7 +18420,7 @@ def topics_public():
     un, held = last.get(""), {k.get("ask") for _, _, trk in rows for k in trk}
     asks = [x for x in asks_public().get("lines", []) if x["state"] in askstore.OPEN and x["id"] not in held]
     return {"topics": out, "unfiled": {"t": un["t"], "text": topics.say(un["text"], 160)} if un else None, "asks": asks[-80:],
-            "short": bool(TOPICS.pref("short")), "unready": TOPICS.unready()}
+            "short": bool(TOPICS.pref("short")), "unready": TOPICS.unready(), "old": bool(TOPICS.pref("old"))}
 
 
 def topic_public(tid, before=0):
@@ -18451,9 +18451,42 @@ def topic_updates():
     return out
 
 
+_dect = {"of": None, "ver": None, "val": None}
+
+
+def dec_topics(v):
+    """the tray, each item with the topic it is about ([id, title]): where its question is filed, its card's tracker, or the one
+    topic its session is linked to. Two topics or none: no link, never a guess"""
+    try:
+        ver = (TOPICS.ver, _dec_mt(TRACK_F))
+        if _dect["of"] is v and _dect["ver"] == ver:
+            return _dect["val"]
+        items = v["items"] + v["later"]
+        tops, ids = TOPICS.all(), {k["id"] for k in trackers()["trackers"]}
+        asked = TOPICS.asked([x["q"] for x in items if x.get("q")])
+
+        def link(x):
+            card = x.get("card") or {}
+            t = asked.get(x.get("q")) or (card.get("track") if card.get("track") in ids else "")
+            if not t and not x.get("q"):
+                on = topic_links([{"id": p} for p in {x.get("to"), card.get("to")} if p])
+                t = next(iter(on)) if len(on) == 1 else ""
+            if not t:
+                return x
+            t = TOPICS.root(t, tops)
+            return {**x, "topic": [t, (tops.get(t) or {}).get("name") or topic_info(t)[0] or t]}
+        val = {**v, "items": [link(x) for x in v["items"]], "later": [link(x) for x in v["later"]]}
+        _dect.update(of=v, ver=ver, val=val)
+        return val
+    except Exception as ex:                        # noqa: BLE001 — the tray never waits on its links
+        print("topics:", repr(ex), file=sys.stderr, flush=True)
+        return v
+
+
 def topic_op(req):
     """POST /api/topic, the owner's own: seen, move a message to another topic, pin, merge one into another, take one out
-    of the topic it is in (apart), agree with the copilot's grouping (keep), or updates in the chat as one line each (short)"""
+    of the topic it is in (apart), agree with the copilot's grouping (keep), updates in the chat as one line each (short), or the
+    tracker strip, task results and asks back in Status (old)"""
     op, tid = str(req.get("op") or ""), str(req.get("id") or "")
     if op == "seen":
         TOPICS.see(topic_real(tid))
@@ -18468,13 +18501,15 @@ def topic_op(req):
         if why:
             raise ValueError("not yet: " + why)
         TOPICS.set_pref("short", bool(req.get("on")))
+    elif op == "old":
+        TOPICS.set_pref("old", bool(req.get("on")))
     elif op == "merge":
         TOPICS.group(topic_real(tid), topic_real(str(req.get("into") or "")), "you", topic_info)
     elif op in ("apart", "keep"):
         topic_real(tid)
         (TOPICS.ungroup if op == "apart" else TOPICS.keep)(tid)
     else:
-        raise ValueError("op must be seen, move, pin, merge, apart, keep or short")
+        raise ValueError("op must be seen, move, pin, merge, apart, keep, short or old")
     return {"ok": True}
 
 

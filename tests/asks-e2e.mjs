@@ -13,6 +13,7 @@ try {
   await goto();
   await ev(`(COP.open || copToggle(true), true)`);
   await until(`(D.asks?.lines || []).length > 10`, 15000);
+  await ev(`api("/api/topic", {op: "old", on: true}).then(() => poll()), 1`); await until(`oldV()`, 8000);     // hidden unless asked for
   const M = await ev(`akMeta()`);
   check("the page gets the ledger", M.open > 5 && M.need > 0 && M.chg > 0, M);
   const line = await until(`(() => { const t = document.querySelector("#copstat .csbar")?.textContent || ""; return /asks/.test(t) && t; })()`, 8000);

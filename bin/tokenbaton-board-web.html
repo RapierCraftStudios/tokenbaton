@@ -1502,6 +1502,7 @@ del.dstale{color:var(--faint);text-decoration-color:var(--dim)}
 #copconflict{padding:6px 10px;color:var(--text)}
 .copup [data-topgo]{display:block;width:100%;min-height:28px;padding:0;border:0;background:none;color:var(--dim);font:inherit;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}.copup [data-topgo]:hover{color:var(--text)}.copup b{font-weight:600;color:var(--text2)}
 @media(pointer:coarse){.copup [data-topgo]{min-height:44px}}
+.decbox .dectp{display:block;max-width:60%;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .roomnav{display:flex;flex:none;gap:4px;align-items:center;padding:2px 8px;border-top:1px solid var(--line2)}
 .roomnav button{flex:1;min-width:0;height:36px;font:inherit;color:var(--dim);background:transparent;border:0;cursor:pointer}
 .roomnav button:hover,.roomnav #copchat{color:var(--text);background:var(--panel)}
@@ -4586,7 +4587,8 @@ function decItemHTML(x, snoozed) {
   const tgt = z === "approval" ? named(x.target || x.card?.dir || "") : z === "session" ? named(x.src || "") : "";
   const ttl = z === "approval" ? tgt || named(x.title) : z === "session" ? decAsk(x) : named(x.title);
   const ptag = x.pcop ? `<span class="decproj" title="From the ${esc(copName(x.pcop))} copilot${x.proj ? " · " + esc(x.proj) : ""}">${esc(copName(x.pcop))}</span>` : "";
-  const head = `<div class="decti"><b class="deck">${esc(kind)}</b>${ptag}${x.retired ? `<span class="dectt">${esc(ttl)}</span>` : `<button class="lnk dectt" data-dec="go" title="Show where this came from">${esc(ttl)}</button>`}<span class="decm">${z === "session" || z === "choice" || z === "approval" ? "" : esc(src) + " · "}<span class="cage">${esc(age(x.t))}</span>${mk}${snoozed ? ` · back ${esc(decUntil(x.until))}` : ""}</span></div>`;
+  const top = x.topic && !x.retired ? `<button class="lnk dectp" data-topgo="${esc(x.topic[0])}" title="Open its topic">${esc(named(x.topic[1]))}</button>` : "";
+  const head = `<div class="decti"><b class="deck">${esc(kind)}</b>${ptag}${top}${x.retired ? `<span class="dectt">${esc(ttl)}</span>` : `<button class="lnk dectt" data-dec="go" title="Show where this came from">${esc(ttl)}</button>`}<span class="decm">${z === "session" || z === "choice" || z === "approval" ? "" : esc(src) + " · "}<span class="cage">${esc(age(x.t))}</span>${mk}${snoozed ? ` · back ${esc(decUntil(x.until))}` : ""}</span></div>`;
   const tail = (z !== "session" && z !== "choice" ? `<button class="lnk" data-dec="retract" title="Take it back: it can never run">Retract</button>` : "") + `<button class="lnk" data-dec="dismiss" title="Drop it for good">Dismiss</button>`;
   if (x.retired) return `<div class="deci retired" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="decret">${esc(x.retired.reason || "retired by the copilot")}</div></div>`;
   if (snoozed) return `<div class="deci later" data-id="${esc(x.id)}" data-kind="${z}">${head}<div class="deca"><button class="btn" data-dec="unsnooze" title="Bring it back now">Unsnooze</button><span class="sp"></span>${tail}</div></div>`;
@@ -4935,13 +4937,14 @@ async function memAct(b) {
 // session asking, an open question); nothing opens by itself. The views and session filters are in a menu (☰). ──
 const NARROW_MQ = matchMedia("(max-width:699px)"), narrow = () => NARROW_MQ.matches;
 const PF_B = [["asks", "Asks", "copasks", ""], ["track", "Trackers", "coptrack", ""], ["goals", "Goals", "copgoals", ""], ["tasks", "Tasks", "coptasks", ""], ["watches", "Watches", "copwatches", ""]];
-const ctList = () => (D.coptasks || []).filter(t => t.state === "asked" || t.state === "answered" || (t.state === "reported" && now - (t.tc || t.t) < 1800));
+const oldV = () => !!D.topics?.old;      // asks, trackers and task results in Status too: hidden since they are in Topics (a setting there; they go for good later)
+const ctList = () => (oldV() && D.coptasks || []).filter(t => t.state === "asked" || t.state === "answered" || (t.state === "reported" && now - (t.tc || t.t) < 1800));
 const goalList = () => (D.goals || []).filter(g => g.status === "active" || g.status === "paused" || now - (g.ended || 0) < 86400);
 // status (trackers, tasks, goals, watches) behind one line; drawn only while it is open (the line itself is counts)
 const statOpen = () => COP.open && (narrow() ? BS.k === "status" : WAIT.stat);
 function statMeta() {
-  const ks = (D.trackers || []).filter(k => !tkClosed(k)), T = ctList(), A = akMeta();
-  return {asks: A.open, aneed: A.need, achg: A.chg, trk: ks.length, bad: A.need + ks.filter(k => k.status === "blocked").length + (D.trackers || []).filter(k => k.status === "failed" && now - (k.ended || 0) < 3600).length,
+  const K = oldV() && D.trackers || [], ks = K.filter(k => !tkClosed(k)), T = ctList(), A = oldV() ? akMeta() : {open: 0, need: 0, chg: 0};
+  return {asks: A.open, aneed: A.need, achg: A.chg, trk: ks.length, bad: A.need + ks.filter(k => k.status === "blocked").length + K.filter(k => k.status === "failed" && now - (k.ended || 0) < 3600).length,
     tasks: T.length, tnew: T.filter(t => t.state === "answered").length, goals: goalList().length, watches: (D.watches || []).filter(w => w.state === "active").length};
 }
 function statDraw() { if (!statOpen()) return; asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); copTasks(); }
@@ -5029,7 +5032,7 @@ function copTasks() {
   const ts_ = ctList(); foldSoon();
   const ans = ts_.filter(t => t.state === "answered"), asked = ts_.filter(t => t.state === "asked"), done = ts_.filter(t => t.state === "reported");
   const b = $("#copbtn"); if (b) { b.classList.toggle("ctnew", ans.length > 0); b.dataset.n = ans.length || ""; const t = "Copilot (Alt+C)" + (ans.length ? ` · ${ans.length} new task answer${ans.length === 1 ? "" : "s"}` : ""); if (b.title !== t) b.title = t; }
-  const el = $("#coptasks"); if (!el || !statOpen() || !syHas("coptasks")) return;
+  const el = $("#coptasks"); if (!el || !statOpen() || oldV() && !syHas("coptasks")) return;
   const CT_X = CT_XX || narrow();        // on a phone the block's own header folds it
   const line = t => t.state === "asked" ? (t.waiting ? esc(t.waiting) + " · " : "working on it · ") + esc(named(t.why || t.q).slice(0, 120)) : esc(named(gist(t.answer)));
   const who = t => esc(byId(t.to) ? nm(byId(t.to)) : t.label || "a session");
@@ -5082,7 +5085,7 @@ function akRow(x) {
     <div class="akm">${esc(x.id)} · ${akDay(x.t)} · ${esc(akWhere(x.where))} · held by ${esc(named(x.hn || x.holder || ""))}${akGone(x)}${until}${proof}${x.into ? ` · → ${esc(x.into.join(", "))}` : ""}</div>${body}</div>`;
 }
 function asksDraw() {
-  const el = $("#copasks"); foldSoon(); if (!el || !statOpen()) { AK.view = null; return; }
+  const el = $("#copasks"); foldSoon(); if (!el || !statOpen() || !oldV()) { AK.view = null; if (el && !oldV()) el.innerHTML = ""; return; }
   if (!syHas("asks")) return;                 // just opened: the lines are on their way (foldSoon asked)
   const L = (D.asks?.lines || []).slice().reverse();
   if (!L.length) { if (el.innerHTML) el.innerHTML = ""; return; }
@@ -5115,7 +5118,7 @@ const ago2 = t => !t ? "" : now - t < 60 ? "just now" : dur(now - t) + " ago";
 const tkLink = u => { const m = /github\.com\/([\w.-]+\/[\w.-]+)\/(pull|actions\/runs)\/(\d+)/.exec(u);
   return m ? (m[2] === "pull" ? "PR " : "run ") + m[1].split("/")[1] + "#" + m[3] : u.replace(/^https?:\/\//, "").slice(0, 40); };
 function trackDraw() {
-  const el = $("#coptrack"); foldSoon(); if (!el || !statOpen() || !syHas("trackers")) return;
+  const el = $("#coptrack"); foldSoon(); if (el && !oldV()) el.innerHTML = ""; if (!el || !statOpen() || !oldV() || !syHas("trackers")) return;
   const tko = TK.open || narrow();
   const ks = D.trackers || [], act = ks.filter(k => !tkClosed(k)), recent = ks.filter(k => tkClosed(k) && now - (k.ended || 0) < 3600),
     old = ks.filter(k => tkClosed(k) && now - (k.ended || 0) >= 3600);
@@ -5241,6 +5244,11 @@ async function syncDraft(d = draftFor()) {
 }
 // Topics: what the copilots said, by tracker. Its code (bin/page/topics.js) comes when it is first opened
 const TP = {m: null, n: 0};
+document.addEventListener("click", e => {          // an update's line in the chat, or a Decisions item's topic
+  const b = e.target.closest?.("[data-topgo]"); if (!b) return;
+  if (DEC.sheet) decSheet(false); if (!COP.open) copToggle(true);
+  topicsJs(m => m.open(b.dataset.topgo));
+});
 const topicsJs = fn => TP.m ? fn(TP.m) : import("/page/topics.js" + (TP.n ? "?r=" + TP.n : "")).then(m => fn(TP.m = m), () => { TP.n++; toast("Topics didn't load. Press Topics to try again.", true); });
 function workspaceInit() {
   restoreQueue();
@@ -5420,7 +5428,6 @@ function copInit() {
     if (!t.value.trim()) delete COP.qtxtv[id]; else if (amVoiceInput(e)) COP.qtxtv[id] = true; });
   const copLogClick = e => {
     const lb = e.target.closest("[data-lab]"); if (lb) { labGo(lb.dataset.lab); return; }
-    const tg = e.target.closest("[data-topgo]"); if (tg) return topicsJs(m => m.open(tg.dataset.topgo));
     const dc = e.target.closest("[data-dref]"); if (dc) { dsGo(dc.dataset.dref); return; }
     if (copQClick(e)) return;
     const q = e.target.closest("[data-q]"); if (q) { copSend(q.dataset.q); return; }
@@ -5518,7 +5525,7 @@ const NOPARAS = [];                             // a session whose screen text i
 // sessions drawn as a chat, a waiting row or an archived row
 function syWants() {
   const g = new Set();
-  if (statOpen()) ["trackers", "asks", "coptasks"].forEach(k => g.add(k));
+  if (statOpen() && oldV()) ["trackers", "asks", "coptasks"].forEach(k => g.add(k));
   if (wlOn()) for (const s of D.sessions) if (s.state === "ask" || s.state === "idle" || (s.state === "busy" && (WL.work || WL.q)) || WL.open.has(s.id)) g.add("p:" + s.id);
   if (railView === "arch") for (const s of D.archived || []) g.add("p:" + s.id);
   for (const s of unarchReqs()) g.add("p:" + s.id);
@@ -5640,6 +5647,7 @@ function adopt(j, ch) {                         // the new state; ch: the sectio
     if (!ch || [...ch].some(k => !SY_STAMP.has(k))) { copTasks(); asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); }
     if (!ch || ["topics", "trackers", "asks", "decisions"].some(k => ch.has(k))) TP.m?.changed();
     if (AUTO.short !== !!j.topics?.short) { AUTO.short = !!j.topics?.short; if (AUTO.feed) copAutoSync(true, true); }
+    if (AUTO.old !== oldV()) { AUTO.old = oldV(); copTasks(); statDraw(); }
     wsCheck(j.ws); copAutoCheck(j.copauto); dsCheck(j.dstore); skCheck(j.sketch); artCheck(j.arts); ghOpensCheck(j.ghts);    // stamps: each does nothing unless its own moved
     sySub(); snapSave();
   } catch (e) { console.warn("sessions", e); }

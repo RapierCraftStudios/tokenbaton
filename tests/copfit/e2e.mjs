@@ -56,6 +56,7 @@ try {
   await cdp("Emulation.setDeviceMetricsOverride", {width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false});
   await cdp("Page.navigate", {url: base});
   await until(`typeof D === "object" && !!D.sessions`, 15000);
+  await ev(`api("/api/topic", {op: "old", on: true}).then(() => poll()), 1`); await until(`oldV()`);     // hidden unless asked for
   await ev(`copToggle(true), 1`);
   await until(`!!document.getElementById("coplog") && !COP.loading`);      // its history loads first, and would replace a message sent meanwhile
   const n0 = await ev(`(COP.items || []).length`);

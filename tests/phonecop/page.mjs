@@ -50,10 +50,10 @@ try {
   }
   await b.viewport(390, 844, true); await sleep(400);
   let v = await ev(VIEW);
-  if (stage === "empty") {      // the two messages are on the asks ledger (b727c3c): Status, and nothing waits on the owner
-    await until(`(D.asks?.lines || []).length === 2 && !!document.querySelector('#copbar [data-sheet="status"]')`, 10000);
+  if (stage === "empty") {      // the two messages are on the asks ledger (b727c3c), which Topics shows: no Status, and nothing waits on the owner
+    await until(`(D.asks?.lines || []).length === 2`, 10000); await sleep(500);
     v = await ev(VIEW);
-    check("an empty tray after two messages: only Status, for the asks they made; nothing waits on you", v.badges.length === 1 && v.badges[0].startsWith("status") && await ev(`foldMeta().dec.n === 0 && (s => s.asks === 2 && !s.trk && !s.tasks && !s.goals && !s.watches)(statMeta())`), [v.badges, await ev(`foldMeta()`)]);
+    check("an empty tray after two messages: no badges, nothing waits on you", !v.badges.length && await ev(`D.asks.lines.length === 2 && foldMeta().dec.n === 0 && (s => !s.asks && !s.trk && !s.tasks && !s.goals && !s.watches)(statMeta())`), [v.badges, await ev(`foldMeta()`)]);
   }
   else {
     check("a full tray: two targets, waiting on you (with its count) and status", v.badges.length === 2 && /^dec\*?:\d+$/.test(v.badges[0]) && v.badges[1].startsWith("status"), v.badges);

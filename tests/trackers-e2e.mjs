@@ -39,6 +39,7 @@ try {
   await size(1440, 900);
   await cdp("Page.navigate", {url: base.replace(/\/$/, "") + "/" + (token ? "?t=" + token : "")});
   await until(`typeof D === "object" && Array.isArray(D.trackers)`, 20000);
+  await ev(`api("/api/topic", {op: "old", on: true}).then(() => poll()), 1`); await until(`oldV()`, 8000);     // hidden unless asked for
   await ev(`window.confirm = () => true; localStorage.setItem("baton.tkopen", "true"); 1`);
   await ev(`WAIT.stat = true; COP.open || document.querySelector("#copbtn").click(); statDraw(); copWaitSync(); 1`);   // copilot mode: the status line, open
   await until(`document.querySelectorAll("#coptrack .tk").length > 0`, 10000);

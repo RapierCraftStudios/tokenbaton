@@ -277,6 +277,34 @@ ok(short() == "" and m.TOPICS.pref("short") and m.topics_public()["short"], "all
 ok(short(False) == "" and not m.TOPICS.pref("short"), "and off again at any time")
 ok(chk("x", 50).returncode and chk(3).returncode, "a check needs two numbers")
 
+# ── the tray's items, each with its topic; the old views' setting ──
+TRAY = {"items": [{"id": "q:q2", "q": "q2", "to": "%77"}, {"id": "a", "card": {"do": "new", "track": "k4"}}, {"id": "b", "to": "%77", "card": {"do": "send", "to": "%77"}},
+                  {"id": "c", "to": "%78"}, {"id": "d", "to": "%79"}, {"id": "e", "q": "q404", "to": "%77"}], "later": [{"id": "f", "to": "%77"}], "n": 6}
+m.track_apply(blk({"do": "track", "id": "k5", "title": "Pumps"}, {"do": "track", "id": "k6", "title": "Pipes"}))
+def tie(d):
+    for k in d["trackers"]:
+        if k["id"] in ("k5", "k6"):
+            k.setdefault("links", {})["sessions"] = ["%77", "%78"] if k["id"] == "k5" else ["%78"]
+m.trackers(tie)
+V = m.dec_topics(TRAY)
+got = {x["id"]: x.get("topic") for x in V["items"] + V["later"]}
+ok(got["q:q2"] == ["k1", "Deploy"], "a question links to where it is filed, not to its session's topic", got)
+ok(got["a"] == ["k3", "Deploy checks"], "a card to its tracker's topic, the one that shows it", got)
+ok(got["b"] == got["f"] == ["k5", "Pumps"], "else to the one topic its session has, snoozed or not", got)
+ok(got["c"] is got["d"] is got["e"] is None, "two topics, none, or a question not filed: no link, no guess", got)
+ok(V["n"] == 6 and "topic" not in TRAY["items"][0], "the tray itself is unchanged")
+ok(m.dec_topics(TRAY) is V, "worked out once")
+m.topic_op({"op": "apart", "id": "k4"})
+ok({x["id"]: x.get("topic") for x in m.dec_topics(TRAY)["items"]}["a"] == ["k4", "Deploy docs"], "and again when a topic changed")
+real, m.TOPICS.all = m.TOPICS.all, lambda: 1 / 0
+m.TOPICS.ver += 1
+ok(m.dec_topics(TRAY) is TRAY, "a store that fails never costs the tray")
+m.TOPICS.all = real
+ok(m.topics_public()["old"] is False, "the old views are hidden unless asked for")
+m.topic_op({"op": "old", "on": True})
+ok(m.topics_public()["old"] and m.topics.Store(m.TOPICS.path).pref("old"), "shown again, and kept")
+m.topic_op({"op": "old", "on": False})
+
 # ── written in a topic ──
 said = []
 real_prompt = m.cop_prompt

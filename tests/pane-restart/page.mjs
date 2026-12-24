@@ -7,6 +7,7 @@ try {
     await b.cdp("Page.addScriptToEvaluateOnNewDocument", {source: `window.__errs = []; addEventListener("error", e => __errs.push(String(e.message)));`});
     await b.goto();
     if (!check(`${name}: the page loads`, await b.until(`typeof drafts === "object" && typeof SRV === "string"`, 15000), await b.ev(`({url: location.href.split("?")[0], title: document.title, text: (document.body?.innerText || "").slice(0, 200), errs: window.__errs})`))) throw new Error("no page");
+    await b.ev(`api("/api/topic", {op: "old", on: true}).then(() => poll()), 1`); await b.until(`oldV()`, 8000);     // hidden unless asked for
     check(`${name}: the session, its ledger line and tracker are there before`, await b.until(`byId(${Q(OLD)}) && nm(byId(${Q(OLD)})) === "old one" && (COP.open || (copToggle(true), 1)) && (statOpen() || 1)`, 20000));
     // the session open in a tile (full screen on the phone), with a draft not sent
     if (o.mobile) await b.ev(`ws.mode = "inbox", place(${Q(OLD)}), 1`);

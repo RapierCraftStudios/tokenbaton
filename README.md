@@ -471,6 +471,8 @@ Merge one topic in another; a copilot may group two of its own, which you can un
 (`bin/page/topics.js`, loaded when first pressed). How well it files: `bin/topics.py stats <topics.db>`, and
 `sample <topics.db> 50` to check by hand. After `check <topics.db> <right> <total>` with at least 45 of 50 right, and at most 1 in 10 unfiled in
 the last day, a switch at the end of the Topics list makes each automatic update in the chat one line that opens its topic. It is off until then.
+The tracker strip, task results and the asks ledger are hidden from the Status line since 2026-12-24, as Topics shows trackers and asks; a
+second switch there brings them back. An item in Decisions links to its topic.
 Tests: `tests/topic-filing.py`, `tests/topics/e2e.sh` (1440 and 390 px, browsers on Legion).
 
 ## Caveats
