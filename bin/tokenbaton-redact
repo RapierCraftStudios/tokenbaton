@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Mask the token-shaped strings baton stored before it masked them on the way in (secretmask.py; the leak of 2026-12-24).
+
+  tokenbaton-redact                  what it would mask: counts per file and kind, and the ledger lines. Writes nothing
+  tokenbaton-redact --apply          mask them, in place
+  tokenbaton-redact --backups ...    the copies of these files under $TOKENBATON_HOME/backups too
+
+Run it after the server that masks on the way in is live: an older one still has the text in memory and writes it back.
+It never prints a match and never makes a copy of one: no backup, and a temporary file only ever holds masked text.
+
+How: a log (.jsonl) is overwritten where it stands, each line keeping its length (spaces before its newline), so lines the
+server appends meanwhile and the places its readers remember stay right. A .json file is replaced in one step, and only if
+nobody changed it since it was read. The asks ledger is changed under its own lock. The databases are updated in one
+transaction each, with secure_delete, and their write-ahead log is emptied. Then everything is read again.
+
+Exit: 0 nothing (left) to mask, or a dry run; 1 something is left (busy or changing: run it again)."""
+import collections, contextlib, fcntl, glob, gzip, json, os, re, sqlite3, sys
+
+sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+import secretmask
+
+ACC = os.environ.get("TOKENBATON_HOME") or os.path.expanduser("~/.claude-accounts")
+FILES = ("baton-cop-tasks.json*", "baton-sendq.json*", "baton-unarchive.jsonl", "board-web*.json*", "board-events.jsonl", "baton-ws.*json*",
+         "board-snapshot.json.gz*", "copilot/*.json", "copilot/*.jsonl", "copilot/*.tmp", "copilot/history/*.json*", "copilot/p/*/*.json*",
+         "copilot/memory/*.md", "copilot/p/*/memory/*.md")
+DBS = ("baton-decisions.db", "copilot/topics.db")
+STR = re.compile(r'("(?:[^"\\]|\\.)*+")(\s*:)?', re.S)                # a JSON string; with the colon, a key
+SHORTER = (secretmask.MARK, "[masked]", "*")
+
+
+def mask_literals(text, count, limit=None):
+    """JSON text (whole, one line of a log, or cut off anywhere) with its string values masked, all else as it was.
+    limit: no longer than this many bytes"""
+    def f(m, mark=secretmask.MARK):
+        lit = m[1]
+        if m[2] or len(lit) < 18:                   # a key is matched too, or the next match would start at its closing quote
+            return m[0]
+        try:
+            s = json.loads(lit, strict=False)
+        except ValueError:
+            return lit
+        new = secretmask.mask(s)
+        if new == s:
+            return lit
+        if mark == secretmask.MARK:
+            count.update(secretmask.kinds(s))
+        return json.dumps(new.replace(secretmask.MARK, mark), ensure_ascii=lit.isascii())
+    out = STR.sub(f, text)
+    for mark in SHORTER[1:]:
+        if limit is None or len(out.encode()) <= limit:
+            break
+        out = STR.sub(lambda m: f(m, mark), text)
+    return out
+
+
+def do_log(path, apply, count):
+    with open(path, "r+b" if apply else "rb") as f:
+        at = 0
+        for raw in f:
+            line, end = (raw[:-1], b"\n") if raw.endswith(b"\n") else (raw, b"")
+            if end and secretmask._MAYBE.search(line.decode("utf-8", "replace")):
+                new = mask_literals(line.decode("utf-8", "surrogateescape"), count, len(line)).encode("utf-8", "surrogateescape")
+                if apply and new != line and len(new) <= len(line) and os.pread(f.fileno(), len(raw), at) == raw:
+                    os.pwrite(f.fileno(), new.ljust(len(line)), at)
+            elif not end:                           # still being written: counted, and masked by the next run
+                mask_literals(line.decode("utf-8", "surrogateescape"), count)
+            at += len(raw)
+        if apply:
+            os.fsync(f.fileno())
+
+
+def do_whole(path, apply, count):
+    gz = path.endswith((".gz", ".gz.tmp"))
+    for _ in range(5):
+        st = os.stat(path)
+        with open(path, "rb") as f:
+            raw = f.read()
+        try:
+            text = (gzip.decompress(raw) if gz else raw).decode("utf-8", "surrogateescape")
+        except (OSError, EOFError):
+            return
+        c = collections.Counter()
+        if path.endswith(".md"):
+            new = secretmask.mask(text)
+            c.update(secretmask.kinds(text))
+        else:
+            new = mask_literals(text, c)
+        if not apply or new == text:
+            count.update(c)
+            return
+        data = new.encode("utf-8", "surrogateescape")
+        tmp = f"{path}.redact"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, st.st_mode & 0o777), "wb") as f:
+            f.write(gzip.compress(data) if gz else data)
+        now = os.stat(path)
+        if (now.st_ino, now.st_mtime_ns, now.st_size) == (st.st_ino, st.st_mtime_ns, st.st_size):
+            os.replace(tmp, path)
+            count.update(c)
+            return
+        os.unlink(tmp)                              # the server wrote it meanwhile: from what it is now
+
+
+def do_db(path, apply, count):
+    c = sqlite3.connect(path if apply else f"file:{path}?mode=ro", uri=not apply, timeout=10, isolation_level=None)
+    try:
+        if apply:
+            c.execute("PRAGMA secure_delete=ON")
+            c.execute("BEGIN IMMEDIATE")
+        hit = 0
+        for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").fetchall():
+            cols = [r[1] for r in c.execute(f'PRAGMA table_info("{t}")') if not r[5]]           # its key stays
+            if not cols:
+                continue
+            for rid, *vals in c.execute(f'SELECT rowid, {", ".join(chr(34) + k + chr(34) for k in cols)} FROM "{t}"').fetchall():
+                ch = {}
+                for k, v in zip(cols, vals):
+                    if isinstance(v, str) and len(v) >= 16:
+                        n = collections.Counter()
+                        new = mask_literals(v, n) if v[:1] in "{[" else secretmask.mask(v)
+                        if new != v:
+                            count.update(n or secretmask.kinds(v))
+                            ch[k] = new
+                if ch:
+                    hit += 1
+                    if apply:
+                        c.execute(f'UPDATE "{t}" SET {", ".join(chr(34) + k + chr(34) + " = ?" for k in ch)} WHERE rowid = ?', (*ch.values(), rid))
+        if apply:
+            c.execute("COMMIT")
+            if hit:
+                c.execute("VACUUM")                 # rows deleted earlier leave their text in free pages
+                if c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                    print(f"{path}: masked, but its write-ahead log is in use: run this again", file=sys.stderr)
+                    return False
+        return True
+    finally:
+        c.close()
+
+
+def targets(root):
+    fs = {f for p in FILES for f in glob.glob(os.path.join(glob.escape(root), p)) if os.path.isfile(f) and not os.path.islink(f)}
+    return sorted(f for f in fs if not f.endswith((".lock", ".redact")))
+
+
+@contextlib.contextmanager
+def ledger_lock(path, apply):
+    if not (apply and os.path.basename(path).startswith("asks.json")):
+        yield
+        return
+    with open(os.path.join(os.path.dirname(path), "asks.json.lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        yield
+
+
+def run(roots, apply):
+    """{file: Counter of kinds} of what was found (apply: masked), and whether every write went through"""
+    found, ok = {}, True
+    for root in roots:
+        for f in targets(root) + [d for d in (os.path.join(root, x) for x in DBS) if os.path.exists(d) and os.path.getsize(d)]:
+            n = collections.Counter()
+            try:
+                with ledger_lock(f, apply):
+                    if f.endswith(".db"):
+                        ok = do_db(f, apply, n) and ok
+                    elif f.endswith(".jsonl"):
+                        do_log(f, apply, n)
+                    else:
+                        do_whole(f, apply, n)
+            except FileNotFoundError:               # a .tmp that was moved into place meanwhile
+                continue
+            except (OSError, sqlite3.Error) as ex:
+                ok = False
+                print(f"{f}: {type(ex).__name__}: {ex}", file=sys.stderr)
+            if n:
+                found[f] = n
+    return found, ok
+
+
+def ledger_lines(root):
+    try:
+        with open(os.path.join(root, "copilot", "asks.json")) as f:
+            return [x["id"] for x in json.load(f)["lines"] if secretmask.mask_obj(x) != x]
+    except (OSError, ValueError, KeyError):
+        return []
+
+
+def show(found, verb):
+    for f, n in found.items():
+        print(f"{verb} {sum(n.values()):4}  {os.path.relpath(f, ACC)}  ({', '.join(f'{k} {v}' for k, v in sorted(n.items()))})")
+
+
+def main(argv):
+    if set(argv) - {"--apply", "--backups"}:
+        print(__doc__)
+        return 0 if set(argv) & {"-h", "--help"} else 2
+    apply = "--apply" in argv
+    roots = [ACC]
+    if "--backups" in argv:
+        roots += sorted({d for top in glob.glob(os.path.join(glob.escape(ACC), "backups", "*")) for d in (top, os.path.join(top, "state"))
+                         if os.path.isdir(d)})
+    ids = ledger_lines(ACC)
+    found, ok = run(roots, apply)
+    show(found, "masked" if apply else "would mask")
+    if ids:
+        print("ledger lines: " + ", ".join(ids))
+    if not found:
+        print("nothing to mask")
+    if not apply:
+        if found:
+            print("nothing was written; --apply masks them")
+        return 0
+    left, _ = run(roots, False)
+    show(left, "STILL THERE")
+    if ok and not left:
+        print("read again: nothing left")
+    return 0 if ok and not left else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

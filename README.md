@@ -417,6 +417,15 @@ agent. baton therefore labels where each copilot message comes from (since 2026-
   and the terminal socket's keys) is only for your browser (since 2026-12-24): anything else gets 403 and is pointed to
   `tokenbaton-msg`. baton's own sends (copilot cards, held sends, the ledger) don't go through these routes.
 
+**Keys and codes are never stored** (since 2026-12-24): in everything baton keeps of your words (the ledger, the copilots'
+logs and questions, tasks, held sends, drafts, decisions, topics, memories, the page's snapshot) a token-shaped string is
+masked before it is written: `1000.[masked token]`. The session still gets what you sent; a held send with a key in it
+waits for you if baton restarts first, and a card, or an edit to one, may reach its session with
+the mask in place of the key: paste a key into the session itself. The shapes, and what
+is left alone (commit SHAs, UUIDs, digests, URLs without a credential), are in `bin/secretmask.py`. Session transcripts are the
+harness's own files and are not touched. `tokenbaton-redact` finds what was stored before (a dry run; `--apply` masks it in
+place, `--backups` takes in the go-live backups). Test: `tests/secret-mask.py`.
+
 Headers can be forged by a local process, so that labelling stops honest or careless agents. **Owner pairing** is the
 real fix (off by default): with it on, only a paired device's cookie plus its CSRF token counts as you. The device
 secrets live only in the memory of a non-dumpable keeper process (`bin/tokenbaton-owner`), never in a file.
