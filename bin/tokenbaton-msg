@@ -54,8 +54,10 @@ def main():
         print("tokenbaton-msg: " + r["error"], file=sys.stderr)
         return 1
     if op in ("send", "reply"):
-        print(f"thread {r['thread']}, message {r['n']} of {r['cap']}: goes to “{r['to']}” once it is idle. An answer comes to you by itself: "
-              "don't wait for it, end your turn when you have nothing else to do")
+        print(f"thread {r['thread']}, message {r['n']} of {r['cap']}: goes to “{r['to']}” once it is idle. "
+              + (f"No answer can reach you: you were started without baton's hook for messages, and only the owner can change that, with Restart in your "
+                 f"tile's menu. Tell the owner if you need the answer. `tokenbaton-msg thread {r['thread']}` says whether yours was delivered" if r.get("deaf") else
+                 "An answer comes to you by itself: don't wait for it, end your turn when you have nothing else to do"))
     elif op == "inbox":
         print("\n\n".join(r["text"]) or "nothing waits for you")
     elif op == "list":

@@ -447,7 +447,9 @@ A session writes to another, whichever of Claude Code, Codex and pi each runs, w
 - **Delivery**: only to an idle session with an empty input box, 20 s after you last touched it, after your own held sends. It
   never clears the box. A copilot gets it as a wake event. Undelivered after 12 h, it goes back with one notice.
 - **A turn a peer started** can't push, merge, deploy or touch secrets: a pre-command hook (`bin/tokenbaton-peergate`) refuses the
-  commands it knows, in bypass mode too, until you write there. Sessions started before this take no messages until restarted.
+  commands it knows, in bypass mode too, until you write there. A session
+  started before this, or outside baton, takes no messages, busy or idle: its sender is told to ask you, and Restart in its tile's
+  menu (same conversation) opens it. Such a session can still send, and is told that no answer can reach it.
 - **Limits**: 12 messages a thread (you can allow 12 more), 20 an hour a pair, 30 an hour a sender, 3 hops, 15 minutes before a
   pair that hit one opens a new thread, no repeats.
 - **Allowlist**: `baton-msg-rules.json` in baton's state folder, by the names you gave in baton:

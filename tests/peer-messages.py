@@ -126,7 +126,9 @@ check("an archived session takes none", "archived" in refused(h.send, me("%0"), 
 b.ex["c:1"] = {"to": "%2"}
 check("nor one whose exit the owner approved", "approved closing it" in refused(h.send, me("%0"), "c", "x"))
 h.gated = lambda s: False
-check("nor one started without the gate", "restart it from its tile" in refused(h.send, me("%0"), "e", "x"))
+n, o = len(h.q("SELECT 1 FROM msgs")), refused(h.send, me("%0"), "e", "x")
+check("nor one that runs without the hook: its sender hears that waiting won't help, and to ask the owner", all(x in o for x in ("not sent", "“e”", "it is running", "waiting won't help", "ask the owner", "Restart in its tile's menu")), o)
+check("…nothing is kept that looks sent", len(h.q("SELECT 1 FROM msgs")) == n)
 check("8000 characters at most", "8001 characters" in refused(h.reply, me("%0"), h.q("SELECT thread FROM msgs ORDER BY id")[0]["thread"], "x" * 8001))
 
 # the owner's allowlist
@@ -236,6 +238,16 @@ for gone in ("999999999", ""):
     h.tick()
     check(f"a session caught while it ends (its process {gone or 'not found'}): no verdict on its gate, the message waits",
           [(m["state"], m["why"]) for m in h.q("SELECT * FROM msgs")] == [("waiting", "its session is starting or ending")], h.q("SELECT state, why FROM msgs"))
+
+check("…nor is a new message to it refused", refused(h.send, me("%1"), "a", "while it restarts").startswith("sent"))
+# live 2026-12-24 14:00: the reader had run since before the hook existed, and waited on its own job
+b, h, me = hub("a", "b")
+h.send(me("%0"), "b", "to one without the hook")
+b.S["%1"].state, h.gated = "job", lambda s: s.id == "%0"
+h.tick()
+ms = h.q("SELECT * FROM msgs ORDER BY id")
+check("one that turns out to run without the hook: back at once, and its sender hears why and whom to ask",
+      [(m["state"], m["dst"]) for m in ms] == [("returned", "b"), ("waiting", "a")] and "was not delivered" in ms[1]["text"] and "ask the owner" in ms[1]["text"], ms)
 
 # copilots
 b, h, me = hub("a")
@@ -357,6 +369,16 @@ try:
     check("both are delivered, and the box is empty", until(lambda: {m["state"] for m in H.q("SELECT state FROM msgs")} == {"delivered"}) and bw.send_look(A)[0] == "", H.q("SELECT state, why FROM msgs"))
     o = said(claude, f"thread {tid}")
     check("thread shows it in full", "you: delivered" in o and "I would start with the tests" in o, o)
+
+    # a sender that runs without the hook itself
+    gated, H.gated = H.gated, lambda s: s.id != C and pm.Hub.gated(H, s)
+    o = said(claude, "send 'planner two' 'anyone there?'")
+    check("the real command says why a running session takes none, and that the owner can change it", "not sent" in o and "ask the owner" in o, o)
+    o = said(codex, f"reply {tid} 'sent without the hook'")
+    check("one without the hook may write, and is told no answer can reach it", "goes to “planner one”" in o and "No answer can reach you" in o and "comes to you by itself" not in o, o)
+    H.gated = gated
+    check("…it arrives", until(lambda: "sent without the hook" in read(OUT) and not H.waiting()), H.waiting())
+    until(lambda: bw.find(A).state == "idle")
 
     # nothing is disturbed
     n = read(OUT).count("SUBMIT")

@@ -80,6 +80,9 @@ def cmdline(proc):
         return ""
 
 
+# a session whose harness runs without the hook: its sender can do nothing about it, and waiting doesn't help
+NO_HOOK = ("it is running, but was started without the hook that holds a peer's turn to its limits (before baton had it, or outside baton), so waiting "
+           "won't help. Only the owner can change that, with Restart in its tile's menu (it keeps its conversation): ask the owner, and give them your message")
 PASTED = r"FROM (SESSION|BATON|COPILOT) |\[Pasted (Content|text)"      # how a message shows in an input box
 
 
@@ -336,10 +339,12 @@ class Hub:
             return "it is archived"
         if any(w.get("to") == s.id for w in self.B.dec_state()["exitwait"].values()):
             return "the owner has approved closing it"
-        if not self.gated(s):
-            return ("it was started before baton could hold a peer's turn to its limits (no push, merge, deploy or secrets), or outside baton: "
-                    "restart it from its tile first")
-        return ""
+        return NO_HOOK if self.no_hook(s) else ""
+
+    def no_hook(self, s):
+        """its harness's process is there, and runs without the hook. One that is starting or ending (a restart, another account) says
+        nothing of its hook, and that is no "no": the process is looked at after the hook, so one that ends in between isn't refused"""
+        return not self.gated(s) and bool(cmdline(self.agent(s)))
 
     # ── sending ──
     def post(self, me, th, src, text):
@@ -737,10 +742,9 @@ class Hub:
         if not s:
             raise ValueError("only a session running in one of baton's panes can use this; baton can't tell which session you are")
         me, op = self.member(s), req.get("op")
-        if op == "send":
-            return self.send(me, req.get("to"), req.get("text"))
-        if op == "reply":
-            return self.reply(me, req.get("thread"), req.get("text"))
+        if op in ("send", "reply"):
+            r = self.send(me, req.get("to"), req.get("text")) if op == "send" else self.reply(me, req.get("thread"), req.get("text"))
+            return {**r, "deaf": self.no_hook(s)}            # no answer, and no notice that it came back, can be typed there
         if op == "inbox":
             return {"text": self.inbox(me)}
         if op == "list":
