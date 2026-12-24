@@ -4,11 +4,21 @@
 #   $TOKENBATON_HOME/panes/<pane number>: <state> <since epoch> <session id> <tmux socket>
 # States: busy (working), idle (finished its turn: your move), ask (waiting on
 # a permission prompt or a question).
-#   tokenbaton-hook <Stop|Notification|UserPromptSubmit|PostToolUse|SessionEnd>
+#   tokenbaton-hook <Stop|Notification|UserPromptSubmit|PreToolUse|PostToolUse|SessionEnd|PeerPrompt>
 [[ -n "${TMUX_PANE:-}" ]] || { cat >/dev/null; exit 0; }
 dir="${TOKENBATON_HOME:-$HOME/.tokenbaton}/panes"
 f="$dir/${TMUX_PANE#%}"
 in="$(cat)"
+# A turn started by another session's message may not push, merge, deploy or touch secrets: baton leaves a mark for the
+# pane (named with the tmux server's pid), and only then tokenbaton-peergate judges each call. It failing refuses (2).
+IFS=, read -r _ srv _ <<< "${TMUX:-}"
+mark="${dir%/panes}/peer-turn/${TMUX_PANE#%}.${srv:-0}"
+gate() { [[ ! -e "$mark" ]] || printf '%s' "$in" | TOKENBATON_HOME="${dir%/panes}" python3 -I "$(dirname "$(readlink -f "$0")")/tokenbaton-peergate" "$1"; }
+case "$1" in
+  PreToolUse) gate pre || { echo "baton couldn't check this call, and another session's message started this turn" >&2; exit 2; }; exit 0 ;;
+  PeerPrompt) gate prompt; exit 0 ;;           # Codex: its pane state is read from its own files
+  UserPromptSubmit) gate prompt ;;
+esac
 case "$1" in
   Stop) st=idle ;;
   Notification)

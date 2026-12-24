@@ -3,6 +3,8 @@
 export const mainList = () => import("/page/mainlist.js").catch(e => toast("Main + list didn't load: " + e.message, true));
 $("#hmenu .hmlay").insertAdjacentHTML("beforeend", `<button class="hmi" data-hm="mainlist" role="menuitemcheckbox" aria-checked="false" style="margin:0 -10px -8px;width:auto;align-self:stretch"><span>Main + list layout</span><small>off</small></button>`);
 $('[data-hm="mainlist"]').addEventListener("click", () => mainList().then(m => m?.toggle()));
+$("#hmenu").insertAdjacentHTML("beforeend", `<button class="hmi" data-hm="msgs" role="menuitem"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h9v6H6l-2.5 2V9H2zM13 6h1v6h-1.500v2L10 12H7"/></svg><span>Messages between sessions</span></button>`);
+$('[data-hm="msgs"]').addEventListener("click", () => import("/page/messages.js").then(m => m.open(), e => toast("The messages didn't load: " + e.message, true)));
 
 export function tabCtx(id) {
   const t = ws.tabs.find(x => x.id === id); if (!t) return;

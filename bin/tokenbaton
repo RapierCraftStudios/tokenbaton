@@ -370,7 +370,7 @@ launch() {
   local hooks="" ev rc
   if [[ -n "${TMUX_PANE:-}" && "${TOKENBATON_BOARD:-1}" != 0 ]]; then
     # tokenbaton-hook tells the board whether this pane is working or waiting for you
-    for ev in Stop Notification UserPromptSubmit PostToolUse SessionEnd; do
+    for ev in Stop Notification UserPromptSubmit PreToolUse PostToolUse SessionEnd; do
       hooks+="${hooks:+,}\"$ev\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"TOKENBATON_HOME='$ACC' '$HOOK' $ev\"}]}]"
     done
     hooks=",\"hooks\":{$hooks}"

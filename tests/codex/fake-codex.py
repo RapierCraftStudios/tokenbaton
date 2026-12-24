@@ -11,13 +11,13 @@ Arguments as Codex takes them: `resume <id> [prompt]` reopens that thread's roll
 FAKE_RESUME_FAIL=<file>: while the file exists, a resumed thread's turns end in an error (a login that can't use it).
 For tests/sendq.py: 'work <header>' starts a turn that runs until 'done', its status line the model's own header the way
 Codex draws it ('◦ <header> (1m 02s • esc to interrupt)', cut to the pane's width); 'spam <kB>' writes that much tool
-output to the rollout; 'die' exits at once, mid-turn (no turn end written). $FAKE_SUBMITS gets 'SUBMIT <text>' per
+output to the rollout; 'run <command>' runs it in a shell; 'die' exits at once, mid-turn (no turn end written). $FAKE_SUBMITS gets 'SUBMIT <text>' per
 submit and 'KEY_WHILE_WORKING' for any key typed while a 'work' turn runs."""
-import glob, json, os, select, sys, termios, time, tty, uuid
+import glob, json, os, select, subprocess, sys, termios, time, tty, uuid
 
 open("/proc/self/comm", "w").write("codex")
 home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
-VALUED = ("-a", "-s", "-c", "-m", "--model", "--add-dir", "-C", "--cd", "-p", "--profile")
+VALUED = ("-a", "-s", "-c", "-m", "--model", "--add-dir", "-C", "--cd", "-p", "--profile", "--disable")
 args, words, i = sys.argv[1:], [], 0
 while i < len(args):
     if args[i] in VALUED:
@@ -138,6 +138,8 @@ try:
                     elif w[0] == "spam":
                         for _ in range(int(w[1])):
                             ev("response_item", {"type": "function_call_output", "call_id": f"c{turn}", "output": "x" * 1000})
+                    elif w[0] == "run":                # a shell command, as a tool call would run it
+                        subprocess.Popen(cmd[4:], shell=True, stdin=subprocess.DEVNULL)
                     elif w[0] == "die":
                         sys.exit(0)
                     elif w[0] == "busy":

@@ -9,9 +9,19 @@
 //    write or edit outside it, pi stops and asks; baton shows that as 'needs you' with the options. pi has no sandbox:
 //    this gate is the whole of it.
 // Nothing is sent anywhere; the state file holds no prompt text beyond the question asked.
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const PEERGATE = fileURLToPath(new URL("./tokenbaton-peergate", import.meta.url));
+
+// where baton marks this pane while a peer's message is what it works on (as bin/tokenbaton-peergate's mark_path)
+export function peerMark(env) {
+  const pane = (env.TMUX_PANE || "").match(/^%(\d+)$/), srv = (env.TMUX || "").split(",")[1];
+  return pane && /^\d+$/.test(srv || "") ? join(env.TOKENBATON_HOME || join(homedir(), ".tokenbaton"), "peer-turn", `${pane[1]}.${srv}`) : "";
+}
 
 const YES = "Yes, run it";
 
@@ -81,7 +91,7 @@ export default function (pi) {
   if (!dir) return;                              // not started by tokenbaton: do nothing
   const rules = rulesFrom(process.env);
   const file = join(dir, `${process.pid}.json`);
-  let st = { pid: process.pid, state: "idle", since: Date.now() / 1000, account: process.env.TOKENBATON_PI_ACCOUNT || "" };
+  let st = { pid: process.pid, gate: 1, state: "idle", since: Date.now() / 1000, account: process.env.TOKENBATON_PI_ACCOUNT || "" };
   const save = (patch, ctx) => {
     const sm = ctx?.sessionManager;
     st = { ...st, ...patch,
@@ -110,7 +120,19 @@ export default function (pi) {
   pi.on("agent_settled", async (_e, ctx) => save({ state: "idle", since: now(), ask: null }, ctx));
   pi.on("session_shutdown", async () => { try { rmSync(file, { force: true }); } catch {} });
 
+  // a turn another session's message started: what it may not do is refused, not asked (bin/tokenbaton-peergate)
+  const peer = (mode, ev) => {
+    const mark = peerMark(process.env);
+    if (!mark || !existsSync(mark)) return "";
+    const r = spawnSync("python3", ["-I", PEERGATE, mode], { input: JSON.stringify(ev), encoding: "utf8", timeout: 20000 });
+    if (r.status !== 0) return "baton couldn't check this call, and another session's message started this turn";
+    try { return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason : ""; } catch { return "baton couldn't check this call"; }
+  };
+  pi.on("input", async e => { peer("prompt", { prompt: String(e?.text || "") }); });
+
   async function gate(tool, input, ctx) {
+    const no = peer("pre", { tool_name: tool === "bash" ? "Bash" : tool, tool_input: input || {}, cwd: st.cwd || process.cwd() });
+    if (no) return { block: true, reason: no };
     const why = needsApproval(tool, input, st.cwd || ctx?.sessionManager?.getCwd?.() || process.cwd(), rules);
     if (!why) return undefined;
     if (!ctx?.hasUI) return { block: true, reason: `tokenbaton: ${why}; no one to ask` };

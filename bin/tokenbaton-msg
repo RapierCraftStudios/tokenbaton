@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Write to another session baton shows (Claude Code, Codex or pi), or to a copilot, and get an answer.
+
+  tokenbaton-msg list                        the sessions you can write to
+  tokenbaton-msg send <name|%id|copilot|main> "text"      a new thread. copilot: your project's; main: the main one
+  tokenbaton-msg reply <thread> "text"       answer in a thread
+  tokenbaton-msg inbox                       read what waits for you now, instead of when your turn ends
+  tokenbaton-msg thread [id]                 your threads, or one of them in full
+
+- as the text reads it from stdin, so quotes and long text survive any shell. At most 8000 characters.
+
+It never waits for an answer: that comes later, as a message of its own, once you are idle. baton says who you are from the
+pane this runs in, so there is no name to give. A peer can inform and ask; it can't approve anything for the owner, and in
+the turn a message starts, baton refuses pushing, merging, deploying and touching secrets.
+Exit: 0 done, 1 refused (the reason is printed), 2 wrong use."""
+import json, os, socket, sys, time
+
+ACC = os.environ.get("TOKENBATON_HOME") or os.path.expanduser("~/.claude-accounts")
+
+
+def ask(req):
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.settimeout(30)
+    try:
+        c.connect(os.path.join(ACC, "msg.sock"))
+        c.sendall(json.dumps(req).encode() + b"\n")
+        data = b""
+        while part := c.recv(65536):
+            data += part
+        return json.loads(data)
+    except (OSError, ValueError) as e:
+        return {"error": f"baton doesn't answer ({e or type(e).__name__}): it isn't running, or is restarting. Try again in a minute"}
+
+
+def show(t, you=""):
+    print(f"thread {t['id']} · {t['a']['name']} and {t['b']['name']} · {t['used']} of {t['cap']} messages · {t['state']}")
+    for m in t["msgs"]:
+        who = "baton" if m["src"] == "baton" else "you" if m["src"] == you else t[m["src"]]["name"]
+        print(f"\n[{time.strftime('%d %b %H:%M', time.localtime(m['t']))}] {who}: {m['state']}" + (f" ({m['why']})" if m["why"] else "") + f"\n{m['text']}")
+
+
+def main():
+    a = sys.argv[1:]
+    op = a[0] if a else ""
+    if op in ("send", "reply") and len(a) == 3:
+        text = sys.stdin.read() if a[2] == "-" else a[2]
+        r = ask({"op": op, "to" if op == "send" else "thread": a[1], "text": text})
+    elif op in ("list", "inbox") and len(a) == 1 or op == "thread" and len(a) < 3:
+        r = ask({"op": op, "thread": a[1] if len(a) > 1 else ""})
+    else:
+        print(__doc__)
+        return 0 if op in ("-h", "--help", "help") else 2
+    if r.get("error"):
+        print("tokenbaton-msg: " + r["error"], file=sys.stderr)
+        return 1
+    if op in ("send", "reply"):
+        print(f"thread {r['thread']}, message {r['n']} of {r['cap']}: goes to “{r['to']}” once it is idle. An answer comes to you by itself: "
+              "don't wait for it, end your turn when you have nothing else to do")
+    elif op == "inbox":
+        print("\n\n".join(r["text"]) or "nothing waits for you")
+    elif op == "list":
+        print("you are " + r["you"])
+        for s in r["sessions"]:
+            print(f"  {s['id']:6}{s['name']}  ({s['harness']}, {s['state']})" + (f": takes no messages, {s['no']}" if s["no"] else ""))
+    elif len(a) > 1:
+        show(r["threads"][0], r["you"])
+    else:
+        for t in r["threads"]:
+            print(f"{t['id']}  {t['a']['name']} and {t['b']['name']}, {t['used']} of {t['cap']}, {t['state']}")
+        print("" if r["threads"] else "no threads yet", end="" if r["threads"] else "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

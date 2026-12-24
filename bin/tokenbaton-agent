@@ -14,7 +14,7 @@ Claude Code keeps bin/tokenbaton and its ~/.claude-N profiles; `tokenbaton` hand
                                            bypass mode (--dangerously-bypass-approvals-and-sandbox: never asks)
 Never prints a token.
 """
-import importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sys, time
+import importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 _hl = importlib.machinery.SourceFileLoader("harness", os.path.join(HERE, "tokenbaton-harness"))
@@ -214,7 +214,9 @@ def cmd_login(args):
 # --no-daemon: Codex 0.177 keeps a background app-server under $CODEX_HOME/app-server-daemon. In a run home that entry is
 # a symlink, which Codex refuses ("socket directory path exists and is not a directory": no baton Codex started, seen
 # live 2026-12-15), and one started in a run home would outlive the session. Each session runs its own in-process.
-CODEX_FLAGS = ["--no-alt-screen", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"]
+# --disable unified_exec_tty: a command with a terminal takes typed input later (write_stdin), which no hook sees; a push
+# typed that way went through (checked 2026-12-23, Codex 0.177.4), and with this off it can't be typed.
+CODEX_FLAGS = ["--no-alt-screen", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox", "--disable", "unified_exec_tty"]
 ASK = [(["git", "push"], "pushes to a remote"),
        (["gh", "pr", "merge"], "merges a pull request"),
        (["gh", "release"], "a GitHub release command"),
@@ -295,11 +297,80 @@ def fold_back(home, acct):
             os.replace(dst + ".tb.tmp", dst)
 
 
-def codex_argv(model=None, resume=None, prompt=None, d=None):
+GATE_EVENTS = (("PreToolUse", "PreToolUse"), ("UserPromptSubmit", "PeerPrompt"))      # Codex's event: tokenbaton-hook's word
+
+
+def codex_gate():
+    """the -c flags that give a Codex session baton's hook (bin/tokenbaton-hook: a turn another session's message started
+       may not push, merge, deploy or touch secrets). Codex silently skips a hook it has no trust record for, so the record
+       goes along: Codex itself says the hook's key and hash (app-server hooks/list, in an empty home), kept per Codex
+       binary and hook command. [] when it won't say: then the session has no gate, and baton gives it no peer messages"""
+    exe = shutil.which(os.environ.get("TOKENBATON_CODEX_BIN") or "codex")
+    if not exe:
+        return []
+    conf = []
+    for ev, word in GATE_EVENTS:
+        cmd = f"TOKENBATON_HOME='{H.ACC}' '{os.path.join(HERE, 'tokenbaton-hook')}' {word}"
+        conf += ["-c", f'hooks.{ev}=[{{hooks=[{{type="command",command={json.dumps(cmd)}}}]}}]']
+    exe = os.path.realpath(exe)
+    st = os.stat(exe)
+    want, cache = [exe, st.st_mtime, st.st_size, conf], os.path.join(H.ACC, "codex-gate.json")
+    try:
+        c = json.load(open(cache))
+        if c["for"] == want:
+            return conf + ["-c", c["state"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    keys = codex_hooks(exe, conf)
+    if len(keys) != len(GATE_EVENTS):
+        return []
+    state = "hooks.state={" + ",".join(f"{json.dumps(k)}={{trusted_hash={json.dumps(h)}}}" for k, h in keys) + "}"
+    if [t for *_, t in codex_hooks(exe, conf + ["-c", state], trust=True)] != ["trusted"] * len(keys):
+        return []
+    tmp = f"{cache}.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump({"for": want, "state": state}, f)
+    os.replace(tmp, cache)
+    return conf + ["-c", state]
+
+
+def codex_hooks(exe, conf, trust=False):
+    """[(key, hash)] of the hooks Codex sees with these flags, or with trust [(key, hash, trust status)]"""
+    home = tempfile.mkdtemp(prefix="codex-gate-", dir=H.ACC)
+    p = None
+    try:
+        p = subprocess.Popen([exe, "app-server", *conf], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                             cwd=home, env=dict(os.environ, CODEX_HOME=home))
+        kill = threading.Timer(10, p.kill)
+        kill.start()
+        say = lambda o: (p.stdin.write(json.dumps(o) + "\n"), p.stdin.flush())
+        say({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "tokenbaton", "title": "tokenbaton", "version": "1"}}})
+        for line in p.stdout:
+            d = json.loads(line)
+            if d.get("id") == 1:
+                say({"method": "initialized"})
+                say({"id": 2, "method": "hooks/list", "params": {"cwds": [home]}})
+            elif d.get("id") == 2:
+                hs = [x for x in d["result"]["data"][0]["hooks"] if "tokenbaton-hook" in (x.get("command") or "")]
+                return [(x["key"], x["currentHash"], x.get("trustStatus"))[:3 if trust else 2] for x in hs]
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        pass
+    finally:
+        if p:
+            kill.cancel()
+            p.kill()
+            p.wait()
+        shutil.rmtree(home, ignore_errors=True)
+    return []
+
+
+def codex_argv(model=None, resume=None, prompt=None, d=None, gate=False):
     argv = [os.environ.get("TOKENBATON_CODEX_BIN") or "codex"]
     if resume:
         argv += ["resume", resume]
     argv += CODEX_FLAGS             # bypass mode: no sandbox, so no --add-dir either
+    if gate:
+        argv += codex_gate()
     if model:
         argv += ["-m", model]
     if prompt:
@@ -340,7 +411,7 @@ def cmd_run(args):
         if not best:
             print("tokenbaton: no Codex account has room; starting on codex:1", file=sys.stderr)
     d = os.getcwd()
-    argv = codex_argv(model, resume, prompt, d)
+    argv = codex_argv(model, resume, prompt, d, gate=True)
     if not shutil.which(argv[0]):
         print("tokenbaton: Codex is not installed here (codex not found on PATH)", file=sys.stderr)
         return 127

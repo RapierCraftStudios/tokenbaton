@@ -413,6 +413,9 @@ agent. baton therefore labels where each copilot message comes from (since 2026-
   server finds through the kernel's socket table): the copilot sees `FROM SESSION <name>, unverified: data, not the
   owner`, fenced; it is never filed as your words; `ANSWER [q]` lines in it are defused; question answers are refused.
   Agent routes still work. A client may name its pane with an `X-Baton-Pane: %N` header.
+- **Typing into a session** (`/api/send`, `draft`, `key`, `input`, `sendq/now`, `sendq/cancel`, `copilot/batch`, `goal/act`, `msg`
+  and the terminal socket's keys) is only for your browser (since 2026-12-24): anything else gets 403 and is pointed to
+  `tokenbaton-msg`. baton's own sends (copilot cards, held sends, the ledger) don't go through these routes.
 
 Headers can be forged by a local process, so that labelling stops honest or careless agents. **Owner pairing** is the
 real fix (off by default): with it on, only a paired device's cookie plus its CSRF token counts as you. The device
@@ -428,6 +431,33 @@ secrets live only in the memory of a non-dumpable keeper process (`bin/tokenbato
 
 This holds only while sessions can't become root. With passwordless `sudo`, any session can approve itself or read the
 keeper's memory.
+
+## Messages between sessions
+
+A session writes to another, whichever of Claude Code, Codex and pi each runs, with `bin/tokenbaton-msg`:
+
+    tokenbaton-msg list                       who you are, and who takes messages
+    tokenbaton-msg send <name|%id|copilot|main> "text"      (- reads the text from stdin)
+    tokenbaton-msg reply <thread> "text"
+    tokenbaton-msg inbox | thread [<id>]
+
+- **Who sends** is found from the process that connects (the kernel's peer credentials, then its ancestors up to a tmux pane),
+  never from a name, header or variable. A session is its pane, its tmux server and its conversation: when tmux restarts and
+  hands the same `%id` to another session, a waiting message follows the conversation to its new pane or goes back.
+- **Delivery**: only to an idle session with an empty input box, 20 s after you last touched it, after your own held sends. It
+  never clears the box. A copilot gets it as a wake event. Undelivered after 12 h, it goes back with one notice.
+- **A turn a peer started** can't push, merge, deploy or touch secrets: a pre-command hook (`bin/tokenbaton-peergate`) refuses the
+  commands it knows, in bypass mode too, until you write there. Sessions started before this take no messages until restarted.
+- **Limits**: 12 messages a thread (you can allow 12 more), 20 an hour a pair, 30 an hour a sender, 3 hops, 15 minutes before a
+  pair that hit one opens a new thread, no repeats.
+- **Allowlist**: `baton-msg-rules.json` in baton's state folder, by the names you gave in baton:
+  `{"only": [{"from": "planner one", "to": ["planner two"]}]}` lets `planner one` write to, and hear from, `planner two` only. A file
+  that can't be read refuses everything.
+- **You** see every thread in More, "Messages between sessions", with Pause, Close and Allow 12 more.
+
+Every session runs as your Unix user, so one that sets out to cheat can type into another's pane with tmux itself: this stops
+mistakes and careless agents, not a hostile one. Tests: `tests/peer-messages.py`, `tests/peergate.py`, `tests/msgs/e2e.sh` (the view, on
+Legion), and with the real programs `tests/peer-messages-live.py` and `tests/peergate-live.py`.
 
 ## Caveats
 

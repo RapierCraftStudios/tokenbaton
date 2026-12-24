@@ -147,6 +147,42 @@ def off(base, home):
     check("pairing off: pairing calls are refused (409)", s == 409, (s, d))
     s, d, _ = req(base, "GET", "/api/sessions", None, {"Cookie": f"bt={tok}"})
     check("agent route: GET /api/sessions still works with the token", s == 200, s)
+    # typing into sessions is the owner's (q27, 2026-12-24): a session writes with tokenbaton-msg
+    no = lambda s, d: s == 403 and '"origin": "session"' in d and "tokenbaton-msg" in d
+    calls = [("/api/send", {"id": "%0", "text": "x", "queue": 1}), ("/api/send", {"id": "%0", "text": "x"}), ("/api/draft", {"id": "%0", "text": "x"}),
+             ("/api/key", {"id": "%0", "key": "1"}), ("/api/input", {"id": "%0", "keys": [{"text": "x"}]}), ("/api/sendq/now", {"id": "%0", "q": "1"}),
+             ("/api/copilot/batch", {"cards": [{"do": "send", "to": "%0", "text": "x"}]}), ("/api/goal/act", {"card": {"do": "send", "to": "%0"}}),
+             ("/api/msg", {"op": "more", "thread": "m0000"})]
+    for path, body in calls:
+        s, d, _ = req(base, "POST", path, body, heads(base, tok))
+        check(f"curl with the board token: {path} is refused, and says what to use", no(s, d), (s, d))
+    for path, body in (calls[0], calls[2], calls[3]):
+        s, d, _ = req(base, "POST", path, body, heads(base, tok, browser=True), pane=True)
+        check(f"forged browser headers from a session's process: {path} is refused too", no(s, d), (s, d))
+        s, d, _ = req(base, "POST", path, body, heads(base, tok, browser=True), clean=True)
+        check(f"the owner's browser: {path} isn't refused for who asks", '"origin"' not in d, (s, d))
+    d = ws_keys(base, tok)
+    check("the terminal socket takes no keys from a script either", "tokenbaton-msg" in d and '"err"' in d, d)
+
+
+def ws_keys(base, tok):
+    """keys sent down /api/tty with the page's own Origin, from this process: what came back"""
+    import socket
+    u = urlparse(base)
+    c = socket.create_connection((u.hostname, u.port), timeout=10)
+    c.sendall((f"GET /api/tty HTTP/1.1\r\nHost: {u.netloc}\r\nOrigin: {base.rstrip('/')}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+               f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nCookie: bt={tok}\r\nUser-Agent: {UA}\r\n\r\n").encode())
+    m = json.dumps({"t": "keys", "id": "%0", "keys": [{"text": "x"}], "n": 1}).encode()
+    c.sendall(bytes([0x81, 0x80 | len(m), 0, 0, 0, 0]) + m)
+    got, end = b"", time.time() + 8
+    c.settimeout(1)
+    while time.time() < end and b'"n": 1' not in got:
+        try:
+            got += c.recv(65536)
+        except TimeoutError:
+            pass
+    c.close()
+    return got.decode(errors="replace")[-600:]
 
 
 def keeper(*a):

@@ -448,6 +448,7 @@ kbd{border-radius:0;background:var(--panel2);border:1px solid var(--line2);font-
 .ch.opt{font-weight:700}
 .you{border-radius:0;background:var(--panel2);border:0;border-left:2px solid var(--hl);margin:12px 0;max-width:100%;width:auto;color:var(--text)}
 .you::before{content:"❯ ";color:var(--hl);font-weight:700}
+.you.peer{border-left-style:dashed}.you.peer::before{content:"not from you · ";color:var(--dim);font-weight:400}
 .p,.you,.hist .ai{font-size:12.5px}
 .hist .ai pre,.hist .ai code{border-radius:0}
 .newer{border-radius:0}
@@ -1633,7 +1634,7 @@ setInterval(beatTick, 500);
 const PHONE_MQ = matchMedia("(max-width:820px)"), phone = () => PHONE_MQ.matches;   // one query, not a new one per call
 const TAG = {ask: "needs you", idle: "your move", busy: "working", job: "waiting on job", gone: "closed"};
 // copilot tasks still open to a session, and a working session with no progress for a while
-const qh = s => (s.sendq?.length ? ` · ${s.sendq.length} to send` : "") + (s.queue ? ` · ${s.queue} queued` : "") + (s.hung ? ` · possibly hung ${s.hung.min}m` : "")
+const qh = s => (s.sendq?.length ? ` · ${s.sendq.length} to send` : "") + (s.queue ? ` · ${s.queue} queued` : "") + (s.pm ? ` · ${s.pm.n} from sessions` : "") + (s.hung ? ` · possibly hung ${s.hung.min}m` : "")
   + (s.state === "job" && s.job ? ` · ${s.job.length > 90 ? s.job.slice(0, 89) + "…" : s.job}` : "")
   + (s.stuck ? ` · possibly stuck: ${s.stuck.length > 90 ? s.stuck.slice(0, 89) + "…" : s.stuck}` : "");
 const srvT = s => +String(s || "").split(":")[0] || 0;      // when a tmux server ("<start>:<pid>") started
@@ -6903,7 +6904,7 @@ function chatHTML(s, H, part) {
   }
   let h = H.start > 0 ? `<button class="earlier" data-earlier="1">↑ Earlier messages (${H.start} more)</button>` : `<div class="hist"><div class="meta">start of the conversation</div></div>`;
   h += `<div class="hist">` + H.items.map(it =>
-    it.k === "you" ? `<div class="you">${esc(it.t)}</div><div class="when">${hhmm(it.ts)}</div>`
+    it.k === "you" ? `<div class="${youCls(it.t)}">${esc(it.t)}</div><div class="when">${hhmm(it.ts)}</div>`
     : it.k === "ai" ? `<div class="ai">${md(it.t)}</div>`
     : it.k === "tool" ? (it.more ? `<details class="tool"><summary>${esc(it.t)} <span style="color:var(--faint)">+${it.more.length} more</span></summary>${it.more.map(m => `<div>${esc(m)}</div>`).join("")}</details>`
         : `<div class="tool"><details><summary>${esc(it.t)}</summary></details></div>`)
@@ -6915,8 +6916,9 @@ function chatHTML(s, H, part) {
   }
   return h;
 }
+const youCls = t => /^FROM (SESSION|COPILOT|BATON) /.test(t) ? "you peer" : "you";      // a message another session sent (bin/peermsg.py)
 function msgs(s) {
-  return s.paras.map(([k, t]) => k === "you" ? `<div class="you">${esc(t)}</div>`
+  return s.paras.map(([k, t]) => k === "you" ? `<div class="${youCls(t)}">${esc(t)}</div>`
     : k === "blank" ? `<div class="p gap"></div>`
     : `<p class="p ${k === "meta" ? "meta" : ""} ${/^[-•*] |^\d+[.)] /.test(t) ? "bul" : ""} ${/^#{1,4} |^\*\*[^*]+\*\*:?$/.test(t) ? "head" : ""}">${linkHTML(esc(t))}</p>`).join("")
     || (s.paras === NOPARAS ? "" : `<p class="p meta">Nothing on screen yet.</p>`);

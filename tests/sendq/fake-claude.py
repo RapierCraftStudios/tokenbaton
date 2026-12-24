@@ -2,8 +2,8 @@
 """A stand-in Claude for tests/sendq.py: draws Claude Code's screen in one of three states, read from $FAKE_CTL
 ({"state": "idle"|"busy"|"ask", "draft": text, "v": n}; a new v puts draft in the box, as if typed by hand) and reads
 keys raw. A bracketed paste goes into the box whole (its newlines kept as ↵, never a submit). Enter with text in the box: 'SUBMIT <text>' in $FAKE_OUT (while busy Claude Code queues it: the same, it is
-delivered); an idle one works for $FAKE_TURN_S (0.6 s) after it, as a turn does. "deaf": idle, but no key arrives (a send to it is 'nothing was submitted'). Any key while a permission prompt is on screen: 'PROMPTKEY <key>' (a held send must never cause one)."""
-import json, os, select, sys, termios, time, tty
+delivered); an idle one works for $FAKE_TURN_S (0.6 s) after it, as a turn does. "deaf": idle, but no key arrives (a send to it is 'nothing was submitted'). A new "rv" runs the shell command "run", as a tool call would. Any key while a permission prompt is on screen: 'PROMPTKEY <key>' (a held send must never cause one)."""
+import json, os, select, subprocess, sys, termios, time, tty
 open("/proc/self/comm", "w").write("claude")
 ctl, out = os.environ["FAKE_CTL"], os.environ["FAKE_OUT"]
 st, box, v, got, W, inpaste = {"state": "idle"}, "", None, [], 100, False
@@ -43,6 +43,8 @@ try:
         if n != st:
             if n.get("v") != v:
                 v = n.get("v"); box = n.get("draft", box)
+            if n.get("rv") != st.get("rv"):
+                subprocess.Popen(n["run"], shell=True, stdin=subprocess.DEVNULL)
             st = n; draw()
         r, _, _ = select.select([fd], [], [], 0.1)
         if not r:

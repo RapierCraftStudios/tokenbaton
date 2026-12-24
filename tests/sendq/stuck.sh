@@ -36,6 +36,7 @@ print(s[0]["state"], *[x["text"] + ":" + str(x["stuck"]) for x in s[0].get("send
 for i in $(seq 1 60); do [[ "$(state)" == ask* ]] && break; sleep 0.5; done
 curl -s -o /dev/null -H "Cookie: bt=$TOK" -H "X-Board: 1" -H "Origin: $BASE" -H "Content-Type: application/json" \
   -d "{\"id\": \"$PANE\", \"text\": \"never arrives\", \"queue\": 1}" "$BASE/api/send"
+for i in $(seq 1 20); do [[ "$(state)" == *"never arrives"* ]] && break; sleep 0.1; done     # the reply doesn't wait for the next look at the panes
 ok "a send to a session on a prompt is held" '[[ "$(state)" == "ask never arrives:False" ]]'
 ctl deaf
 for i in $(seq 1 40); do [[ "$(state)" == *"never arrives:True" ]] && break; sleep 0.5; done

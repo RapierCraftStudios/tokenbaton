@@ -46,9 +46,10 @@ async function desktop() {
   r.tabMenu = plain(await menuOf("Proj")); await key(B, "Escape", 27); r.escaped = await B.ev(`!document.querySelector("#ov").innerHTML`);
   r.groupMenu = plain(await menuOf("Infra")); await mouse(B, `#ov [data-tc="rename"]`); r.rename = await B.ev(`document.querySelector("#ov h2")?.textContent`); await key(B, "Escape", 27);
   await menuOf("Proj"); await mouse(B, `#ov [data-tc="close"]`); r.closed = await B.ev(`ws.tabs.map(t => t.name)`);
-  const MORE = `[...document.querySelectorAll("#hmenu button, #hmenu .hml")].filter(e => e.offsetParent).map(e => { const b = e.getBoundingClientRect(); return [e.textContent.trim().replace(/[\\d.]+ ?m?s.*/, ""), ...[b.left, b.top, b.width, b.height].map(Math.round)].join(); })`;
+  const MORE = `[...document.querySelectorAll("#hmenu button, #hmenu .hml")].filter(e => e.offsetParent && e.dataset.hm !== "msgs").map(e => { const b = e.getBoundingClientRect(); return [e.textContent.trim().replace(/[\\d.]+ ?m?s.*/, ""), ...[b.left, b.top, b.width, b.height].map(Math.round)].join(); })`;
   await mouse(B, "#hmore"); r.moreMenu = await B.ev(MORE); r.focus = await B.ev(`document.activeElement.textContent.trim()`);
-  await key(B, "End", 35); r.last = await B.ev(`document.activeElement.textContent.trim().slice(0, 12)`); await key(B, "Escape", 27); r.back = await B.ev(`document.activeElement.id`);
+  await key(B, "End", 35); if (await B.ev(`document.activeElement.dataset.hm === "msgs"`)) await key(B, "ArrowUp", 38);      // "Messages between sessions" came later (tests/msgs)
+  r.last = await B.ev(`document.activeElement.textContent.trim().slice(0, 12)`); await key(B, "Escape", 27); r.back = await B.ev(`document.activeElement.id`);
   r.owner = await B.ev(`!!document.querySelector("#ownerbar")`);
   say("desktop", r);
   check("the Work view, a tab's menu and the More menu open", !!r.work.text.includes("MISSION CONTROL") && r.tabMenu.length > 6 && r.moreMenu.some(x => /Main \+ list/.test(x)) && r.closed.length === 2, r);

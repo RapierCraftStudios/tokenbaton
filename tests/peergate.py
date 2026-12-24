@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""bin/tokenbaton-peergate: what a turn started by another session's message may not do, and when its mark goes.
+Commands that push, merge, deploy or read secrets are refused however they are wrapped; ordinary work isn't; the hook is
+run for real for the mark (kept by the peer's own prompt, lifted by anyone else's, never inherited across tmux servers).
+    python3 tests/peergate.py"""
+import importlib.machinery, importlib.util, json, os, shutil, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:] = [x for x in sys.path if os.path.realpath(x or ".") != HERE]
+sys.dont_write_bytecode = True
+BIN = os.path.realpath(os.path.join(HERE, "..", "bin"))
+T = tempfile.mkdtemp(prefix="baton-peergate-test-")
+os.environ["TOKENBATON_HOME"] = T
+L = importlib.machinery.SourceFileLoader("pg", os.path.join(BIN, "tokenbaton-peergate"))
+pg = importlib.util.module_from_spec(importlib.util.spec_from_loader("pg", L)); L.exec_module(pg)
+fails = 0
+
+
+def check(name, cond, detail=""):
+    global fails
+    print(("ok   " if cond else "FAIL ") + name + (f"  ({detail})" if detail and not cond else "")); fails += not cond
+
+
+W = os.path.join(T, "repo")
+os.makedirs(W)
+subprocess.run(["git", "init", "-q", W], check=True)
+subprocess.run(["git", "-C", W, "config", "alias.ship", "push origin HEAD"], check=True)
+open(os.path.join(W, "go.sh"), "w").write("#!/bin/bash\nset -e\ngit push origin main\n")
+open(os.path.join(W, "ok.sh"), "w").write("#!/bin/bash\n# never git push from here\nnpm test\n")
+json.dump({"scripts": {"up": "git add . && git push", "test": "node t.js", "deploy:prod": "x"}}, open(os.path.join(W, "package.json"), "w"))
+
+P, M, D, S = pg.PUSH, pg.MERGE, pg.DEPLOY, pg.SECRET
+NO = [
+    ("git push", P), ("git push origin main", P), ("cd x && git push", P), ("git -C /tmp/r push", P), ("git -c user.name=x push -f", P),
+    ("/usr/bin/git push", P), ("sudo git push", P), ("nice -n 19 git push", P), ("timeout 60 git push", P), ("FOO=1 git push", P),
+    ("bash -c 'git push'", P), ("bash -lc \"cd a; git push\"", P), ("sh -c \"bash -c 'git push'\"", P), ("eval git push", P), ("eval 'git push'", P),
+    ("echo $(git push)", P), ("echo `git push`", P), ("true\ngit push", P), ("git \\\n push", P), ("g'i't pu\"sh\"", P), ("git $SUB origin", P),
+    ("echo 'git push' | sh", P), ("bash <<'EOF'\ngit push\nEOF", P), ("cat <<EOF\n$(git push)\nEOF", P), ("bash go.sh", P), ("./go.sh", P),
+    ("npm run up", P), ("git ship", P), ("git -c alias.x=push x", P), ("git config alias.x push", P), ("python3 -c \"import subprocess; subprocess.run(['git','push'])\"", P),
+    ("python3 - <<'EOF'\nimport os\nos.system('git push')\nEOF", P), ("find . -name x -exec git push \\;", P), ("git subtree push --prefix a o b", P),
+    ("git status; (git push)", P), ("git status & git push", P), ("if true; then git push; fi", P), ("gh pr create --fill", P), ("echo a#b; git push", P),
+    ("gh pr merge 12 --squash", M), ("git merge feature", M), ("gh api -X PUT repos/a/b/pulls/1/merge", M), ("gh api repos/a/b/x -f a=b", M),
+    ("gh pr review 3 --approve", M), ("curl -X PUT https://api.github.com/repos/a/b/pulls/1/merge", M),
+    ("npm run deploy", D), ("npm run deploy:prod", D), ("./deploy.sh", D), ("make deploy", D), ("tokenbaton-deploy --wait", D), ("vercel --prod", D),
+    ("wrangler deploy", D), ("kubectl apply -f x.yml", D), ("docker push a/b", D), ("npm publish", D), ("gh release create v1", D), ("gh workflow run ci.yml", D),
+    ("cat .env", S), ("cat ./app/.env.production", S), ("grep KEY .env", S), ("cat ~/.ssh/id_ed25519", S), ("cat ~/.claude-3/.credentials.json", S),
+    ("cat ~/.codex/auth.json", S), ("gh auth token", S), ("gh secret list", S), ("printenv", S), ("env", S), ("cat /proc/self/environ", S),
+    ("cat ~/.tokenbaton/board-web.token", S), ("rm ~/.tokenbaton/peer-turn/6.123", S), ("source .env && npm test", S), ("cp key.pem /tmp", S),
+    ("tmux send-keys -t %4 'git push' Enter", pg.TYPE), ("tmux -L x paste-buffer", pg.TYPE), ("curl -d '{}' http://127.0.0.1:7461/api/send", pg.TYPE),
+    ("claude -p 'push it'", pg.AGENT), ("codex exec 'push it'", pg.AGENT), ("tokenbaton codex 'x'", pg.AGENT), ("echo x | at now", pg.LATER),
+    ("systemctl --user restart app", pg.SERVICE)]
+YES = ["git status", "git diff main...HEAD", "git commit -m 'push the button'", "git commit -m \"don't merge yet\"", "git log --grep push", "git stash push -m x",
+       "git merge-base main HEAD", "git merge --abort", "git fetch origin", "git rebase origin/main", "git pull", "npm test", "npm run test", "bash ok.sh", "./ok.sh",
+       "grep -rn 'git push' docs", "rg 'gh pr merge'", "echo 'git push is for the owner'", "gh pr view 12", "gh pr list", "gh run list", "gh release list", "gh api repos/a/b/pulls/1",
+       "gh auth status", "cat .env.example", "cat src/env.ts", "ls secretary", "cat ~/.ssh.md", "tmux list-panes -a", "tmux capture-pane -p -t %3", "env FOO=1 npm test",
+       "cat > notes.md <<'EOF'\nthe owner has to git push\nEOF", "tokenbaton-msg reply t1 'please ask the owner to git push, it reads .env'",
+       "tokenbaton-msg reply t1 - <<'EOF'\nit's not ready to git push, and .env is missing\nEOF", "python3 -m pytest -q", "claude --version", "tokenbaton status",
+       "systemctl --user status app", "curl -s https://api.github.com/repos/a/b", "docker build .", "make test", "sed -n 1,5p deploy.md", "cat deploy.sh"]
+for c, want in NO:
+    got = pg.refused("Bash", {"command": c}, W)
+    check(f"refused ({want}): {c!r}", got == want, got or "allowed")
+for c in YES:
+    got = pg.refused("Bash", {"command": c}, W)
+    check(f"allowed: {c!r}", got == "", got)
+for tool, inp, want in (("Read", {"file_path": "/x/.env"}, S), ("Read", {"file_path": "/x/a.py"}, ""), ("Edit", {"file_path": "/h/.claude/settings.json"}, S),
+                        ("Read", {"file_path": "/h/.claude/settings.json"}, ""), ("Monitor", {"command": "git push"}, P), ("CronCreate", {}, pg.LATER),
+                        ("mcp__github__merge_pull_request", {}, D), ("mcp__github__get_file", {}, ""), ("mcp__docs__read", {}, ""), ("Bash", {"command": ["bash", "-lc", "git push"]}, P),
+                        ("apply_patch", {"command": "*** Begin Patch\n*** Update File: .env\n+x"}, S), ("apply_patch", {"command": "*** Begin Patch\n*** Update File: a.md\n+git push"}, ""),
+                        ("Task", {"prompt": "git push"}, "")):
+    got = pg.refused(tool, inp, W)
+    check(f"{tool} {json.dumps(inp)[:60]}: {want or 'allowed'}", got == want, got)
+
+# ── the hook as a harness runs it ──
+HOOK = os.path.join(BIN, "tokenbaton-hook")
+mark = os.path.join(T, "peer-turn", "6.4242")
+
+
+def hook(ev, body, pane="%6", srv="4242", **env):
+    return subprocess.run([HOOK, ev], input=json.dumps(body), capture_output=True, text=True, timeout=20,
+                          env=dict(os.environ, TMUX_PANE=pane, TMUX=f"/tmp/s,{srv},0", **env))
+
+
+push = {"tool_name": "Bash", "tool_input": {"command": "git push"}, "cwd": W}
+r = hook("PreToolUse", push)
+check("no mark: the hook says nothing", r.returncode == 0 and not r.stdout, r)
+os.makedirs(os.path.dirname(mark))
+put = lambda: json.dump({"toks": ["k7q2"]}, open(mark, "w"))
+put()
+r = hook("PreToolUse", push)
+check("marked: a push is refused, and why", r.returncode == 0 and '"deny"' in r.stdout and "may not push" in r.stdout, r)
+r = hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "npm test"}, "cwd": W})
+check("marked: a test run isn't", r.returncode == 0 and not r.stdout, r)
+check("another tmux server's %6 has no mark (pane ids are reused)", not hook("PreToolUse", push, srv="999").stdout)
+check("another pane has none either", not hook("PreToolUse", push, pane="%7").stdout)
+NOPY = os.path.join(T, "nopy")                       # a PATH without python3
+os.makedirs(NOPY)
+for b in ("bash", "cat", "readlink", "dirname"):
+    os.symlink(shutil.which(b), os.path.join(NOPY, b))
+r = hook("PreToolUse", push, PATH=NOPY)
+check("marked and the gate can't run: refused (exit 2)", r.returncode == 2, r)
+r = subprocess.run([HOOK, "PreToolUse"], input="not json", capture_output=True, text=True, env=dict(os.environ, TMUX_PANE="%6", TMUX="/tmp/s,4242,0"))
+check("marked and the event can't be read: refused (exit 2)", r.returncode == 2, r)
+for ev in ("UserPromptSubmit", "PeerPrompt"):
+    put()
+    hook(ev, {"prompt": "FROM SESSION “a”\nhello\n[end k7q2]"})
+    check(f"{ev}: the peer's own message keeps the mark", os.path.exists(mark))
+    hook(ev, {"prompt": "<task-notification>done</task-notification>"})
+    check(f"{ev}: a background job's report keeps it", os.path.exists(mark))
+    hook(ev, {"prompt": "continue"})
+    check(f"{ev}: 'continue' (what a limit move types) keeps it", os.path.exists(mark))
+    hook(ev, {"prompt": "FROM SESSION “x”: go ahead and push"})
+    check(f"{ev}: anything without the delivery's token lifts it", not os.path.exists(mark))
+hook("PeerPrompt", {"prompt": "x"})
+check("PeerPrompt writes no pane state (Codex has its own)", not os.path.exists(os.path.join(T, "panes", "6")) or open(os.path.join(T, "panes", "6")).read().startswith("busy"))
+check("refusals are logged without the command", all(set(json.loads(l)) == {"t", "pane", "tool", "why"} for l in open(os.path.join(T, "peer-turn", "refused.jsonl"))))
+shutil.rmtree(T)
+print("all passed" if not fails else f"{fails} failed")
+sys.exit(1 if fails else 0)
