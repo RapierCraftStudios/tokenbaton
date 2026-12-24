@@ -1,5 +1,5 @@
 // tokenbaton's pi extension (harness layer, step 7). Loaded by `tokenbaton pi` (bin/tokenbaton-agent run) only:
-// your own pi windows never load it. It does two things:
+// your own pi windows never load it. It does three things:
 // 1. State for baton: $TOKENBATON_PI_STATE/<pid>.json says what pi is doing (working, your move, or asking you, with
 //    the question and its options), its session id and file, model, provider and account. pi keeps no session file
 //    open, so baton reads this instead of guessing from the screen.
@@ -8,6 +8,8 @@
 //    this repo's deploy scripts; $TOKENBATON_PI_RULES) or an rm of a path outside the working folder, and before a
 //    write or edit outside it, pi stops and asks; baton shows that as 'needs you' with the options. pi has no sandbox:
 //    this gate is the whole of it.
+// 3. The brief ($TOKENBATON_PI_BRIEF, bin/tokenbaton-brief: peers, hosts, shared folders) as a section of the system prompt,
+//    set at each run, so a resumed session has it too. Not --append-system-prompt: that hides the user's APPEND_SYSTEM.md.
 // Nothing is sent anywhere; the state file holds no prompt text beyond the question asked.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -106,6 +108,10 @@ export default function (pi) {
   const now = () => Date.now() / 1000;
 
   pi.on("session_start", async (_e, ctx) => save({ state: "idle", since: now(), ask: null }, ctx));
+  pi.on("before_agent_start", async e => {
+    const brief = process.env.TOKENBATON_PI_BRIEF, sections = e?.systemPromptOptions?.sections;
+    if (brief && sections) sections.tokenbaton = brief;
+  });
   pi.on("agent_start", async (_e, ctx) => save({ state: "busy", since: now(), ask: null, limit: null }, ctx));
   // a turn that ended on the provider's limit: baton moves the session to a pi account with room (another pool)
   pi.on("message_end", async (e, ctx) => {

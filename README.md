@@ -459,6 +459,17 @@ Every session runs as your Unix user, so one that sets out to cheat can type int
 mistakes and careless agents, not a hostile one. Tests: `tests/peer-messages.py`, `tests/peergate.py`, `tests/msgs/e2e.sh` (the view, on
 Legion), and with the real programs `tests/peer-messages-live.py` and `tests/peergate-live.py`.
 
+## What a session is told at its start
+
+Every session tokenbaton starts or resumes gets a short brief (`bin/tokenbaton-brief`): how to write to the others with
+`tokenbaton-msg`, then this machine's own notes from `brief.md` in baton's state folder (`$TOKENBATON_HOME`), if you write one:
+which hosts it may reach and for what, which folders are shared, what to do with a path from another machine. A paragraph that
+starts with `[codex pi]` goes to those harnesses only, for what Claude Code already reads in a `CLAUDE.md`. It is read at each
+start, costs its tokens in every session and goes to every model provider you use: keep it short, and put no secret in it.
+
+Codex gets it in the `AGENTS.md` of its run home, after your own; pi as a section of its system prompt; Claude Code from a
+`SessionStart` hook. After a change to it, a resumed Codex session is sent its `AGENTS.md` files whole once more. See it: `tokenbaton-brief codex`. Test: `tests/brief.py` (the real Codex and pi, against a stand-in model).
+
 ## Topics
 
 Each tracker is a topic. The copilots start a paragraph with a marker, `[[t:k50]]`, and baton files what they say under it in

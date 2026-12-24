@@ -20,6 +20,9 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 _hl = importlib.machinery.SourceFileLoader("harness", os.path.join(HERE, "tokenbaton-harness"))
 H = importlib.util.module_from_spec(importlib.util.spec_from_loader("harness", _hl))
 _hl.exec_module(H)
+_bl = importlib.machinery.SourceFileLoader("brief", os.path.join(HERE, "tokenbaton-brief"))
+BR = importlib.util.module_from_spec(importlib.util.spec_from_loader("brief", _bl))
+_bl.exec_module(BR)
 
 # Codex files that belong to one login; everything else in a codex home is shared with ~/.codex
 CODEX_OWN = ("auth.json", ".credentials.json")
@@ -264,6 +267,17 @@ def repo_deploys(d):
     return uniq[:400]
 
 
+AGENTS = ("AGENTS.override.md", "AGENTS.md")
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def run_home(acct, d, base=None):
     """a run home for one Codex session on this account: the account home's entries as symlinks (rules/ too, entry by entry)"""
     base = base or os.path.join(H.ACC, "codex-run")
@@ -272,8 +286,9 @@ def run_home(acct, d, base=None):
     os.makedirs(os.path.join(home, "rules"), exist_ok=True)
     os.chmod(home, 0o700)
     src = acct.home
+    brief = BR.text("codex")
     for e in os.listdir(src):
-        if e in ("rules",):
+        if e == "rules" or brief and e in AGENTS:
             continue
         os.symlink(os.path.join(src, e), os.path.join(home, e))
     try:
@@ -281,6 +296,11 @@ def run_home(acct, d, base=None):
             os.symlink(os.path.join(src, "rules", e), os.path.join(home, "rules", e))
     except OSError:
         pass
+    if brief:                      # Codex reads one of these, the first that isn't empty: yours, then the brief (bin/tokenbaton-brief)
+        own = next((t for t in (read(os.path.join(src, e)) for e in AGENTS) if t), "")
+        with open(os.path.join(home, "AGENTS.md"), "w") as f:
+            f.write("\n\n".join(x for x in (own, brief) if x) + "\n")
+        os.chmod(f.name, 0o400)    # a copy: what a session wrote here would be lost, so it is refused
     with open(os.path.join(home, "tokenbaton-account"), "w") as f:
         f.write(acct.id + "\n")
     return home
@@ -535,7 +555,7 @@ def run_pi(which, rest):
             return 1
     d = os.getcwd()
     env = dict(os.environ, TOKENBATON_PI_STATE=os.path.join(H.ACC, "pi"), TOKENBATON_PI_ACCOUNT=acct.id,
-               TOKENBATON_PI_RULES=json.dumps(pi_rules(d)))
+               TOKENBATON_PI_RULES=json.dumps(pi_rules(d)), TOKENBATON_PI_BRIEF=BR.text("pi"))
     if acct.n != 1 or os.environ.get("TOKENBATON_PI_HOME1"):
         env["PI_CODING_AGENT_DIR"] = acct.home
     print(f"tokenbaton: {acct.id} ({acct.provider}{', ' + model if model else ''}) · risky commands ask first",
