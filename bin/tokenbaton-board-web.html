@@ -297,6 +297,7 @@ table.stbl td.lbl{max-width:320px;overflow:hidden;text-overflow:ellipsis}
 .note{pointer-events:auto;background:var(--panel2);border:1px solid var(--line2);border-left:3px solid var(--idle);border-radius:11px;padding:10px 12px;
   box-shadow:0 14px 40px var(--shadow);animation:slidein .2s ease-out;display:grid;grid-template-columns:1fr auto;gap:2px 10px;cursor:pointer}
 .note.ask{border-left-color:var(--ask)}
+.notes.thru .note{pointer-events:none}
 .note .h{font-weight:650;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .note .b{grid-column:1;font-size:12px;color:var(--dim)}
 .note button{grid-row:1/3;grid-column:2;align-self:center;height:28px;padding:0 10px;border-radius:7px;background:var(--accent2);color:var(--sel);font-weight:650;font-size:12px}
@@ -2194,7 +2195,7 @@ async function copAutoSync(force, quiet) {
     const w = fresh[fresh.length - 1], first = named((w.text || "").replace(/```[\s\S]*?```/g, "").replace(/\*\*/g, "").trim().split("\n").find(l => l.trim()) || "");
     const el = document.createElement("div"); el.className = "note cop";
     el.innerHTML = `<div class="h">${w.kind === "tempclean" ? "🧹 safe temp cleanup" : w.kind === "learned" ? "✓ learned approval" : "⚡ copilot update"}</div><button>Open</button><div class="b">${esc(first.slice(0, 140))}</div>`;
-    el.onclick = () => { copToggle(true); el.remove(); }; $("#notes").prepend(el); setTimeout(() => el.remove(), 15000);
+    el.onclick = () => { copToggle(true); el.remove(); }; noteAdd(el); setTimeout(() => el.remove(), 15000);
     if (nset.sound) chime(false);
     if (window.isSecureContext && "Notification" in window && Notification.permission === "granted" && document.hidden)
       new Notification("Copilot update", {body: first.slice(0, 160), tag: "copauto"});
@@ -4680,7 +4681,7 @@ function decDraw() {
   if (COP.open) { foldSoon(); const e = $("#copdec"); if (e && WAIT.open && !narrow()) T.push([e, "cop"]); else if (e && e.innerHTML) { e.innerHTML = ""; e._k = ""; } }
   for (const e of $$("#ws .decbox[data-dectile]")) T.push([e, "tile"]);
   if (DEC.sheet) { const e = $("#decsheetb"); if (e) T.push([e, "tile"]); }
-  if (!T.length) return;
+  if (!T.length) return notesPlace();
   const key = JSON.stringify(d || 0) + "|" + DEC.v + "|" + COP.v + "|" + (now / 60 | 0) + "|" + narrow(), H = {};     // ages move once a minute; COP.v: a chat card changed
   for (const [el, mode] of T) {
     if (el._k === key + mode) continue;
@@ -4693,6 +4694,7 @@ function decDraw() {
     const hl = DEC.hl && Date.now() < DEC.hl.until ? $(`.deci[data-id="${CSS.escape(DEC.hl.id)}"]`, el) : null; if (hl) { hl.classList.add("labhl"); hl.tabIndex = -1; }
     if (kept) { const t = $(`.deci[data-id="${CSS.escape(kept)}"]`, el); if (t) { t.tabIndex = -1; t.focus({preventScroll: true}); } }
   }
+  notesPlace();
 }
 const decReady = async () => { if (!COP.items) await copLoad(); };
 function decFail(x, why) { DEC.gone.delete(x.id); DEC.v++; toast(`${decTr(named(x.what || x.title), 50)}: ${why}`, true); decDraw(); }
@@ -7751,12 +7753,31 @@ function onEvent(e) {
 }
 const unread = () => notes.filter(n => !n.read).length;
 function readFor(id) { let ch = false; notes.forEach(n => { if (n.id === id && !n.read) { n.read = true; ch = true; } }); if (ch) { localStorage.setItem("baton.notes", JSON.stringify(notes)); renderTop(); } }
+function noteAdd(el) {
+  const N = $("#notes"); if (!N.firstElementChild) { N.style.cssText = ""; N.classList.remove("thru"); }
+  N.prepend(el); while (N.children.length > 4) N.lastChild.remove();
+  notesPlace();
+}
+// notifications take presses, so they never lie on the Decisions tray (or the copilot panel beside the sessions): they
+// stay where they are if that is free, else go beside it or to a free corner. With no free spot, presses go through them
+function notesPlace() {
+  const N = $("#notes"); if (!N?.firstElementChild || DEC.sheet) return;           // the phone's sheet lies above them
+  const W = innerWidth, H = innerHeight, g = 14, cop = $("#cop"), side = COP.open && !phone() && !cop.classList.contains("focusmode");
+  const A = [side ? cop : $("#copdec"), ...$$("#ws .decbox[data-dectile]")].filter(e => e?.offsetHeight).map(e => { const r = e.getBoundingClientRect(), l = e === cop ? null : e.lastElementChild;
+    return {left: r.left, right: r.right, top: r.top, bottom: l ? Math.min(r.bottom, l.getBoundingClientRect().bottom) : r.bottom}; });          // below a tile's last card is free
+  const free = (x, y, w, h) => x >= 0 && y >= 0 && x + w <= W && y + h <= H && !A.some(r => x < r.right && r.left < x + w && y < r.bottom && r.top < y + h);
+  const at = r => free(r.left, r.top, r.width, r.height);
+  N.classList.remove("thru"); if (at(N.getBoundingClientRect())) return;
+  N.style.cssText = ""; const r = N.getBoundingClientRect(), w = r.width, h = r.height, B = H - h - g; if (at(r)) return;
+  const to = [...A.flatMap(a => [[a.left - w - g, r.top], [a.right + g, r.top], [a.left - w - g, B]]), [g, r.top], [W - w - g, B], [g, B]].find(([x, y]) => free(x, y, w, h));
+  if (to) N.style.cssText = `left:${to[0]}px;top:${to[1]}px;right:auto;bottom:auto;transform:none`; else N.classList.add("thru");
+}
+addEventListener("resize", notesPlace);
 function pop(n) {
   const el = document.createElement("div"); el.className = "note " + n.to;
   el.innerHTML = `<div class="h">${esc(nm(byId(n.id) || n))}</div><button>Open</button><div class="b">${n.to === "ask" ? "needs you" : n.to === "unarchive" ? "archived · asks to come back" : "finished · your move"}</div>`;
   el.onclick = () => { openNote(n); el.remove(); };
-  $("#notes").prepend(el);
-  while ($("#notes").children.length > 4) $("#notes").lastChild.remove();
+  noteAdd(el);
   setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 300); }, n.to === "ask" ? 12000 : 7000);
 }
 function openNote(n) {

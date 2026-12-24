@@ -3,13 +3,15 @@
 # (unit tokenbaton-board-test-press-<size>): the stand-in copilot proposes sends to four stand-in sessions, the page
 # (tests/decisions/press-page.mjs, on Legion at nice 19) presses Approve with real mouse or touch events while the tray is
 # redrawn under it. Each approved text must reach its session exactly once.
-#   ONLY=desktop|phone tests/decisions/press-e2e.sh      (default: both, one after the other)
+# A session's notification that arrives with the press must not take it, nor lie on any of the tray's buttons.
+#   ONLY=desktop|phone tests/decisions/press-e2e.sh      (default: both, one after the other; SHOTS=<dir> keeps pictures)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
 if [[ -z "${ONLY:-}" ]]; then rc=0; ONLY=desktop "$0" || rc=1; ONLY=phone "$0" || rc=1; exit $rc; fi
-export TOKENBATON_TEST_UNIT=tokenbaton-board-test-press-$ONLY TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-press-$ONLY"
-export TOKENBATON_TEST_TMUX=baton-test-press-$ONLY TOKENBATON_TEST_OWNER="press e2e $$" TOKENBATON_TEST_HOURS=1
+N="${PRESS_NAME:-press}-$ONLY"        # another instance when that one is busy: PRESS_NAME=press2
+export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$N TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$N"
+export TOKENBATON_TEST_TMUX=baton-test-$N TOKENBATON_TEST_OWNER="press e2e $$" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_COP_FAKE="$PWD/tests/tray/fake-cop.py" TOKENBATON_BOARD_AUTOLABEL=0
 H="$TOKENBATON_TEST_HOME" S="$TOKENBATON_TEST_TMUX"
 PORT=7485; [[ $ONLY == phone ]] && PORT=7495
@@ -27,7 +29,16 @@ done
 python3 -c 'import json,sys; json.dump(sys.argv[2:], open(sys.argv[1], "w"))' "$H/test-own-panes.json" "${PANES[@]}"
 LIST="$(IFS=,; echo "${PANES[*]}")"
 timeout 280 legion-run env BATON_TEST_TOKEN="$TOK" node tests/decisions/press-page.mjs "$BASE" "$LIST" "$ONLY" > "$O/page.log" 2>&1; rc=$?
-sed 's/^/   /' "$O/page.log"
+grep -v '^SHOTB64:' "$O/page.log" | sed 's/^/   /'
+[[ -z "${SHOTS:-}" ]] || python3 - "$O/page.log" "$SHOTS" <<'PY'
+import base64, collections, os, sys
+d = collections.defaultdict(str)
+for l in open(sys.argv[1], errors="replace"):
+    if l.startswith("SHOTB64:"):
+        _, n, c = l.rstrip("\n").split(":", 2); d[n] += c
+os.makedirs(sys.argv[2], exist_ok=True)
+for n, c in d.items(): open(os.path.join(sys.argv[2], n + ".png"), "wb").write(base64.b64decode(c))
+PY
 want="$(sed -n 's/^WANT //p' "$O/page.log")"
 for i in $(seq 1 60); do [[ "$(cat "$O"/s? 2>/dev/null | wc -l)" -ge "${want:-0}" ]] && break; sleep 0.5; done
 sleep 1

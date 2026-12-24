@@ -14,7 +14,6 @@ const NEWS = `(f => adopt({...D, events: [], decisions: f({...D.decisions})}, ne
 const EXTRA = `${NEWS}(d => ({...d, items: [{id: "c:extra" + Math.random(), kind: "approval", t: now + 5, batch: true, title: "news", what: "UNSEEN", card: {do: "send", to: ${Q(P[0])}, text: "UNSEEN", why: "news"}, to: ${Q(P[0])}}, ...d.items]})), 1`;
 const DURING = {still: "1", redraw: `DEC.v++, decDraw(), 1`, news: EXTRA, moved: `document.querySelector(${Q(BOX)}).style.marginTop = "60px", 1`};
 async function press(sel, during, {hold = 90, away = false} = {}) {
-  await until(`!document.querySelector(".note")`, 15000);          // a session's notification lies over the panel for a moment
   const r = await ev(`(() => { const e = document.querySelector(${Q(sel)}); if (!e) return null; e.scrollIntoView({block: "center"}); const b = e.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2; const o = document.elementFromPoint(x, y); return e.contains(o) ? {x, y} : {over: (o?.id || "") + "." + (o?.className || o?.tagName), x, y, h: b.height}; })()`);
   if (!r || r.over) { console.log(`   no press on ${sel}: ${r ? "covered by " + JSON.stringify(r) : "not there"}`); return null; }
   const to = away ? {x: r.x, y: Math.max(5, r.y - 200)} : r;
@@ -59,6 +58,40 @@ try {
   check(`${kind}: …shows the press at once`, a?.lit);
   check(`${kind}: …and leaves the one that wasn't there yet`, await ev(`decItems().some(x => x.what === "UNSEEN" && !DEC.gone.has(x.id))`));
   check(`${kind}: …which is on show right after`, await until(`document.querySelector(${Q(BOX)}).innerText.includes("UNSEEN")`, 1500)); await clean();
+  // ── a session's notification arrives as Approve all is pressed ──
+  const NOTE = (i, to = "ask") => `onEvent({t: now, id: ${Q(P)}[${i}], label: "x", from: "busy", to: ${Q(to)}}), 1`, noNotes = () => ev(`document.querySelector("#notes").textContent = "", 1`);
+  // every tray button on the screen that something else lies on
+  const covered = box => ev(`(() => { const V = e => { const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; for (let p = e.parentElement; p; p = p.parentElement) { const q = p.getBoundingClientRect(), o = getComputedStyle(p).overflowY; if (o !== "visible" && (y < q.top || y > q.bottom)) return null; } return y > 0 && y < innerHeight ? document.elementFromPoint(x, y) : null; };
+    return [...document.querySelectorAll(${Q(box)} + " button")].filter(e => { const o = V(e); const r = e.getBoundingClientRect(); return o && (o.closest(".note") || [...document.querySelectorAll("#notes .note")].some(k => { const q = k.getBoundingClientRect(); return !k.closest(".decsheet") && !document.querySelector(".decsheet:not(.hidden)") && q.left < r.right && r.left < q.right && q.top < r.bottom && r.top < q.bottom; })); }).map(e => e.textContent.slice(0, 40)); })()`);
+  const inView = () => ev(`[...document.querySelectorAll("#notes .note")].map(e => e.getBoundingClientRect()).every(r => r.width > 100 && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight)`);
+  await until(`${Q(six.map(c => c.text))}.every(t => COP.items.some(it => (it.acts || []).some(c => c.text === t && c.done === "sent")))`, 20000);
+  check(`${kind}: …and none of them failed`, await ev(`!decItems().some(x => x.failed)`), await ev(`decItems().filter(x => x.failed).map(x => [x.what, x.failed])`));
+  let nall = 0; const T = [0, 40, 150, 400];                 // ms between the notification and the press: while it slides in, and after
+  for (const gap of T) {
+    await noNotes(); const three = sends(3); await turn(three); await shown();
+    await until(`/· 3$/.test(document.querySelector(${Q(BOX + ' [data-dec="all"]')})?.textContent || "") && ${Q(three.map(c => c.text))}.every(t => D.decisions.items.some(x => x.card?.text === t))`, 10000); await sleep(520);
+    await noNotes();
+    const at = await ev(`(e => { e.scrollIntoView({block: "center"}); const r = e.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })(document.querySelector(${Q(BOX + ' [data-dec="all"]')}))`);
+    await ev(NOTE(3)); await ev(NOTE(1)); if (gap) await sleep(gap);          // two: tall enough to reach the button
+    if (phone) { await cdp("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [at]}); await sleep(60); await ev(NOTE(2, "idle")); await sleep(30); await cdp("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []}); }
+    else { await cdp("Input.dispatchMouseEvent", {type: "mousePressed", ...at, button: "left", clickCount: 1}); await sleep(60); await ev(NOTE(2, "idle")); await sleep(30); await cdp("Input.dispatchMouseEvent", {type: "mouseReleased", ...at, button: "left", clickCount: 1}); }
+    if (await until(`${Q(three.map(c => c.text))}.every(t => !decItems().some(x => x.card?.text === t))`, 1500)) { nall++; sent += 3; }
+    else { await noNotes(); await ev(`decItems().filter(x => !x.retired).forEach(x => decOp(x, "dismiss")), 1`); await until(`!decLive().length`, 10000); await sleep(600); }
+  }
+  check(`${kind}: Approve all pressed as a notification arrives counts, every time`, nall === T.length, `${nall}/${T.length}`);
+  await noNotes(); await turn(sends(3)); await shown(); await until(`document.querySelectorAll(${Q(BOX + ' [data-dec="approve"]')}).length >= 3`, 10000);
+  for (let i = 0; i < 4; i++) await ev(NOTE(i));
+  await sleep(300); check(`${kind}: four notifications: none on a button of the tray`, await ev(`document.querySelectorAll("#notes .note").length === 4`) && !(await covered(BOX)).length, await covered(BOX));
+  check(`${kind}: …and all four are on the screen`, await inView()); await B.shot(`note-${kind}`);
+  if (!phone) {
+    await noNotes(); await ev(`WAIT.open = false, DEC.v++, decDraw(), copWaitSync(), COP.open && copToggle(false), 1`); await sleep(300); for (const i of [0, 1, 2]) await ev(NOTE(i)); await ev(`copToggle(true), WAIT.open = true, DEC.v++, decDraw(), copWaitSync(), 1`); await sleep(400);
+    check("desktop: the tray opens under a notification: it steps aside", await ev(`document.querySelectorAll("#notes .note").length === 3`) && !(await covered(BOX)).length && await inView(), await covered(BOX));
+    await noNotes(); await ev(`ptOpen("decisions", "tray"), copToggle(false), 1`); await until(`document.querySelectorAll('.decbox[data-dectile] [data-dec="approve"]').length >= 3`, 8000);
+    for (let i = 0; i < 4; i++) await ev(NOTE(i)); await sleep(300);
+    check("desktop: the tray as a tile: none on its buttons either", await ev(`document.querySelectorAll('.decbox[data-dectile] button').length > 5`) && !(await covered(".decbox[data-dectile]")).length, await covered(".decbox[data-dectile]"));
+    await B.shot("note-tile"); await ev(`copToggle(true), 1`);
+  }
+  await noNotes(); await shown(); await ev(`decItems().filter(x => !x.retired).forEach(x => decOp(x, "dismiss")), 1`); await until(`!decLive().length`, 10000); await sleep(600);
   // ── a card the tray shows from the chat until the server's copy arrives: it arrives during the press ──
   const [own] = sends(1); await turn([own]); await shown();
   await until(`(D.decisions?.items || []).some(x => x.card?.text === ${Q(own.text)})`, 10000);
