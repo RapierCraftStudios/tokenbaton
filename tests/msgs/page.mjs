@@ -54,5 +54,11 @@ check("it follows while open", n("/api/msgs") > was);
 check("Done closes it", await press(V + "[data-x]") && await B.until(`!${Q(V)}`, 3000));
 await sleep(500); const shut = n("/api/msgs"); await sleep(4600);
 check("…and nothing is asked after that", n("/api/msgs") <= shut + 1 && (await sleep(4200), n("/api/msgs") <= shut + 1), [shut, n("/api/msgs")]);
+// what a refusal tells the owner to press: any session's menu has it, not only a fullscreen one's
+await B.ev(`menu({id: "%901", label: "checkout plan", title: "", cwd: "/", tmux: "0", loc: "1", acct: "", group: "", tags: [], fullscreen: false, archived: false}, null), 1`);
+check("a session's menu has Restart", (await B.ev(`${Q("#mrestart")}?.innerText || ""`)).includes("Restart"));
+check("…the first press only asks", await press("#mrestart") && (await B.ev(`${Q("#mrestart")}?.innerText || ""`)).includes("again") && !n("/api/restart"));
+await B.shot(`restart-${kind}`);
+check("…the second one restarts", await press("#mrestart") && n("/api/restart") === 1 && !await B.ev(`!!${Q("#mrestart")}`));
 check("no error on the page", !errs.length, errs);
 end(ok() ? 0 : 1);

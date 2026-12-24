@@ -7040,7 +7040,7 @@ function patchTile(p, sl, i) {
 function fsBar(p, s) {
   let html = "", cls = "fsbar";
   if (s.restart.startsWith("error")) { cls += " err"; html = `<span>Restart failed: ${esc(s.restart.slice(7))}</span><button data-restart="1">Try again</button>`; }
-  else if (s.restart) html = `<span>${{queued: "Waiting its turn to restart…", exiting: "Exiting Claude…", resuming: "Resuming the conversation with full scrollback…"}[s.restart] || esc(s.restart)}</span>`;
+  else if (s.restart) html = `<span>${{queued: "Waiting its turn to restart…", exiting: "Exiting Claude…", resuming: "Resuming the conversation…"}[s.restart] || esc(s.restart)}</span>`;
   let bar = $(".fsbar", p);
   if (!html) { bar?.remove(); return; }
   if (!bar) { bar = document.createElement("div"); $(".tb", p).appendChild(bar); }
@@ -7049,7 +7049,7 @@ function fsBar(p, s) {
 async function restart(ids) {
   try {
     const j = await api("/api/restart", {ids});
-    toast(j.queued.length > 1 ? `Restarting ${j.queued.length} sessions, one at a time` : "Restarting with full scrollback…");
+    toast(j.queued.length > 1 ? `Restarting ${j.queued.length} sessions, one at a time` : "Restarting…");
     j.queued.forEach(id => { delete SB[id]; $$(`.panel.tile[data-key="${CSS.escape(id)}"] pre.sbk`).forEach(x => x.innerHTML = ""); });
     setTimeout(poll, 500);
   } catch (e) { toast(e.message, true); }
@@ -8031,7 +8031,7 @@ function menu(s, p) {                       // p: the panel it was opened from; 
       <button id="mauto" title="Haiku names and groups it">✨ Label it for me</button>
       ${noChat ? `<button id="mchat">${ICON.chat} Open as chat</button>` : ""}
       ${POP ? "" : `<button id="mpop" title="Its own window, to put on another monitor (or drag its bar out of baton)">⧉ Pop out into its own window</button>`}
-      ${s.fullscreen ? `<button id="mrestart" title="exits and resumes the same conversation">↻ Restart with full scrollback</button>` : ""}
+      <button id="mrestart" title="exits and resumes the same conversation; what it runs in the background stops">↻ Restart${s.fullscreen ? " with full scrollback" : ""}</button>
       ${cl.map(c => `<button data-tty="${esc(c.tty)}">${c.width < 90 ? "📱" : "🖥"} Show in tmux on ${esc(c.tty)} <small>${esc(c.size)}${c === cl[0] ? " · active last" : ""}</small></button>`).join("")}
       <hr><button id="march">${s.archived ? "↩ Unarchive" : "⌫ Archive"}</button>
       <button class="danger" id="mclose" title="ends Claude and closes its window; resumable">✕ Close session</button></div>`, "", async e => {
@@ -8040,7 +8040,10 @@ function menu(s, p) {                       // p: the panel it was opened from; 
       if (b.id === "msave") {
         await api("/api/meta", {id: s.id, label: $("#ml").value, group: $("#mg").value, tags: $("#mt").value.split(",").map(t => t.trim()).filter(Boolean)});
         closeOv(); toast("Saved"); poll();
-      } else if (b.id === "mrestart") { closeOv(); restart([s.id]); }
+      } else if (b.id === "mrestart") {
+        if (b.dataset.armed !== "1") { b.dataset.armed = "1"; b.textContent = "↻ Click again to restart: its background jobs stop"; return; }
+        closeOv(); restart([s.id]);
+      }
       else if (b.id === "mpop") { closeOv(); popOut("session:" + s.id, popRect(p)); }
       else if (b.id === "mchat") { closeOv(); openAs(s.id, "chat"); }
       else if (b.id === "march") { closeOv(); archive(s.id, !s.archived); }
