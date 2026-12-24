@@ -7511,7 +7511,9 @@ never the nearest one. Keep each topic's brief true in the turn where it changes
 {"do": "topic", "id": "k1", "now": "CI is green, the deploy waits for the 22:00 window", "open": "whether to skip the canary"}
 ```
    "now" is where it stands and "open" what is still undecided, one short sentence each; "open": "" clears it. The user's own
-   answers are added by baton. TOPICS in the snapshot has the briefs: after a fresh start they are what you know of a topic,
+   answers are added by baton. When two of your topics are really one thing, group them: {"do": "topic", "id": "k2", "into": "k1"}
+   shows k2 inside k1 (k2 keeps its marker and messages; "into": "" takes it out again). The user sees it and can undo it. Only
+   for a clear case, and never again for two they took apart. TOPICS in the snapshot has the briefs: after a fresh start they are what you know of a topic,
    so trust them over a guess and never ask again what "the user decided" already says.
 
 Owner asks ledger: baton writes down everything the user says to you (and sends to a session) as a line in OWNER ASKS,
@@ -18326,10 +18328,21 @@ def topic_apply(text):
             tid = topic_resolve(a.get("id"))
             if not tid:
                 raise ValueError("no such topic: a topic is a tracker, by its id in ACTIVE TRACKERS")
-            if "now" not in a and "open" not in a:
-                raise ValueError('nothing to change: give "now" or "open"')
+            if not {"now", "open", "into"} & set(a):
+                raise ValueError('nothing to change: give "now", "open" or "into"')
             title, cop = topic_info(tid)
-            TOPICS.brief(tid, a.get("now"), a.get("open"), title, cop)
+            if "now" in a or "open" in a:
+                TOPICS.brief(TOPICS.root(tid), a.get("now"), a.get("open"), *(topic_info(TOPICS.root(tid))))
+            if "into" in a:
+                if cop != cop_key():
+                    raise ValueError("it is another copilot's topic")
+                if not a["into"]:
+                    TOPICS.ungroup(tid, "copilot")
+                else:
+                    to = topic_resolve(a["into"])
+                    if not to:
+                        raise ValueError('"into" names no topic')
+                    TOPICS.group(tid, to, "copilot", topic_info)
         except Exception as ex:                    # noqa: BLE001 — told in the copilot's next snapshot
             _topic_fails.setdefault(cop_key(), []).append(f"- FAILED: topic {str(a.get('id'))[:20]} not updated: {str(ex)[:160]}")
 
@@ -18388,6 +18401,7 @@ def topic_head(r, ids, trk, tops, open_q):
     qs = [q for q, t in open_q.items() if t in ids]
     st = min((k["status"] for k in live or trk), key=lambda s: TOPIC_ST.index(s) if s in TOPIC_ST else 9, default="")
     return {"id": r, "title": rec.get("name") or title or r, "cop": cop, "status": st, "live": bool(live), "qs": qs,
+            "pin": bool(rec.get("pin")), "kids": [{"id": i, "title": topic_info(i)[0] or i, "by": (tops.get(i) or {}).get("parent_by", "")} for i in ids if i != r],
             "need": bool(qs) or any(k.get("astate") == "needs" for k in live), "now": rec.get("now", ""), "open": rec.get("open", "")}
 
 
@@ -18423,15 +18437,24 @@ def topic_public(tid, before=0):
 
 
 def topic_op(req):
-    """POST /api/topic, the owner's own: seen, or move a message to another topic"""
+    """POST /api/topic, the owner's own: seen, move a message to another topic, pin, merge one into another, take one out
+    of the topic it is in (apart), or agree with the copilot's grouping (keep)"""
     op, tid = str(req.get("op") or ""), str(req.get("id") or "")
     if op == "seen":
         TOPICS.see(topic_real(tid))
     elif op == "move":
         to = topic_real(tid) if tid else ""
         TOPICS.move(int(req.get("msg") or 0), to, *(topic_info(to) if to else ()))
+    elif op == "pin":
+        tid = topic_real(tid)
+        TOPICS.pin(tid, req.get("on"), *topic_info(tid))
+    elif op == "merge":
+        TOPICS.group(topic_real(tid), topic_real(str(req.get("into") or "")), "you", topic_info)
+    elif op in ("apart", "keep"):
+        topic_real(tid)
+        (TOPICS.ungroup if op == "apart" else TOPICS.keep)(tid)
     else:
-        raise ValueError("op must be seen or move")
+        raise ValueError("op must be seen, move, pin, merge, apart or keep")
     return {"ok": True}
 
 
@@ -18443,7 +18466,8 @@ def topics_section(only, seen, nxt):
         if (only is None or only(k)) and track_listed(k, now, seen_t):
             i = TOPICS.root(k["id"], all_)
             tops.setdefault(i, k["title"] if i == k["id"] else (all_.get(i) or {}).get("title") or k["title"])
-    sec = topics.section(list(tops.items()), lambda i: (all_.get(i) or {}, TOPICS.decided(i, 3)))
+    sec = topics.section(list(tops.items()), lambda i: (all_.get(i) or {}, TOPICS.decided(i, 3)),
+                         lambda i: [x for x in TOPICS.under(i, all_) if x != i])
     body = sec.split("\n")[1:] if sec else []
     fails = _topic_fails.pop(cop_key(), [])
     out = snap_delta(sec, (seen or {}).get("topics"), "TOPICS")

@@ -48,16 +48,16 @@ const plain = s => named(String(s || "").replace(/[*_`#]/g, ""));
 
 // ── the list ──
 function row(t) {
-  const st = t.need ? `<small class="need">waiting on you</small>` : t.status && t.status !== "on track" ? `<small>${esc(t.status)}</small>` : `<small></small>`;
+  const pin = t.pin ? `<small>pinned</small> ` : "", st = t.need ? `<small class="need">waiting on you</small>` : t.status && t.status !== "on track" ? `<small>${esc(t.status)}</small>` : `<small></small>`;
   return `<button class="tpr ${t.live ? "" : "off"}" data-top="${esc(t.id)}"><b>${esc(named(t.title))}</b><small>${esc(age(t.t))}</small>
-    <p>${esc(plain(t.now || t.last?.text) || "Nothing said yet")}</p><span>${t.new ? `<small class="new">${t.new} new</small> ` : ""}${st}</span></button>`;
+    <p>${esc(plain(t.now || t.last?.text) || "Nothing said yet")}</p><span>${t.new ? `<small class="new">${t.new} new</small> ` : ""}${pin}${st}</span></button>`;
 }
 function list() {
   const mineOnly = COP.cur && !all, ts = L.topics.filter(t => !mineOnly || holder(t) === COP.cur);
   const open = ts.filter(t => t.live || t.need), old = ts.filter(t => !t.live && !t.need).sort((a, b) => b.t - a.t);
   const keys = [...new Set(open.map(holder))].sort((a, b) => (b === COP.cur) - (a === COP.cur) || !a - !b || copName(a).localeCompare(copName(b)));
   const lines = L.asks.filter(x => !mineOnly || (x.where?.cop || "") === COP.cur);
-  return keys.map(k => (keys.length > 1 ? `<h3>${esc(copName(k))}</h3>` : "") + open.filter(t => holder(t) === k).sort((a, b) => b.need - a.need || b.t - a.t).map(row).join("")).join("")
+  return keys.map(k => (keys.length > 1 ? `<h3>${esc(copName(k))}</h3>` : "") + open.filter(t => holder(t) === k).sort((a, b) => b.need - a.need || b.pin - a.pin || b.t - a.t).map(row).join("")).join("")
     + (ts.length ? "" : `<div class="tpe">No topics yet. Each thing a copilot tracks for you becomes one, and what it says about it is kept there.</div>`)
     + (old.length ? `<button class="tpf" data-fold="done" aria-expanded="${done}">${done ? "▾" : "▸"} Done · ${old.length}</button>${done ? old.map(row).join("") : ""}` : "")
     + (lines.length ? `<button class="tpf" data-fold="asks" aria-expanded="${asks}">${asks ? "▾" : "▸"} Asks without a topic · ${lines.length}</button>${asks ? lines.slice().reverse().map(ask).join("") : ""}` : "")
@@ -79,8 +79,9 @@ function question(m) {
 }
 function msg(m) {
   const who = m.kind === "you" ? "You" : m.kind === "session" ? "A session" : m.kind === "update" ? "Update" : "Copilot";
+  const kid = m.topic !== T.id && T.kids?.find(k => k.id === m.topic);     // from a topic grouped into this one
   return `<article class="tpm ${m.kind === "you" ? "me" : ""}" data-mid="${m.id}">${m.kind === "decision" ? question(m) : m.kind === "you" || m.kind === "session" ? `<div class="cm you">${esc(named(m.text, m.t))}</div>` : `<div class="cm ai">${md(named(m.text, m.t))}</div>`}
-    <footer><small>${who} · ${esc(day(m.t))}</small><button class="mv" data-move="${m.id}">Move</button></footer></article>`;
+    <footer><small>${who} · ${esc(day(m.t))}${kid ? " · " + esc(kid.title) : ""}</small><button class="mv" data-move="${m.id}">Move</button></footer></article>`;
 }
 function sending() {                                     // what you just wrote here, and its answer as it comes
   const q = COP.queue.filter(x => x.topic === id).map(x => `<article class="tpm me"><div class="cm you">${esc(x.text)}</div><footer><small>Goes when the copilot's current answer ends</small></footer></article>`).join("");
@@ -94,8 +95,10 @@ function details() {
     ${(k.stages || []).length ? `<div>${k.stages.map(s => s === k.stage ? `<b>${esc(s)}</b>` : `<small>${esc(s)}</small>`).join(" → ")}</div>` : ""}<div>${links(k)}</div>
     <h4>History</h4>${(k.hist || []).slice().reverse().map(h => `<div><small>${esc(day(h.t))}</small> ${esc(named(h.text, h.t))}</div>`).join("")}
     <div class="tpa"><button class="btn" data-untrack="${esc(k.id)}">Stop tracking</button></div>`).join("")
+    + (T.kids.length ? `<h4>Topics in this one</h4>${T.kids.map(k => `<div class="tpa"><span style="flex:1;min-width:0;align-self:center">${esc(named(k.title))}${k.by === "copilot" ? " <small>by the copilot</small>" : ""}</span><button class="btn" data-apart="${esc(k.id)}">Take out</button></div>`).join("")}` : "")
+    + `<div class="tpa"><button class="btn" data-pin="${T.pin ? "" : 1}">${T.pin ? "Unpin" : "Pin"}</button><button class="btn" data-merge>Merge into…</button></div>`
     + (T.decided.length ? `<h4>You decided</h4>${T.decided.map(d => `<div>${esc(d.title)}: ${esc(d.text)}</div>`).join("")}` : "")
-    + (T.asks.length ? `<h4>What you asked for</h4>${T.asks.map(ask).join("")}` : "") || `<small>Nothing is tracked here any more. The messages stay for 30 days.</small>`;
+    + (T.asks.length ? `<h4>What you asked for</h4>${T.asks.map(ask).join("")}` : "") + (T.trk.length ? "" : `<div><small>Nothing is tracked here any more. ${T.pin ? "Pinned, so the topic stays." : "The messages stay for 30 days."}</small></div>`);
 }
 
 function draw() {
@@ -103,8 +106,10 @@ function draw() {
   const t = id !== null && T?.key === id ? T : null, wait = bad ? `<div class="tpe">Topics didn't load: ${esc(bad)}. Trying again.</div>` : `<div class="tpe">Loading…</div>`;
   put(head, id === null ? `<b>Topics</b>${COP.cur ? `<button class="btn" data-all aria-pressed="${all}">${all ? "Only " + esc(copName(COP.cur)) : "All projects"}</button>` : ""}`
     : `<button class="btn" data-back>Back</button><b title="${esc(t?.title || "")}">${esc(named(t?.title || ""))}</b>${t && id !== UNFILED ? `<button class="btn" data-info aria-expanded="${info}">Details</button>` : ""}`);
-  note.hidden = !t || !(t.now || t.open);
-  put(note, t ? (t.now ? `<div><span>Now:</span> ${esc(named(t.now))}</div>` : "") + (t.open ? `<div><span>Open:</span> ${esc(named(t.open))}</div>` : "") : "");
+  const put_ = (t?.kids || []).filter(k => k.by === "copilot");      // the copilot's own grouping: yours to undo
+  note.hidden = !t || !(t.now || t.open || put_.length);
+  put(note, t ? (t.now ? `<div><span>Now:</span> ${esc(named(t.now))}</div>` : "") + (t.open ? `<div><span>Open:</span> ${esc(named(t.open))}</div>` : "")
+    + put_.map(k => `<div class="tpa"><span style="flex:1;min-width:0;align-self:center">The copilot put “${esc(named(k.title))}” in this topic.</span><button class="btn" data-apart="${esc(k.id)}">Undo</button><button class="btn" data-keep="${esc(k.id)}">Keep</button></div>`).join("") : "");
   more.hidden = !t || !info; put(more, t && info ? details() : "");
   foot.hidden = !t || id === UNFILED;
   if (t) { const h = holder(t); put($("small", foot), h === COP.cur ? "" : `Goes to the ${esc(copName(h))} copilot`); $("small", foot).hidden = h === COP.cur; ta.placeholder = `Write in “${t.title}”`; }
@@ -172,10 +177,12 @@ function send() {
   else { mine = {k: "ai", own: true, topic: id, msg: text, t: "", acts: [], status: "thinking…", live: true, n: 0, run: Math.random().toString(36).slice(2, 10) + Date.now().toString(36)}; elsewhere(cop, mine); }
   draw(); body.scrollTop = body.scrollHeight; follow();
 }
-function move(mid) {
-  const go = async to => { closeOv(); try { await api("/api/topic", {op: "move", msg: mid, id: to}); older.delete(id); load(); } catch (e) { toast("Not moved: " + e.message, true); } };
-  const show = () => overlay(`<div class="form"><h2>Move to</h2></div><div class="menu">${L.topics.filter(t => t.id !== id).sort((a, b) => b.live - a.live || b.t - a.t).map(t => `<button data-to="${esc(t.id)}">${esc(named(t.title))}<small>${esc(copName(holder(t)))}</small></button>`).join("")}${id === UNFILED ? "" : `<button data-to="">Not filed<small>about no topic</small></button>`}</div>`, "",
-    e => { const b = e.target.closest("[data-to]"); if (b) go(b.dataset.to); });
+async function op(o, no) {                                // one of your changes to topics; what it says if it fails
+  try { await api("/api/topic", o); older.delete(id); load(); return true; } catch (e) { toast(no + ": " + e.message, true); return false; }
+}
+function pick(head, none, fn) {                           // choose a topic
+  const show = () => overlay(`<div class="form"><h2>${head}</h2></div><div class="menu">${L.topics.filter(t => t.id !== id).sort((a, b) => b.live - a.live || b.t - a.t).map(t => `<button data-to="${esc(t.id)}">${esc(named(t.title))}<small>${esc(copName(holder(t)))}</small></button>`).join("")}${none ? `<button data-to="">Not filed<small>about no topic</small></button>` : ""}</div>`, "",
+    e => { const b = e.target.closest("[data-to]"); if (b) { closeOv(); fn(b.dataset.to); } });
   api("/api/topics").then(j => { L = j; show(); }, e => toast("The topics didn't load: " + e.message, true));
 }
 
@@ -221,7 +228,11 @@ el.addEventListener("click", async e => {
   if (d.fold) { d.fold === "done" ? done = !done : asks = !asks; return draw(); }
   if (d.info !== undefined) { info = !info; return draw(); }
   if (d.send !== undefined) return send();
-  if (d.move) return move(+d.move);
+  if (d.move) return pick("Move to", id !== UNFILED, to => op({op: "move", msg: +d.move, id: to}, "Not moved"));
+  if (d.pin !== undefined) return op({op: "pin", id, on: !!d.pin}, "Not changed");
+  if (d.apart) return op({op: "apart", id: d.apart}, "Not taken out");
+  if (d.keep) return op({op: "keep", id: d.keep}, "Not changed");
+  if (d.merge !== undefined) { const at = id; return pick(`Merge “${esc(named(T.title))}” into`, false, async to => { if (await op({op: "merge", id: at, into: to}, "Not merged") && id === at) go(to); }); }
   if (d.ses) { if (phone()) copToggle(false); return wlOpen(d.ses); }
   if (d.decOpen !== undefined) return decOpen();
   if (d.ans) { const x = decItems().find(x => x.kind === "question" && x.q === d.q); if (!x) return; b.parentElement.querySelectorAll("button").forEach(b => { b.disabled = true; }); return decAnswer(x, +d.ans, ""); }

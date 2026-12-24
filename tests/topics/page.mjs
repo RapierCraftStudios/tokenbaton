@@ -86,6 +86,20 @@ await type(`is it on? ${reply("The pump is on.")}`); await tap(V + "[data-send]"
 check("…and is answered there without leaving Main's chat", await has(".tpb", "The pump is on.", 25000) && await B.ev(`COP.cur === "" && !COP.items.some(i => (i.t || "").includes("The pump is on."))`), await text(".tpb"));
 await B.until(`!${Q(V + ".tpb")}.innerText.includes("thinking")`, 5000); await sleep(600);
 check("…once", (await text(".tpb")).split("The pump is on.").length === 2, await text(".tpb"));
+// the copilot's grouping, and yours
+await B.ev(`fetch("/api/copilot", {method: "POST", headers: BH(), body: JSON.stringify({msg: ${JSON.stringify("tidy up " + reply("[[t:k3]] Invoices belong to the checkout." + blk({do: "topic", id: "k3", into: "k1"})))}})}).then(r => r.text())`);
+await tap(V + "[data-back]"); check("a topic the copilot grouped is inside the other", await B.until(`!!${Q(V + ".tpr")}?.offsetParent && !${Q(V + ".tpb")}.innerText.includes("Invoice emails")`, 15000), await text(".tpb"));
+check("…which says so, with Undo", await tap(V + ".tpr", "Checkout redesign") && await has(".tpn", "The copilot put “Invoice emails” in this topic.") && (await text(".tpb")).includes("The invoice template is in review.") && await fits(), await text());
+if (phone) check("…big enough for a finger", !(await big()).length, await big());
+await B.shot(`grouped-${kind}`);
+check("Undo takes it out", await tap(V + "[data-apart]") && await B.until(`!${Q(V + ".tpb")}.innerText.includes("The invoice template is in review.") && !${Q(V + ".tpn")}.innerText.includes("The copilot put")`, 8000), await text());
+await tap(V + "[data-info]"); check("Pin", await tap(V + "[data-pin]", "Pin") && await B.until(`${Q(V + "[data-pin]")}.textContent === "Unpin"`, 8000));
+await tap(V + "[data-back]"); check("…and the list says so", await has(".tpb", "pinned"), await text(".tpb"));
+await tap(V + ".tpr", "Invoice emails"); await tap(V + "[data-info]"); await tap(V + "[data-merge]");
+check("Merge into another", await B.until(`${Q("#ov")}.innerText.includes("Checkout redesign")`, 8000) && await tap("#ov [data-to]", "Checkout redesign") && await B.until(`${Q(V + ".tph")}.innerText.includes("Checkout redesign") && ${Q(V + ".tpb")}.innerText.includes("The invoice template is in review.")`, 10000), await text());
+await tap(V + "[data-info]"); check("…and out again", await has(".tpd", "Topics in this one") && await fits() && await tap(V + ".tpd [data-apart]") && await B.until(`!${Q(V + ".tpd")}.innerText.includes("Topics in this one")`, 8000), await text(".tpd"));
+await tap(V + "[data-info]");
+
 // back to the chat
 if (phone) {
   const back = () => B.ev(`history.back(), 1`).then(() => sleep(400));

@@ -209,6 +209,52 @@ for i in range(130):
 a, more = many.thread(["k1"]); b, more2 = many.thread(["k1"], a[0]["id"]); c, more3 = many.thread(["k1"], b[0]["id"])
 ok([x["text"] for x in c + b + a] == [str(i) for i in range(130)] and (more, more2, more3) == (True, True, False), "older messages come 60 at a time, none lost or twice")
 
+# ── pin, merge, and the copilot's own grouping ──
+def says(fn, *a):
+    try:
+        fn(*a)
+    except ValueError as e:
+        return str(e)
+    return ""
+
+
+g = m.topics.Store(os.path.join(os.path.dirname(m.TOPICS.path), "group.db"))
+who = lambda i: (f"Title {i}", "garden" if i == "k9" else "")
+for i in range(1, 10):
+    g.file(f"g{i}", [ent(f"k{i}", f"about {i}")])
+g.group("k2", "k1", "copilot", who)
+ok(g.root("k2") == "k1" and [x["topic"] for x in g.thread(g.under("k1"))[0]] == ["k1", "k2"], "grouped: shown together, each message still its own topic's")
+g.group("k3", "k2", "copilot", who)
+ok(g.all()["k3"]["parent"] == "k1", "into a grouped one: into the topic it shows in")
+ok("already" in says(g.group, "k1", "k2", "you", who), "no loops")
+g.ungroup("k2")
+ok(g.root("k2") == "k2" and "took these two apart" in says(g.group, "k2", "k1", "copilot", who) and "took these two apart" in says(g.group, "k1", "k2", "copilot", who), "undone: the copilot can't do it again, either way round")
+g.group("k2", "k1", "you", who); g.ungroup("k2", "you"); g.group("k2", "k1", "you", who)
+ok(g.root("k2") == "k1", "the owner always can")
+ok("merged it" in says(g.ungroup, "k2", "copilot") and "merged it" in says(g.group, "k2", "k4", "copilot", who) and "merged it" in says(g.group, "k1", "k4", "copilot", who), "what the owner merged the copilot leaves alone")
+g.pin("k5", True)
+ok("pinned" in says(g.group, "k5", "k4", "copilot", who) and "pinned" in says(g.group, "k4", "k5", "copilot", who), "and what they pinned")
+ok("different copilots" in says(g.group, "k9", "k4", "copilot", who), "two copilots' topics don't mix")
+g.group("k6", "k4", "copilot", who); g.keep("k6")
+ok("merged it" in says(g.ungroup, "k6", "copilot"), "Keep makes it the owner's")
+
+m.track_apply(blk({"do": "track", "id": "k3", "title": "Deploy checks"}, {"do": "track", "id": "k4", "title": "Deploy docs"}))
+turn("[[t:k3]] Checks run.\n" + blk({"do": "topic", "id": "k3", "into": "k1"}, {"do": "topic", "id": "k3", "now": "Checks are green"}))
+h = {t["id"]: t for t in m.topics_public()["topics"]}
+ok("k3" not in h and h["k1"]["kids"] == [{"id": "k3", "title": "Deploy checks", "by": "copilot"}] and h["k1"]["now"] == "Checks are green", "a copilot's block groups; the brief is the shown topic's", h["k1"])
+ok('- k1 "Deploy" (with k3) · ' in m.topics_section(None, None, {}), "its snapshot says what is in it")
+turn("[[t:k3]] Still green.")
+ok(rows()[-1]["topic"] == "k3" and m.topic_public("k3")["id"] == "k1", "the old marker still works, and the old id opens the topic it shows in")
+m.topic_op({"op": "apart", "id": "k3"})
+turn("[[t:k3]] Again." + blk({"do": "topic", "id": "k3", "into": "k1"}))
+ok("took these two apart" in m.topics_section(None, None, {}) and m.TOPICS.root("k3") == "k3", "after Undo the copilot is told no")
+with m.cop_in(A):
+    m.topic_apply(blk({"do": "topic", "id": "k4", "into": "k1"}))
+    ok("FAILED" in m.topics_section(lambda k: k.get("cop") == A["key"], None, {}) and m.TOPICS.root("k4") == "k4", "a project copilot can't group Main's topics")
+m.topic_op({"op": "merge", "id": "k4", "into": "k3"}); m.topic_op({"op": "pin", "id": "k3", "on": True})
+h = {t["id"]: t for t in m.topics_public()["topics"]}
+ok(h["k3"]["pin"] and h["k3"]["kids"][0]["by"] == "you" and "k4" not in h, "the owner's merge and pin", h["k3"])
+
 # ── written in a topic ──
 said = []
 real_prompt = m.cop_prompt

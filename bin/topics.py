@@ -216,6 +216,58 @@ class Store:
                     c.execute(f"UPDATE topics SET {col} = ?, {col}_t = ? WHERE id = ?", (say(v), t, tid))
         self.tx(m)
 
+    def pin(self, tid, on, title="", cop=""):
+        """a pinned topic stays on top, is never thrown away, and the copilot can't group it"""
+        def m(c):
+            self.touch(c, tid, title, cop)
+            c.execute("UPDATE topics SET pin = ? WHERE id = ?", (int(bool(on)), tid))
+        self.tx(m)
+
+    def group(self, tid, into, by, info=lambda i: ("", "")):
+        """tid shows in `into` from now on; its messages stay its own. by: you, or copilot, which may not touch what the
+        owner pinned, merged or took apart, nor mix two copilots' topics"""
+        tops = self.all()
+        into = self.root(into, tops)
+        a, b = tops.get(tid) or {}, tops.get(into) or {}
+        if into == tid or self.root(tid, tops) == into and a.get("parent_by") == "you":
+            raise ValueError("it is that topic already")
+        if by != "you":
+            if a.get("pin") or b.get("pin"):
+                raise ValueError("the user pinned it: leave it as it is")
+            if any(tops[i].get("parent_by") == "you" for i in {tid, *self.under(tid, tops), *self.under(into, tops)} if i in tops):
+                raise ValueError("the user merged it: leave it as it is")
+            if info(tid)[1] != info(into)[1]:
+                raise ValueError("those two belong to different copilots")
+            if self.rows("SELECT 1 FROM apart WHERE (a = ? AND b = ?) OR (a = ? AND b = ?)", tid, into, into, tid):
+                raise ValueError("the user took these two apart: don't group them again")
+
+        def m(c):
+            for i in (tid, into):
+                title, cop = info(i)
+                self.touch(c, i, title, cop)
+            c.execute("UPDATE topics SET parent = ?, parent_by = ? WHERE id = ?", (into, by, tid))
+            if by == "you":
+                c.execute("DELETE FROM apart WHERE (a = ? AND b = ?) OR (a = ? AND b = ?)", (tid, into, into, tid))
+        self.tx(m)
+
+    def ungroup(self, tid, by="you"):
+        """a topic of its own again. The owner doing it settles it: the copilot may not group the two again"""
+        r = self.all().get(tid) or {}
+        if not r.get("parent"):
+            raise ValueError("it isn't in another topic")
+        if by != "you" and r["parent_by"] == "you":
+            raise ValueError("the user merged it: leave it as it is")
+
+        def m(c):
+            c.execute("UPDATE topics SET parent = '', parent_by = '' WHERE id = ?", (tid,))
+            if by == "you":
+                c.execute("INSERT OR REPLACE INTO apart (a, b, t) VALUES (?, ?, ?)", (tid, r["parent"], time.time()))
+        self.tx(m)
+
+    def keep(self, tid):
+        """the owner agrees with a grouping: it is theirs now"""
+        self.tx(lambda c: c.execute("UPDATE topics SET parent_by = 'you' WHERE id = ? AND parent <> ''", (tid,)))
+
     # ── filing ──
     def file(self, turn, entries, t=None):
         """entries: [{topic, title, tcop, cop, kind, how, text, q}]. A turn is filed once"""
@@ -369,8 +421,9 @@ def note(tid, rec, title, dec, msgs):
     return "\n".join(out)
 
 
-def section(tops, briefs):
-    """TOPICS, in a copilot's snapshot. tops: [(id, title)]; briefs: id -> (record or {}, its decided rows)"""
+def section(tops, briefs, kids=lambda i: ()):
+    """TOPICS, in a copilot's snapshot. tops: [(id, title)]; briefs: id -> (record or {}, its decided rows); kids: id -> what
+    is grouped into it"""
     if not tops:
         return ""
     hm = lambda t: time.strftime("%d %b %H:%M", time.localtime(t))
@@ -382,7 +435,7 @@ def section(tops, briefs):
             bits.append(f"open: {r['open']}")
         if dec:
             bits.append("the user decided: " + "; ".join(f"{say(d['title'], 80)} → {say(d['text'], 120)} ({hm(d['t'])})" for d in dec[-3:]))
-        lines.append(f"- {tid} \"{r.get('name') or title}\" · " + " · ".join(bits))
+        lines.append(f"- {tid} \"{r.get('name') or title}\"" + (f" (with {', '.join(kids(tid))})" if kids(tid) else "") + " · " + " · ".join(bits))
     return "\n".join(["TOPICS (your trackers' briefs; they outlive this conversation. Start every paragraph with its topic's marker, [[t:ID]]):", *lines])
 
 
