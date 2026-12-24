@@ -239,8 +239,10 @@ class Store:
         return [self._row(r) for r in self.db().execute(
             "SELECT * FROM items WHERE seq>? ORDER BY seq LIMIT ?", (int(seq), limit))]
 
-    def recent(self, since_t, copilot=None):
+    def recent(self, since_t, copilot=None, kind=None):
         q, a = "SELECT * FROM items WHERE updated_at>=?", [since_t]
+        if kind:
+            q += " AND kind=?"; a.append(kind)
         if copilot is not None:
             q += " AND copilot=?"; a.append(copilot)
         return [self._row(r) for r in self.db().execute(q + " ORDER BY raised_at", a)]

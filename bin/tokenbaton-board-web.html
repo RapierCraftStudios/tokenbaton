@@ -4619,7 +4619,7 @@ function decItemHTML(x, snoozed) {
       + (x.waiting ? `<div class="decblk" role="status">${esc(x.waiting)}</div>` : x.waits ? `<div class="decc decwaits" role="status">${esc(x.waits)}</div>` : "");
     main = x.blocked || x.waiting ? "" : `<button class="btn pri" data-dec="approve" title="${x.failed ? "Try it again" : "Approve the copilot's proposal"}: ${esc(named(x.what || c.do))}">${x.failed ? "Send again" : "Approve"}</button>`;
   } else if (z === "choice") {                   // quoted from its final message: answered in the session, or through the copilot's ask
-    body += `<div class="decc">${esc(decAt(x))} ended its turn with this choice for you.</div>`
+    body += `<div class="decc">${esc(decAt(x))} ended its turn with this choice for you.${x.here ? ' <span class="dechere">You are in this session: the copilot leaves it to you.</span>' : ""}</div>`
       + ((x.options || []).length ? `<ul class="decq">${x.options.map(([k, l]) => `<li${k && k === x.rec ? ' class="rec"' : ""}>${k ? `<b>${esc(k)}</b>` : ""}<span>${esc(named(l))}${k && k === x.rec ? ` <span class="decrb">Recommended</span>` : ""}</span></li>`).join("")}</ul>` : "");
     main = `<button class="btn pri" data-dec="go" title="Open that session to read it and answer">Open session</button>`;
   } else {

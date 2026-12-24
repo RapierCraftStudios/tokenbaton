@@ -985,7 +985,7 @@ _scan_odd = set()                         # panes whose odd list-panes row was l
 # with its kind; a line that doesn't is the rest of the row above it (a newline in a folder's name)
 PANE_KEY = "#{window_activity} #{history_size} #{cursor_x},#{cursor_y} #{pane_width}x#{pane_height} #{pane_in_mode} #{alternate_on}"
 INFO_FMT = "#{pane_id}\t#{pane_current_path}\t#{session_name}\t#{window_name}\t#{window_panes}\t#{alternate_on}\t#{window_width}\t#{window_height}\t#{start_time}:#{pid}"
-CLIENT_FMT = "#{client_tty}\t#{client_width}\t#{client_height}\t#{client_activity}\t#{session_name}"
+CLIENT_FMT = "#{client_tty}\t#{client_width}\t#{client_height}\t#{client_activity}\t#{session_name}\t#{pane_id}"      # pane_id: the one it shows
 
 
 def look(only=None):
