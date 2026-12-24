@@ -32,6 +32,7 @@ _loader = importlib.machinery.SourceFileLoader("board", os.path.join(HERE, "toke
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", _loader))
 _loader.exec_module(board)
 sys.path.append(HERE) if HERE not in sys.path else None
+import errlog                                 # warnings and errors, in a small file of their own
 import ownerchoice                            # a choice for the owner in a session's final message
 import paneid                                 # which tmux server a stored pane id belongs to
 import peermsg                                # messages between sessions (tokenbaton-msg)
@@ -4648,7 +4649,7 @@ def exit_wait_one(iid, w, now):
     except BatonStopping:                          # it still waits after the restart
         return
     except ValueError as ex:                       # recorded as failed; the copilot is woken with the reason
-        print(f"exit: {iid} ({w['to']}): {ex}", flush=True)
+        print(f"exit: {iid} ({w['to']}): {ex}", file=sys.stderr, flush=True)
     exit_wait_end(iid)
 
 
@@ -4890,7 +4891,7 @@ def type_text(s, text, enter, hold=False, expect=(), confirmed=None):
             now = pane_ident(s.id)
             why = pane_mismatch(s.id, *exps, now=now) if exps else ""
             if why:
-                print(f"type: refused {s.id}: {why}; dropped {str(text)[:60]!r}", flush=True)
+                print(f"type: refused {s.id}: {why}; dropped {str(text)[:60]!r}", file=sys.stderr, flush=True)
                 raise SendRefused("not sent: " + why)
             if confirmed is not None and now:
                 confirmed.clear(); confirmed.update(now)
@@ -5239,7 +5240,7 @@ def send_confirmed(pid, was_busy, wait=None, ends=False, sent=None, mark=None, t
             elif text and sent is not None and not still_in_box(text, sent):
                 return True                # the box holds something else now: the text sent left it
         except Exception as e:             # noqa: BLE001  a pane we can't read: don't press Enter into it again
-            print(f"type: {pid}: can't read the pane to confirm the send: {e}", flush=True)
+            print(f"type: {pid}: can't read the pane to confirm the send: {e}", file=sys.stderr, flush=True)
             return True
         if not text or (busy and not was_busy):
             return True
@@ -5304,12 +5305,12 @@ def _type_run(pid):
                           **({"hold": True} if hold else {}))
             else:
                 err = "that session is gone"
-                print(f"type: {pid} is gone, dropped {text[:60]!r}", flush=True)
+                print(f"type: {pid} is gone, dropped {text[:60]!r}", file=sys.stderr, flush=True)
         except SendHold as e:               # not typed: the caller holds it (no keys went to the pane)
             err = e
         except Exception as e:              # noqa: BLE001  a typing failure must not kill the queue
             err = str(e)[:200]
-            print(f"type: {pid}: {e}", flush=True)
+            print(f"type: {pid}: {e}", file=sys.stderr, flush=True)
         sessions_stale()
         if done:
             done(err)
@@ -5539,7 +5540,7 @@ def _sendq_loop(pid):
                         continue
                     # typed but not confirmed: the text may sit in its box. Never typed again by itself (a duplicate):
                     # the page says so, with Send now and ✕
-                    print(f"sendq: {pid}: {e}; held for the owner", flush=True)
+                    print(f"sendq: {pid}: {e}; held for the owner", file=sys.stderr, flush=True)
                     _sendq_why(pid, it["q"], f"typed, but not seen to go in ({e})", stuck=True)
                     continue                                 # the ones after it go on
                 _sendq_pop(pid, it["q"])
@@ -13001,7 +13002,7 @@ def wq_load(now=None):
         old = {} if rid in recs else pcop_mfields(e)       # its record may be trimmed: the sender must still see whose it was
         pcop_mrec(rid, **old, status="expired", why=f"expired at restart: {why}", at=now)
     if dead:
-        print(f"wake queue: {len(dead)} copilot messages expired at restart, not sent: {', '.join(dead)}", flush=True)
+        print(f"wake queue: {len(dead)} copilot messages expired at restart, not sent: {', '.join(dead)}", file=sys.stderr, flush=True)
     if back or gone:
         print(f"wake queue: {len(back)} events from before the restart ({sum(e['kind'] == 'msg' for e in back)} copilot messages, "
               f"{sum(bool(e.get('again')) for e in back)} cut short in their turn)" + (f", {len(gone)} given up" if gone else ""), flush=True)
@@ -15224,7 +15225,8 @@ def learn_sweep(now=None):
     """tray cards of a learned class (runnable for the first time in the last LEARN_FRESH s, not already on a page's
        countdown) leave the tray with a note and run after the undo window, as automatic-update cards (Undo in the
        copilot panel). A card only its busy session holds waits, however long, and runs once the session is free.
-       Every tick logs one line (learn_tick_log): the cards it considered, each held one with its reason, each run."""
+       A tick that differs from the last one logs a line (learn_tick_log): the cards it considered, each held one with its
+       reason, each run."""
     now = now or time.time()
     st, ast = aa_settings(), auto_settings()
     why = ("no learned classes" if not _learn["promoted"] else "auto mode is off" if not st["on"] else
@@ -15285,16 +15287,17 @@ def learn_sweep(now=None):
     return n
 
 
-_tick_log = {"line": "", "t": 0.0}
+_tick_log = {"line": ""}
 
 
 def learn_tick_log(now, line):
-    """one journal line per sweep tick; a tick identical to the last one is folded until a minute has passed"""
-    line = line[:2000]
-    if line == _tick_log["line"] and now - _tick_log["t"] < 60:
+    """one journal line per change: a tick that says what the last one said, but for the seconds left, logs nothing
+       (these lines were 4,244 of 7,070 in two days, 2026-12-22)"""
+    same = re.sub(r"\(\d+ s left\)", "", line)
+    if same == _tick_log["line"]:
         return
-    _tick_log.update(line=line, t=now)
-    print(line, flush=True)
+    _tick_log["line"] = same
+    print(line[:2000], flush=True)
 
 
 def learn_wait():
@@ -21572,6 +21575,7 @@ def main():
         if not board.TMUX_SOCKET or not mine or (real and mine == real):
             sys.exit("test instance: refusing to start without its own tmux server (TOKENBATON_TMUX_SOCKET), "
                      "so its sessions can never show up in the real baton")
+    errlog.start(os.path.join(ACC, "baton-errors.log"))
     HOSTS.update(host_names(bind, port))
     token()
     stop_on_term()
