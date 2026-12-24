@@ -46,6 +46,7 @@ PROFILE_CMD="$(dirname "$(readlink -f "$0")")/tokenbaton-profile"
 # Claude Code's status line gets the rate limits from every API response; this
 # command saves them for usage() below (see tokenbaton-statusline).
 STATUSLINE="$(dirname "$(readlink -f "$0")")/tokenbaton-statusline"
+BRIEF="$(dirname "$(readlink -f "$0")")/tokenbaton-brief"
 STATE="$ACC/current"
 TRACK="$ACC/go.$WPID.session"
 CUR="$ACC/go.$WPID.profile"
@@ -373,6 +374,8 @@ launch() {
     for ev in Stop Notification UserPromptSubmit PreToolUse PostToolUse SessionEnd; do
       hooks+="${hooks:+,}\"$ev\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"TOKENBATON_HOME='$ACC' '$HOOK' $ev\"}]}]"
     done
+    # …and tokenbaton-brief tells the session about the others, and this machine's hosts and folders
+    hooks+=",\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"TOKENBATON_HOME='$ACC' '$BRIEF' hook\"}]}]"
     hooks=",\"hooks\":{$hooks}"
   fi
   # In tmux, draw in the normal screen so tmux keeps real scrollback (and baton's web terminals can scroll it).

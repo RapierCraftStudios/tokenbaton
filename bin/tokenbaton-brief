@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""The short brief every session tokenbaton starts or resumes gets: how to write to the other sessions, then this machine's
+own notes ($TOKENBATON_HOME/brief.md: its hosts, shared folders, foreign paths). It costs tokens in every session: keep both short.
+
+  tokenbaton-brief claude|codex|pi     print that harness's brief
+  tokenbaton-brief hook                Claude Code's SessionStart hook: the same, unless the conversation already holds it
+
+Each harness gets it its own way, so that a resumed session that began without it has it too (all checked with the real programs):
+  Codex        AGENTS.md in the session's run home, after the user's own (tokenbaton-agent run_home). Not developer_instructions:
+               a session that began without them never gets them
+  pi           a section of the system prompt, set by tokenbaton-pi.mjs
+  Claude Code  a SessionStart hook: its system prompt is recorded once per conversation, so an appended one can miss a resume
+
+A paragraph of brief.md that starts with [codex pi] goes to those harnesses only (Claude Code reads CLAUDE.md, the others may not).
+Never put a secret in brief.md: it goes to every model provider in use."""
+import json, os, re, shutil, sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+ACC = os.environ.get("TOKENBATON_HOME") or os.path.expanduser("~/.tokenbaton")
+PEERS = ("tokenbaton runs you beside other agent sessions (Claude Code, Codex, pi). `{cmd} list` names them; "
+         "`{cmd} send <name|copilot> \"text\"` writes to one. The answer comes later as a message of its own: don't wait for it. "
+         "Before you call a file, host or tool unavailable, ask a peer, the copilot or the owner.")
+
+
+def text(harness):
+    out = []
+    if os.environ.get("TMUX_PANE"):                 # a sender is known by its tmux pane: outside one there is no messaging
+        out.append(PEERS.format(cmd="tokenbaton-msg" if shutil.which("tokenbaton-msg") else os.path.join(HERE, "tokenbaton-msg")))
+    try:
+        with open(os.path.join(ACC, "brief.md"), encoding="utf-8") as f:
+            notes = f.read()
+    except (OSError, ValueError):
+        notes = ""
+    for p in re.split(r"\n\s*\n", notes.strip()):
+        only = re.match(r"\[([a-z ]+)\]\s*", p)
+        if only and harness not in only[1].split():
+            continue
+        out.append(p[only.end():] if only else p)
+    return "\n\n".join(p for p in out if p.strip())
+
+
+def held(path, brief):
+    """does this transcript have exactly this brief already? (JSON lines, so look for it as JSON writes it)"""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return False
+    return any(json.dumps(brief, ensure_ascii=a)[1:-1].encode() in data for a in (False, True))
+
+
+def main(a):
+    if a in (["claude"], ["codex"], ["pi"]):
+        print(text(a[0]))
+        return 0
+    if a != ["hook"]:
+        print(__doc__)
+        return 2
+    try:
+        ev = json.load(sys.stdin)
+    except ValueError:
+        ev = {}
+    brief = text("claude")
+    # after /clear or a compaction the context is new; a resumed one still has what was added before
+    if brief and not (ev.get("source") == "resume" and held(ev.get("transcript_path") or "", brief)):
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": brief}}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
