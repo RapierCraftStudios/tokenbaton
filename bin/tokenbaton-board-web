@@ -1458,7 +1458,7 @@ def _body_build():
             "coptasks": cop_tasks_public(), "ws": ws_stamp(),
             "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(), "ghts": ght_stamp(),
             "watches": watches_public(), "trackers": trackers_public(), "asks": asks_public(), "decisions": decisions_public(), "dstore": dec_stamp(),
-            "copilots": pcop_public(), "topics": TOPICS.ver}
+            "copilots": pcop_public(), "topics": {"v": TOPICS.ver, "short": bool(TOPICS.pref("short"))}}
     strs = {k: _sec_json(k, v) for k, v in live.items()}
     head = strs.pop("now")
     if strs != _rest_was[0] or frag != _rest_was[1]:
@@ -18355,7 +18355,7 @@ def topic_file(rec, text, msg, thread=""):
         TOPICS.file(rec["id"], topics.entries(
             text, topic_resolve, topic_info, cop_key(), wake, words, "session" if origin_is_session() else "you", thread,
             links=topic_links(getattr(_cop_tls, "wake_evs", None)) if wake else (),
-            qid=lambda q: pcop_id(re.sub(r"[^A-Za-z0-9_-]", "", str(q or ""))[:16] or "q")))
+            qid=lambda q: pcop_id(re.sub(r"[^A-Za-z0-9_-]", "", str(q or ""))[:16] or "q")), wake=rec.get("wake") or 0)
     except Exception as ex:                        # noqa: BLE001
         print("topics:", repr(ex), file=sys.stderr, flush=True)
 
@@ -18419,7 +18419,8 @@ def topics_public():
                     "last": {"kind": m["kind"], "text": topics.say(m["text"], 160)} if m else None})
     un, held = last.get(""), {k.get("ask") for _, _, trk in rows for k in trk}
     asks = [x for x in asks_public().get("lines", []) if x["state"] in askstore.OPEN and x["id"] not in held]
-    return {"topics": out, "unfiled": {"t": un["t"], "text": topics.say(un["text"], 160)} if un else None, "asks": asks[-80:]}
+    return {"topics": out, "unfiled": {"t": un["t"], "text": topics.say(un["text"], 160)} if un else None, "asks": asks[-80:],
+            "short": bool(TOPICS.pref("short")), "unready": TOPICS.unready()}
 
 
 def topic_public(tid, before=0):
@@ -18436,9 +18437,23 @@ def topic_public(tid, before=0):
             "asks": [x for x in asks_public().get("lines", []) if x["id"] in held]}
 
 
+def topic_updates():
+    """update number -> [[topic, title, first words]]: what the chat shows of an update once updates are one line each"""
+    tops, names, out = TOPICS.all(), {}, {}
+    for w, ps in TOPICS.updates().items():
+        seen = {}
+        for t, text in ps:
+            seen.setdefault(TOPICS.root(t, tops), text)
+        for t in seen:
+            if t not in names:
+                names[t] = (tops.get(t) or {}).get("name") or topic_info(t)[0] or t
+        out[w] = [[t, names[t], topics.say(text, 200)] for t, text in seen.items()]
+    return out
+
+
 def topic_op(req):
     """POST /api/topic, the owner's own: seen, move a message to another topic, pin, merge one into another, take one out
-    of the topic it is in (apart), or agree with the copilot's grouping (keep)"""
+    of the topic it is in (apart), agree with the copilot's grouping (keep), or updates in the chat as one line each (short)"""
     op, tid = str(req.get("op") or ""), str(req.get("id") or "")
     if op == "seen":
         TOPICS.see(topic_real(tid))
@@ -18448,13 +18463,18 @@ def topic_op(req):
     elif op == "pin":
         tid = topic_real(tid)
         TOPICS.pin(tid, req.get("on"), *topic_info(tid))
+    elif op == "short":
+        why = TOPICS.unready() if req.get("on") else ""
+        if why:
+            raise ValueError("not yet: " + why)
+        TOPICS.set_pref("short", bool(req.get("on")))
     elif op == "merge":
         TOPICS.group(topic_real(tid), topic_real(str(req.get("into") or "")), "you", topic_info)
     elif op in ("apart", "keep"):
         topic_real(tid)
         (TOPICS.ungroup if op == "apart" else TOPICS.keep)(tid)
     else:
-        raise ValueError("op must be seen, move, pin, merge, apart or keep")
+        raise ValueError("op must be seen, move, pin, merge, apart, keep or short")
     return {"ok": True}
 
 
@@ -20482,7 +20502,7 @@ class H(BaseHTTPRequestHandler):
             f = auto_feed()
             return self.json({"settings": auto_settings(), "classes": AUTO_CLASSES, "limits": AUTO_T, "test": TEST_MODE,
                               "wakes": f["wakes"][-12:], "seq": f.get("seq", 0), "v": f.get("v", 0), "waiting": len(_auto_q),
-                              "msgs": f.get("msgs", [])[-PCOP_MSG_KEEP:]})
+                              "msgs": f.get("msgs", [])[-PCOP_MSG_KEEP:], **({"tops": topic_updates()} if TOPICS.pref("short") else {})})
         if u.path == "/api/copilot/aa":
             return self.json(aa_public())
         if u.path == "/api/copilot/live":

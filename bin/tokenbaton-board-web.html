@@ -1500,6 +1500,8 @@ del.dstale{color:var(--faint);text-decoration-color:var(--dim)}
 #coplatest[hidden],#copconflict[hidden]{display:none!important}
 #coplatest{align-self:center;flex:none;border-radius:18px}
 #copconflict{padding:6px 10px;color:var(--text)}
+.copup [data-topgo]{display:block;width:100%;min-height:28px;padding:0;border:0;background:none;color:var(--dim);font:inherit;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}.copup [data-topgo]:hover{color:var(--text)}.copup b{font-weight:600;color:var(--text2)}
+@media(pointer:coarse){.copup [data-topgo]{min-height:44px}}
 .roomnav{display:flex;flex:none;gap:4px;align-items:center;padding:2px 8px;border-top:1px solid var(--line2)}
 .roomnav button{flex:1;min-width:0;height:36px;font:inherit;color:var(--dim);background:transparent;border:0;cursor:pointer}
 .roomnav button:hover,.roomnav #copchat{color:var(--text);background:var(--panel)}
@@ -2183,7 +2185,7 @@ async function copAutoSync(force, quiet) {
   AUTO.msgSeen = new Set((j.msgs || []).map(m => m.id + ":" + m.status));
   // ids can land out of order (a cleanup entry while a wake turn runs): anything this page hasn't seen yet is new
   const unseen = w => w.id > AUTO.seq || (AUTO.known && !AUTO.known.has(w.id));
-  const fresh = j.wakes.filter(unseen);
+  const fresh = j.wakes.filter(unseen).filter(w => !j.tops?.[w.id] || (w.actions || []).some(c => c.auto === "needs you"));   // one line each: only what needs you pops up
   j = Object.assign({}, j, {wakes: j.wakes.filter(w => (w.cop || "") === COP.cur)});    // this copilot's updates only
   if (COP.items) j.wakes.forEach(w => { if (COP.items.some(it => it.k === "wake" && it.id === w.id) || (AUTO.seq && unseen(w)) || w.kind === "tempclean" || w.kind === "learned") copAutoAttach(w); });
   AUTO.known = new Set(AUTO.feed.wakes.map(w => w.id));
@@ -3932,7 +3934,15 @@ function copDraw(live) {
   COP.v++; decDraw();
   if (DS.seq >= 0 && [...DS.want].some(k => !DS.tried.has(k))) dsFetch();
 }
+// updates in the chat as one line each (a switch in Topics): an update's [topic, title, first words], [] while it is written,
+// null: shown whole. One with a part in no topic, or that failed, always is
+function copUp(mi) {
+  const w = COP.items[mi], a = COP.items[mi + 1];
+  return !D.topics?.short || w?.k !== "wake" || a?.k !== "ai" || a.err ? null : a.live || a.streamed ? [] : AUTO.feed?.tops?.[w.id] || null;
+}
 function copItemHTML(it, mi, live) {
+  const up = it.k === "wake" ? copUp(mi) : it.k === "ai" ? copUp(mi - 1) : null;
+  if (up) return it.k === "wake" ? `<div class="hidden"></div>` : `<div class="cm ai copup">${up.map(([id, t, x]) => `<button data-topgo="${esc(id)}"><b>${esc(named(t))}</b> ${esc(named(x.replace(/[*_`#]/g, "")))}</button>`).join("") || `<div class="cstat">an update is being written…</div>`}${labsHTML(it, mi)}</div>`;
   return it.k === "dec" ? `<div class="hidden"></div>`          // a tray approval's card with no chat copy: it runs through copApprove from here
       : it.k === "you" ? `<div class="cm you${it.corr ? " corr" : ""}${it.origin || /^FROM SESSION /.test(it.t) ? " fromsess" : ""}">${it.corr ? `<span class="ctag">correction</span>` : ""}${it.origin || /^FROM SESSION /.test(it.t) ? `<span class="ctag" title="Sent through baton's API by a session or script, not typed by you in your browser">from a session · unverified</span>` : ""}${esc(it.t)}</div>`
       : it.k === "wake" ? `<div class="cm wake"><b>${it.kind === "tempclean" ? "safe temp cleanup" : it.kind === "learned" ? "learned approval" : "automatic update"}</b>${it.at ? ` <span class="small">${esc(age(it.at))}</span>` : ""}${(it.lines || []).map(l => `<div>${esc(named(l.replace(/^- \d\d:\d\d /, ""), it.at).replace(/ "[^"]*"/, "").replace(/ \(the user sees[^)]*\)/, "").replace(/^task t\d+ to /, "task for "))}</div>`).join("")}</div>`
@@ -5410,6 +5420,7 @@ function copInit() {
     if (!t.value.trim()) delete COP.qtxtv[id]; else if (amVoiceInput(e)) COP.qtxtv[id] = true; });
   const copLogClick = e => {
     const lb = e.target.closest("[data-lab]"); if (lb) { labGo(lb.dataset.lab); return; }
+    const tg = e.target.closest("[data-topgo]"); if (tg) return topicsJs(m => m.open(tg.dataset.topgo));
     const dc = e.target.closest("[data-dref]"); if (dc) { dsGo(dc.dataset.dref); return; }
     if (copQClick(e)) return;
     const q = e.target.closest("[data-q]"); if (q) { copSend(q.dataset.q); return; }
@@ -5628,6 +5639,7 @@ function adopt(j, ch) {                         // the new state; ch: the sectio
     if (!ch || [...ch].some(k => !SY_LIGHT.has(k))) { render(); if (!ch) pollDrawn = Date.now(); }
     if (!ch || [...ch].some(k => !SY_STAMP.has(k))) { copTasks(); asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); }
     if (!ch || ["topics", "trackers", "asks", "decisions"].some(k => ch.has(k))) TP.m?.changed();
+    if (AUTO.short !== !!j.topics?.short) { AUTO.short = !!j.topics?.short; if (AUTO.feed) copAutoSync(true, true); }
     wsCheck(j.ws); copAutoCheck(j.copauto); dsCheck(j.dstore); skCheck(j.sketch); artCheck(j.arts); ghOpensCheck(j.ghts);    // stamps: each does nothing unless its own moved
     sySub(); snapSave();
   } catch (e) { console.warn("sessions", e); }

@@ -11,7 +11,8 @@ A topic grouped into another keeps its own messages: `into` alone says where the
 Its brief is what stays true when a copilot's context is reset: now and open in the copilot's words, decided in the owner's.
 
     topics.py stats DB [HOURS]          how the last day's paragraphs were filed
-    topics.py sample DB [N] [HOURS]     N of them at random, to check by hand"""
+    topics.py sample DB [N] [HOURS]     N of them at random, to check by hand
+    topics.py check DB RIGHT TOTAL      what that check found; updates in the chat can be made one line each only after a good one"""
 import json, os, re, sqlite3, sys, threading, time
 
 KEEP_S = 30 * 86400
@@ -22,6 +23,7 @@ NONE = ("none", "-")                    # [[t:none]]: what follows is about no t
 OPENER = "[[t:"
 MARK = re.compile(r"\[\[t:([A-Za-z0-9_-]{1,20})\]\]")
 PART = re.compile(r"\[\[t:[A-Za-z0-9_-]{0,20}\]?")
+CHECK_N, CHECK_RIGHT, CHECK_UNFILED = 50, 0.9, 0.1        # a check worth the name: 45 of 50 right, and at most 1 in 10 unfiled (owner, q36)
 BLOCK = re.compile(r"```baton-(\w+)\s*\n(.*?)```", re.S)
 
 SCHEMA = """
@@ -32,6 +34,8 @@ CREATE TABLE IF NOT EXISTS apart (a TEXT NOT NULL, b TEXT NOT NULL, t REAL NOT N
 CREATE TABLE IF NOT EXISTS decided (id INTEGER PRIMARY KEY, topic TEXT NOT NULL, t REAL NOT NULL, q TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS msgs (id INTEGER PRIMARY KEY, topic TEXT NOT NULL, was TEXT, t REAL NOT NULL, cop TEXT NOT NULL, turn TEXT NOT NULL,
   kind TEXT NOT NULL, how TEXT NOT NULL, text TEXT NOT NULL, q TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS wakes (id INTEGER PRIMARY KEY, turn TEXT NOT NULL, t REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS prefs (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS msgs_topic ON msgs(topic, id);
 CREATE INDEX IF NOT EXISTS msgs_t ON msgs(t);
 CREATE INDEX IF NOT EXISTS msgs_q ON msgs(q) WHERE q <> '';
@@ -155,6 +159,7 @@ def say(s, n=SAY_MAX):
 class Store:
     def __init__(self, path):
         self.path, self.con, self.lock, self.pruned = path, None, threading.RLock(), 0
+        self._prefs = None
         self.ver = int(time.time() * 1000)           # moves with every change: the page's sign to look again
 
     def db(self):
@@ -269,13 +274,15 @@ class Store:
         self.tx(lambda c: c.execute("UPDATE topics SET parent_by = 'you' WHERE id = ? AND parent <> ''", (tid,)))
 
     # ── filing ──
-    def file(self, turn, entries, t=None):
-        """entries: [{topic, title, tcop, cop, kind, how, text, q}]. A turn is filed once"""
+    def file(self, turn, entries, t=None, wake=0):
+        """entries: [{topic, title, tcop, cop, kind, how, text, q}]. A turn is filed once. wake: the automatic update's number"""
         t = t or time.time()
 
         def m(c):
             if c.execute("SELECT 1 FROM msgs WHERE turn = ? LIMIT 1", (turn,)).fetchone():
                 return 0
+            if wake:
+                c.execute("INSERT OR REPLACE INTO wakes (id, turn, t) VALUES (?, ?, ?)", (wake, turn, t))
             for e in entries:
                 if e.get("topic"):
                     self.touch(c, e["topic"], e.get("title") or "", e.get("tcop") or "", t)
@@ -365,10 +372,44 @@ class Store:
 
         def m(c):
             c.execute("DELETE FROM msgs WHERE t < ?", (now - KEEP_S,))
+            c.execute("DELETE FROM wakes WHERE t < ?", (now - KEEP_S,))
             c.execute("DELETE FROM topics WHERE t < ? AND pin = 0 AND now_t < ? AND open_t < ? AND id NOT IN (SELECT topic FROM msgs) "
                       "AND id NOT IN (SELECT parent FROM topics)", (now - KEEP_S,) * 3)
             c.execute("DELETE FROM decided WHERE topic NOT IN (SELECT id FROM topics)")
         self.tx(m)
+
+    # ── updates in the chat as one line ──
+    def pref(self, k, d=None):
+        if self._prefs is None:
+            self._prefs = {r["k"]: json.loads(r["v"]) for r in self.rows("SELECT k, v FROM prefs")}
+        return self._prefs.get(k, d)
+
+    def set_pref(self, k, v):
+        self.tx(lambda c: c.execute("INSERT OR REPLACE INTO prefs (k, v) VALUES (?, ?)", (k, json.dumps(v))))
+        self._prefs = None
+
+    def unready(self, now=None):
+        """why updates may not be one line each yet ('' : they may). Shortening hides what was filed wrong, so it waits for a check"""
+        self._prefs = None                             # the check is written by the command line
+        c = self.pref("check")
+        if not c:
+            return f"no check by hand yet: {CHECK_N} paragraphs, {round(CHECK_N * CHECK_RIGHT)} right"
+        if c["total"] < CHECK_N:
+            return f"only {c['total']} paragraphs were checked, {CHECK_N} needed"
+        if c["right"] < c["total"] * CHECK_RIGHT:
+            return f"{c['right']} of {c['total']} were filed right, 9 in 10 needed"
+        s = self.stats(24, now)
+        if not s["n"]:
+            return "nothing was filed in the last day"
+        return f"{round(s['unfiled'] * 100)}% of the last day isn't filed, 10% at most" if s["unfiled"] > CHECK_UNFILED else ""
+
+    def updates(self, n=200):
+        """update number -> [(topic, its text there)], for updates filed whole: one with a part in no topic is left out"""
+        out = {}
+        for r in self.rows("SELECT w.id, m.topic, m.text FROM (SELECT * FROM wakes ORDER BY id DESC LIMIT ?) w JOIN msgs m ON m.turn = w.turn "
+                           "WHERE m.kind = 'update' AND m.text <> '' ORDER BY m.id", n):
+            out.setdefault(r["id"], []).append((r["topic"], r["text"]))
+        return {w: ps for w, ps in out.items() if all(t for t, _ in ps)}
 
     # ── how well it files ──
     def stats(self, hours=24, now=None):
@@ -441,10 +482,13 @@ def section(tops, briefs, kids=lambda i: ()):
 
 if __name__ == "__main__":
     cmd, path = (sys.argv + ["", ""])[1:3]
-    if cmd not in ("stats", "sample") or not os.path.isfile(path):
+    if cmd not in ("stats", "sample", "check") or cmd == "check" and not all(x.isdigit() for x in (sys.argv + ["", ""])[3:5]) or not os.path.isfile(path):
         sys.exit(__doc__.rsplit("\n\n", 1)[-1])
     S = Store(path)
-    if cmd == "stats":
+    if cmd == "check":
+        S.set_pref("check", {"right": int(sys.argv[3]), "total": int(sys.argv[4]), "t": time.time()})
+        print(S.unready() or "good enough: updates in the chat may be one line each (the switch is at the end of the Topics list)")
+    elif cmd == "stats":
         print(json.dumps(S.stats(float((sys.argv + ["24"])[3]) if len(sys.argv) > 3 else 24)))
     else:
         n, hours = int(sys.argv[3]) if len(sys.argv) > 3 else 50, float(sys.argv[4]) if len(sys.argv) > 4 else 24

@@ -255,6 +255,28 @@ m.topic_op({"op": "merge", "id": "k4", "into": "k3"}); m.topic_op({"op": "pin", 
 h = {t["id"]: t for t in m.topics_public()["topics"]}
 ok(h["k3"]["pin"] and h["k3"]["kids"][0]["by"] == "you" and "k4" not in h, "the owner's merge and pin", h["k3"])
 
+# ── updates as one line each ──
+turn("[[t:k1]] It is live.\n\n[[t:k3]] Checks passed.", "BATON WAKE w21: automatic update", evs=[])
+turn("[[t:k1]] Fine.\n\n[[t:none]] And something else.", "BATON WAKE w22: automatic update", evs=[])
+turn("[[t:k4]] Docs too.", "BATON WAKE w23: automatic update", evs=[])
+U = m.topic_updates()
+ok(U[21] == [["k1", "Deploy", "It is live."], ["k3", "Deploy checks", "Checks passed."]], "an update: its topics with their first words", U)
+ok(22 not in U, "one with a part in no topic is shown whole")
+ok(U[23][0][:2] == ["k3", "Deploy checks"], "one in a merged topic opens the topic it shows in", U[23])
+short = lambda on=True: says(m.topic_op, {"op": "short", "on": on})
+ok("no check by hand yet" in short() and not m.TOPICS.pref("short"), "off, and refused without a check")
+chk = lambda *a: subprocess.run([sys.executable, os.path.join(BIN, "topics.py"), "check", m.TOPICS.path, *map(str, a)], capture_output=True, text=True)
+ok("only 20 paragraphs" in chk(19, 20).stdout and "only 20" in short(), "refused after a small check")
+ok("44 of 50 were filed right" in chk(44, 50).stdout and "44 of 50" in short(), "refused at 44 of 50")
+chk(45, 50)
+m.TOPICS.file("lost", [ent("", "x", kind="update", how="none")] * 4, t=time.time())
+ok("isn't filed, 10% at most" in short(), "refused while too much isn't filed", (short(), m.TOPICS.stats()))
+for i in range(80):
+    m.TOPICS.file(f"fill{i}", [ent("k1", "x", kind="update")], t=time.time())
+ok(short() == "" and m.TOPICS.pref("short") and m.topics_public()["short"], "allowed at 45 of 50 with at most 1 in 10 unfiled", m.TOPICS.stats())
+ok(short(False) == "" and not m.TOPICS.pref("short"), "and off again at any time")
+ok(chk("x", 50).returncode and chk(3).returncode, "a check needs two numbers")
+
 # ── written in a topic ──
 said = []
 real_prompt = m.cop_prompt

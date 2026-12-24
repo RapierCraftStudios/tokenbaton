@@ -468,7 +468,9 @@ linked to, else nowhere: never a guess. Each topic has a brief that outlives a c
 what you decided in yours. **Topics**, under the copilot's chat, lists them, what waits on you first; a topic opens its thread, and
 what you write there goes to the copilot that tracks it, with the brief and the last messages. Move puts a message in another topic,
 Merge one topic in another; a copilot may group two of its own, which you can undo, but never what you pinned, merged or took apart
-(`bin/page/topics.js`, loaded when first pressed). How well it files: `bin/topics.py stats <topics.db>`, and `sample <topics.db> 50` to check by hand.
+(`bin/page/topics.js`, loaded when first pressed). How well it files: `bin/topics.py stats <topics.db>`, and
+`sample <topics.db> 50` to check by hand. After `check <topics.db> <right> <total>` with at least 45 of 50 right, and at most 1 in 10 unfiled in
+the last day, a switch at the end of the Topics list makes each automatic update in the chat one line that opens its topic. It is off until then.
 Tests: `tests/topic-filing.py`, `tests/topics/e2e.sh` (1440 and 390 px, browsers on Legion).
 
 ## Caveats

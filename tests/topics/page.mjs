@@ -12,6 +12,7 @@ if (phone) await B.cdp("Emulation.setTouchEmulationEnabled", {enabled: true, max
 const blk = o => "\n```baton-action\n" + JSON.stringify(o) + "\n```\n";
 const say = (msg, text) => B.ev(`copSend(${JSON.stringify(`${msg} [text:${Buffer.from(text).toString("base64")}]`)}), 1`);
 const log = () => B.ev(`document.getElementById("coplog").innerText`);
+const wakes = async () => { await B.ev(`localStorage.setItem("baton.autoseen", "1"), 1`); await open(); await B.until(`COP.items.filter(i => i.k === "wake").length >= 3`, 15000); };    // the page has seen none of the seeded updates
 const open = async () => { await B.goto(); await B.until(`booted`, 30000); await B.ev(`COP.open || copToggle(true), 1`); await B.until(`COP.open && !!COP.items && !COP.loading`, 15000); };
 await open();
 
@@ -71,7 +72,8 @@ check("a question is answered in place", await tap(V + ".tpq button", "Tomorrow"
 await B.until(`!COP.busy`, 20000);
 // a message in the wrong place
 await tap(V + "[data-back]"); check("Not filed opens", await tap(V + ".tpr", "Not filed") && await has(".tpb", "Anything else can wait."));
-check("Move offers the topics", await tap(V + "[data-move]") && await B.until(`${Q("#ov")}.innerText.includes("Invoice emails")`, 8000), await B.ev(`${Q("#ov")}?.innerText`));
+const lost = await B.ev(`[...document.querySelectorAll("#coptopics .tpm")].find(e => e.innerText.includes("Anything else can wait.")).dataset.mid`);
+check("Move offers the topics", await tap(`${V}[data-move="${lost}"]`) && await B.until(`${Q("#ov")}.innerText.includes("Invoice emails")`, 8000), await B.ev(`${Q("#ov")}?.innerText`));
 await tap("#ov [data-to]", "Invoice emails"); check("…and it goes there", await B.until(`!${Q(V + ".tpb")}.innerText.includes("Anything else can wait.")`, 8000), await text(".tpb"));
 await tap(V + "[data-back]"); check("…to stay", await tap(V + ".tpr", "Invoice emails") && await has(".tpb", "Anything else can wait."), await text(".tpb"));
 // news while it is open
@@ -99,6 +101,30 @@ await tap(V + ".tpr", "Invoice emails"); await tap(V + "[data-info]"); await tap
 check("Merge into another", await B.until(`${Q("#ov")}.innerText.includes("Checkout redesign")`, 8000) && await tap("#ov [data-to]", "Checkout redesign") && await B.until(`${Q(V + ".tph")}.innerText.includes("Checkout redesign") && ${Q(V + ".tpb")}.innerText.includes("The invoice template is in review.")`, 10000), await text());
 await tap(V + "[data-info]"); check("…and out again", await has(".tpd", "Topics in this one") && await fits() && await tap(V + ".tpd [data-apart]") && await B.until(`!${Q(V + ".tpd")}.innerText.includes("Topics in this one")`, 8000), await text(".tpd"));
 await tap(V + "[data-info]");
+
+// updates in the chat: whole, then one line each
+await tap("#copchat"); await wakes();
+check("off by default: an automatic update shows whole", (await log()).includes("Latency holds at 240 ms.") && (await log()).includes("a session finished"), await log());
+await tap("#coptopicsb"); check("the switch is in Topics", await tap(V + "[data-short]", "Show one line each") && await has(".tpb", "as one line that opens their topic"), await text(".tpb"));
+await tap("#copchat");
+const lines = () => B.ev(`[...document.querySelectorAll("#coplog .copup [data-topgo]")].map(b => b.innerText)`);
+check("on: a line for each topic", await B.until(`document.querySelectorAll("#coplog .copup [data-topgo]").length === 3`, 10000), await lines());
+check("…with its first words, no markup, and the events gone", (await lines())[0] === "Checkout redesign Staging passed its checks." && !(await log()).includes("10:05"), [await lines(), await log()]);
+check("a question in an update keeps its label", (await log()).includes("ask: Which colour?"), await log());
+check("an update not filed whole still shows whole", (await log()).includes("And the printer is out of paper.") && (await log()).includes("The old page is gone."));
+check("each line is one line, inside the panel", await B.ev(`[...document.querySelectorAll("#coplog .copup [data-topgo]")].every(b => b.offsetHeight < 50 && b.getBoundingClientRect().right <= innerWidth) && ${Q("#coplog")}.scrollWidth <= ${Q("#coplog")}.clientWidth`));
+if (phone) check("…and big enough for a finger", await B.ev(`[...document.querySelectorAll("#coplog .copup [data-topgo]")].every(b => b.offsetHeight >= 44)`));
+await B.ev(`copWakeEvent({t: "start", wake: 99, turn: 99, lines: ["- 10:09 x"], at: now}); copWakeEvent({t: "delta", turn: 99, text: "Half a sen"}); 1`); await sleep(400);
+check("one being written says only that", (await log()).includes("an update is being written") && !(await log()).includes("Half a sen"), await log());
+await B.ev(`COP.items.splice(COP.items.findIndex(i => i.id === 99), 2), LIVE.a = null, copDraw(), 1`);
+await B.ev(`${Q("#coplog .copup [data-topgo]")}.scrollIntoView({block: "center"}), 1`); await B.shot(`short-${kind}`);
+const pops = async w => { await B.ev(`$("#notes").innerHTML = "", AUTO.known.delete(${w}), copAutoSync(true)`); return B.ev(`${Q("#notes")}.children.length`); };
+check("only what needs you pops up", await pops(5) === 0 && await pops(6) === 1, await B.ev(`${Q("#notes")}.innerText`)); await B.ev(`$("#notes").innerHTML = "", 1`);
+check("a line opens its topic", await tap("#coplog .copup [data-topgo]", "Search latency") && await has(".tph", "Search latency") && await has(".tpb", "Latency holds at 240 ms."), await text());
+await tap(V + "[data-back]"); check("off again", await tap(V + "[data-short]", "Show them in full") && await has(".tpb", "in the chat in full")); await tap("#copchat");
+check("…and whole again", await B.until(`${Q("#coplog")}.innerText.includes("a session finished") && !document.querySelector("#coplog .copup")`, 10000), await log());
+await B.ev(`${Q("#coplog")}.scrollTop = 0, 1`); await sleep(200); chatTop[0] = 0;
+await tap("#coptopicsb"); await tap(V + ".tpr"); await B.until(`!!${Q(V + ".tpm")}`, 8000);
 
 // back to the chat
 if (phone) {

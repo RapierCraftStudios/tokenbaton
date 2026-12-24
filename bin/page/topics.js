@@ -61,8 +61,11 @@ function list() {
     + (ts.length ? "" : `<div class="tpe">No topics yet. Each thing a copilot tracks for you becomes one, and what it says about it is kept there.</div>`)
     + (old.length ? `<button class="tpf" data-fold="done" aria-expanded="${done}">${done ? "▾" : "▸"} Done · ${old.length}</button>${done ? old.map(row).join("") : ""}` : "")
     + (lines.length ? `<button class="tpf" data-fold="asks" aria-expanded="${asks}">${asks ? "▾" : "▸"} Asks without a topic · ${lines.length}</button>${asks ? lines.slice().reverse().map(ask).join("") : ""}` : "")
-    + (L.unfiled ? `<button class="tpr off" data-top="${UNFILED}"><b>Not filed</b><small>${esc(age(L.unfiled.t))}</small><p>${esc(plain(L.unfiled.text))}</p></button>` : "");
+    + (L.unfiled ? `<button class="tpr off" data-top="${UNFILED}"><b>Not filed</b><small>${esc(age(L.unfiled.t))}</small><p>${esc(plain(L.unfiled.text))}</p></button>` : "") + prefs();
 }
+// how the chat shows automatic updates: one line each only once the filing was checked (the server holds it to that)
+const prefs = () => `<div class="tpe"><div>Automatic updates show in the chat ${L.short ? "as one line that opens their topic" : "in full"}.</div>${L.short || !L.unready
+  ? `<div class="tpa"><button class="btn" data-short="${L.short ? "" : 1}">${L.short ? "Show them in full" : "Show one line each"}</button></div>` : `<small>One line each comes when the filing is good enough: ${esc(L.unready)}.</small>`}</div>`;
 // one ledger line: your words, who has it, and your buttons
 function ask(x) {
   const open = akOpen(x);
@@ -230,6 +233,7 @@ el.addEventListener("click", async e => {
   if (d.send !== undefined) return send();
   if (d.move) return pick("Move to", id !== UNFILED, to => op({op: "move", msg: +d.move, id: to}, "Not moved"));
   if (d.pin !== undefined) return op({op: "pin", id, on: !!d.pin}, "Not changed");
+  if (d.short !== undefined) return op({op: "short", on: !!d.short}, "Not changed");
   if (d.apart) return op({op: "apart", id: d.apart}, "Not taken out");
   if (d.keep) return op({op: "keep", id: d.keep}, "Not changed");
   if (d.merge !== undefined) { const at = id; return pick(`Merge “${esc(named(T.title))}” into`, false, async to => { if (await op({op: "merge", id: at, into: to}, "Not merged") && id === at) go(to); }); }
