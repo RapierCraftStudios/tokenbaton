@@ -365,6 +365,43 @@ removes it. Nothing here may poll that PC over SSH: each command is an sshd, a P
   stays. A copilot reading a screen (`tmux capture-pane`, through its guard) gets Claude's dim next-prompt suggestion marked as not
   typed by the user. Tests: `tests/drafts/unit.mjs`, `tests/drafts/e2e.sh` (390 and 1440 px, browser on Legion), `tests/ghost-text.py`.
 
+## Wi-Fi watchdog
+
+`ops/wifi-watchdog/` brings a Linux box's Wi-Fi back after the card's firmware hangs (ath10k_pci, 2026-12-24: every connection
+dead until a reboot). A user timer checks every 15 s whether the default gateway answers a ping:
+
+- **60 s without an answer:** it logs it and reconnects once with `nmcli`: a plugged-in but unconnected cable first, then Wi-Fi.
+- **Still nothing 60 s later:** it reloads the `ath10k_pci` driver, at most once per 30 minutes (also across a reboot).
+- **Still down:** the next round waits 5 minutes, then 10, 20, 40 and 60. 30 minutes of a working network clears that.
+- **Wired first:** while a wired gateway answers, Wi-Fi is left alone. Wi-Fi switched off by hand (`nmcli radio wifi off`) stays off.
+- **baton:** what happened goes to the main copilot as one `POST /api/copilot` message, once the gateway has answered for 30 s (the
+  copilot can't answer without a network; unsent notes survive a reboot). baton labels it as not from the owner.
+
+It never reboots, ends a process or touches another service. Known limit: a gateway that ignores pings looks like an outage.
+
+Install (nothing is installed by default; needs NetworkManager, and user lingering to run with nobody logged in):
+
+```sh
+# 1. the script and its units (set WIFI_WATCHDOG_BATON in the service to your baton's address)
+install -Dm755 ops/wifi-watchdog/wifi-watchdog.py ~/.local/share/wifi-watchdog/wifi-watchdog.py
+install -Dm644 -t ~/.config/systemd/user ops/wifi-watchdog/wifi-watchdog.service ops/wifi-watchdog/wifi-watchdog.timer
+# 2. root: only the two driver commands (check the file first; it is for the user `dev`)
+sudo visudo -cf ops/wifi-watchdog/sudoers
+sudo install -o root -g root -m 0440 ops/wifi-watchdog/sudoers /etc/sudoers.d/wifi-watchdog
+# 3. start
+systemctl --user daemon-reload && systemctl --user enable --now wifi-watchdog.timer
+```
+
+The exact sudoers line:
+
+```
+dev ALL=(root) NOPASSWD: /usr/bin/modprobe -r ath10k_pci, /usr/bin/modprobe ath10k_pci
+```
+
+Without the rule it still reconnects, and reports that the reload was refused, unless another rule (such as `NOPASSWD: ALL`)
+already allows it. Look: `~/.local/share/wifi-watchdog/wifi-watchdog.py --dry-run`, `journalctl --user -u wifi-watchdog`.
+Remove: `systemctl --user disable --now wifi-watchdog.timer`, then delete the four installed files. Test: `tests/wifi-watchdog.py`.
+
 ## Who counts as the owner in baton
 
 Every session runs as your Unix user and can read baton's sign-in token, so the token alone can't tell you from an

@@ -1,0 +1,12 @@
+[Unit]
+Description=Wi-Fi watchdog: one check of the default gateway (tokenbaton ops/wifi-watchdog)
+
+[Service]
+Type=oneshot
+Environment=WIFI_WATCHDOG_BATON=http://100.105.62.23:7461
+Environment=WIFI_WATCHDOG_TOKEN_FILE=%h/.claude-accounts/board-web.token
+ExecStart=/usr/bin/python3 -I %h/.local/share/wifi-watchdog/wifi-watchdog.py
+# longer than every step's own time limit together: never cut between unloading the driver and loading it
+TimeoutStartSec=300
+# keeps "Starting/Finished" every 15 s out of the journal; the script logs what it does at notice level
+LogLevelMax=notice

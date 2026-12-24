@@ -1,0 +1,3 @@
+# /etc/sudoers.d/wifi-watchdog: lets the Wi-Fi watchdog reload the Wi-Fi driver. Exact commands, nothing else.
+# Source and install steps: tokenbaton README.md, "Wi-Fi watchdog". Mode 0440 root:root.
+dev ALL=(root) NOPASSWD: /usr/bin/modprobe -r ath10k_pci, /usr/bin/modprobe ath10k_pci
