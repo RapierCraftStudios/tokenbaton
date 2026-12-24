@@ -2,8 +2,8 @@
 """While the owner works in a session themselves, its copilot stays out of its decision (owner, 2026-12-24).
 
 What counts as the owner's input and what doesn't; a choice put while they are there is held (no tray item, no wake, the
-snapshot says 'owner is in this session'); 15 minutes after their last input it is raised, with one wake; the same decision
-is never raised twice, over any number of turn ends. No tmux (a name of its own that no server has), no copilot turn, no
+snapshot says 'owner is in this session'); 15 minutes after their last input it is raised, with one wake; an open decision
+is never raised twice, over any number of turn ends; once handled, the same words are a new one. No tmux (a name of its own that no server has), no copilot turn, no
 waiting: the clock is moved.                                                       python3 tests/owner-in-session.py"""
 import datetime, importlib.machinery, importlib.util, json, os, sys, tempfile, time, types
 
@@ -262,9 +262,11 @@ for i in range(3):
     got += wake(p)
 check("three more turn ends with the same decision: no wake", not got, got)
 check("…and the same item, not a new one", [x["id"] for x in tray(p)] == [i1], tray(p))
+later(1)
 bw.decisions_act("dismiss", i1)
-ended(p, Q)
-check("dismissed: not raised again either", not tray(p) and not wake(p))
+bw._choice_due[p] = time.time() + 20
+scan()
+check("dismissed: the turn end from before that doesn't bring it back", not tray(p) and not wake(p), tray(p))
 ended(p, "Which do you want?\n- **(a)** Blue.\n- **(b)** Green.")
 check("another decision of the session is raised", len(tray(p)) == 1 and sum("CHOICE FOR THE USER" in x for x in wake(p)) == 1)
 p2 = sess()
@@ -281,6 +283,67 @@ later(16 * MIN)
 scan()
 ls = wake(p)
 check("…then one item and one wake", len(tray(p)) == 1 and len(ls) == 1 and "CHOICE FOR THE USER" in ls[0], ls)
+
+# ── 6. handled, and then asked again in the same words: a new decision ──
+def answered(p, i):
+    bw.page_send(p, SESS[p], "(a), go.")
+    say(p, "user", "(a), go.")
+
+
+def retracted(p, i):
+    check("  the copilot retracts it", bw.dec_retract(i, "settled")[0] == i)
+
+
+ask_n = [0]
+
+
+def asked(p, i):
+    """the copilot asks the user about it: the same decision, open as a question until that is settled"""
+    ask_n[0] += 1
+    q = f"q{ask_n[0]}"
+    later(1)
+    bw.cop_questions_add(bw.cop_ask({"id": q, "title": "Ship now?", "options": ["Ship now", "Monday"], "to": p}, {}), "turn")
+    scan()
+    check("  the copilot's question replaces it", bw.ds().get(i)["how"] == "asked", bw.ds().get(i))
+    ended(p, Q)
+    check("  a turn end while that question is open: nothing", not tray(p) and not wake(p), tray(p))
+    later(1)
+    bw.cop_question_close(next(a["ref"] for a in bw.ds().pending(kind="ask", session=p)), "dismissed")
+    scan()
+    check("  nor does the same turn end after it is settled", not tray(p) and not wake(p), tray(p))
+
+
+for name, do, there in (("answered in the session", answered, True), ("dismissed", lambda p, i: bw.decisions_act("dismiss", i), False),
+                        ("retracted", retracted, False), ("asked by the copilot and settled", asked, False)):
+    p = sess()
+    ended(p, Q)
+    i1 = tray(p)[0]["id"]
+    wake(p)
+    later(5)
+    do(p, i1)
+    ended(p, Q, **({"words": "(a), go."} if there else {}))
+    if there:
+        scan()
+        check(f"{name}, asked again while the owner is there: held", not tray(p) and not wake(p) and p in bw.choices_held(), tray(p))
+        later(15 * MIN + 1)
+        scan()
+    its, ls = tray(p), wake(p)
+    check(f"{name}, asked again: a new item and one wake", len(its) == 1 and its[0]["id"] != i1 and sum("CHOICE FOR THE USER" in x for x in ls) == 1, (its, ls))
+    i2, got = its[0]["id"] if its else "", []
+    for i in range(2):
+        later(2 * MIN)
+        ended(p, f"Pass {i}.\n\n" + Q)
+        got += wake(p)
+    check("…and its repeats add nothing", not got and [x["id"] for x in tray(p)] == [i2], (got, tray(p)))
+
+# the owner replied and the session asked again before one scan saw either
+p = sess()
+ended(p, Q)
+wake(p)
+say(p, "user", "(b).")
+ended(p, Q, words="and now?")
+scan()
+check("a reply and the next ask within one scan: raised as new", len(tray(p)) == 1 and sum("CHOICE FOR THE USER" in x for x in wake(p)) == 1, tray(p))
 
 print(f"\n{'all passed' if not fails else str(fails) + ' FAILED'}")
 sys.exit(1 if fails else 0)

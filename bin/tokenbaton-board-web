@@ -9952,8 +9952,8 @@ def dec_sweep(ss, now=None):
 # by standing approval), a copilot asks the user about that session ("ask" with "to") or retracts it, the owner dismisses
 # it, the session puts another choice, or the session is gone.
 # While the owner is in the session (owner_in) a new choice is held: no item, no wake. Still open when they have been away
-# for 15 minutes, it is raised then. A choice wakes a copilot once ("told"), and the same words of the same session are
-# never raised again. ──
+# for 15 minutes, it is raised then. A choice wakes a copilot once ("told"): turn ends that repeat it while it is open add
+# nothing. Once it was handled (answered, asked and settled, dismissed, retracted), the same words are a new decision. ──
 CHOICE_READ_S = 20              # s after a turn end in which its final message may still be on its way to the transcript
 CHOICE_GONE_S = 600             # s without a pane for its session (a tmux restart resumes them in new ones) before it expires
 CHOICE_SKIP = re.compile(r"\s*(?:<(?:task-notification|cross-session-message|system-reminder)\b|FROM SESSION |BATON LEDGER: )")
@@ -9975,7 +9975,7 @@ def choice_final(items):
 
 
 def choice_reply(pid, items, t):
-    """the owner's first words to the session after time t, or ''"""
+    """the owner's first message to the session after time t, or None"""
     auto = None
     for it in items:
         if it["k"] != "you" or it["ts"] <= t or NOISE_RE.match(it["t"]) or CHOICE_SKIP.match(it["t"]):
@@ -9983,8 +9983,8 @@ def choice_reply(pid, items, t):
         if auto is None:
             auto = [x["q"] for x in cop_tasks() if x.get("by") and x.get("to") == pid and x["t"] >= t - TASK_SLACK]
         if not any(task_text_match(q, it["t"]) for q in auto):
-            return it["t"]
-    return ""
+            return it
+    return None
 
 
 def choice_asked(pid, t):
@@ -10009,12 +10009,22 @@ def choice_words(b):
     return re.sub(r"\W+", " ", " ".join([str(b.get("q") or "")] + [str(t) for _, t in b.get("options") or []])).strip().lower()
 
 
-def choice_was(sid, c):
-    """this session's earlier item for the same decision, or None. One that closed before any copilot was told doesn't count
-    (the owner talked about it, and the session puts it again), unless they dismissed it or a copilot took it over"""
+def choice_open_at(x, t):
+    """was the decision of this item still open at time t? One a copilot asked the user is open as long as its question is"""
+    if x["status"] == "pending":
+        return True
+    if x["how"] == "asked" and any(a["kind"] == "ask" and a["session"] == x["session"] and
+                                   (a["status"] == "pending" or (a["decided_at"] or 0) >= t) for a in ds().recent(x["raised_at"])):
+        return True
+    return (x["body"].get("replied") or x["decided_at"] or 0) >= t
+
+
+def choice_was(sid, c, t):
+    """this session's item for the same decision that was still open when it was put (again) at time t, or None: once
+    handled, the same words are a new decision"""
     w = choice_words(c)
     return next((x for x in reversed(ds().recent(0, kind="choice")) if x["body"].get("sid") == sid and choice_words(x["body"]) == w
-                 and (x["status"] in ("pending", "dismissed", "retracted") or x["decided_by"] == "copilot" or x["body"].get("told", 1))), None)
+                 and choice_open_at(x, t)), None)
 
 
 def choices_held():
@@ -10023,14 +10033,14 @@ def choices_held():
 
 
 def choice_repeats(e):
-    """a turn end that would only bring a choice up again: the owner is in the session, or its copilot heard it before"""
+    """a turn end that would only bring a choice up again: the owner is in the session, or its copilot heard of it and it is still open"""
     ts, text = last_said_item(e["id"], e["t"])
     c = ownerchoice.find(text) if text else None
     if not c:
         return False
     if owner_in(e["id"]):
         return True
-    x = choice_was(session_id_for(e["id"]), mask_obj(c)) if e["kind"] == "move" else None
+    x = choice_was(session_id_for(e["id"]), mask_obj(c), ts) if e["kind"] == "move" else None
     return bool(x) and bool(x["body"].get("told", 1))
 
 
@@ -10070,7 +10080,7 @@ def choice_look(pid, now):
     if not c or choice_asked(pid, t):
         return False
     c = mask_obj(c)
-    if choice_was(sid, c):
+    if choice_was(sid, c, t):
         return False
     e = meta_load()["panes"].get(pid, {})
     s = next((x for x in sessions_last() if x.id == pid), None)
@@ -10103,7 +10113,7 @@ def choice_held_sync(ss, now):
         if not over and (owner_in(pid, now) or here != sid and sid not in at):
             continue
         _choice_held.pop(sid, None)
-        if not over and not choice_was(sid, h["c"]):
+        if not over and not choice_was(sid, h["c"], h["t"]):
             choice_raise(sid, h, now)
         owner_save()
 
@@ -10147,9 +10157,10 @@ def choice_sync(ss, now):
             dec_note(x["id"], "superseded", by="copilot", how="asked", reason=f"now the question {a['ref']}")
             continue
         path = transcript_path(sid)
-        r = choice_reply(pid, task_turns(path), t) if path else ""
-        if r:
-            dec_note(x["id"], "resolved", by="owner", how="in the session", answer=ownerchoice.cut(r, 200))
+        r = choice_reply(pid, task_turns(path), t) if path else None
+        if r:                                          # when they replied, not when it was seen: the session may have asked again since
+            ds().update_body(x["id"], {**x["body"], "replied": r["ts"]})
+            dec_note(x["id"], "resolved", by="owner", how="in the session", answer=ownerchoice.cut(r["t"], 200))
 
 
 def choice_scan(ss, new, now=None):
