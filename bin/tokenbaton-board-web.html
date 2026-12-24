@@ -2592,7 +2592,7 @@ function ptOpen(kind, target, o = {}) {
   return {id, tab: t};
 }
 document.addEventListener("pointerdown", e => {
-  const t = e.target.closest?.(".dqb, .card .btn, .cacts .btn, .decb, .deca .btn, .dqt button"); if (!t || t.disabled || t.closest(".dq.locked")) return;
+  const t = e.target.closest?.(".dqb, .card .btn, .cacts .btn, .decb, .deca .btn, .dech .btn, .dect .btn, .dqt button"); if (!t || t.disabled || t.closest(".dq.locked")) return;
   t.classList.add("tap"); setTimeout(() => t.classList.remove("tap"), 700);
 }, {passive: true, capture: true});
 // the on-screen keyboard: the panel follows the visible part of the screen (visualViewport), so the input box, send and
@@ -4643,6 +4643,26 @@ function decHTML(mode) {
   if (later.length) h += `<div class="declater"><button class="lnk" data-dec="later" title="Snoozed items come back by themselves">${DEC.later ? "hide" : "show"} snoozed · ${later.length}</button></div>` + (DEC.later ? later.map(x => decItemHTML(x, true)).join("") : "");
   return h;
 }
+// a press on a tray button counts even if the tray changes under it: a tray isn't redrawn between press and click (the click
+// would have no button left to land on), and a button that moved meanwhile is still the one pressed. What was on show at the
+// press is kept (sig), so that a late click never acts on something you didn't see
+const decSig = x => JSON.stringify([x.title, x.question, x.what, x.about, x.options, x.rec, x.recommend, x.card?.text, x.card?.prompt, !!x.retired]);
+function decUnpress(p) { if (p && DEC.press === p) { DEC.press = null; if (p.late) decDraw(); } }
+document.addEventListener("pointerdown", e => {
+  if (!e.isPrimary || e.button) return;
+  const b = e.target.closest?.(".decbox :is(button, summary)"), old = DEC.press;
+  if (!b) return decUnpress(old);
+  DEC.press = {b, x: e.clientX, y: e.clientY, t: Date.now(), late: !!old?.late, sig: new Map(decItems().map(x => [x.id, decSig(x)]))};
+}, {passive: true, capture: true});
+document.addEventListener("pointerup", () => { const p = DEC.press; if (p) setTimeout(() => decUnpress(p), 400); }, {passive: true, capture: true});     // let go elsewhere: no click comes
+document.addEventListener("pointercancel", () => decUnpress(DEC.press), {passive: true, capture: true});     // it was a scroll
+document.addEventListener("click", e => {
+  const p = DEC.press; if (!p || !e.isTrusted) return;
+  DEC.press = null; DEC.clicked = p;
+  setTimeout(() => { if (DEC.clicked === p) DEC.clicked = null; if (p.late) decDraw(); });
+  if (e.detail && !p.b.contains(e.target) && p.b.isConnected && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 12) { e.stopImmediatePropagation(); e.preventDefault();
+    p.b.dispatchEvent(new PointerEvent("click", {bubbles: true, cancelable: true, view: window, clientX: e.clientX, clientY: e.clientY, detail: e.detail, pointerType: e.pointerType})); }
+}, true);
 function decDraw() {
   copSwDraw();
   const d = D.decisions, b = $("#decbtn");
@@ -4663,7 +4683,9 @@ function decDraw() {
   if (!T.length) return;
   const key = JSON.stringify(d || 0) + "|" + DEC.v + "|" + COP.v + "|" + (now / 60 | 0) + "|" + narrow(), H = {};     // ages move once a minute; COP.v: a chat card changed
   for (const [el, mode] of T) {
-    if (el._k === key + mode) continue; el._k = key + mode;
+    if (el._k === key + mode) continue;
+    if (DEC.press && el.contains(DEC.press.b) && Date.now() - DEC.press.t < 10000) { DEC.press.late = true; continue; }     // drawn once the click has run
+    el._k = key + mode;
     const ae = document.activeElement, keep = ae && el.contains(ae) && ae.matches?.("[data-dec-txt],[data-dec-ed]") ? {id: ae.closest(".deci")?.dataset.id, sel: ae.matches("[data-dec-ed]") ? `[data-dec-ed="${ae.dataset.decEd}"]` : "[data-dec-txt]", s: ae.selectionStart, e: ae.selectionEnd} : null;
     const kept = ae && el.contains(ae) && ae.matches(".deci") ? ae.dataset.id : null;      // a label's jump put focus on the item itself
     el.innerHTML = H[mode] ??= decHTML(mode);
@@ -4802,8 +4824,9 @@ async function decSave(x, row) {
   catch (e) { toast(e.message, true); }
   DEC.v++; decDraw();
 }
-async function decApproveAll() {
-  const L = decItems().filter(x => !x.retired && !DEC.edit.has(x.id)), ap = L.filter(x => x.kind === "approval" && x.batch && !x.blocked && !x.waiting && !x.failed), qs = L.filter(x => x.kind === "question" && askRec(x) >= 0);
+async function decApproveAll(sig) {          // sig: what was on show when it was pressed, if the tray changed since: only that
+  const seen = x => !sig || sig.get(x.id) === decSig(x) || [...sig.keys()].some(k => k.startsWith("l:") && labItem(...k.split(":").slice(1).map(Number))?.id === x.id);     // l: this page's stand-in, the server's own item by now
+  const L = decItems().filter(x => !x.retired && !DEC.edit.has(x.id) && seen(x)), ap = L.filter(x => x.kind === "approval" && x.batch && !x.blocked && !x.waiting && !x.failed), qs = L.filter(x => x.kind === "question" && askRec(x) >= 0);
   if (!ap.length && !qs.length) return;
   [...ap, ...qs].forEach(x => DEC.gone.set(x.id, Date.now())); DEC.v++; decDraw();          // all gone in the click's frame
   // this page's own items (a reply the server doesn't hold yet): that reply's own approve-all, one batch per reply
@@ -4841,8 +4864,10 @@ document.addEventListener("click", e => {
   if (act === "close") return decSheet(false);
   if (act === "fold") { if (narrow()) return; WAIT.open = !WAIT.open; localStorage.setItem("baton.waitopen", JSON.stringify(WAIT.open)); DEC.v++; return decDraw(); }
   if (act === "later") { DEC.later = !DEC.later; DEC.v++; return decDraw(); }
-  if (act === "all") return decApproveAll();
+  const late = DEC.clicked?.late && DEC.clicked.sig;
+  if (act === "all") return decApproveAll(late);
   if (act === "x" && x) { DEC.x.has(x.id) ? DEC.x.delete(x.id) : DEC.x.add(x.id); return; }        // the <details> toggles itself
+  if (late && row && late.has(row.dataset.id) && (!x || decSig(x) !== late.get(row.dataset.id))) return toast("That changed while you pressed it, so nothing was done", true);
   if (!x || DEC.gone.has(x.id) && act !== "unsnooze" || x.retired) return;      // just snoozed: its mark is still there, and Unsnooze works
   // double-tap guard, per item (2026-12-15: one global hold dropped a quick action on a different card). A repeat tap on
   // the same item within 500 ms is ignored, so a double tap never answers or approves twice. An item that answers leaves
