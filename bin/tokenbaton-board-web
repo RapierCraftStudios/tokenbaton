@@ -348,7 +348,7 @@ def origin_is_session():
 # What puts text or keys into a session. Only the owner's browser may ask for these (owner, q27, 2026-12-24): a session that
 # called them typed as if it were the owner, and could answer another session's prompt. Sessions write with tokenbaton-msg.
 # baton's own paths (cards that run by themselves, held sends, goals, the ledger) call the functions, not these routes.
-TYPING = {"/api/send", "/api/draft", "/api/key", "/api/input", "/api/sendq/now", "/api/sendq/cancel", "/api/copilot/batch", "/api/goal/act", "/api/msg"}
+TYPING = {"/api/send", "/api/draft", "/api/key", "/api/input", "/api/sendq/now", "/api/sendq/cancel", "/api/copilot/batch", "/api/goal/act", "/api/msg", "/api/topic"}
 
 
 def typing_refused(o, path):
@@ -1458,7 +1458,7 @@ def _body_build():
             "coptasks": cop_tasks_public(), "ws": ws_stamp(),
             "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(), "ghts": ght_stamp(),
             "watches": watches_public(), "trackers": trackers_public(), "asks": asks_public(), "decisions": decisions_public(), "dstore": dec_stamp(),
-            "copilots": pcop_public()}
+            "copilots": pcop_public(), "topics": TOPICS.ver}
     strs = {k: _sec_json(k, v) for k, v in live.items()}
     head = strs.pop("now")
     if strs != _rest_was[0] or frag != _rest_was[1]:
@@ -10973,7 +10973,7 @@ def cop_run_stream(r, after, write):
 # ── what the copilot did: built by baton from what it actually sent and ran, never from the copilot's own text ──
 COP_ACT_F = os.path.join(COP_DIR, "activity.jsonl")
 SECTION_RE = re.compile(r"^(BATON SNAPSHOT|OPEN TASKS|SESSIONS|TABS|FOCUSED SESSION|COPILOT MEMORY|PROJECT MEMORY|STANDING APPROVALS|"
-                        r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|DECISION CHANGES|WORKSTREAMS|ACTIVE WATCHES|ACTIVE TRACKERS|TOPICS|OWNER ASKS|COPILOT MESSAGES|OTHER COPILOTS)\b")
+                        r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|DECISION CHANGES|WORKSTREAMS|ACTIVE WATCHES|ACTIVE TRACKERS|TOPICS|TOPIC THREAD|OWNER ASKS|COPILOT MESSAGES|OTHER COPILOTS)\b")
 
 
 def cop_sections(prompt):
@@ -12431,8 +12431,10 @@ def cop_pick():
         return ""
 
 
-def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since=""):
-    """one user turn, maybe with a few read rounds; emit(dict) streams events to the page"""
+def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="", topic=""):
+    """one user turn, maybe with a few read rounds; emit(dict) streams events to the page. topic: the one it was written in"""
+    if topic:
+        since = "\n\n".join(x for x in (since, topic_note(topic)) if x)
     msg, answers = cop_answers_once(msg)
     msg = msg or "(that answer was already delivered: nothing new)"
     st = cop_state()
@@ -12614,7 +12616,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         ask_notes = []
         print("asks:", ex, file=sys.stderr, flush=True)
     topic_apply(marked)
-    topic_file(rec, marked, msg)
+    topic_file(rec, marked, msg, topic)
     hop = max([0] + [int(h) for h in re.findall(r"\(hop (\d+)", msg)])
     cop_notes = pcop_apply(full, hop)              # open / close / message: applied at once (they touch no session)
     msg_ids = re.findall(r"^message ([0-9a-f]{8}) to ", "\n".join(cop_notes), re.M)   # their delivery records' ids
@@ -18332,13 +18334,13 @@ def topic_apply(text):
             _topic_fails.setdefault(cop_key(), []).append(f"- FAILED: topic {str(a.get('id'))[:20]} not updated: {str(ex)[:160]}")
 
 
-def topic_file(rec, text, msg):
-    """a finished turn, filed"""
+def topic_file(rec, text, msg, thread=""):
+    """a finished turn, filed. thread: the topic the owner wrote in"""
     try:
         wake = bool(rec.get("wake"))
         words = "" if wake else "\n".join(l for l in msg.split("\n") if not ANSWER_ANY.search(l)).strip()
         TOPICS.file(rec["id"], topics.entries(
-            text, topic_resolve, topic_info, cop_key(), wake, words, "session" if origin_is_session() else "you",
+            text, topic_resolve, topic_info, cop_key(), wake, words, "session" if origin_is_session() else "you", thread,
             links=topic_links(getattr(_cop_tls, "wake_evs", None)) if wake else (),
             qid=lambda q: pcop_id(re.sub(r"[^A-Za-z0-9_-]", "", str(q or ""))[:16] or "q")))
     except Exception as ex:                        # noqa: BLE001
@@ -18350,6 +18352,87 @@ def topic_answer(qid, ans):
         TOPICS.answer(qid, ans)
     except Exception as ex:                        # noqa: BLE001
         print("topics:", repr(ex), file=sys.stderr, flush=True)
+
+
+def topic_real(tid):
+    """tid as the topic it shows in, or ValueError"""
+    if not tid or tid not in TOPICS.all() and not any(k["id"] == tid for k in trackers()["trackers"]):
+        raise ValueError("no such topic")
+    return TOPICS.root(tid)
+
+
+def topic_note(tid):
+    """what the copilot is told about the topic the owner is writing in"""
+    try:
+        return topics.note(tid, TOPICS.all().get(tid) or {}, topic_info(tid)[0], TOPICS.decided(tid, 5), TOPICS.thread(TOPICS.under(tid), n=6)[0])
+    except Exception as ex:                        # noqa: BLE001
+        print("topics:", repr(ex), file=sys.stderr, flush=True)
+        return ""
+
+
+TOPIC_ST = ("blocked", "failed", "waiting", "on track", "done")
+
+
+def topic_rows():
+    """[(topic, the ids that show in it, their trackers)] for every topic there is"""
+    tops, ks, by = TOPICS.all(), {k["id"]: k for k in trackers_public()}, {}
+    for i in [*ks, *(i for i in tops if i not in ks)]:
+        by.setdefault(TOPICS.root(i, tops), []).append(i)
+    return tops, [(r, ids, [ks[i] for i in ids if i in ks]) for r, ids in by.items()]
+
+
+def topic_head(r, ids, trk, tops, open_q):
+    """what the list and a thread's top both show of a topic"""
+    rec, live = tops.get(r) or {}, [k for k in trk if k["status"] not in TRACK_CLOSED]
+    title, cop = topic_info(r)
+    qs = [q for q, t in open_q.items() if t in ids]
+    st = min((k["status"] for k in live or trk), key=lambda s: TOPIC_ST.index(s) if s in TOPIC_ST else 9, default="")
+    return {"id": r, "title": rec.get("name") or title or r, "cop": cop, "status": st, "live": bool(live), "qs": qs,
+            "need": bool(qs) or any(k.get("astate") == "needs" for k in live), "now": rec.get("now", ""), "open": rec.get("open", "")}
+
+
+def topic_open_q():
+    return TOPICS.asked([q["id"] for q in cop_questions() if q.get("state") == "open"])
+
+
+def topics_public():
+    """GET /api/topics: every topic with its last line, how many messages wait unread, and the ledger lines that have none"""
+    (tops, rows), open_q, last, new = topic_rows(), topic_open_q(), TOPICS.last(), TOPICS.new()
+    out = []
+    for r, ids, trk in rows:
+        m = max((last[i] for i in ids if i in last), key=lambda m: m["id"], default=None)
+        out.append({**topic_head(r, ids, trk, tops, open_q), "new": sum(new.get(i, 0) for i in ids), "t": m["t"] if m else max((k.get("upd") or 0 for k in trk), default=0),
+                    "last": {"kind": m["kind"], "text": topics.say(m["text"], 160)} if m else None})
+    un, held = last.get(""), {k.get("ask") for _, _, trk in rows for k in trk}
+    asks = [x for x in asks_public().get("lines", []) if x["state"] in askstore.OPEN and x["id"] not in held]
+    return {"topics": out, "unfiled": {"t": un["t"], "text": topics.say(un["text"], 160)} if un else None, "asks": asks[-80:]}
+
+
+def topic_public(tid, before=0):
+    """GET /api/topic?id=: one topic's thread ('' : what isn't filed)"""
+    if not tid:
+        msgs, more = TOPICS.thread([""], before)
+        return {"id": "", "title": "Not filed", "cop": "", "msgs": msgs, "more": more, "trk": [], "asks": [], "decided": []}
+    tid = topic_real(tid)
+    tops, rows = topic_rows()
+    ids, trk = next((ids, trk) for r, ids, trk in rows if r == tid)
+    msgs, more = TOPICS.thread(ids, before)
+    held = {k.get("ask") for k in trk}
+    return {**topic_head(tid, ids, trk, tops, topic_open_q()), "msgs": msgs, "more": more, "trk": trk, "decided": TOPICS.decided(tid),
+            "asks": [x for x in asks_public().get("lines", []) if x["id"] in held]}
+
+
+def topic_op(req):
+    """POST /api/topic, the owner's own: seen, or move a message to another topic"""
+    op, tid = str(req.get("op") or ""), str(req.get("id") or "")
+    if op == "seen":
+        TOPICS.see(topic_real(tid))
+    elif op == "move":
+        to = topic_real(tid) if tid else ""
+        TOPICS.move(int(req.get("msg") or 0), to, *(topic_info(to) if to else ()))
+    else:
+        raise ValueError("op must be seen or move")
+    return {"ok": True}
 
 
 def topics_section(only, seen, nxt):
@@ -20228,7 +20311,7 @@ class H(BaseHTTPRequestHandler):
             pv = (q.get("pv") or [""])[0]
             return self.static(os.path.join(HERE, "tokenbaton-board-web.html"), "text/html; charset=utf-8", extra=ISOLATED,
                                cache="private, max-age=86400, immutable" if pv and pv == ui_version() else "no-cache")
-        if u.path in ("/page/usage.js", "/page/mainlist.js", "/page/work.js", "/page/menus.js", "/page/owner.js", "/page/fill.js", "/page/messages.js", "/page/shelf.js"):   # each loaded when it is first used
+        if u.path in ("/page/usage.js", "/page/mainlist.js", "/page/work.js", "/page/menus.js", "/page/owner.js", "/page/fill.js", "/page/messages.js", "/page/shelf.js", "/page/topics.js"):   # each loaded when it is first used
             return self.static(os.path.join(HERE, "page", os.path.basename(u.path)), "text/javascript", extra=ISOLATED)
         if u.path == "/voice/missing":                     # voice files not fetched yet (?retry=1: fetch them now)
             return self.json(voice_status(retry=(q.get("retry") or [""])[0] == "1"))
@@ -20238,6 +20321,14 @@ class H(BaseHTTPRequestHandler):
             return self.sketch_file(u.path)
         if u.path == "/api/msgs":                       # what sessions wrote to each other (page/messages.js)
             return self.json(HUB.public())
+        if u.path == "/api/topics":                     # the copilot panel's Topics list and a thread (page/topics.js)
+            return self.json(topics_public())
+        if u.path == "/api/topic":
+            try:
+                b = (q.get("before") or ["0"])[0]
+                return self.json(topic_public((q.get("id") or [""])[0], int(b) if b.isdigit() else 0))
+            except ValueError as ex:
+                return self.json({"error": str(ex)}, 404)
         if u.path == "/api/sketches":
             return self.json({"sketches": sketch_list(), "stamp": sketch_stamp()})
         if u.path == "/api/sketch":
@@ -20530,6 +20621,10 @@ class H(BaseHTTPRequestHandler):
         msg = str(req.get("msg", "")).strip()
         if not msg:
             return self.json({"error": "empty message"}, 400)
+        try:
+            topic = topic_real(str(req["topic"])) if req.get("topic") else ""
+        except ValueError as ex:
+            return self.json({"error": str(ex)}, 400)
         org = req_origin() or {"owner": True}
         if not org.get("owner"):                 # not the owner's browser: labelled, fenced, never the owner's words
             msg = origin_wrap(msg, org)
@@ -20564,7 +20659,7 @@ class H(BaseHTTPRequestHandler):
                         raise BatonStopping()
                     tabs = req.get("tabs") if isinstance(req.get("tabs"), list) else None
                     cop_turn(msg, str(req.get("focus", "")), [str(x) for x in req.get("tiles", [])][:12], emit, tabs,
-                             images=[str(x) for x in req.get("images", []) if isinstance(x, str)][:8], since=auto_since())
+                             images=[str(x) for x in req.get("images", []) if isinstance(x, str)][:8], since=auto_since(), topic=topic)
                 except TurnStopped:
                     emit({"t": "error", "text": "stopped", "stopped": True})
                 except ValueError as e:
@@ -20961,7 +21056,7 @@ class H(BaseHTTPRequestHandler):
                                       "/api/watch", "/api/watch/result", "/api/watch/cancel", "/api/watch/approve",
                                       "/api/copilot/aa/settings", "/api/copilot/aa/check", "/api/copilot/aa/log", "/api/copilot/aa/learned",
                                       "/api/copilot/aa/claim", "/api/copilot/question", "/api/tracker/untrack", "/api/asks",
-                                      "/api/decisions", "/api/copilot/project", "/api/dec/guard", "/api/msg"):
+                                      "/api/decisions", "/api/copilot/project", "/api/dec/guard", "/api/msg", "/api/topic"):
             if not test_may(str(req.get("id", ""))):
                 return self.json({"error": "test instance: only sessions this test created"}, 403)
         if path == "/api/copilot":
@@ -20987,6 +21082,8 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"ok": True, "name": n, "memories": mem_list()})
             if path == "/api/msg":                        # the Messages view: pause, resume, close, more; again or drop a stuck one
                 return self.json(HUB.owner(str(req.get("op") or ""), req.get("thread"), req.get("mid") or 0))
+            if path == "/api/topic":
+                return self.json(topic_op(req))
             if path == "/api/copilot/memory/delete":
                 mem_delete(str(req.get("name", "")))
                 cop_log(ev="memory-delete", name=mem_slug(req.get("name", "")))
@@ -21397,7 +21494,7 @@ def https_url():
 def ui_version():
     """changes whenever the page or this server changes on disk"""
     try:
-        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web", "tokenbaton-delta", "page/usage.js", "page/mainlist.js", "page/shelf.js", "page/work.js", "page/menus.js", "page/owner.js", "page/fill.js",
+        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web", "tokenbaton-delta", "page/usage.js", "page/mainlist.js", "page/shelf.js", "page/work.js", "page/menus.js", "page/owner.js", "page/fill.js", "page/topics.js",
                                                                                    "voice/voice.js", "voice/vocab.js", "voice/keys.js", "voice/cache.js", "voice/stt-worker.js", "voice/stream-worker.js",
                                                                                    "voice/capture-worklet.js", "voice/models.json")) * 1000)
     except OSError:

@@ -16,7 +16,7 @@ const slots = n => [...Array(n)].map((_, i) => ({pin: "%" + (i + 1), cur: "%" + 
 const tab = (id, x = {}) => ({id, name: id, kind: "manual", layout: "auto", slots: [], focus: 0, max: null, ...x});
 function page({tabs = [tab("a")], panels = {}, arts = [], phone = false} = {}) {
   const calls = [], stack = [null], dom = new Set();
-  const ctx = {ws: {mode: "term", tabs, tab: tabs[0].id, panels}, ART: {list: arts}, PT: {kinds: {web: {title: s => s.title || "page"}, gh: {title: s => s.target}, decisions: {title: () => "Decisions"}, sketch: {title: s => s.title}}},
+  const ctx = {ws: {mode: "term", tabs, tab: tabs[0].id, panels}, ART: {list: arts}, TP: {m: null}, PT: {kinds: {web: {title: s => s.title || "page"}, gh: {title: s => s.target}, decisions: {title: () => "Decisions"}, sketch: {title: s => s.title}}},
     phone: () => phone, POP: null, popdId: () => false, age: t => t ? "t" + t : "", saveWs() {}, render() {}, renderSoon() {}, toast: m => calls.push(["toast", m]), assign() {}, isAuto: () => true,
     ptOpen: (k, target, o) => calls.push(["open", target, o.tabObj.id, o.init]), switchTab: id => { ctx.ws.tab = id; }, setMode: m => { ctx.ws.mode = m; },
     webSheet: u => { if (u) { dom.add("#webfull"); ctx.api.sheetIn(2); calls.push(["sheet", u]); } else if (dom.delete("#webfull")) ctx.api.sheetOut(2); },
@@ -73,6 +73,11 @@ test("Back closes a page and nothing else; ✕ leaves no step behind", () => {
   p.ctx.history.back(); assert.ok(!p.dom.size && !p.ctx.other); assert.deepEqual(p.stack.at(-1), {m: 1});
   p.ctx.webSheet("/a"); p.ctx.webSheet(null); assert.ok(!p.ctx.other, "✕'s own step doesn't close the session"); assert.equal(p.stack.length, 2);
   p.ctx.history.back(); assert.ok(p.ctx.other, "the next Back is the session's");
+});
+test("Topics open: Back is its own, after a page over it", () => {
+  const p = page({phone: true}); let n = 0; p.ctx.TP.m = {back: () => ++n < 2}; p.ctx.webSheet("/a");
+  p.ctx.history.back(); assert.equal(n, 0); assert.ok(!p.dom.size);
+  p.stack.push({m: 4}); p.ctx.history.back(); assert.ok(n === 1 && !p.ctx.other); p.stack.push({m: 1}); p.ctx.history.back(); assert.ok(p.ctx.other, "not open: the session's");
 });
 test("a GitHub view over a page: Back closes the view, then the page", () => {
   const p = page({phone: true}); p.ctx.webSheet("/a"); p.ctx.ghSheet("x");

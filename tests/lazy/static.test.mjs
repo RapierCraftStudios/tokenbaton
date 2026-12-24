@@ -10,7 +10,7 @@ const html = read("tokenbaton-board-web.html"), server = read("tokenbaton-board-
 const names = js => [...js.matchAll(/^(?:export )?(?:async )?(?:function|const|let) (\w+)/gm)].map(m => m[1]);
 
 test("each file parses, is served, and a change to it counts as a new version", () => {
-  for (const f of ["work", "menus", "owner"]) {
+  for (const f of ["work", "menus", "owner", "topics"]) {
     new vm.Script(read(`page/${f}.js`).replace(/^export /gm, ""));
     assert.match(server, new RegExp(`if u\\.path in \\([^)]*"/page/${f}\\.js"`)); assert.ok(server.slice(server.indexOf("def ui_version")).slice(0, 900).includes(`"page/${f}.js"`), f);
   }

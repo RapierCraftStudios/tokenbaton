@@ -25,6 +25,82 @@ check("no marker, whole or half, was on the page at any moment", !(await B.ev(`S
 check("the brief block makes no card, the question still does", !t.includes("240 ms at the 95th") && await B.until(`decItems().some(x => x.kind === "question" && /Ship the cache/.test(x.title))`, 15000), await B.ev(`decItems().map(x => [x.kind, x.title])`));
 await open();
 check("after a reload the reply is there without markers", await B.until(`document.getElementById("coplog").innerText.includes("Search is at 240 ms")`, 15000) && !/\[\[t:/.test((await log()).replace(/\[text:[^\]]*\]/g, "")), (await log()).slice(-300));
+
+// ── the list and a thread ──
+const n = p => B.requests.filter(r => r.endsWith(p)).length, Q = s => `document.querySelector(${JSON.stringify(s)})`, V = "#coptopics ";
+const tap = async (s, text = "") => {            // a real click or tap on what is really on top there
+  const at = `[...document.querySelectorAll(${JSON.stringify(s)})].find(e => e.offsetParent && !e.disabled && (!${JSON.stringify(text)} || e.textContent.includes(${JSON.stringify(text)})))`;
+  if (!await B.until(`!!${at}`, 8000)) return false;
+  const p = await B.ev(`(() => { const e = ${at}; if (!e) return null; e.scrollIntoView({block: "nearest"}); const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; return e.contains(document.elementFromPoint(x, y)) ? {x, y} : null; })()`);
+  if (!p) return false;
+  if (phone) { await B.cdp("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [p]}); await B.cdp("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []}); }
+  else for (const type of ["mousePressed", "mouseReleased"]) await B.cdp("Input.dispatchMouseEvent", {type, ...p, button: "left", clickCount: 1});
+  await sleep(250); return true;
+};
+const text = (s = "") => B.ev(`${Q(V + s)}?.innerText || ""`), has = (s, t, ms = 10000) => B.until(`(${Q(V + s)}?.innerText || "").includes(${JSON.stringify(t)})`, ms);
+const type = async t => { await B.ev(`${Q(V + "textarea")}.focus(), 1`); await B.cdp("Input.insertText", {text: t}); };
+const reply = t => `[text:${Buffer.from(t).toString("base64")}]`;
+const fits = () => B.ev(`(() => { const p = ${Q("#coptopics")}, r = p.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight && p.scrollWidth <= p.clientWidth && ${Q(V + ".tpb")}.scrollWidth <= ${Q(V + ".tpb")}.clientWidth && document.documentElement.scrollWidth <= innerWidth; })()`);
+const big = () => B.ev(`[...document.querySelectorAll("#coptopics button, .roomnav button")].filter(e => e.offsetParent && (e.offsetHeight < 40 || e.offsetWidth < 40)).map(e => [e.textContent.slice(0, 20), e.offsetWidth, e.offsetHeight])`);
+check("nothing of Topics loads with the page", !n("/page/topics.js") && !n("/api/topics"));
+await B.ev(`${Q("#coplog")}.scrollTop = 0, 1`); await sleep(200);
+const chatTop = await B.ev(`[${Q("#coplog")}.scrollTop, COP.stick]`), wide = await B.ev(`${Q("#cop")}.offsetWidth`);
+check("Topics opens the list in the chat's place", await tap("#coptopicsb") && await has(".tpb", "Checkout redesign") && !await B.ev(`!!${Q("#coplog")}.offsetParent`), await text());
+check("…the panel keeps its width", wide === await B.ev(`${Q("#cop")}.offsetWidth`));
+check("what waits on you is first, and says so", /^Search latency/.test(await text(".tpr")) && (await text(".tpr")).includes("waiting on you"), await text(".tpb"));
+check("a row has the brief's line, and what is new", (await text(".tpr")).includes("240 ms at the 95th percentile") && (await text(".tpr")).includes("new"), await text(".tpr"));
+check("what isn't filed has its own row", (await text(".tpb")).includes("Not filed") && (await text(".tpb")).includes("Anything else can wait."));
+check("the list fits", await fits());
+if (phone) check("…and everything a finger presses is big enough", !(await big()).length, await big());
+await B.shot(`list-${kind}`);
+check("a topic opens its thread", await tap(V + ".tpr", "Search latency") && await has(".tpb", "Search is at 240 ms"), await text());
+check("…only what is about it", !(await text(".tpb")).includes("on staging") && (await text(".tpb")).includes("where are we?"), await text(".tpb"));
+check("…its brief on top", (await text(".tpn")).includes("Now: 240 ms") && (await text(".tpn")).includes("Open: when the cache ships"), await text(".tpn"));
+check("…and its question, with the options", (await text(".tpq")).includes("Ship the cache tonight?") && (await text(".tpq")).includes("Tomorrow"), await text(".tpq"));
+check("the thread fits", await fits());
+if (phone) check("…big enough for a finger", !(await big()).length, await big());
+await B.shot(`thread-${kind}`);
+await tap(V + "[data-info]"); check("Details has the tracker", await has(".tpd", "tracking started") && (await text(".tpd")).includes("Stop tracking") && await fits(), await text(".tpd"));
+await B.shot(`details-${kind}`); await tap(V + "[data-info]");
+await type(`and at night? ${reply("At night it is 180 ms.\n\n[[t:k1]] Checkout is unchanged.")}`);
+check("what you write is kept if you leave", await tap(V + "[data-back]") && await tap(V + ".tpr", "Search latency") && await B.until(`${Q(V + "textarea")}.value.startsWith("and at night?")`, 5000));
+check("sent, it is answered there", await tap(V + "[data-send]") && await has(".tpb", "At night it is 180 ms.", 20000) && await B.ev(`!${Q(V + "textarea")}.value`), await text(".tpb"));
+check("…once it is filed, only the part about this topic", await B.until(`!COP.busy && !${Q(V + ".tpb")}.innerText.includes("Checkout is unchanged") && ${Q(V + ".tpb")}.innerText.split("At night it is").length === 2`, 15000), await text(".tpb"));
+check("the main chat's own draft is untouched", await B.ev(`!${Q("#copin")}.value`));
+check("a question is answered in place", await tap(V + ".tpq button", "Tomorrow") && await has(".tpb", "You decided: Tomorrow", 20000), await text(".tpb"));
+await B.until(`!COP.busy`, 20000);
+// a message in the wrong place
+await tap(V + "[data-back]"); check("Not filed opens", await tap(V + ".tpr", "Not filed") && await has(".tpb", "Anything else can wait."));
+check("Move offers the topics", await tap(V + "[data-move]") && await B.until(`${Q("#ov")}.innerText.includes("Invoice emails")`, 8000), await B.ev(`${Q("#ov")}?.innerText`));
+await tap("#ov [data-to]", "Invoice emails"); check("…and it goes there", await B.until(`!${Q(V + ".tpb")}.innerText.includes("Anything else can wait.")`, 8000), await text(".tpb"));
+await tap(V + "[data-back]"); check("…to stay", await tap(V + ".tpr", "Invoice emails") && await has(".tpb", "Anything else can wait."), await text(".tpb"));
+// news while it is open
+await B.ev(`fetch("/api/copilot", {method: "POST", headers: BH(), body: JSON.stringify({msg: ${JSON.stringify("news? " + reply("[[t:k3]] The invoice template is in review."))}})}).then(r => r.text()), 1`);
+check("news shows by itself while the thread is open", await has(".tpb", "The invoice template is in review.", 25000), await text(".tpb"));
+// a project's own copilot
+const pc = await B.ev(`api("/api/copilot/project", {op: "open", rule: "~/Projects", name: "Garden"}).then(j => { D.copilots = j.copilots; return j.copilot.key; })`);
+await B.ev(`fetch("/api/copilot", {method: "POST", headers: BH(), body: JSON.stringify({cop: ${JSON.stringify(pc)}, msg: ${JSON.stringify("track it " + reply("Tracking." + blk({do: "track", id: "k1", title: "Water pump"})))}})}).then(r => r.text())`);
+await tap(V + "[data-back]"); check("a project copilot's topic is under its project", await has(".tpb", "Water pump", 20000) && (await text(".tpb")).includes("Garden"), await text(".tpb"));
+check("its thread says who it goes to", await tap(V + ".tpr", "Water pump") && await B.until(`${Q(V + ".tpc")}.innerText.includes("Goes to the Garden copilot")`, 8000), await text(".tpc"));
+await type(`is it on? ${reply("The pump is on.")}`); await tap(V + "[data-send]");
+check("…and is answered there without leaving Main's chat", await has(".tpb", "The pump is on.", 25000) && await B.ev(`COP.cur === "" && !COP.items.some(i => (i.t || "").includes("The pump is on."))`), await text(".tpb"));
+await B.until(`!${Q(V + ".tpb")}.innerText.includes("thinking")`, 5000); await sleep(600);
+check("…once", (await text(".tpb")).split("The pump is on.").length === 2, await text(".tpb"));
+// back to the chat
+if (phone) {
+  const back = () => B.ev(`history.back(), 1`).then(() => sleep(400));
+  await back(); check("the phone's Back goes to the list", await B.ev(`!!${Q(V + ".tpr")}?.offsetParent`));
+  await back(); check("…and then to the chat", await B.ev(`!!${Q("#coplog")}.offsetParent && !${Q("#coptopics")}.offsetParent && COP.open`));
+  await tap("#coptopicsb"); await tap(V + ".tpr"); await tap("#copchat"); await sleep(500);
+  check("Chat closes both at once, and leaves no step behind", await B.ev(`!!${Q("#coplog")}.offsetParent && !(history.state?.m > 1)`), await B.ev(`history.state`));
+} else {
+  await B.ev(`${Q(V + "textarea")}.focus(), 1`); const esc = async () => { for (const type of ["keyDown", "keyUp"]) await B.cdp("Input.dispatchKeyEvent", {type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27}); await sleep(300); };
+  await esc(); check("Esc goes to the list", await B.ev(`!!${Q(V + ".tpr")}?.offsetParent && COP.open`));
+  await tap("#copchat"); check("Chat goes back to the chat", await B.ev(`!!${Q("#coplog")}.offsetParent && !${Q("#coptopics")}.offsetParent`));
+}
+check("…where it was", await B.ev(`COP.stick || ${Q("#coplog")}.scrollTop <= ${chatTop[0]} + 40`), [chatTop, await B.ev(`[${Q("#coplog")}.scrollTop, COP.stick]`)]);
+check("no marker anywhere in Topics either", !/\[\[t:/.test((await text()).replace(/\[text:[^\]]*\]/g, "")));
+
 check("nothing sideways", await B.ev(`document.documentElement.scrollWidth <= innerWidth`));
 
 check("no error on the page", !errs.length, errs);

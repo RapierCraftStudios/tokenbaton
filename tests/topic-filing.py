@@ -176,6 +176,51 @@ ok(rows()[-1]["topic"] == "k2" and m.topic_info("k2")[0] == "Billing", "a topic 
 m._conv.clear()
 c = m.cop_conv("x", [{"k": "you", "t": "BATON SNAPSHOT\n---\nUSER: hi"}, {"k": "ai", "t": "[[t:k1]] Hello.\n\n[[t:k2]] There."}], object())
 ok(c["out"][-1]["t"] == "Hello.\n\nThere.", "a reloaded chat has no marker")
+
+# ── the list and a thread, as the page asks for them ──
+L = m.topics_public()
+by = {t["id"]: t for t in L["topics"]}
+ok(by["k1"]["new"] and by["k1"]["live"] and by["k1"]["last"]["kind"] == "reply" and not by["k2"]["live"], "the list: what is new, open or done, the last line", by)
+ok(by["p9b2e-k1"]["cop"] == A["key"] and by["k2"]["title"] == "Billing" and L["unfiled"], "each with its copilot; an untracked one keeps its name; what isn't filed has a row", L)
+m.topic_op({"op": "seen", "id": "k1"})
+ok({t["id"]: t for t in m.topics_public()["topics"]}["k1"]["new"] == 0, "looked at: nothing new")
+T = m.topic_public("k2")
+q = next(x for x in T["msgs"] if x["kind"] == "decision")
+ok(q["ans"].startswith("Yes, but only this month") and [x["id"] for x in T["msgs"]] == sorted(x["id"] for x in T["msgs"]) and not T["more"], "a thread: oldest first, a question with its answer", T)
+turn("[[t:k1]] Which way?\n" + blk({"do": "ask", "id": "q2", "title": "Which way?", "options": ["A", "B"]}))
+h = {t["id"]: t for t in m.topics_public()["topics"]}["k1"]
+ok(h["need"] and h["qs"] == ["q2"], "a topic with an open question waits on the owner", h)
+v = m.TOPICS.ver
+m.topic_op({"op": "move", "id": "k1", "msg": q["id"]})
+ok(m.TOPICS.ver > v and not any(x["q"] == "q1" for x in m.topic_public("k2")["msgs"]) and next(x for x in m.topic_public("k1")["msgs"] if x["q"] == "q1")["ans"], "a question moves with its answer")
+lost = rows(kind="reply", topic="")[-1]
+u = m.TOPICS.unfiled()
+m.topic_op({"op": "move", "id": "k1", "msg": lost["id"]})
+ok(rows(id=lost["id"])[0]["was"] == "" and m.TOPICS.unfiled() == u, "moving one by hand doesn't make the filing look better", (u, m.TOPICS.unfiled()))
+for bad in ({"op": "move", "id": "k99", "msg": lost["id"]}, {"op": "move", "id": "k1", "msg": 10 ** 9}, {"op": "seen", "id": ""}, {"op": "drop", "id": "k1"}):
+    try:
+        m.topic_op(bad); ok(False, f"refused: {bad}")
+    except ValueError:
+        ok(True, f"refused: {bad}")
+ok("/api/topic" in m.TYPING, "only the owner's browser may move or mark")
+many = m.topics.Store(os.path.join(os.path.dirname(m.TOPICS.path), "many.db"))
+for i in range(130):
+    many.file(f"t{i}", [ent("k1", str(i))], t=1000 + i)
+a, more = many.thread(["k1"]); b, more2 = many.thread(["k1"], a[0]["id"]); c, more3 = many.thread(["k1"], b[0]["id"])
+ok([x["text"] for x in c + b + a] == [str(i) for i in range(130)] and (more, more2, more3) == (True, True, False), "older messages come 60 at a time, none lost or twice")
+
+# ── written in a topic ──
+said = []
+real_prompt = m.cop_prompt
+m.cop_prompt = lambda *a, **k: (said.append(real_prompt(*a, **k)), said[-1])[1]
+ev = []
+m.cop_turn("how far? [text:" + base64.b64encode(b"Nearly there.\n\n[[t:k2]] And invoices too.").decode() + "]", "", [], ev.append, topic="k1")
+m.cop_prompt = real_prompt
+ok([(r["topic"], r["kind"], r["how"]) for r in rows()][-3:] == [("k1", "you", "thread"), ("k1", "reply", "thread"), ("k2", "reply", "marker")], "a message in a topic is filed there, and so is the unmarked answer", rows()[-3:])
+p1 = said[0][0]
+ok('TOPIC THREAD: the user wrote the message below inside the topic k1 "Deploy"' in p1 and "the thread's last messages" in p1 and p1.index("TOPIC THREAD") < p1.rindex("USER: "), "the copilot is told which, with its brief and last messages", p1[-1500:])
+ok("TOPIC THREAD" not in m.cop_prompt("hi", "", (), None)[0], "and not otherwise")
+
 real, m.TOPICS.file = m.TOPICS.file, lambda *a, **k: 1 / 0
 ok(any(e["t"] == "done" for e in turn("[[t:k1]] Still here.")), "a store that fails never costs a reply")
 m.TOPICS.file = real

@@ -2614,7 +2614,7 @@ function sheetPop() {                                // true: the popstate was a
   if (SHEET.out) { clearTimeout(SHEET.out); SHEET.out = 0; return true; }
   if ($("#ghfull")) { ghSheet(null); return true; }
   if ($("#webfull")) { webSheet(null); return true; }
-  return false;
+  return !!TP.m?.back();
 }
 function webSheet(url, title) {                     // a phone: a web tile opens over everything, closed with ✕, Back (or Esc)
   let el = $("#webfull");
@@ -3590,7 +3590,7 @@ function copSwitch(k) {
   const next = draftFor(); displayDraft(next); syncDraft(next);
   COP.stick = next.top == null; $("#coplatest").hidden = COP.stick;
   COP.items = null; restoreQueue(); MEM.open = false; memDraw(); MIG.data = null;
-  copSwDraw(); copLiveSync();
+  copSwDraw(); copLiveSync(); TP.m?.changed();
   if (COP.open) copLoad();
   if (k) migLoad();
 }
@@ -4160,7 +4160,7 @@ function copAppend(n) {
 }
 // a streaming answer redraws only its own item, at most every 50 ms; the log follows it only while you're at the end
 function copLive(it) {
-  if (COP.liveT) return;
+  if (COP.liveT || it.own) return;        // own: another copilot's answer, shown in its topic only
   COP.liveT = setTimeout(() => {
     COP.liveT = 0;
     const el = $("#coplog"), mi = COP.items.indexOf(it), node = el?.children[mi];
@@ -4200,10 +4200,10 @@ function restoreQueue() {
   copQueueDraw();
 }
 COP.queue = [];
-function copQueue(text, tag = "") {
+function copQueue(text, tag = "", topic = "") {
   text = text.trim(); if (!text) return;
   if (tag.startsWith("answer ")) COP.queue = COP.queue.filter(x => x.tag !== tag);   // one answer per question, the latest
-  COP.queue.push({text, tag}); copClear(); copQueueDraw();
+  COP.queue.push({text, tag, ...(topic ? {topic} : {})}); if (!topic) copClear(); copQueueDraw();
 }
 function copGrow(ta) { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 220) + "px"; }   // as grow(): the box takes its draft's height, up to 220 px
 function copClear() { editDraft(""); const ta = $("#copin"); ta.value = ""; ta.style.height = ""; }
@@ -4216,7 +4216,9 @@ function copQueueDraw() {                 // its own box above the input: the lo
 function copQueueText(q) { return q.map(x => (x.tag ? `[${x.tag}] ` : "") + x.text).join("\n"); }
 function copFlush() {                     // the turn ended: send what queued up as one corrections turn
   if (COP.busy || !COP.queue.length) return;
-  const q = COP.queue.splice(0); copQueueDraw();
+  const tp = COP.queue[0].topic || "", q = COP.queue.filter(x => (x.topic || "") === tp);       // what was written in a topic goes on its own, as a new message there
+  COP.queue = COP.queue.filter(x => !q.includes(x)); copQueueDraw();
+  if (tp) return copSend(q.map(x => x.text).join("\n\n"), {topic: tp});
   const ans = q.filter(x => x.tag?.startsWith("answer")), rest = q.filter(x => !x.tag?.startsWith("answer"));
   if (rest.length) { const last = [...COP.items].reverse().find(it => it.k === "ai"); if (last) last.corrected = true; }
   const parts = ans.map(x => x.text);
@@ -4225,24 +4227,24 @@ function copFlush() {                     // the turn ended: send what queued up
   copSend(parts.join("\n"), {corr: !!rest.length, shown: copQueueText(q)});
 }
 function copSteer() {                     // stop now, restart with the original message plus the correction
-  if (!COP.busy || !COP.queue.length || !COP.ctrl) return;
-  COP.steer = COP.queue.splice(0); copQueueDraw();
+  if (!COP.busy || !COP.queue.some(x => !x.topic) || !COP.ctrl) return;
+  COP.steer = COP.queue.filter(x => !x.topic); COP.queue = COP.queue.filter(x => x.topic); copQueueDraw();
   const run = COP.runA?.run;               // the turn runs on the server, not on this request: end it there
   if (run) fetch("/api/copilot/stop", {method: "POST", headers: BH(), body: JSON.stringify({run, ...(COP.cur ? {cop: COP.cur} : {})})}).catch(() => {});
   COP.ctrl.abort();
 }
 async function copSend(msg, opt = {}) {
   msg = msg.trim(); if (!msg) return;
-  if (COP.busy) { copQueue(msg); return; }
-  COP.busy = true; copClear();
-  COP.ctrl = new AbortController(); COP.orig = opt.orig || msg; copQueueDraw();
+  if (COP.busy) { copQueue(msg, "", opt.topic); return; }
+  COP.busy = true; if (!opt.topic) copClear();
+  COP.ctrl = new AbortController(); COP.orig = opt.orig || msg; COP.topic = opt.topic || ""; copQueueDraw();
   const images = (ATTS.copilot || []).filter(c => c.kind === "image" && c.path).map(c => c.path); attClear("copilot");
   const f = W().slots?.[W().focus], focus = f && !isPt(f.cur || f.pin) ? (f.cur || f.pin || "") : "";
   const tiles = (W().slots || []).map(sl => sl.cur || sl.pin).filter(id => id && !isPt(id));
   const run = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);   // the turn's id: a lost stream catches up by it
-  COP.items.push({k: "you", t: opt.shown || msg, corr: !!opt.corr}); const a = {k: "ai", t: "", acts: [], status: "thinking…", at: Date.now() / 1000, live: true, run, n: 0, msg}; COP.items.push(a);
+  COP.items.push({k: "you", t: opt.shown || msg, corr: !!opt.corr}); const a = {k: "ai", t: "", acts: [], status: "thinking…", at: Date.now() / 1000, live: true, run, n: 0, msg, topic: opt.topic}; COP.items.push(a);
   COP.stick = true; $("#coplatest").hidden = true; copAppend(2);
-  const body = JSON.stringify({msg, run, focus, tiles, images, ...(COP.cur ? {cop: COP.cur} : {}),
+  const body = JSON.stringify({msg, run, focus, tiles, images, ...(COP.cur ? {cop: COP.cur} : {}), ...(opt.topic ? {topic: opt.topic} : {}),
     tabs: ws.tabs.map(t => ({name: t.name, kind: t.kind, rule: t.rule || "", on: t.id === curTab().id, ids: tabIds(t).filter(id => !isPt(id)), panels: ptOf(t), art: !!t.art, fill: t.fill}))});
   await copFollow(a, sig => fetch("/api/copilot", {method: "POST", signal: sig, headers: BH(), body}));
 }
@@ -4326,7 +4328,7 @@ async function copFollow(a, start) {
   if (COP.steer) {                         // restart: the original message plus the correction
     const q = COP.steer; COP.steer = null;
     setTimeout(() => copSend(COP.orig + "\n\nCORRECTION (I stopped your previous answer to add this; it wins where it conflicts):\n" +
-      q.map(x => "- " + (x.tag ? `[${x.tag}] ` : "") + x.text).join("\n"), {corr: true, shown: "⤷ steer: " + copQueueText(q), orig: COP.orig}), 300);
+      q.map(x => "- " + (x.tag ? `[${x.tag}] ` : "") + x.text).join("\n"), {corr: true, shown: "⤷ steer: " + copQueueText(q), orig: COP.orig, topic: COP.topic}), 300);
   } else copFlush();
 }
 function copReloadWhenBack() {
@@ -5227,6 +5229,9 @@ async function syncDraft(d = draftFor()) {
   })();
   return d.pending;
 }
+// Topics: what the copilots said, by tracker. Its code (bin/page/topics.js) comes when it is first opened
+const TP = {m: null, n: 0};
+const topicsJs = fn => TP.m ? fn(TP.m) : import("/page/topics.js" + (TP.n ? "?r=" + TP.n : "")).then(m => fn(TP.m = m), () => { TP.n++; toast("Topics didn't load. Press Topics to try again.", true); });
 function workspaceInit() {
   restoreQueue();
   displayDraft(draftFor());
@@ -5254,7 +5259,8 @@ function workspaceInit() {
     localStorage.setItem("baton.cop.focus", JSON.stringify(on));
   };
   if (LS("baton.cop.focus", false)) $("#copfocus").click();
-  $("#copchat").onclick = () => $("#copin").focus();
+  $("#copchat").onclick = () => { TP.m?.close(); $("#copin").focus(); };
+  $("#coptopicsb").onclick = () => topicsJs(m => m.open());
   $("#copinbox").onclick = () => decSheet(true);
   $("#copsessions").onclick = () => {
     const project = copOf(COP.cur);
@@ -5305,7 +5311,7 @@ function copInit() {
       <div class="cq" id="copq"></div>
       <div class="cmp"><button class="attbtn" data-attach title="Attach a screenshot, photo or file: the copilot sees images">${ICON.clip}</button><button class="attbtn micb" data-mic data-pttt="Dictate (hold {k} · Alt+Shift+V)" title="Dictate (hold ${esc(pttName())} · Alt+Shift+V)">${ICON.mic}</button><textarea id="copin" rows="1" placeholder="Ask the copilot…" title="↵ send · ⇧↵ new line"></textarea>
       <button class="send" id="copgo" title="Send" aria-label="Send">${CI.up}</button></div></div>
-    <nav class="roomnav" aria-label="Copilot workspace"><button id="copchat">Chat</button><button id="copsessions">Sessions</button><button id="copinbox">Inbox</button><button id="copfocus">Focus</button></nav>
+    <nav class="roomnav" aria-label="Copilot workspace"><button id="copchat">Chat</button><button id="coptopicsb">Topics</button><button id="copsessions">Sessions</button><button id="copinbox">Inbox</button><button id="copfocus">Focus</button></nav>
     <div class="copgrip" id="copgrip" title="Drag to resize"></div>`;
   workspaceInit();
   $("#copx").onclick = () => copToggle(false);
@@ -5599,8 +5605,8 @@ function srvCheck(s) {
   saveWs();
 }
 // sections the main view doesn't draw: when only these changed it isn't redrawn
-const SY_LIGHT = new Set(["trackers", "asks", "coptasks", "goals", "watches", "copauto", "ws", "sketch", "arts", "ghts", "dstore", "events", "https", "ver", "clients", "dirs"]);
-const SY_STAMP = new Set(["ws", "sketch", "arts", "ghts", "dstore", "copauto", "events", "https", "ver", "clients", "dirs"]);    // nothing at all to draw: a check each
+const SY_LIGHT = new Set(["topics", "trackers", "asks", "coptasks", "goals", "watches", "copauto", "ws", "sketch", "arts", "ghts", "dstore", "events", "https", "ver", "clients", "dirs"]);
+const SY_STAMP = new Set(["topics", "ws", "sketch", "arts", "ghts", "dstore", "copauto", "events", "https", "ver", "clients", "dirs"]);    // nothing at all to draw: a check each
 const syMs = [];                                // how long taking a change in took, the last 200 (tests/delta reads it)
 function adopt(j, ch) {                         // the new state; ch: the sections that changed, null: all of them (and redraw)
   const t0 = performance.now();
@@ -5621,6 +5627,7 @@ function adopt(j, ch) {                         // the new state; ch: the sectio
     if (S) tabGc();
     if (!ch || [...ch].some(k => !SY_LIGHT.has(k))) { render(); if (!ch) pollDrawn = Date.now(); }
     if (!ch || [...ch].some(k => !SY_STAMP.has(k))) { copTasks(); asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); }
+    if (!ch || ["topics", "trackers", "asks", "decisions"].some(k => ch.has(k))) TP.m?.changed();
     wsCheck(j.ws); copAutoCheck(j.copauto); dsCheck(j.dstore); skCheck(j.sketch); artCheck(j.arts); ghOpensCheck(j.ghts);    // stamps: each does nothing unless its own moved
     sySub(); snapSave();
   } catch (e) { console.warn("sessions", e); }

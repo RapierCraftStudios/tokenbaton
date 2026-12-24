@@ -465,7 +465,9 @@ Each tracker is a topic. The copilots start a paragraph with a marker, `[[t:k50]
 `copilot/topics.db` (`bin/topics.py`, kept 30 days), then takes the markers out while the reply streams, so nobody sees one.
 A paragraph goes to its marker's topic, else the topic you wrote in, else, for an automatic update, the one topic its events are
 linked to, else nowhere: never a guess. Each topic has a brief that outlives a copilot's context: "now" and "open" in its words,
-what you decided in yours. How well it files: `bin/topics.py stats <topics.db>`, and `sample <topics.db> 50` to check by hand.
+what you decided in yours. **Topics**, under the copilot's chat, lists them, what waits on you first; a topic opens its thread, and
+what you write there goes to the copilot that tracks it, with the brief and the last messages. Move puts a message in another topic
+(`bin/page/topics.js`, loaded when first pressed). How well it files: `bin/topics.py stats <topics.db>`, and `sample <topics.db> 50` to check by hand.
 Tests: `tests/topic-filing.py`, `tests/topics/e2e.sh` (1440 and 390 px, browsers on Legion).
 
 ## Caveats

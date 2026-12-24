@@ -155,6 +155,7 @@ def say(s, n=SAY_MAX):
 class Store:
     def __init__(self, path):
         self.path, self.con, self.lock, self.pruned = path, None, threading.RLock(), 0
+        self.ver = int(time.time() * 1000)           # moves with every change: the page's sign to look again
 
     def db(self):
         if self.con is None:
@@ -180,6 +181,7 @@ class Store:
             try:
                 r = fn(c)
                 c.execute("COMMIT")
+                self.ver = max(self.ver + 1, int(time.time() * 1000))
                 return r
             except BaseException:
                 c.execute("ROLLBACK")
@@ -248,10 +250,60 @@ class Store:
             return r["topic"]
         return self.tx(m)
 
+    # ── reading ──
+    def under(self, tid, tops=None):
+        """the topics that show in tid, itself included"""
+        tops = self.all() if tops is None else tops
+        return [i for i in {*tops, tid} if self.root(i, tops) == tid]
+
+    def last(self):
+        """topic -> its newest message ('' : the newest not filed)"""
+        return {r["topic"]: r for r in self.rows("SELECT id, topic, t, kind, text FROM msgs WHERE id IN (SELECT MAX(id) FROM msgs GROUP BY topic)")}
+
+    def new(self):
+        """topic -> how many messages came since the owner last looked, their own not counted"""
+        return {r["topic"]: r["n"] for r in self.rows("SELECT m.topic, COUNT(*) n FROM msgs m JOIN topics t ON t.id = m.topic "
+                                                      "WHERE m.t > t.seen AND m.kind <> 'you' GROUP BY m.topic")}
+
+    def asked(self, qs):
+        """question id -> the topic it is in, for these ids"""
+        qs = list(qs)
+        return {r["q"]: r["topic"] for r in self.rows(f"SELECT q, topic FROM msgs WHERE kind = 'decision' AND q IN ({','.join('?' * len(qs))}) ORDER BY id", *qs)} if qs else {}
+
+    def thread(self, ids, before=0, n=60):
+        """(the newest n messages of these topics, oldest first, before message `before`; whether there are older ones). A
+        question carries its answer, if it has one"""
+        at = ",".join("?" * len(ids))
+        rows = self.rows(f"SELECT id, topic, t, cop, kind, how, text, q FROM msgs WHERE topic IN ({at}) AND (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?", *ids, before, before, n + 1)
+        ans = self.rows(f"SELECT q, t, text FROM decided WHERE topic IN ({at}) ORDER BY id", *ids)
+        for r in rows:
+            if r["kind"] == "decision":
+                r["ans"] = next((a["text"] for a in ans if a["q"] == r["q"] and a["t"] >= r["t"]), "")
+        return rows[:n][::-1], len(rows) > n
+
+    def see(self, tid, t=None):
+        """the owner looked at a topic"""
+        ids = self.under(tid)
+        self.tx(lambda c: c.executemany("UPDATE topics SET seen = ? WHERE id = ?", [(t or time.time(), i) for i in ids]))
+
+    def move(self, mid, to, title="", cop=""):
+        """the owner put a message somewhere else ('' : in no topic); `was` keeps where it was filed first"""
+        def m(c):
+            r = c.execute("SELECT topic, q FROM msgs WHERE id = ?", (mid,)).fetchone()
+            if not r:
+                raise ValueError("that message is gone")
+            if r["topic"] == to:
+                return
+            if to:
+                self.touch(c, to, title, cop)
+            c.execute("UPDATE msgs SET was = COALESCE(was, topic), topic = ? WHERE id = ?", (to, mid))
+            if r["q"]:
+                c.execute("UPDATE decided SET topic = ? WHERE q = ? AND topic = ?", (to, r["q"], r["topic"]))
+        self.tx(m)
+
     def decided(self, tid, n=5):
         """the newest answers in a topic and those grouped into it, oldest first"""
-        tops = self.all()
-        ids = [i for i in {*tops, tid} if self.root(i, tops) == tid]
+        ids = self.under(tid)
         rows = self.rows(f"SELECT * FROM decided WHERE topic IN ({','.join('?' * len(ids))}) ORDER BY t DESC, id DESC LIMIT ?", *ids, n) if ids else []
         return rows[::-1]
 
@@ -275,7 +327,7 @@ class Store:
         return {"n": n, "by": by, "unfiled": round(self.unfiled(hours, now) / n, 3) if n else 0}
 
     def unfiled(self, hours=24, now=None):
-        return self.rows("SELECT COUNT(*) n FROM msgs WHERE kind IN ('reply', 'update') AND text <> '' AND topic = '' AND t >= ?", (now or time.time()) - hours * 3600)[0]["n"]
+        return self.rows("SELECT COUNT(*) n FROM msgs WHERE kind IN ('reply', 'update') AND text <> '' AND COALESCE(was, topic) = '' AND t >= ?", (now or time.time()) - hours * 3600)[0]["n"]
 
 
 def entries(raw, resolve, info, cop="", wake=False, msg="", by="you", thread="", links=(), qid=lambda q: q):
@@ -303,6 +355,18 @@ def entries(raw, resolve, info, cop="", wake=False, msg="", by="you", thread="",
         how = "thread" if thread else "marker" if tops != [""] else "none"
         out[:0] = [{"topic": x, "title": info(x)[0] if x else "", "tcop": info(x)[1] if x else "", "cop": cop, "how": how, "kind": by, "text": msg} for x in tops]
     return out
+
+
+def note(tid, rec, title, dec, msgs):
+    """TOPIC THREAD: what a copilot is told when the owner writes inside a topic"""
+    out = [f'TOPIC THREAD: the user wrote the message below inside the topic {tid} "{rec.get("name") or title}", so it is about that topic unless it says '
+           "otherwise. What you write without a marker is filed there."]
+    out += [f"  {k}: {rec[k]}" for k in ("now", "open") if rec.get(k)]
+    out += [f"  the user decided: {say(d['title'], 120)} → {say(d['text'], 200)}" for d in dec]
+    if msgs:
+        out.append("  the thread's last messages:")
+        out += [f"  - {'user' if m['kind'] == 'you' else 'session' if m['kind'] == 'session' else 'copilot'}: {say(m['text'], 300)}" for m in msgs]
+    return "\n".join(out)
 
 
 def section(tops, briefs):
