@@ -459,6 +459,15 @@ Every session runs as your Unix user, so one that sets out to cheat can type int
 mistakes and careless agents, not a hostile one. Tests: `tests/peer-messages.py`, `tests/peergate.py`, `tests/msgs/e2e.sh` (the view, on
 Legion), and with the real programs `tests/peer-messages-live.py` and `tests/peergate-live.py`.
 
+## Topics
+
+Each tracker is a topic. The copilots start a paragraph with a marker, `[[t:k50]]`, and baton files what they say under it in
+`copilot/topics.db` (`bin/topics.py`, kept 30 days), then takes the markers out while the reply streams, so nobody sees one.
+A paragraph goes to its marker's topic, else the topic you wrote in, else, for an automatic update, the one topic its events are
+linked to, else nowhere: never a guess. Each topic has a brief that outlives a copilot's context: "now" and "open" in its words,
+what you decided in yours. How well it files: `bin/topics.py stats <topics.db>`, and `sample <topics.db> 50` to check by hand.
+Tests: `tests/topic-filing.py`, `tests/topics/e2e.sh` (1440 and 390 px, browsers on Legion).
+
 ## Caveats
 
 - The usage endpoint isn't a documented public API and may change; the status line

@@ -1,0 +1,337 @@
+"""Topics: what the copilots say, filed by the thing it is about (loaded by tokenbaton-board-web).
+
+A topic is a tracker, by its id. The copilot starts a paragraph with a marker, [[t:k50]]; it holds until the next one and
+covers the cards and questions below it. The marker is for baton only: Strip takes it out of a reply while it streams, so no
+page, voice or other copilot ever sees one.
+
+A paragraph goes to the first of these that applies: its marker (a topic that exists), the topic the owner wrote in, for an
+update the one topic its events are linked to, else nowhere ("none"). Never a guess.
+
+A topic grouped into another keeps its own messages: `into` alone says where they show, so taking it apart loses nothing.
+Its brief is what stays true when a copilot's context is reset: now and open in the copilot's words, decided in the owner's.
+
+    topics.py stats DB [HOURS]          how the last day's paragraphs were filed
+    topics.py sample DB [N] [HOURS]     N of them at random, to check by hand"""
+import json, os, re, sqlite3, sys, threading, time
+
+KEEP_S = 30 * 86400
+TEXT_MAX = 12000                        # characters of one paragraph group
+SAY_MAX = 200                           # of a brief's now or open
+DECIDED_KEEP = 20                       # answers kept per topic
+NONE = ("none", "-")                    # [[t:none]]: what follows is about no topic
+OPENER = "[[t:"
+MARK = re.compile(r"\[\[t:([A-Za-z0-9_-]{1,20})\]\]")
+PART = re.compile(r"\[\[t:[A-Za-z0-9_-]{0,20}\]?")
+BLOCK = re.compile(r"```baton-(\w+)\s*\n(.*?)```", re.S)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS topics (id TEXT PRIMARY KEY, cop TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '',
+  parent TEXT NOT NULL DEFAULT '', parent_by TEXT NOT NULL DEFAULT '', pin INTEGER NOT NULL DEFAULT 0, seen REAL NOT NULL DEFAULT 0,
+  now TEXT NOT NULL DEFAULT '', now_t REAL NOT NULL DEFAULT 0, open TEXT NOT NULL DEFAULT '', open_t REAL NOT NULL DEFAULT 0, t REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS apart (a TEXT NOT NULL, b TEXT NOT NULL, t REAL NOT NULL, PRIMARY KEY (a, b));
+CREATE TABLE IF NOT EXISTS decided (id INTEGER PRIMARY KEY, topic TEXT NOT NULL, t REAL NOT NULL, q TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS msgs (id INTEGER PRIMARY KEY, topic TEXT NOT NULL, was TEXT, t REAL NOT NULL, cop TEXT NOT NULL, turn TEXT NOT NULL,
+  kind TEXT NOT NULL, how TEXT NOT NULL, text TEXT NOT NULL, q TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS msgs_topic ON msgs(topic, id);
+CREATE INDEX IF NOT EXISTS msgs_t ON msgs(t);
+CREATE INDEX IF NOT EXISTS msgs_q ON msgs(q) WHERE q <> '';
+CREATE INDEX IF NOT EXISTS decided_topic ON decided(topic, id);
+"""
+# msgs.kind: you | session (a message a session sent) | reply | update | decision (a question; q its id)
+# msgs.how: marker | thread | link | none; msgs.was: where it was filed before the owner moved it
+
+
+class Strip:
+    """takes markers out of text that arrives in pieces. A piece that may be the start of one waits for the rest. A marker
+    alone on its line takes the line with it"""
+    def __init__(self):
+        self.buf, self.last, self.eat, self.line = "", "\n", False, False
+
+    def feed(self, text, end=False):
+        self.buf += text
+        out = []
+
+        def give(s):
+            if s:
+                out.append(s)
+                self.last = s[-1]
+        while self.buf:
+            if self.eat:
+                self.buf = self.buf.lstrip(" \t")
+                if not self.buf:
+                    break
+                if self.line and self.buf[0] == "\n":
+                    self.buf = self.buf[1:]
+                self.eat = False
+                continue
+            i = self.buf.find(OPENER)
+            if i < 0:
+                n = next((n for n in range(len(OPENER) - 1, 0, -1) if self.buf.endswith(OPENER[:n])), 0)
+                give(self.buf[:len(self.buf) - n])
+                self.buf = self.buf[len(self.buf) - n:]
+                break
+            give(self.buf[:i])
+            self.buf = self.buf[i:]
+            m = MARK.match(self.buf)
+            if m:
+                self.buf, self.eat, self.line = self.buf[m.end():], True, self.last == "\n"
+            elif PART.fullmatch(self.buf):
+                break
+            else:
+                give(self.buf[:len(OPENER)])
+                self.buf = self.buf[len(OPENER):]
+        if end:
+            give(self.buf)
+            self.buf = ""
+        return "".join(out)
+
+
+def strip(text):
+    return Strip().feed(text or "", True)
+
+
+def streamer(emit):
+    """a turn's emit without markers. {"t": "flush"} (never passed on) ends a stretch of text"""
+    st = Strip()
+
+    def em(ev):
+        t = ev.get("t")
+        if t == "delta":
+            s = st.feed(ev.get("text", ""))
+            if s:
+                emit({**ev, "text": s})
+            return
+        if t not in ("block", "sketch"):              # those come right behind their own text; a tool call or the end closes it
+            s = st.feed("", True)
+            if s:
+                emit({"t": "delta", "text": s})
+        if t != "flush":
+            emit(ev)
+    return em
+
+
+def pieces(raw, resolve):
+    """a reply as [{topic, how, text, blocks, bad}]: what each marker covers, in order. resolve(id) -> the topic's id or ''.
+    how: marker, or '' for text no marker covers (or one naming no topic: bad). blocks: the action blocks in it, parsed"""
+    raw = raw or ""
+    spans = [(m.start(), m.end()) for m in BLOCK.finditer(raw)]
+    cuts = [m for m in MARK.finditer(raw) if not any(a <= m.start() < b for a, b in spans)]
+    out = []
+
+    def add(a, b, topic, how, bad=""):
+        text, blocks = raw[a:b], []
+        for m in BLOCK.finditer(text):
+            if m.group(1) == "action":
+                try:
+                    j = json.loads(m.group(2))
+                except ValueError:
+                    continue
+                if isinstance(j, dict):
+                    blocks.append(j)
+        text = re.sub(r"\n{3,}", "\n\n", strip(BLOCK.sub("", text))).strip()
+        if not text and not blocks:
+            return
+        if out and out[-1]["topic"] == topic and out[-1]["how"] == how and out[-1]["bad"] == bad:
+            out[-1]["text"] = (out[-1]["text"] + "\n\n" + text).strip()
+            out[-1]["blocks"] += blocks
+        else:
+            out.append({"topic": topic, "how": how, "text": text, "blocks": blocks, "bad": bad})
+    at, cur = 0, ("", "", "")
+    for m in cuts:
+        add(at, m.start(), *cur)
+        ref = m.group(1)
+        top = "" if ref in NONE else resolve(ref) or ""
+        cur = (top, "marker" if top or ref in NONE else "", "" if top or ref in NONE else ref)
+        at = m.end()
+    add(at, len(raw), *cur)
+    return out
+
+
+def say(s, n=SAY_MAX):
+    s = re.sub(r"\s+", " ", strip(str(s or ""))).strip()
+    return s if len(s) <= n else s[:n - 1].rstrip() + "…"
+
+
+class Store:
+    def __init__(self, path):
+        self.path, self.con, self.lock, self.pruned = path, None, threading.RLock(), 0
+
+    def db(self):
+        if self.con is None:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            c = sqlite3.connect(self.path, timeout=10, isolation_level=None, check_same_thread=False)
+            c.row_factory = sqlite3.Row
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("PRAGMA synchronous=NORMAL")
+            c.executescript(SCHEMA)
+            os.chmod(self.path, 0o600)
+            self.con = c
+        return self.con
+
+    def rows(self, sql, *a):
+        with self.lock:
+            return [dict(r) for r in self.db().execute(sql, a)]
+
+    def tx(self, fn):
+        """fn(connection), whole or not at all"""
+        with self.lock:
+            c = self.db()
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                r = fn(c)
+                c.execute("COMMIT")
+                return r
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+
+    # ── topics ──
+    def all(self):
+        return {r["id"]: r for r in self.rows("SELECT * FROM topics")}
+
+    def root(self, tid, tops=None):
+        """the topic tid shows in: itself, or the one it is grouped into"""
+        tops = self.all() if tops is None else tops
+        seen = set()
+        while tid not in seen and (tops.get(tid) or {}).get("parent"):
+            seen.add(tid)
+            tid = tops[tid]["parent"]
+        return tid
+
+    def touch(self, c, tid, title="", cop="", now=None):
+        """the topic's record, made when something is first kept for it; its title outlives its tracker"""
+        c.execute("INSERT INTO topics (id, cop, title, t) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title = "
+                  "CASE WHEN excluded.title <> '' THEN excluded.title ELSE title END", (tid, cop, title[:100], now or time.time()))
+
+    def brief(self, tid, now_=None, open_=None, title="", cop="", t=None):
+        """the copilot's words: None leaves a line as it is, '' clears it"""
+        t = t or time.time()
+
+        def m(c):
+            self.touch(c, tid, title, cop, t)
+            for col, v in (("now", now_), ("open", open_)):
+                if v is not None:
+                    c.execute(f"UPDATE topics SET {col} = ?, {col}_t = ? WHERE id = ?", (say(v), t, tid))
+        self.tx(m)
+
+    # ── filing ──
+    def file(self, turn, entries, t=None):
+        """entries: [{topic, title, tcop, cop, kind, how, text, q}]. A turn is filed once"""
+        t = t or time.time()
+
+        def m(c):
+            if c.execute("SELECT 1 FROM msgs WHERE turn = ? LIMIT 1", (turn,)).fetchone():
+                return 0
+            for e in entries:
+                if e.get("topic"):
+                    self.touch(c, e["topic"], e.get("title") or "", e.get("tcop") or "", t)
+                c.execute("INSERT INTO msgs (topic, t, cop, turn, kind, how, text, q) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                          (e.get("topic") or "", t, e.get("cop") or "", turn, e["kind"], e["how"], str(e.get("text") or "")[:TEXT_MAX], e.get("q") or ""))
+            return len(entries)
+        n = self.tx(m)
+        if t - self.pruned > 86400:
+            self.prune(t)
+        return n
+
+    def answer(self, q, text, t=None):
+        """the owner's answer to a question goes where the question is, and into that topic's brief; once. Returns the topic"""
+        t, text = t or time.time(), say(text, 300)
+
+        def m(c):
+            r = c.execute("SELECT topic, text, t FROM msgs WHERE q = ? AND kind = 'decision' ORDER BY id DESC LIMIT 1", (q,)).fetchone()
+            if not r or not r["topic"] or not text:
+                return ""
+            if not c.execute("SELECT 1 FROM decided WHERE topic = ? AND q = ? AND text = ? AND t >= ?", (r["topic"], q, text, r["t"])).fetchone():
+                c.execute("INSERT INTO decided (topic, t, q, title, text) VALUES (?, ?, ?, ?, ?)", (r["topic"], t, q, r["text"][:120], text))
+                c.execute("DELETE FROM decided WHERE topic = ? AND id NOT IN (SELECT id FROM decided WHERE topic = ? ORDER BY id DESC LIMIT ?)",
+                          (r["topic"], r["topic"], DECIDED_KEEP))
+            return r["topic"]
+        return self.tx(m)
+
+    def decided(self, tid, n=5):
+        """the newest answers in a topic and those grouped into it, oldest first"""
+        tops = self.all()
+        ids = [i for i in {*tops, tid} if self.root(i, tops) == tid]
+        rows = self.rows(f"SELECT * FROM decided WHERE topic IN ({','.join('?' * len(ids))}) ORDER BY t DESC, id DESC LIMIT ?", *ids, n) if ids else []
+        return rows[::-1]
+
+    def prune(self, now=None):
+        now = now or time.time()
+        self.pruned = now
+
+        def m(c):
+            c.execute("DELETE FROM msgs WHERE t < ?", (now - KEEP_S,))
+            c.execute("DELETE FROM topics WHERE t < ? AND pin = 0 AND now_t < ? AND open_t < ? AND id NOT IN (SELECT topic FROM msgs) "
+                      "AND id NOT IN (SELECT parent FROM topics)", (now - KEEP_S,) * 3)
+            c.execute("DELETE FROM decided WHERE topic NOT IN (SELECT id FROM topics)")
+        self.tx(m)
+
+    # ── how well it files ──
+    def stats(self, hours=24, now=None):
+        """replies and updates of the last hours by how they were filed"""
+        rows = self.rows("SELECT how, COUNT(*) n FROM msgs WHERE kind IN ('reply', 'update') AND text <> '' AND t >= ? GROUP BY how", (now or time.time()) - hours * 3600)
+        by = {r["how"]: r["n"] for r in rows}
+        n = sum(by.values())
+        return {"n": n, "by": by, "unfiled": round(self.unfiled(hours, now) / n, 3) if n else 0}
+
+    def unfiled(self, hours=24, now=None):
+        return self.rows("SELECT COUNT(*) n FROM msgs WHERE kind IN ('reply', 'update') AND text <> '' AND topic = '' AND t >= ?", (now or time.time()) - hours * 3600)[0]["n"]
+
+
+def entries(raw, resolve, info, cop="", wake=False, msg="", by="you", thread="", links=(), qid=lambda q: q):
+    """what one finished turn puts in the store. info(id) -> (title, copilot) of a topic; thread: the topic the owner wrote
+    in; links: the topics a wake's events belong to; msg: the owner's words ('' for a wake), by: you, or session"""
+    links = set(links)
+    ps = pieces(raw, resolve)
+    out = []
+    for p in ps:
+        topic, how = p["topic"], p["how"]
+        if not how and thread:
+            topic, how = thread, "thread"
+        elif not how and wake and len(links) == 1:
+            topic, how = next(iter(links)), "link"
+        how = how or "none"
+        title, tcop = info(topic) if topic else ("", "")
+        e = {"topic": topic, "title": title, "tcop": tcop, "cop": cop, "how": how}
+        if p["text"]:
+            out.append({**e, "kind": "update" if wake else "reply", "text": p["text"]})
+        for b in p["blocks"]:
+            if b.get("do") == "ask" and b.get("title") and not re.fullmatch(r"a\d{1,6}", str(b.get("id") or "")):
+                out.append({**e, "kind": "decision", "text": say(b["title"], 200), "q": qid(b.get("id"))})
+    if msg:
+        tops = [thread] if thread else list(dict.fromkeys(e["topic"] for e in out if e["topic"])) or [""]
+        how = "thread" if thread else "marker" if tops != [""] else "none"
+        out[:0] = [{"topic": x, "title": info(x)[0] if x else "", "tcop": info(x)[1] if x else "", "cop": cop, "how": how, "kind": by, "text": msg} for x in tops]
+    return out
+
+
+def section(tops, briefs):
+    """TOPICS, in a copilot's snapshot. tops: [(id, title)]; briefs: id -> (record or {}, its decided rows)"""
+    if not tops:
+        return ""
+    hm = lambda t: time.strftime("%d %b %H:%M", time.localtime(t))
+    lines = []
+    for tid, title in tops:
+        r, dec = briefs(tid)
+        bits = [f"now ({hm(r['now_t'])}): {r['now']}"] if r.get("now") else ["no brief yet: write its \"now\""]
+        if r.get("open"):
+            bits.append(f"open: {r['open']}")
+        if dec:
+            bits.append("the user decided: " + "; ".join(f"{say(d['title'], 80)} → {say(d['text'], 120)} ({hm(d['t'])})" for d in dec[-3:]))
+        lines.append(f"- {tid} \"{r.get('name') or title}\" · " + " · ".join(bits))
+    return "\n".join(["TOPICS (your trackers' briefs; they outlive this conversation. Start every paragraph with its topic's marker, [[t:ID]]):", *lines])
+
+
+if __name__ == "__main__":
+    cmd, path = (sys.argv + ["", ""])[1:3]
+    if cmd not in ("stats", "sample") or not os.path.isfile(path):
+        sys.exit(__doc__.rsplit("\n\n", 1)[-1])
+    S = Store(path)
+    if cmd == "stats":
+        print(json.dumps(S.stats(float((sys.argv + ["24"])[3]) if len(sys.argv) > 3 else 24)))
+    else:
+        n, hours = int(sys.argv[3]) if len(sys.argv) > 3 else 50, float(sys.argv[4]) if len(sys.argv) > 4 else 24
+        T = S.all()
+        for r in S.rows("SELECT * FROM msgs WHERE kind IN ('reply', 'update') AND text <> '' AND topic <> '' AND t >= ? ORDER BY RANDOM() LIMIT ?", time.time() - hours * 3600, n):
+            t = T.get(r["topic"]) or {}
+            print(f"#{r['id']} {r['how']} → {r['topic']} “{t.get('name') or t.get('title', '')}”\n    {say(r['text'], 400)}\n")

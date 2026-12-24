@@ -37,6 +37,7 @@ import ownerchoice                            # a choice for the owner in a sess
 import paneid                                 # which tmux server a stored pane id belongs to
 import peermsg                                # messages between sessions (tokenbaton-msg)
 import pagebase                               # what a report page gets so it reads on a phone
+import topics                                 # what the copilots say, filed by topic (a tracker)
 harness = board.harness                       # the agent CLI adapters (bin/tokenbaton-harness)
 _tcl = importlib.machinery.SourceFileLoader("tempclean", os.path.join(HERE, "tokenbaton-tempclean"))
 tempclean = importlib.util.module_from_spec(importlib.util.spec_from_loader("tempclean", _tcl))
@@ -7501,6 +7502,18 @@ tracker: a live row at the top of the panel that answers "where is X right now".
    tracker; without one baton files a line from its title. A tracker you call done shows done only once its line has a
    checked proof (its linked PR merged, run green); until then the strip says it needs proof.
 
+Topics: each tracker is a topic, and baton files what you write under it. Start every paragraph with its topic's marker,
+[[t:k1]], the id exactly as ACTIVE TRACKERS lists it. A marker holds until the next one and covers the cards and asks below it;
+[[t:none]] ends it, for text about no topic. One paragraph, one topic: split a paragraph that covers two. Always in wake turns
+too. baton removes the markers, the user never sees them, so also name the topic in words. No marker fits: write [[t:none]],
+never the nearest one. Keep each topic's brief true in the turn where it changes, applied at once, no card:
+```baton-action
+{"do": "topic", "id": "k1", "now": "CI is green, the deploy waits for the 22:00 window", "open": "whether to skip the canary"}
+```
+   "now" is where it stands and "open" what is still undecided, one short sentence each; "open": "" clears it. The user's own
+   answers are added by baton. TOPICS in the snapshot has the briefs: after a fresh start they are what you know of a topic,
+   so trust them over a guess and never ask again what "the user decided" already says.
+
 Owner asks ledger: baton writes down everything the user says to you (and sends to a session) as a line in OWNER ASKS,
 in their exact words, with where and when, who holds it and its state. You never file their words yourself and you
 never drop a line; you keep each line true, applied at once, no card:
@@ -7744,12 +7757,20 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
     lsec = "\n\n".join(x for x in (lsec, gsec) if x)
     if lsec:
         lines += [lsec, ""] if lines[-1] == "" else ["", lsec, ""]
-    ksec = trackers_section(only=None if not (ctx or val) else
-                            lambda k: k.get("cop", "") == ctx["key"] or bool(set((k.get("links") or {}).get("sessions") or []) & mine)
-                            if ctx else not (k.get("cop") and k["cop"] in {e["key"] for e in val}))
+    konly = None if not (ctx or val) else \
+        (lambda k: k.get("cop", "") == ctx["key"] or bool(set((k.get("links") or {}).get("sessions") or []) & mine)) \
+        if ctx else (lambda k: not (k.get("cop") and k["cop"] in {e["key"] for e in val}))
+    ksec = trackers_section(only=konly)
     if ksec:
         lines += [ksec, ""] if lines[-1] == "" else ["", ksec, ""]
     nxt = {} if nxt is None else nxt
+    try:
+        tsec = topics_section(konly, seen, nxt)
+    except Exception as e:                          # a snapshot never fails for want of it
+        tsec = ""
+        print("topics section:", e, file=sys.stderr, flush=True)
+    if tsec:
+        lines += [tsec, ""] if lines[-1] == "" else ["", tsec, ""]
     try:
         asec = asks_section(ctx, val, mine, seen, nxt)
     except Exception as e:                          # a snapshot never fails for want of it
@@ -10952,7 +10973,7 @@ def cop_run_stream(r, after, write):
 # ── what the copilot did: built by baton from what it actually sent and ran, never from the copilot's own text ──
 COP_ACT_F = os.path.join(COP_DIR, "activity.jsonl")
 SECTION_RE = re.compile(r"^(BATON SNAPSHOT|OPEN TASKS|SESSIONS|TABS|FOCUSED SESSION|COPILOT MEMORY|PROJECT MEMORY|STANDING APPROVALS|"
-                        r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|DECISION CHANGES|WORKSTREAMS|ACTIVE WATCHES|ACTIVE TRACKERS|OWNER ASKS|COPILOT MESSAGES|OTHER COPILOTS)\b")
+                        r"GOALS|YOUR PATTERNS|ACTIONS|RECENT ACTIONS|PENDING QUESTIONS|DECISION CHANGES|WORKSTREAMS|ACTIVE WATCHES|ACTIVE TRACKERS|TOPICS|OWNER ASKS|COPILOT MESSAGES|OTHER COPILOTS)\b")
 
 
 def cop_sections(prompt):
@@ -10961,7 +10982,7 @@ def cop_sections(prompt):
     for line in prompt.split("\n"):
         m = SECTION_RE.match(line)
         name = m.group(1) if m else ("sessions" if re.match(r"^- (%\d+ |ARCHIVED, )", line)
-                                     and cur in ("BATON SNAPSHOT", "OPEN TASKS", "ACTIVE WATCHES", "ACTIVE TRACKERS", "sessions") else None)
+                                     and cur in ("BATON SNAPSHOT", "OPEN TASKS", "ACTIVE WATCHES", "ACTIVE TRACKERS", "TOPICS", "sessions") else None)
         name = "sessions" if name == "SESSIONS" else name
         if name and name != cur:
             if cur:
@@ -12428,6 +12449,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         emit({"t": "projmem", "folders": pm_folders})
     for qid, ans in cop_answers(msg):
         cop_question_close(qid, "answered", ans)
+        topic_answer(qid, ans)
     wk = re.match(r"BATON WAKE w(\d+)", msg)
     rec = {"id": uuid.uuid4().hex[:12], "t": time.time(), "msg": msg[:300], "wake": int(wk.group(1)) if wk else 0,
            **({"cop": cop_key()} if cop_key() else {}),
@@ -12442,7 +12464,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     full, retried = "", False
     rnd, pm_reads = 0, 0
     rec["sketches"], sk_done = [], set()
-    sk_emit = sketch_streamer(emit, rec["id"], rec["sketches"], sk_done)
+    sk_emit = topics.streamer(sketch_streamer(emit, rec["id"], rec["sketches"], sk_done))     # no page sees a topic marker
     while rnd < 4:
         if _stopping.is_set():
             raise BatonStopping()
@@ -12471,6 +12493,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
             cop_answers_mark(answers)            # the copilot has them now (a stopped answer keeps them too)
             answers = ()
             cs = cop_read_stream(p, prompt, sid, sk_emit, imgs, rec["tools"])
+            sk_emit({"t": "flush"})
             text, new_sid, err = cs.text, cs.sid, cs.err
             p.wait(timeout=30)
             if stop_cut(p.returncode):           # half an answer is no answer, and the conversation isn't broken: no fresh one
@@ -12578,6 +12601,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         full += "\n\n"
         prompt = "BATON READ RESULTS (now answer the user):\n\n" + "\n\n".join(res)
         rnd += 1
+    marked, full = full, topics.strip(full)         # the markers are for the filing alone
     acts = pcop_scope([c for c in cop_actions(full)])
     for i, c in enumerate(acts):                   # every card's run-once id: this turn, its place in it
         c.setdefault("cid", f"{rec['id']}.{i}")
@@ -12589,6 +12613,8 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     except Exception as ex:
         ask_notes = []
         print("asks:", ex, file=sys.stderr, flush=True)
+    topic_apply(marked)
+    topic_file(rec, marked, msg)
     hop = max([0] + [int(h) for h in re.findall(r"\(hop (\d+)", msg)])
     cop_notes = pcop_apply(full, hop)              # open / close / message: applied at once (they touch no session)
     msg_ids = re.findall(r"^message ([0-9a-f]{8}) to ", "\n".join(cop_notes), re.M)   # their delivery records' ids
@@ -12676,6 +12702,7 @@ def cop_conv(path, items, token):
             out.append({"k": "you", "t": t, **({"corr": True} if re.match(r"(\[[^\]]*\] )?CORRECTIONS? \(", t) else {}),
                         **({"origin": "session"} if t.startswith("FROM SESSION ") else {})})
         elif it["k"] == "ai":
+            t = topics.strip(t)
             if out and out[-1]["k"] == "ai":
                 out[-1]["t"] += "\n\n" + t
             else:
@@ -14133,12 +14160,15 @@ def _auto_wake(evs):
             out["error"] = o.get("text")
         if o.get("t") in LIVE_TYPES:
             live_emit(o)
+    _cop_tls.wake_evs = evs
     try:
         cop_turn(msg, focus, ids[:8], emit, standing=standing)
     except Exception as ex:
         if _stopping.is_set() and not out.get("text"):     # cut short by baton's own stop: not this update's failure
             raise BatonStopping() from ex
         out["error"] = str(ex)[:300]
+    finally:
+        _cop_tls.wake_evs = None
     spent = max(0.0, cop_cost() - c0)
     if gids and spent:                             # the copilot's own turns count against the goals they were for
         def addc(d):
@@ -18244,6 +18274,98 @@ def trackers_section(now=None, only=None):
                      + (f" · unsure: {', '.join(un)} (linked before or after the last tmux restart, nobody knows: link it again if it is the right session, else unlink it)"
                         if (un := track_unsure(k)) else ""))
     return "\n".join(lines + fails)
+
+
+# ── topics (bin/topics.py): each tracker is one. What a copilot says is filed under them as its turn ends, and each keeps a
+# short brief that outlives the copilot's conversation. Nothing here can fail a turn ──
+TOPICS = topics.Store(os.path.join(COP_DIR, "topics.db"))
+_topic_fails = {}                   # copilot -> its refused topic blocks, told once in its next snapshot
+
+
+def topic_resolve(raw):
+    """the topic a copilot's marker or block names: a tracker as track_resolve reads it, or one whose tracker is gone"""
+    raw = str(raw or "").strip()
+    try:
+        tid = track_resolve(raw)
+    except ValueError:
+        return ""
+    have = {k["id"] for k in trackers()["trackers"]} | set(TOPICS.all())
+    return tid if tid in have else raw if raw in have else ""
+
+
+def topic_info(tid):
+    """(title, copilot) of a topic"""
+    k = next((k for k in trackers()["trackers"] if k["id"] == tid), None)
+    r = TOPICS.all().get(tid) or {}
+    return (k["title"], k.get("cop") or "") if k else (r.get("title", ""), r.get("cop", ""))
+
+
+def topic_links(evs):
+    """the topics a wake's events are linked to, by session, task, watch or ledger line; an open tracker before a closed one"""
+    out, ks, tops = set(), trackers()["trackers"], TOPICS.all()
+    for e in evs or ():
+        hit = [k for k in ks if (L := k.get("links") or {}) is not None
+               and (e.get("id") and e["id"] in (L.get("sessions") or []) or e.get("task") and e["task"] in (L.get("tasks") or [])
+                    or e.get("watch") and e["watch"] in (L.get("watches") or []) or e.get("line") and e["line"] == k.get("ask"))]
+        out |= {TOPICS.root(k["id"], tops) for k in [k for k in hit if k["status"] not in TRACK_CLOSED] or hit}
+    return out
+
+
+def topic_apply(text):
+    """{"do": "topic", "id": ..., "now": ..., "open": ...} blocks: the brief, applied at once, no card"""
+    for kind, body in BLOCK_RE.findall(text):
+        try:
+            a = json.loads(body) if kind == "action" else None
+        except ValueError:
+            continue
+        if not isinstance(a, dict) or a.get("do") != "topic":
+            continue
+        try:
+            tid = topic_resolve(a.get("id"))
+            if not tid:
+                raise ValueError("no such topic: a topic is a tracker, by its id in ACTIVE TRACKERS")
+            if "now" not in a and "open" not in a:
+                raise ValueError('nothing to change: give "now" or "open"')
+            title, cop = topic_info(tid)
+            TOPICS.brief(tid, a.get("now"), a.get("open"), title, cop)
+        except Exception as ex:                    # noqa: BLE001 — told in the copilot's next snapshot
+            _topic_fails.setdefault(cop_key(), []).append(f"- FAILED: topic {str(a.get('id'))[:20]} not updated: {str(ex)[:160]}")
+
+
+def topic_file(rec, text, msg):
+    """a finished turn, filed"""
+    try:
+        wake = bool(rec.get("wake"))
+        words = "" if wake else "\n".join(l for l in msg.split("\n") if not ANSWER_ANY.search(l)).strip()
+        TOPICS.file(rec["id"], topics.entries(
+            text, topic_resolve, topic_info, cop_key(), wake, words, "session" if origin_is_session() else "you",
+            links=topic_links(getattr(_cop_tls, "wake_evs", None)) if wake else (),
+            qid=lambda q: pcop_id(re.sub(r"[^A-Za-z0-9_-]", "", str(q or ""))[:16] or "q")))
+    except Exception as ex:                        # noqa: BLE001
+        print("topics:", repr(ex), file=sys.stderr, flush=True)
+
+
+def topic_answer(qid, ans):
+    try:
+        TOPICS.answer(qid, ans)
+    except Exception as ex:                        # noqa: BLE001
+        print("topics:", repr(ex), file=sys.stderr, flush=True)
+
+
+def topics_section(only, seen, nxt):
+    """TOPICS: the briefs of the topics whose trackers this snapshot lists; only what changed once it has seen them"""
+    now, seen_t, all_ = time.time(), cop_last_turn() or time.time(), TOPICS.all()
+    tops = {}
+    for k in trackers()["trackers"]:
+        if (only is None or only(k)) and track_listed(k, now, seen_t):
+            i = TOPICS.root(k["id"], all_)
+            tops.setdefault(i, k["title"] if i == k["id"] else (all_.get(i) or {}).get("title") or k["title"])
+    sec = topics.section(list(tops.items()), lambda i: (all_.get(i) or {}, TOPICS.decided(i, 3)))
+    body = sec.split("\n")[1:] if sec else []
+    fails = _topic_fails.pop(cop_key(), [])
+    out = snap_delta(sec, (seen or {}).get("topics"), "TOPICS")
+    nxt["topics"] = body
+    return "\n".join([out, *fails]) if out else "\n".join(["TOPICS:", *fails]) if fails else ""
 
 
 def trackers_public():

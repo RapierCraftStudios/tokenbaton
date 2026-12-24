@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Topics (bin/topics.py and its hooks in tokenbaton-board-web): markers never reach a page, each paragraph is filed by the
+first rule that applies, briefs and answers outlive a context reset, and whole turns with a stand-in copilot. No server, no
+network.   python3 tests/topic-filing.py"""
+import base64, importlib.machinery, importlib.util, json, os, random, subprocess, sys, tempfile, threading, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:] = [x for x in sys.path if os.path.realpath(x or ".") != HERE]
+sys.dont_write_bytecode = True
+BIN = os.path.realpath(os.path.join(HERE, "..", "bin"))
+T = tempfile.mkdtemp(prefix="topics-")
+os.environ.update(TOKENBATON_HOME=os.path.join(T, "home"), TOKENBATON_COPILOT_HOME=os.path.join(T, "copilot"), TOKENBATON_BOARD_TEST="1",
+                  TOKENBATON_TMUX_SOCKET="topics-none", TOKENBATON_BOARD_AUTOLABEL="0", TOKENBATON_COP_FAKE=os.path.join(HERE, "tray", "fake-cop.py"))
+os.makedirs(os.path.join(T, "home", "panes"))
+L = importlib.machinery.SourceFileLoader("bw", os.path.join(BIN, "tokenbaton-board-web"))
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("bw", L)); L.exec_module(m)
+tp = m.topics
+fails = 0
+
+
+def ok(cond, name, detail=""):
+    global fails
+    print(("ok   " if cond else "FAIL ") + name + (f"  ({str(detail)[:700]})" if not cond and detail != "" else ""), flush=True)
+    fails += not cond
+
+
+blk = lambda *a: "\n".join("```baton-action\n" + json.dumps(x) + "\n```" for x in a)
+known = {"k1", "k2", "k3"}
+res = lambda i: i if i in known else ""
+brief = lambda ps: [(p["topic"], p["how"], p["text"]) for p in ps]
+
+# ── markers out of the text, however the stream cuts it ──
+S = tp.strip
+ok(S("[[t:k1]] Build is green.\n\n[[t:k2]] Waiting.") == "Build is green.\n\nWaiting.", "a marker and its space go")
+ok(S("[[t:k1]]\nBuild is green.") == "Build is green.", "a marker alone on its line takes the line")
+ok(S("A [[t:k1]]\n\nB") == "A \n\nB", "one at a line's end keeps the paragraph break")
+ok(S("[[c:279e31908d]] [[q:q17]] [[prompt:%252]] [x] [[ a[[t") == "[[c:279e31908d]] [[q:q17]] [[prompt:%252]] [x] [[ a[[t", "other references and brackets stay")
+ok(S("[[t:way-too-long-for-an-id-of-a-tracker]] x") == "[[t:way-too-long-for-an-id-of-a-tracker]] x" and S("[[t:]] x") == "[[t:]] x", "what is no marker stays")
+sample = "[[t:k1]] One [[c:ab]].\n\n[[t:p9b2e-k50]]\nTwo [[t:none]] three [[ and [[t: four\n\n" + blk({"do": "send", "to": "%1", "text": "see [[q:q1]]"}) + "\n[[t:k2]]"
+rnd, bad, leak = random.Random(7), 0, 0
+for _ in range(3000):
+    st, i, out = tp.Strip(), 0, []
+    while i < len(sample):
+        n = rnd.choice((1, 1, 2, 3, 5, 9, 40))
+        out.append(st.feed(sample[i:i + n])); i += n
+        leak += "[[t:k" in "".join(out) or "[[t:p" in "".join(out) or "".join(out).endswith("[[t:") and "[[t: f" not in sample[:i + 2]
+    bad += "".join(out) + st.feed("", True) != S(sample)
+ok(not bad, "3000 random cuts: the same text as in one piece", bad)
+ok(not leak, "…and at no moment a marker or half of one", leak)
+got = []
+em = tp.streamer(got.append)
+for ev in ({"t": "delta", "text": "[[t:"}, {"t": "delta", "text": "k1]] Hel"}, {"t": "delta", "text": "lo ["}, {"t": "tool", "name": "x"}, {"t": "delta", "text": "[[t:k2]]"}, {"t": "flush"}, {"t": "round"}):
+    em(ev)
+ok(got == [{"t": "delta", "text": "Hel"}, {"t": "delta", "text": "lo "}, {"t": "delta", "text": "["}, {"t": "tool", "name": "x"}, {"t": "round"}], "events keep their order; nothing is held back past a tool call", got)
+
+# ── what each marker covers ──
+P = tp.pieces("Hi.\n\n[[t:k1]] A.\n\nStill A.\n\n[[t:k2]] B. [[t:k3]] C.\n\n[[t:none]] Bye.\n\n[[t:zz]] Lost.", res)
+ok(brief(P) == [("", "", "Hi."), ("k1", "marker", "A.\n\nStill A."), ("k2", "marker", "B."), ("k3", "marker", "C."), ("", "marker", "Bye."), ("", "", "Lost.")], "a marker holds until the next", brief(P))
+ok(P[-1]["bad"] == "zz", "an unknown topic is no topic, and said so")
+P = tp.pieces("[[t:k1]] Pick one.\n" + blk({"do": "ask", "id": "q1", "title": "Which?"}) + "\n[[t:k2]]\n" + blk({"do": "send", "to": "%1", "text": "quote [[t:k3]] here"}), res)
+ok([(p["topic"], p["text"], [b["do"] for b in p["blocks"]]) for p in P] == [("k1", "Pick one.", ["ask"]), ("k2", "", ["send"])], "blocks belong to the marker above; a marker inside one is not read", P)
+ok(tp.pieces("", res) == [] and tp.pieces("[[t:k1]]", res) == [], "nothing said, nothing filed")
+
+# ── the rules, in order ──
+info = lambda i: ("Title " + i, "")
+E = lambda raw, **k: [(e["kind"], e["topic"], e["how"], e["text"]) for e in tp.entries(raw, res, info, **k)]
+ok(E("[[t:k1]] A.\n\n[[t:k2]] B.", wake=True, links={"k3"}) == [("update", "k1", "marker", "A."), ("update", "k2", "marker", "B.")], "1. the marker wins over the links")
+ok(E("A.\n\n[[t:k2]] B.", msg="hm?", thread="k1") == [("you", "k1", "thread", "hm?"), ("reply", "k1", "thread", "A."), ("reply", "k2", "marker", "B.")], "2. the topic written in, for unmarked text")
+ok(E("A.", wake=True, links={"k3"}) == [("update", "k3", "link", "A.")], "3. an update whose events have one topic")
+ok(E("A.", wake=True, links={"k3", "k1"}) == [("update", "", "none", "A.")] and E("A.", wake=True) == [("update", "", "none", "A.")], "4. two topics or none: not filed, no guess")
+ok(E("A.", msg="hi", links={"k3"}) == [("you", "", "none", "hi"), ("reply", "", "none", "A.")], "links never file a reply to the owner")
+ok(E("[[t:none]] Fine.", wake=True, links={"k3"}) == [("update", "", "marker", "Fine.")], "[[t:none]] is an answer, not a gap for the links")
+ok(E("[[t:k1]] A.\n\n[[t:k2]] B.", msg="both?")[:2] == [("you", "k1", "marker", "both?"), ("you", "k2", "marker", "both?")], "the owner's message goes to every topic its reply names")
+D = tp.entries("[[t:k1]] Pick.\n" + blk({"do": "ask", "id": "q1", "title": "Which one?"}, {"do": "ask", "id": "a12", "state": "waiting", "title": "x"}, {"do": "ask", "id": "a3", "state": "done"}), res, info, qid=lambda q: "p-" + q)
+ok([(e["kind"], e["topic"], e["text"], e.get("q")) for e in D] == [("reply", "k1", "Pick.", None), ("decision", "k1", "Which one?", "p-q1")], "a question is filed with its reply; a ledger update is no question", D)
+
+# ── the store ──
+db = os.path.join(T, "s", "topics.db")
+s = tp.Store(db)
+now = time.time()
+ent = lambda topic, text, **k: {"topic": topic, "title": "Title " + topic if topic else "", "tcop": "", "cop": "", "kind": "update", "how": "marker" if topic else "none", "text": text, **k}
+ok(s.file("t1", [ent("k1", "one"), ent("", "two")]) == 2 and s.file("t1", [ent("k1", "one")]) == 0, "a turn is filed once")
+ok(oct(os.stat(db).st_mode)[-3:] == "600", "only its owner can read the file")
+ts = [threading.Thread(target=lambda a=a: [s.file(f"{a}-{i}", [ent("k2", f"{a} {i}"), ent("k3", "x")]) for i in range(40)]) for a in "abcd"]
+[t.start() for t in ts]; [t.join() for t in ts]
+ok(len(s.rows("SELECT * FROM msgs WHERE topic = 'k2'")) == 160, "four copilots filing at once lose nothing")
+s2 = tp.Store(db)
+ok(s2.all()["k1"]["title"] == "Title k1" and len(s2.rows("SELECT * FROM msgs")) == 322, "it is all there after a restart")
+s.brief("k1", "CI is green", "skip the canary?")
+s.brief("k1", now_="Deploying")
+r = s.all()["k1"]
+ok((r["now"], r["open"]) == ("Deploying", "skip the canary?"), "a brief's lines change one by one", r)
+s.brief("k1", open_="")
+s.brief("k9", now_="word " * 100)
+ok(s.all()["k1"]["open"] == "" and len(s.all()["k9"]["now"]) <= tp.SAY_MAX and s.all()["k9"]["now"].endswith("…"), "'' clears one; a long one is cut")
+s.file("t2", [ent("k1", "Which one?", kind="decision", q="q1")], t=now - 50)
+ok(s.answer("q1", "the blue one", now - 40) == "k1" and s.answer("q1", "the blue one", now - 39) == "k1", "an answer finds its question's topic")
+ok([(d["title"], d["text"]) for d in s.decided("k1")] == [("Which one?", "the blue one")], "and is kept once, in the owner's words")
+ok(s.answer("q404", "x") == "" and s.answer("q1", "") == "", "an answer to a question that was never filed changes nothing")
+s.file("t3", [ent("k1", "Which now?", kind="decision", q="q1")], t=now - 30)
+s.answer("q1", "the blue one", now - 20)
+ok(len(s.decided("k1")) == 2, "the same id asked again later is a new decision")
+for i in range(30):
+    s.file(f"m{i}", [ent("k1", f"Q{i}", kind="decision", q=f"m{i}")]); s.answer(f"m{i}", "yes")
+ok(len(s.rows("SELECT * FROM decided WHERE topic = 'k1'")) == tp.DECIDED_KEEP and s.decided("k1", 5)[-1]["title"] == "Q29", "the newest 20 answers are kept, the last five shown")
+s.tx(lambda c: c.execute("UPDATE topics SET parent = 'k2' WHERE id = 'k1'"))
+ok(s.root("k1") == "k2" and s.decided("k2", 1)[0]["title"] == "Q29", "a topic grouped into another shows its answers there")
+s.tx(lambda c: c.execute("UPDATE topics SET parent = 'k1' WHERE id = 'k2'"))
+ok(s.root("k1") in ("k1", "k2"), "a loop in the file never hangs")
+s.tx(lambda c: c.execute("UPDATE topics SET parent = ''"))
+try:
+    s.tx(lambda c: (c.execute("DELETE FROM msgs"), 1 / 0))
+except ZeroDivisionError:
+    pass
+ok(len(s.rows("SELECT * FROM msgs")) > 300, "a change that fails halfway changes nothing")
+p = tp.Store(os.path.join(T, "s", "old.db"))
+p.pruned = now
+p.file("old", [ent("k1", "old")], t=now - 31 * 86400); p.file("new", [ent("k2", "new")], t=now)
+p.file("old2", [ent("k3", "old")], t=now - 31 * 86400); p.tx(lambda c: c.execute("UPDATE topics SET pin = 1 WHERE id = 'k3'"))
+p.prune(now)
+ok([x["text"] for x in p.rows("SELECT text FROM msgs")] == ["new"] and set(p.all()) == {"k2", "k3"}, "after 30 days a message goes, and a topic with nothing left, unless it is pinned", p.all().keys())
+ok(p.stats(24, now)["n"] == 1 and p.stats(24, now)["unfiled"] == 0, "stats count the last day")
+p.file("n1", [ent("", "lost"), ent("", "q", kind="decision"), ent("k2", "", kind="reply")], t=now)
+ok(p.stats(24, now) == {"n": 2, "by": {"marker": 1, "none": 1}, "unfiled": 0.5}, "…of what was said, by how it was filed", p.stats(24, now))
+for cmd, want in (("stats", '"unfiled": 0.5'), ("sample", "k2 “Title k2”")):
+    out = subprocess.run([sys.executable, os.path.join(BIN, "topics.py"), cmd, p.path], capture_output=True, text=True)
+    ok(want in out.stdout and not out.returncode, f"topics.py {cmd} works from a shell", out)
+
+# ── whole turns, with the stand-in copilot ──
+A = {"key": "app-f9b2e", "rule": "~/Projects/app", "name": "App"}
+m.pcops(lambda v: v.append(dict(A, t=now)))
+m.track_apply(blk({"do": "track", "id": "k1", "title": "Deploy"}, {"do": "track", "id": "k2", "title": "Billing", "links": {"tasks": ["t5"]}}))
+with m.cop_in(A):
+    m.track_apply(blk({"do": "track", "id": "k1", "title": "App login"}))
+
+
+def turn(text, msg="hello", ctx=None, evs=None):
+    ev = []
+    with m.cop_in(ctx):
+        m._cop_tls.wake_evs = evs
+        m.cop_turn(msg + " [text:" + base64.b64encode(text.encode()).decode() + "]", "", [], ev.append)
+        m._cop_tls.wake_evs = None
+    return ev
+
+
+rows = lambda **k: [r for r in m.TOPICS.rows("SELECT * FROM msgs ORDER BY id") if all(r[a] == b for a, b in k.items())]
+ev = turn("[[t:k1]] Shipping tonight.\n\n[[t:k2]]\nInvoices are right.\n" + blk({"do": "ask", "id": "q1", "title": "Refund them?", "options": ["Yes", "No"]}, {"do": "topic", "id": "k2", "now": "Invoices are right", "open": "refunds"}))
+seen = "".join(e.get("text", "") for e in ev if e["t"] == "delta")
+done = next(e for e in ev if e["t"] == "done")
+ok("[[t:" not in json.dumps(ev) and "Shipping tonight." in seen and "Shipping tonight." in done["text"], "a turn's events carry the text and no marker", seen)
+ok([(r["topic"], r["kind"], r["text"][:20]) for r in rows()][1:] == [("k2", "you", rows()[1]["text"][:20]), ("k1", "reply", "Shipping tonight."), ("k2", "reply", "Invoices are right."), ("k2", "decision", "Refund them?")], "its parts are filed", rows())
+ok(m.TOPICS.all()["k2"]["now"] == "Invoices are right" and not any(c.get("do") == "topic" for c in done["actions"]), "a topic block sets the brief, no card")
+ok("[[t:" not in open(m.COP_LOG).read(), "the log has no marker")
+turn("[[t:k2]] Done, refunding.", "ANSWER [q1] Refund them?: Yes, but only this month")
+ok([(d["title"], d["text"].split(" [text")[0]) for d in m.TOPICS.decided("k2")] == [("Refund them?", "Yes, but only this month")], "the owner's answer is in the brief", m.TOPICS.decided("k2"))
+ok(not [r for r in rows(kind="you") if "ANSWER" in r["text"]], "…and isn't filed a second time as a message")
+turn("Answered: it's fine.", "BATON WAKE w7: automatic update", evs=[{"id": "%9", "kind": "task", "task": "t5"}])
+ok(rows()[-1]["topic"] == "k2" and rows()[-1]["how"] == "link" and rows()[-1]["kind"] == "update", "an unmarked update goes to its task's topic", rows()[-1])
+turn("[[t:k1]] Login works.\n\n[[t:k77]] What?", ctx=A)
+ok([(r["topic"], r["how"]) for r in rows(kind="reply")][-2:] == [("p9b2e-k1", "marker"), ("", "none")], "a project copilot's k1 is its own; an unknown one is not filed", rows()[-2:])
+ok(m.TOPICS.all()["p9b2e-k1"]["cop"] == A["key"], "its topic knows its copilot")
+with m.cop_in(A):
+    m.topic_apply(blk({"do": "topic", "id": "k77", "now": "x"}, {"do": "topic", "id": "k1"}))
+    nx = {}
+    sec = m.topics_section(lambda k: k.get("cop") == A["key"], None, nx)
+    again = m.topics_section(lambda k: k.get("cop") == A["key"], nx, {})
+ok("FAILED: topic k77" in sec and "FAILED: topic k1 not updated: nothing to change" in sec and "FAILED" not in again, "a refused block is told once", sec)
+ok('- p9b2e-k1 "App login" · no brief yet' in sec and "k2" not in sec.replace("k77", ""), "a project copilot's TOPICS are its own")
+ok(again.startswith("TOPICS: unchanged"), "and only what changed the next time", again)
+snap = m.cop_snapshot()
+ok('- k2 "Billing" · now (' in snap and "the user decided: Refund them? → Yes, but only this month" in snap, "after a reset the snapshot has the briefs", snap[-1500:])
+ok(dict(m.cop_sections(snap)).get("topics", 0) > 50, "its size is counted", m.cop_sections(snap))
+m.track_apply(blk({"do": "untrack", "id": "k2"}))
+turn("[[t:k2]] One more thing.")
+ok(rows()[-1]["topic"] == "k2" and m.topic_info("k2")[0] == "Billing", "a topic outlives its tracker, name and all")
+m._conv.clear()
+c = m.cop_conv("x", [{"k": "you", "t": "BATON SNAPSHOT\n---\nUSER: hi"}, {"k": "ai", "t": "[[t:k1]] Hello.\n\n[[t:k2]] There."}], object())
+ok(c["out"][-1]["t"] == "Hello.\n\nThere.", "a reloaded chat has no marker")
+real, m.TOPICS.file = m.TOPICS.file, lambda *a, **k: 1 / 0
+ok(any(e["t"] == "done" for e in turn("[[t:k1]] Still here.")), "a store that fails never costs a reply")
+m.TOPICS.file = real
+ok("[[t:k1]]" in m.COP_SYSTEM and '"do": "topic"' in m.COP_SYSTEM, "the prompt says how")
+
+print("\n" + ("ALL PASS" if not fails else f"{fails} FAILED"))
+sys.exit(1 if fails else 0)
