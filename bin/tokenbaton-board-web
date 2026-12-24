@@ -2406,6 +2406,7 @@ def monitor():
                 print("cop tasks:", ex, file=sys.stderr, flush=True)
             try:                                  # prompts on screen ⇄ the decision store, page or no page
                 dec_prompts_sync(ss)
+                dec_sweep(ss)
             except Exception as ex:
                 print("decisions:", ex, file=sys.stderr, flush=True)
             try:
@@ -9854,6 +9855,41 @@ def dec_prompts_sync(ss, now=None):
             dec_note(iid, "resolved", by="system", how="timed out (Claude Code blocked it)")
         else:
             dec_note(iid, "resolved", by="terminal", how="typed in the terminal")
+
+
+DEC_SWEEP_S = 3600
+_dec_swept = [0.0]
+
+
+def dec_sweep(ss, now=None):
+    """once an hour (and at start): close the records that dec_prompts_sync and the tray no longer look at, whose session
+    or prompt is gone. A prompt answered over an hour ago (s:%3 of 2026-12-21 stayed 'approved' for days) is executed
+    unless it is still on its screen; a waiting card whose session tmux no longer has, expired. An open question's
+    option cards stay with it. Returns how many it closed"""
+    now = now or time.time()
+    if not ss or now - _dec_swept[0] < DEC_SWEEP_S:     # no scan: nothing can be told
+        return 0
+    _dec_swept[0] = now
+    S, live, n = ds(), {s.id: s for s in ss}, 0
+    start = paneid.start(_srv[0])                     # before it, a pane's number was another session's
+    prompts, cards = S.undone("prompt", now - 3600), S.pending(kind="card")
+    to = lambda c: str(c["body"].get("to") or "")
+    lost = dec_panes_gone({p for p in [x["session"] for x in prompts] + [to(c) for c in cards] if paneid.live(p)} - set(live))
+    for x in prompts:
+        pid = x["session"]
+        if paneid.live(pid) and x["raised_at"] >= start and pid not in lost and (pid not in live or dec_prompt_still_on(x, live[pid])):
+            continue                                   # still on screen, or tmux has the pane and this scan missed it
+        n += dec_note(x["id"], "executed", by=x["decided_by"], how=x["how"], result=x["answer"] or "answered", expect=decstore.DECIDED)[0]
+    for x in cards:
+        if to(x) not in lost and not paneid.gone(to(x)) or card_run_started(x):      # (an exit card running now ends its session)
+            continue
+        q = x["body"].get("q")
+        if q and (dec_ask_item(q) or {}).get("status") == "pending":
+            continue
+        n += dec_note(x["id"], "expired", by="system", how="session gone", reason="its session is gone", expect=("pending",))[0]
+    if n:
+        print(f"decision store: closed {n} old record{'s' if n > 1 else ''} whose session or prompt is gone", flush=True)
+    return n
 
 
 # ── a choice for the owner in plain text. A session that ends its turn with 'The owner can choose one of these: (a) … (b) …'

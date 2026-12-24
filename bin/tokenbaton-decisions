@@ -222,6 +222,12 @@ class Store:
             q += " AND session=?"; a.append(session)
         return [self._row(r) for r in self.db().execute(q + " ORDER BY raised_at", a)]
 
+    def undone(self, kind, before):
+        """items decided (approved, answered, auto) with no run recorded, unchanged since time before"""
+        return [self._row(r) for r in self.db().execute(
+            f"SELECT * FROM items WHERE kind=? AND status IN ({','.join('?' * len(DECIDED))}) AND updated_at<? ORDER BY raised_at",
+            (kind, *DECIDED, before))]
+
     def since(self, seq, limit=500):
         """items changed after change number seq, oldest change first"""
         return [self._row(r) for r in self.db().execute(
