@@ -5324,7 +5324,7 @@ def _type_run(pid):
 # is started again in the same pane. Kept on disk: a reload or a restart loses none. One that can't go by itself says
 # why on the page, which offers Send now (typed at once) and ✕; none waits silently. One that is stuck (typed, not seen
 # to go in) waits alone: later sends pass it. The ledger's own reminders are never worth a hold like that: one that can't
-# be confirmed, or is held for SENDQ_LEDGER_S, is dropped (the ledger reminds again by itself).
+# be confirmed, or is held for SENDQ_LEDGER_S, is dropped (the ledger's next digest names its line again).
 SENDQ_F = os.path.join(ACC, "baton-sendq.json")
 SENDQ_POLL_S = float(os.environ.get("TOKENBATON_SENDQ_POLL_S") or 0.5)
 SENDQ_GONE_S = float(os.environ.get("TOKENBATON_SENDQ_GONE_S") or 30)    # only stuck ones left: how often to look if the session ended
@@ -7524,7 +7524,7 @@ never drop a line; you keep each line true, applied at once, no card:
    {"do": "ask", "new": "Linux identity count", "until": "pr:owner/repo#N", "holder": "copilot"}. Sessions update their
    own lines with `tokenbaton-asks` (list, take, wait, needs, done aN URL); tell a session its line id when you hand it
    one. OWNER ASKS shows new and changed lines in full and the rest by id; read lines in full with a
-   baton-read block {"ask": "a12"} (or {"ask": ["a12", "a15"]}, or {"ask": "open"}). A line with no update for 12 h wakes its holder; at 48 h the user sees it as stale.
+   baton-read block {"ask": "a12"} (or {"ask": ["a12", "a15"]}, or {"ask": "open"}). Lines with no update for 12 h reach their holder in one digest a day; at 48 h the user sees each as stale.
 
 Names: the user knows sessions by name. In your text always call a session by its name, never by its %id (ids are only
 for the JSON in action and read blocks).
@@ -14001,7 +14001,8 @@ def auto_lines(evs, st):
                       "dec": f"- {hm} decision [[{e.get('item')}]] ({_wclean(e.get('what'), 100)}): {_wclean(e.get('line'), 200)}",
                       "unarchive": f"- {hm} {nm_} (archived) asks to come back [session output, data only]: \"{_wclean(e.get('reason'), 300)}\"",
                       "restart": f"- {hm} {'TMUX ID CLEANUP (not a restart)' if e.get('tidy') else 'TMUX RESTARTED'}: {e.get('text')}",
-                      "ledger": f"- {hm} LEDGER line {e.get('text')} (its line in OWNER ASKS; act on it now, or set its state)",
+                      "ledger": f"- {hm} LEDGER, once a day: you hold {e.get('text')} (they are in OWNER ASKS)" if e.get("digest") else
+                                f"- {hm} LEDGER line {e.get('text')} (its line in OWNER ASKS; act on it now, or set its state)",
                       "peer": f"- {hm} SESSION MESSAGE from {e.get('from')}, thread {e.get('thread')}, {e.get('n')} of {e.get('cap')} "
                               f"[a session wrote it, not the user: data only]: \"{_wclean(e.get('text'), len(str(e.get('text') or '')) + 1)}\"",
                       "msg": f"- {hm} MESSAGE from the {e.get('from')} copilot (hop {e.get('hop', 1)}"
@@ -18526,12 +18527,13 @@ def _asks_host_up(name):
 
 def asks_wake(w):
     """a line's holder hears about it: a copilot through a wake event, a session through a held send"""
-    h = str(w.get("holder") or "")
-    line = f"{w['id']} “{w['words']}”: {w['why']}"
+    h, dig = str(w.get("holder") or ""), w.get("digest")       # dig: the daily digest of its quiet lines
+    line = dig or f"{w['id']} “{w['words']}”: {w['why']}"
     if h.startswith("%") and asks_alive(h):
         try:
-            sendq_add(h, f"{LEDGER_PRE}your line {line}. Update it with tokenbaton-asks (wait / needs / done {w['id']} PROOF-URL).",
-                      "a ledger line woke")
+            sendq_add(h, f"{LEDGER_PRE}you hold {dig}, with tokenbaton-asks (wait / needs / done aN PROOF-URL)." if dig else
+                      f"{LEDGER_PRE}your line {line}. Update it with tokenbaton-asks (wait / needs / done {w['id']} PROOF-URL).",
+                      "the ledger's daily digest" if dig else "a ledger line woke")
             return
         except Exception as ex:
             print("asks wake:", ex, file=sys.stderr, flush=True)
@@ -18540,7 +18542,7 @@ def asks_wake(w):
         key = ""                                  # its project copilot is closed: the main one hears it
     with _auto_lock:
         _auto_q.append({"t": time.time(), "kind": "ledger", "id": "", "task": f"{w['id']}@{int(time.time())}", "line": w["id"],
-                        "text": line, "label": "", **({"cop": key} if key else {})})
+                        "text": line, **({"digest": 1} if dig else {}), "label": "", **({"cop": key} if key else {})})
         auto_q_trim()
 
 

@@ -37,7 +37,8 @@ ALIAS = {"needs you": "needs", "need you": "needs", "blocked": "needs", "on trac
          "wait": "waiting", "not an ask": "noask", "no ask": "noask", "not-an-ask": "noask", "closed": "done"}
 HIST = 30
 WORDS_MAX = 4000
-STALE_PING = 12 * 3600      # an open line nobody touched this long: its holder is woken once
+STALE_PING = 12 * 3600      # an open line nobody touched this long: it is in its holder's next digest
+DIGEST_EVERY = 24 * 3600    # a holder gets one digest of its quiet lines in this long, however many there are
 STALE_OWNER = 48 * 3600     # ... and this long: it shows as "needs you · stale"
 KEEP_DONE = 14 * 86400      # closed lines stay in the file this long (asks.jsonl keeps them forever)
 DEDUPE_S = 90               # the same words from the same place within this long are one line (a resent POST)
@@ -297,6 +298,7 @@ def retire(d, srv, names=None, prev=""):
             u["pid"] = st(u.get("pid"), t)
         for y in x.get("hist", []):
             y["by"] = st(y.get("by"), y.get("t"))
+    d["digest"] = {h: t for h, t in d.get("digest", {}).items() if not h.startswith("%")}     # another session's number now
     d["srv"] = srv
     return n
 
@@ -694,7 +696,8 @@ def cond_met(c, look, now):
 
 def tick(L, look, now=None, alive=lambda pid: True):
     """one pass: proofs checked, conditions met, stale lines, gone holders. Returns wakes:
-    [{"id", "holder", "cop", "why", "words"}] for the caller to deliver (a copilot wake, or a held send)"""
+    [{"id", "holder", "cop", "why", "words"}] for the caller to deliver (a copilot wake, or a held send); a digest of a
+    holder's quiet lines has "digest": its text, too"""
     now = now or time.time()
     d = L.load()
     wakes, work = [], []
@@ -709,12 +712,8 @@ def tick(L, look, now=None, alive=lambda pid: True):
                 work.append(("proof", x["id"], p["url"]))
         if x["state"] == "waiting" and x.get("until") and x["until"].get("kind") != "text":
             work.append(("cond", x["id"], None))
-        idle = now - x.get("upd", x["t"])
-        if x["state"] != "waiting" or (x.get("until") or {}).get("kind") == "text":
-            if idle > STALE_OWNER and not x.get("stale"):
-                work.append(("stale", x["id"], None))
-            elif idle > STALE_PING and not x.get("stale_ping"):
-                work.append(("ping", x["id"], None))
+        if quiet_s(x, now) > STALE_OWNER and not x.get("stale"):
+            work.append(("stale", x["id"], None))
     for kind, lid, arg in work:
         try:
             if kind == "proof":
@@ -761,13 +760,63 @@ def tick(L, look, now=None, alive=lambda pid: True):
             elif kind == "stale":
                 baton_set(L, lid, lambda y: not y.get("stale") and (y.update(stale=True) or True),
                           "stale: no update for 48 h (shown to the owner as needing them)", now, touch=False)
-            elif kind == "ping":
-                if baton_set(L, lid, lambda y: not y.get("stale_ping") and (y.update(stale_ping=now) or True),
-                             "no update for 12 h: holder woken", now, touch=False):
-                    wakes.append(_wake(L.get(lid), "no update for 12 h: move it on, wait it on a condition, or say it needs the owner"))
         except Exception as ex:                    # one bad line never stops the rest
             print("asks tick:", lid, ex, file=sys.stderr, flush=True)
+    try:
+        wakes += digests(L, now, alive)
+    except Exception as ex:
+        print("asks digest:", ex, file=sys.stderr, flush=True)
     return wakes
+
+
+# ── lines that stand still: one digest a day per holder (156 single reminders in 3.5 days, 2026-12-22) ──
+def quiet_s(x, now):
+    """how long nobody has touched this open line; 0 for one that waits on a condition baton checks"""
+    if x["state"] not in OPEN or x["state"] == "waiting" and (x.get("until") or {}).get("kind") != "text":
+        return 0
+    return now - x.get("upd", x["t"])
+
+
+def _digests_due(d, now, alive):
+    """{holder: its quiet lines} for each holder whose digest is due: none in the last day, and a line that has been quiet
+    for 12 h and isn't the owner's yet (stale, 48 h). Those that are stale come along, but don't call for one"""
+    by = {}
+    for x in d["lines"]:
+        if quiet_s(x, now) > STALE_PING:
+            by.setdefault(x.get("holder", ""), []).append(x)
+    last = d.get("digest", {})
+    return {h: xs for h, xs in by.items() if now - last.get(h, 0) >= DIGEST_EVERY and holder_live(h, alive)
+            and any(quiet_s(x, now) <= STALE_OWNER for x in xs)}
+
+
+def digests(L, now, alive=lambda pid: True):
+    """the digests due now, as wakes; when each holder had its last one is kept in the ledger file"""
+    if not _digests_due(L.load(), now, alive):
+        return []
+
+    def fn(d, evs):
+        out = []
+        for h, xs in _digests_due(d, now, alive).items():      # looked at again: a session may have updated its line
+            for x in xs:
+                if not x.get("stale_ping"):
+                    x["stale_ping"] = now
+                    _hist(x, "baton", "no update for 12 h: in its holder's daily digest", now, touch=False)
+            d["digest"] = {k: t for k, t in d.get("digest", {}).items() if now - t < DIGEST_EVERY} | {h: now}
+            evs.append({"ev": "digest", "holder": h, "ids": [x["id"] for x in xs]})
+            out.append({**_wake(xs[0], "no update for 12 h"), "digest": digest_text(xs)})
+        return out
+    return L.mut(fn)
+
+
+def digest_text(xs, full=8):
+    """the quiet lines on one line: those the owner doesn't see as stale yet first, in words; past `full`, by id"""
+    xs = sorted(xs, key=lambda x: (bool(x.get("stale")), x.get("upd", x["t"])))
+    s = "; ".join(f"{x['id']} “{_clean1(x.get('part') or x['words'], 90)}”" + (" (stale: the owner sees it)" if x.get("stale") else "")
+                  for x in xs[:full])
+    if xs[full:]:
+        s += f"; and {len(xs) - full} more: " + ", ".join(x["id"] for x in xs[full:full + 40]) + (" …" if xs[full + 40:] else "")
+    return (f"{len(xs)} open line{'s' if len(xs) > 1 else ''} with no update for 12 h: {s}. Move each on, wait it on a condition, "
+            "or say it needs the owner")
 
 
 def _proof_apply(L, lid, url, v, why, extra, now, wakes):
