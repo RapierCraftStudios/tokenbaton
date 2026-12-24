@@ -26,6 +26,11 @@ is the live state. Both the server and the per-project copilots import this modu
 """
 import json, os, re, sqlite3, sys, threading, time
 
+_here = os.path.dirname(os.path.realpath(__file__))
+if _here not in sys.path:
+    sys.path.append(_here)
+from secretmask import mask, mask_obj             # the owner's answers and edits: a pasted key never reaches the file
+
 SCHEMA_VERSION = 1
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -169,6 +174,7 @@ class Store:
         return d
 
     def _event(self, db, item, t, status, by="", how="", copilot="", detail=""):
+        detail = mask_obj(detail)
         cur = db.execute("INSERT INTO events(item, t, status, by, how, copilot, detail) VALUES (?,?,?,?,?,?,?)",
                          (item, t, status, by, how, copilot, detail[:500] if isinstance(detail, str) else json.dumps(detail)[:500]))
         return cur.lastrowid
@@ -274,12 +280,12 @@ class Store:
             rep = olds[0]["id"] if olds else closed.pop("replaces", "")
             seq = self._event(db, iid, t, status, by, closed.get("how", ""), copilot, "raised")
             cols = dict(id=iid, kind=kind, ref=ref, copilot=copilot, project=project, session=session, chain=chain,
-                        title=str(title)[:300], body=json.dumps(body or {}, ensure_ascii=False), status=status,
-                        replaces=rep, diff=diff[:300], raised_at=t, updated_at=t, seq=seq)
+                        title=mask(str(title))[:300], body=json.dumps(mask_obj(body or {}), ensure_ascii=False), status=status,
+                        replaces=rep, diff=mask(diff)[:300], raised_at=t, updated_at=t, seq=seq)
             for k, v in closed.items():
                 if k in ("decision", "decided_by", "decided_at", "how", "answer", "reason", "result", "resolved_at",
                          "done_at", "replaced_by"):
-                    cols[k] = v
+                    cols[k] = mask(v)
             db.execute(f"INSERT INTO items({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", list(cols.values()))
             for o in olds:
                 cur = db.execute("SELECT status FROM items WHERE id=?", (o["id"],)).fetchone()
@@ -324,7 +330,7 @@ class Store:
                 sets["done_at"] = t
             for k, v in (("how", how), ("reason", reason), ("result", result), ("answer", answer)):
                 if v:
-                    sets[k] = str(v)[:1000]
+                    sets[k] = mask(str(v))[:1000]
             db.execute(f"UPDATE items SET {', '.join(k + '=?' for k in sets)} WHERE id=?", [*sets.values(), it["id"]])
             new = self._row(db.execute("SELECT * FROM items WHERE id=?", (it["id"],)).fetchone())
         self._fire([(new, cur)])
@@ -339,8 +345,8 @@ class Store:
         with self._write(db):
             seq = self._event(db, it["id"], now(), it["status"], "", "edit")
             db.execute("UPDATE items SET body=?, title=?, session=?, updated_at=?, seq=? WHERE id=?",
-                       (json.dumps(body if body is not None else it["body"], ensure_ascii=False),
-                        str(title if title is not None else it["title"])[:300], it["session"] if session is None else session, now(), seq, it["id"]))
+                       (json.dumps(mask_obj(body if body is not None else it["body"]), ensure_ascii=False),
+                        mask(str(title if title is not None else it["title"]))[:300], it["session"] if session is None else session, now(), seq, it["id"]))
         return self.get(it["id"])
 
     def alias(self, alias, ref):

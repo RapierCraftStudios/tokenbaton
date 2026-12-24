@@ -15,6 +15,8 @@ Its brief is what stays true when a copilot's context is reset: now and open in 
     topics.py check DB RIGHT TOTAL      what that check found; updates in the chat can be made one line each only after a good one"""
 import json, os, re, sqlite3, sys, threading, time
 
+from secretmask import mask                      # a pasted key or code never reaches the file
+
 KEEP_S = 30 * 86400
 TEXT_MAX = 12000                        # characters of one paragraph group
 SAY_MAX = 200                           # of a brief's now or open
@@ -152,7 +154,7 @@ def pieces(raw, resolve):
 
 
 def say(s, n=SAY_MAX):
-    s = re.sub(r"\s+", " ", strip(str(s or ""))).strip()
+    s = mask(re.sub(r"\s+", " ", strip(str(s or ""))).strip())
     return s if len(s) <= n else s[:n - 1].rstrip() + "…"
 
 
@@ -208,7 +210,7 @@ class Store:
     def touch(self, c, tid, title="", cop="", now=None):
         """the topic's record, made when something is first kept for it; its title outlives its tracker"""
         c.execute("INSERT INTO topics (id, cop, title, t) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title = "
-                  "CASE WHEN excluded.title <> '' THEN excluded.title ELSE title END", (tid, cop, title[:100], now or time.time()))
+                  "CASE WHEN excluded.title <> '' THEN excluded.title ELSE title END", (tid, cop, mask(title)[:100], now or time.time()))
 
     def brief(self, tid, now_=None, open_=None, title="", cop="", t=None):
         """the copilot's words: None leaves a line as it is, '' clears it"""
@@ -287,7 +289,7 @@ class Store:
                 if e.get("topic"):
                     self.touch(c, e["topic"], e.get("title") or "", e.get("tcop") or "", t)
                 c.execute("INSERT INTO msgs (topic, t, cop, turn, kind, how, text, q) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                          (e.get("topic") or "", t, e.get("cop") or "", turn, e["kind"], e["how"], str(e.get("text") or "")[:TEXT_MAX], e.get("q") or ""))
+                          (e.get("topic") or "", t, e.get("cop") or "", turn, e["kind"], e["how"], mask(str(e.get("text") or ""))[:TEXT_MAX], e.get("q") or ""))
             return len(entries)
         n = self.tx(m)
         if t - self.pruned > 86400:

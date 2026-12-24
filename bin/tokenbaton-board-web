@@ -36,6 +36,7 @@ import errlog                                 # warnings and errors, in a small 
 import ownerchoice                            # a choice for the owner in a session's final message
 import paneid                                 # which tmux server a stored pane id belongs to
 import peermsg                                # messages between sessions (tokenbaton-msg)
+from secretmask import MARK, mask, mask_obj   # a key or code the owner pastes is masked in everything stored
 import pagebase                               # what a report page gets so it reads on a phone
 import topics                                 # what the copilots say, filed by topic (a tracker)
 harness = board.harness                       # the agent CLI adapters (bin/tokenbaton-harness)
@@ -448,7 +449,7 @@ def meta_load():
 def meta_save(m):
     tmp = META_F + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(m, f, ensure_ascii=False, indent=1)
+        json.dump(mask_obj(m), f, ensure_ascii=False, indent=1)
     os.replace(tmp, META_F)
 
 
@@ -1499,9 +1500,12 @@ def _body_save():
     if not b["etag"] or not b["gz"]:
         return
     try:
+        d = json.loads(b["raw"])          # the sessions' screens are in it, with whatever was pasted into them
+        kept = mask_obj(d)
+        gz = b["gz"] if kept == d else gzip.compress(json.dumps(kept, ensure_ascii=False).encode(), 6)
         tmp = SNAP_F + ".tmp"
         with open(tmp, "wb") as f:
-            f.write(b["gz"])
+            f.write(gz)
         os.replace(tmp, SNAP_F)
     except OSError as e:
         print("snapshot save failed:", e, file=sys.stderr)
@@ -1969,7 +1973,7 @@ def cop_tasks(mut=None):
             mut(tasks)
             tasks = tasks[-200:]
             with open(COP_TASKS_F + ".tmp", "w") as f:
-                json.dump(tasks, f)
+                json.dump(mask_obj(tasks), f)
             os.replace(COP_TASKS_F + ".tmp", COP_TASKS_F)
         return tasks
 
@@ -1983,6 +1987,7 @@ def cop_task_add(pid, text, cop, t0=None, late=False, s=None):
     s = s or find(pid)
     label = e.get("label") or (s.title if s else "") or pid
     t0 = float(t0) if t0 else time.time()
+    text = mask(text)                       # before it is cut: a token cut in half is still one
     _cop_sent[pid] = t0                     # its next turn end always wakes the copilot (quiet_finish)
     by = dec_who()[0]
 
@@ -2110,6 +2115,8 @@ def task_turns(path):
 
 def task_text_match(q, turn):
     """does this user turn carry this send? (normalised text: prefix, substring, cut short, or fuzzy)"""
+    if MARK in q:                                 # the stored send is masked, the session's own transcript isn't
+        turn = mask(str(turn or ""))
     qn, tn = task_norm(q), task_norm(turn)
     if not qn or not tn:
         return False
@@ -5373,13 +5380,16 @@ def sendq_all():
             except (OSError, ValueError):
                 d = {}
             _sendq = {k: v for k, v in d.items() if isinstance(v, list) and v} if isinstance(d, dict) else {}
+            for x in (x for v in _sendq.values() for x in v):     # only this process had it whole: never type the mask
+                if MARK in str(x.get("text", "")) and not x.get("stuck"):
+                    x.update(stuck=True, why="baton restarted, and never stores a key or code: cancel it and send it again")
         return _sendq
 
 
 def _sendq_save():
     tmp = SENDQ_F + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(_sendq, f, ensure_ascii=False)
+        json.dump(mask_obj(_sendq), f, ensure_ascii=False)     # whole in memory: what is typed is what was sent
     os.replace(tmp, SENDQ_F)
 
 
@@ -5546,7 +5556,7 @@ def _sendq_loop(pid):
                     _sendq_why(pid, it["q"], f"typed, but not seen to go in ({e})", stuck=True)
                     continue                                 # the ones after it go on
                 _sendq_pop(pid, it["q"])
-            beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(it["text"]), text=it["text"][:300], held=True)
+            beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(it["text"]), text=mask(it["text"])[:300], held=True)
             sessions_stale()
     finally:
         with _sendq_lock:
@@ -5598,7 +5608,7 @@ def sendq_now(pid, q):
         _sendq_pop(pid, q)
     finally:
         lk.release()
-    beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(it["text"]), text=it["text"][:300], held=True, now=True)
+    beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(it["text"]), text=mask(it["text"])[:300], held=True, now=True)
     sendq_kick(pid)
     sessions_stale()
     return done
@@ -5607,7 +5617,7 @@ def sendq_now(pid, q):
 def _sendq_log_ended(pid, L, **kw):
     with open(SENDQ_F + ".ended.jsonl", "a") as f:
         for it in L:
-            f.write(json.dumps({"ended": time.time(), "pid": pid, **it, **kw}, ensure_ascii=False) + "\n")
+            f.write(json.dumps(mask_obj({"ended": time.time(), "pid": pid, **it, **kw}), ensure_ascii=False) + "\n")
 
 
 def sendq_ended(pid):
@@ -5656,7 +5666,7 @@ def page_send(pid, s, text):
         auto_touch(pid)
         if send_kind(text) != "status question":
             auto_grant(pid)
-        beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(text), text=text[:300])
+        beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(text), text=mask(text)[:300])
         return {"done": done}
     return {"queued": sendq_add(pid, text, "behind an earlier held send", s)}
 
@@ -5813,7 +5823,7 @@ def _claims_append(d):
         if _claims_fh[0] is None or _claims_fh[1] != _claims_f():
             os.makedirs(COP_DIR, exist_ok=True)
             _claims_fh[:] = [open(_claims_f(), "a", buffering=1), _claims_f()]
-        _claims_fh[0].write(json.dumps(d) + "\n")
+        _claims_fh[0].write(json.dumps(mask_obj(d)) + "\n")
     except (OSError, ValueError) as ex:            # the in-memory claim still holds for this process
         print("card claims:", ex, file=sys.stderr, flush=True)
         _claims_fh[:] = [None, ""]
@@ -6070,7 +6080,7 @@ def card_act(path, pid, s, req):
             auto_touch(pid)
             if send_kind(text) != "status question":
                 auto_grant(pid)        # the user set its direction themselves
-            beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(text), text=text[:300])
+            beh_log(ev="send", to=pid, group=_group(pid), kind=send_kind(text), text=mask(text)[:300])
         return done
     if path == "/api/draft":
         if s.state == "ask":
@@ -7923,6 +7933,9 @@ def cop_search(q):
 _draft_lock = threading.Lock()
 
 
+_drafts = {}              # path -> the draft as typed: the file has it masked, so a token in it lasts until a restart
+
+
 def cop_draft(update=None):
     """One revisioned composer per existing copilot. A stale write returns the other device's draft."""
     with _draft_lock:
@@ -7932,14 +7945,18 @@ def cop_draft(update=None):
                 draft = json.load(f)
         except FileNotFoundError:
             draft = {"version": 0, "text": ""}
+        mine = _drafts.get(path)
+        if mine and mask_obj(mine) == draft:
+            draft = dict(mine)
         if update is None:
             return draft
         if update.get("version") != draft["version"]:
             return {**draft, "conflict": True}
         draft = {"version": draft["version"] + 1, "text": str(update["text"])}
         with open(path + ".tmp", "w") as f:
-            json.dump(draft, f)
+            json.dump(mask_obj(draft), f)
         os.replace(path + ".tmp", path)
+        _drafts[path] = dict(draft)
         return draft
 
 
@@ -7963,7 +7980,7 @@ def cop_log(**kw):
     if dec and "grp" not in kw:                   # the target's group as it was then: the learner's class key
         kw["grp"] = _group(str(kw["card"].get("to") or kw["card"].get("id") or ""))
     os.makedirs(COP_DIR, exist_ok=True)
-    d = {"t": time.time(), **kw}
+    d = mask_obj({"t": time.time(), **kw})
     with open(COP_LOG, "a") as f:
         f.write(json.dumps(d) + "\n")
     if dec:
@@ -8022,7 +8039,7 @@ def mem_index(d=None):
 
 def mem_write(name, typ, text, description="", d=None):
     d = d or mem_dir()
-    name, text = mem_slug(name), str(text).strip()
+    name, text, description = mem_slug(name), mask(str(text).strip()), mask(str(description))
     if not name or not text:
         raise ValueError("a memory needs a name and some text")
     typ = typ if typ in MEM_TYPES else "project"
@@ -8243,7 +8260,7 @@ def _send_kind(text):
 def beh_log(**kw):
     os.makedirs(COP_DIR, exist_ok=True)
     with open(COP_BEH, "a") as f:
-        f.write(json.dumps({"t": time.time(), **kw}) + "\n")
+        f.write(json.dumps(mask_obj({"t": time.time(), **kw})) + "\n")
 
 
 def _group(pid, panes=None):
@@ -8915,7 +8932,7 @@ def cop_questions(mut=None):
             qs = [q for q in qs if q.get("state") == "open" or time.time() - q.get("tc", q["t"]) < 86400][-60:]
             os.makedirs(COP_DIR, exist_ok=True)
             with open(COP_Q_F + ".tmp", "w") as f:
-                json.dump(qs, f)
+                json.dump(mask_obj(qs), f)
             os.replace(COP_Q_F + ".tmp", COP_Q_F)
         return qs
 
@@ -9298,7 +9315,7 @@ def dec_state(mut=None):
             st["exitheld"] = {k: v for k, v in st["exitheld"].items() if now - v.get("t", 0) < 2 * 86400}
             os.makedirs(COP_DIR, exist_ok=True)
             with open(DEC_F + ".tmp", "w") as f:
-                json.dump(st, f)
+                json.dump(mask_obj(st), f)
             os.replace(DEC_F + ".tmp", DEC_F)
         return st
 
@@ -11003,7 +11020,7 @@ def cop_sections(prompt):
 def cop_act_save(rec):
     os.makedirs(COP_DIR, exist_ok=True)
     with open(COP_ACT_F, "a") as f:
-        f.write(json.dumps(rec) + "\n")
+        f.write(json.dumps(mask_obj(rec)) + "\n")
     try:
         if os.path.getsize(COP_ACT_F) > 8 << 20:                # keep the newest half
             lines = open(COP_ACT_F).readlines()
@@ -12455,7 +12472,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         cop_question_close(qid, "answered", ans)
         topic_answer(qid, ans)
     wk = re.match(r"BATON WAKE w(\d+)", msg)
-    rec = {"id": uuid.uuid4().hex[:12], "t": time.time(), "msg": msg[:300], "wake": int(wk.group(1)) if wk else 0,
+    rec = {"id": uuid.uuid4().hex[:12], "t": time.time(), "msg": mask(msg)[:300], "wake": int(wk.group(1)) if wk else 0,
            **({"cop": cop_key()} if cop_key() else {}),
            **({"origin": {"by": "session", **{k: req_origin()[k] for k in ("pane", "name", "why")}}} if origin_is_session() else {}),
            "snap_tok": len(prompt) // 4, "sections": [[k, v // 4] for k, v in cop_sections(prompt)], "reads": [],
@@ -12640,7 +12657,7 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
         dec_raise_turn(t_turn, acts)
     except Exception as ex:
         print("decisions:", ex, file=sys.stderr, flush=True)
-    cop_log(ev="turn", t=t_turn, msg=msg[:2000], focus=focus, answer=full[-4000:], actions=acts)
+    cop_log(ev="turn", t=t_turn, msg=mask(msg)[:2000], focus=focus, answer=mask(full)[-4000:], actions=acts)
     rec.update(rounds=rnd, mem=mem_notes, track=track_notes, asks=ask_notes, copnotes=cop_notes, msgs=msg_ids, cards=[{**{k: c.get(k) for k in ("do", "to", "id", "goal", "text", "prompt", "name", "title")},
                                                   "what": str(c.get("why") or c.get("text") or c.get("prompt") or "")[:120]} for c in acts])
     try:
@@ -12797,7 +12814,7 @@ def hist_keep(settle=3.0):
         return False
     os.makedirs(HIST_DIR, exist_ok=True)
     with open(os.open(f + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
-        fh.write(json.dumps({"key": key, "items": items}, ensure_ascii=False))     # dumps: the C encoder, dump isn't
+        fh.write(json.dumps({"key": key, "items": mask_obj(items)}, ensure_ascii=False))     # dumps: the C encoder, dump isn't
     os.replace(f + ".tmp", f)
     _hist_kept[f] = key
     return True
@@ -13009,7 +13026,7 @@ def wq_save():
     try:
         os.makedirs(COP_DIR, exist_ok=True)
         with open(WAKEQ_F + ".tmp", "w") as f:
-            json.dump({"q": _auto_q, "fly": _auto_fly}, f, default=str)
+            json.dump(mask_obj({"q": _auto_q, "fly": _auto_fly}), f, default=str)
         os.replace(WAKEQ_F + ".tmp", WAKEQ_F)
         _wq["sig"] = sig
     except (OSError, ValueError, TypeError, RuntimeError) as ex:      # still queued in memory; the next change tries again
@@ -13209,7 +13226,7 @@ def auto_feed(mut=None):
             feed["wakes"] = feed["wakes"][-30:]
             os.makedirs(COP_DIR, exist_ok=True)
             with open(AUTO_FEED_F + ".tmp", "w") as f:
-                json.dump(feed, f)
+                json.dump(mask_obj(feed), f)
             os.replace(AUTO_FEED_F + ".tmp", AUTO_FEED_F)
         return feed
 
@@ -14774,7 +14791,7 @@ def aa_audit(**kw):
     if und and "grp" not in kw and kw.get("to"):
         kw["grp"] = _group(str(kw["to"]))
     os.makedirs(COP_DIR, exist_ok=True)
-    d = {"t": time.time(), **kw}
+    d = mask_obj({"t": time.time(), **kw})
     with open(AA_LOG, "a") as f:
         f.write(json.dumps(d) + "\n")
     if und:
@@ -15131,7 +15148,7 @@ def learn_save():
               "classes": {k: {kk: vv for kk, vv in v.items()} for k, v in _learn["classes"].items()}}
     os.makedirs(COP_DIR, exist_ok=True)
     with open(LEARN_F + ".tmp", "w") as f:
-        json.dump(st, f, indent=1)
+        json.dump(mask_obj(st), f, indent=1)
     os.replace(LEARN_F + ".tmp", LEARN_F)
 
 
@@ -15796,7 +15813,7 @@ def watches(mut=None):
             d["watches"] = [w for w in d["watches"] if w["state"] == "active" or now - w.get("ended", now) < 7 * 86400][-100:]
             os.makedirs(COP_DIR, exist_ok=True)
             with open(WATCH_F + ".tmp", "w") as f:
-                json.dump(d, f, indent=1)
+                json.dump(mask_obj(d), f, indent=1)
             os.replace(WATCH_F + ".tmp", WATCH_F)
             return r
         return d
@@ -16333,7 +16350,7 @@ def trackers(mut=None):
                     d[x] = [e for e in d[x] if now - e.get("t", 0) < age][-50:]
             os.makedirs(COP_DIR, exist_ok=True)
             with open(TRACK_F + ".tmp", "w") as f:
-                json.dump(d, f, indent=1)
+                json.dump(mask_obj(d), f, indent=1)
             os.replace(TRACK_F + ".tmp", TRACK_F)
             return r
         return d
@@ -19091,7 +19108,7 @@ def goals(mut=None):
             r = mut(d)
             os.makedirs(COP_DIR, exist_ok=True)
             with open(GOALS_F + ".tmp", "w") as f:
-                json.dump(d, f, indent=1)
+                json.dump(mask_obj(d), f, indent=1)
             os.replace(GOALS_F + ".tmp", GOALS_F)
             return r
         return d

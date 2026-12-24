@@ -29,6 +29,7 @@ _here = os.path.dirname(os.path.realpath(__file__))
 if _here not in sys.path:
     sys.path.append(_here)
 import paneid
+import secretmask                               # a pasted key or code never reaches the file
 
 STATES = ("doing", "waiting", "needs", "done", "split", "merged", "noask")
 OPEN = ("doing", "waiting", "needs")
@@ -47,11 +48,11 @@ OK_WORDS = {"y", "yes", "ok", "okay", "k", "go", "continue", "proceed", "do it",
 
 
 def _clean1(s, n):
-    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", str(s or ""))).strip()[:n]
+    return secretmask.mask(re.sub(r"\s+", " ", re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", str(s or ""))).strip())[:n]
 
 
 def _words(s):
-    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(s or "")).strip()[:WORDS_MAX]
+    return secretmask.mask(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(s or "")).strip())[:WORDS_MAX]
 
 
 def state_of(s):
