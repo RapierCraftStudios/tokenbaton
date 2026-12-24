@@ -216,7 +216,18 @@ try:
     sdb.execute("CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT)")
     sdb.execute("INSERT INTO items VALUES ('c:1', ?)", (say,))
     sdb.commit(); sdb.close()
-    HASHED = ("copilot/asks.json", "copilot/activity.jsonl", "copilot/usage.txt", "baton-decisions.db")
+    # a database copied with its empty -wal and its -shm, as snap.py takes the topics; nothing in it to mask
+    tdb = sqlite3.connect(G + "/topics.db")
+    tdb.execute("PRAGMA journal_mode=WAL")
+    tdb.execute("CREATE TABLE topics (id TEXT PRIMARY KEY, title TEXT)")
+    tdb.execute("INSERT INTO topics VALUES ('k1', 'plain')")
+    tdb.commit()
+    tdb.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    SIDE = ("copilot/topics.db", "copilot/topics.db-wal", "copilot/topics.db-shm")
+    for f in SIDE:
+        shutil.copy2(f"{G}/{f[8:]}", f"{G}/state/{f}")
+    tdb.close(); os.unlink(G + "/topics.db")
+    HASHED = ("copilot/asks.json", "copilot/activity.jsonl", "copilot/usage.txt", "baton-decisions.db", *SIDE)
     sha256 = lambda f: hashlib.sha256(open(f"{G}/state/{f}", "rb").read()).hexdigest()
     w("backups/golive-1/hashes.json", json.dumps({f: sha256(f) for f in HASHED}))
     hashes = lambda: json.load(open(G + "/hashes.json"))
@@ -259,7 +270,7 @@ try:
     check("--backups: the copies too", rc == 0 and held(O) == ["board-web.token"], S.mask(out))
     check("record.json is masked, the rest of it as it was", json.load(open(G + "/record.json")) == S.mask_obj(record) != record)
     check("a masked snapshot still passes snap.py's hash check", snap_ok() and list(hashes()) == list(HASHED)
-          and [f for f in HASHED if hashes()[f] != json.loads(hs)[f]] == [f for f in HASHED if f != "copilot/usage.txt"])
+          and [f for f in HASHED if hashes()[f] != json.loads(hs)[f]] == [f for f in HASHED if f != "copilot/usage.txt" and f not in SIDE])
     w("backups/golive-1/hashes.json", hs)                       # masked by the tool as it was before: its hashes are stale
     rc, out = redact("--apply", "--backups")
     check("... also one that an earlier run masked", rc == 0 and "nothing to mask" in out and "refreshed 3 hashes" in out and snap_ok(), S.mask(out))
@@ -269,6 +280,19 @@ try:
     check("a file changed by something else is named, and its hash stays", rc == 1 and "not by this tool: copilot/usage.txt" in out
           and open(G + "/hashes.json").read() == hs and not snap_ok(), S.mask(out))
     w("backups/golive-1/state/copilot/usage.txt", "7")
+    # one with something to mask: SQLite removes its -wal and -shm, so their hashes go too
+    tdb = sqlite3.connect(G + "/state/copilot/topics.db")
+    tdb.execute("INSERT INTO topics VALUES ('k2', ?)", (say,))
+    tdb.commit()
+    shutil.copytree(G + "/state/copilot", G + "/c2")
+    tdb.close()
+    for f in SIDE:
+        shutil.copy2(f"{G}/c2/{f[8:]}", f"{G}/state/{f}")
+    shutil.rmtree(G + "/c2")
+    w("backups/golive-1/hashes.json", json.dumps({f: sha256(f) for f in HASHED}))
+    rc, out = redact("--apply", "--backups")
+    check("a database copied with a full write-ahead log is masked, and the snapshot passes",
+          rc == 0 and "topics.db  (zoho 1)" in out and snap_ok() and "copilot/topics.db" in hashes() and held(O) == ["board-web.token"], S.mask(out))
     rc, out = redact("--apply", "--backups")
     check("again: nothing to mask, no copy left behind", rc == 0 and "nothing to mask" in out and not glob.glob(O + "/**/*.redact", recursive=True), S.mask(out))
 finally:

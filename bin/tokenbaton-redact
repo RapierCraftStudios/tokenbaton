@@ -104,7 +104,15 @@ def do_whole(path, apply, count):
 
 
 def do_db(path, apply, count):
-    c = sqlite3.connect(path if apply else f"file:{path}?mode=ro", uri=not apply, timeout=10, isolation_level=None)
+    ro = f"file:{path}?mode=ro"
+    if path.startswith(os.path.join(ACC, "backups", "")) and not (os.path.exists(path + "-wal") and os.path.getsize(path + "-wal")):
+        ro += "&immutable=1"                        # nobody writes a backup: read it without making or removing its -wal and -shm
+        if apply:                                   # and open it to write only if there is something to mask
+            n = collections.Counter()
+            do_db(path, False, n)
+            if not n:
+                return True
+    c = sqlite3.connect(path if apply else ro, uri=not apply, timeout=10, isolation_level=None)
     try:
         if apply:
             c.execute("PRAGMA secure_delete=ON")
@@ -185,27 +193,31 @@ def sha(path):
 
 def rehash(snap, apply, masked=()):
     """snap's hashes.json against its state/: (files masked since it was written, or in masked: apply writes their new hash;
-    files that are gone, or changed though this tool never writes them: left as they are)"""
+    files that are gone, or changed though this tool never writes them: left as they are). Masking a database empties its
+    write-ahead log into it and removes -wal and -shm: apply drops the hash of one that is gone, if nothing was lost with it"""
     p, state = os.path.join(snap, "hashes.json"), os.path.join(snap, "state")
     with open(p) as f:
         want = json.load(f)
     ours = {os.path.relpath(f, state) for f in targets(state)} | set(DBS)
-    new, bad = {}, []
+    side = {d + x for d in DBS for x in ("-wal", "-shm")}
+    new, bad, gone = {}, [], set()
     for f, h in want.items():
         path = os.path.join(state, f)
         now = sha(path) if os.path.isfile(path) else None
         if now and f in ours and (now != h or path in masked):
             new[f] = now
+        elif now is None and f in side and (f.endswith("-shm") or h == hashlib.sha256().hexdigest() or f[:-4] in new):
+            gone.add(f)
         elif now != h:
             bad.append(f)
-    if apply and new:
+    if apply and (new or gone):
         tmp = p + ".redact"
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, os.stat(p).st_mode & 0o777), "w") as f:
-            json.dump({**want, **new}, f)
+            json.dump({k: new.get(k, h) for k, h in want.items() if k not in gone}, f)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, p)
-    return sorted(new), sorted(bad)
+    return sorted([*new, *gone]), sorted(bad)
 
 
 def rehash_all(roots, apply, masked=()):
