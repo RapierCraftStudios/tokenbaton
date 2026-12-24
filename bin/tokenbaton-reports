@@ -55,13 +55,20 @@ class Reports(SimpleHTTPRequestHandler):
         return None if same else io.BytesIO(body)
 
 
+class Server(ThreadingHTTPServer):
+    """a browser that leaves before it has the whole page (a closed tab, a reload) is normal: no traceback for it"""
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            super().handle_error(request, client_address)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("port", type=int)
     ap.add_argument("-b", "--bind", required=True)
     ap.add_argument("-d", "--directory", required=True)
     a = ap.parse_args()
-    with ThreadingHTTPServer((a.bind, a.port), functools.partial(Reports, directory=a.directory)) as s:
+    with Server((a.bind, a.port), functools.partial(Reports, directory=a.directory)) as s:
         print(f"reports: {a.directory} on http://{a.bind}:{a.port}/", flush=True)
         try:
             s.serve_forever()

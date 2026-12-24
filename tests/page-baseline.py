@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The page baseline as text, and the report server that adds it: what is added, to which pages, and that everything else
 is served as python's http.server does.        python3 tests/page-baseline.py"""
-import functools, http.client, importlib.machinery, importlib.util, os, shutil, sys, tempfile, threading
+import contextlib, functools, http.client, importlib.machinery, importlib.util, io, os, shutil, socket, struct, sys, tempfile, threading, time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 BIN = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "bin")
@@ -77,6 +77,43 @@ check("so is a page in another encoding, with no charset claimed", ask(0, "/lati
 for p in ("/a/x.png", "/a/data.json", "/note.txt", "/list/", "/", "/a", "/nope.html", "/a/index.html/", "/../secret.html", "/%2e%2e/secret.html"):
     got, want = ask(0, p), ask(1, p)
     check(f"{p}: as http.server serves it ({want[0]})", got == want and b"secret" not in got[2], (got, want))
+
+
+# ── a browser that leaves before it has the whole file: not a word in the log; any other error still has its traceback ──
+def leave(server, path):
+    """ask for path, then hang up with a reset after the first bytes; what the server wrote to stderr"""
+    done, err, end = threading.Event(), io.StringIO(), server.shutdown_request
+    server.shutdown_request = lambda r: (end(r), done.set())      # after handle_error, when there was an error
+    with contextlib.redirect_stderr(err):
+        c = socket.create_connection(server.server_address)
+        c.sendall(f"GET {path} HTTP/1.0\r\n\r\n".encode())
+        c.recv(100)
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        c.close()
+        ended = done.wait(20)
+    return ended, err.getvalue()
+
+
+class PlainServer(ThreadingHTTPServer):
+    pass
+
+
+BIG = b"<!doctype html><title>big</title>" + b"x" * (32 << 20)     # more than the socket buffers take
+for f in ("big.html", "big.bin"):
+    open(os.path.join(D, f), "wb").write(BIG)
+mine, plain = (S(("127.0.0.1", 0), functools.partial(rep.Reports, directory=D)) for S in (rep.Server, PlainServer))
+for s in (mine, plain):
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+ended, out = leave(plain, "/big.bin")
+check("the test does hang up early: python's own server prints a traceback", ended and "Traceback" in out, out)
+for p in ("/big.html", "/big.bin"):
+    ended, out = leave(mine, p)
+    check(f"{p}: the browser left early: nothing in the log", ended and out == "", out)
+rep.Reports.page_file, keep = lambda self: 1 / 0, rep.Reports.page_file
+ended, out = leave(mine, "/a/")
+rep.Reports.page_file = keep
+check("any other error still prints its traceback", ended and "ZeroDivisionError" in out, out)
+srv += [mine, plain]
 [s.shutdown() for s in srv]
 shutil.rmtree(W)
 print("page baseline: " + ("all passed" if not fails else f"{fails} failed"))
