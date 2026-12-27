@@ -608,8 +608,8 @@ body.resizing .ws.tree>.panel{pointer-events:none}
 /* panel tiles (sketch, web) and project icons */
 .ptb{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
 .ptf{flex:1;border:0;width:100%;min-height:0;background:#121212}
-/* a page's frame is white until it draws: its title shows till then (10 s at most, if the page never finishes) */
-.pfw{flex:1;min-height:0;display:flex;position:relative;background:var(--bg)} .pfw .ptf{background:#fff} .pfw:not(.on) .ptf{opacity:0;animation:pfw 0s 10s forwards}@keyframes pfw{to{opacity:1}}
+/* a page's title shows until it draws (10 s at most). canvas, not #fff: a page with no background may be dark (tests/webscheme) */
+.pfw{flex:1;min-height:0;display:flex;position:relative;background:var(--bg)} .pfw .ptf{background:canvas} .pfw:not(.on) .ptf{opacity:0;animation:pfw 0s 10s forwards}@keyframes pfw{to{opacity:1}}
 .pfw:not(.on)::before{content:attr(data-t);position:absolute;inset:0;display:grid;place-items:center;text-align:center;overflow-wrap:anywhere;color:var(--dim);padding:20px}
 body.ptdrag .ptf,body.resizing .ptf{pointer-events:none}
 #ptlayer{position:fixed;left:0;top:0;width:0;height:0;z-index:4} #ptlayer .skf{position:fixed;border:0;border-radius:0 0 11px 11px}
