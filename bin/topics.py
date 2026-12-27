@@ -43,6 +43,13 @@ CREATE INDEX IF NOT EXISTS msgs_t ON msgs(t);
 CREATE INDEX IF NOT EXISTS msgs_q ON msgs(q) WHERE q <> '';
 CREATE INDEX IF NOT EXISTS decided_topic ON decided(topic, id);
 """
+# what the flow (bin/topicflow.py) keeps of a topic. A store made before 2026-12-27 gets the columns when it is opened
+FLOW = {"wait": "TEXT NOT NULL DEFAULT ''", "wait_t": "REAL NOT NULL DEFAULT 0",             # what it waits for: you, topic:, time:, text:
+        "news": "TEXT NOT NULL DEFAULT ''", "news_t": "REAL NOT NULL DEFAULT 0",             # the last thing worth telling the owner
+        "moved": "TEXT NOT NULL DEFAULT ''", "moved_t": "REAL NOT NULL DEFAULT 0",           # a time they were given that changed
+        "focus": "INTEGER NOT NULL DEFAULT 0", "focus_by": "TEXT NOT NULL DEFAULT ''",       # 1 core focus; -1 the owner said it isn't
+        "focus_t": "REAL NOT NULL DEFAULT 0", "focus_why": "TEXT NOT NULL DEFAULT ''",
+        "park": "REAL NOT NULL DEFAULT 0", "keep": "REAL NOT NULL DEFAULT 0", "own": "INTEGER NOT NULL DEFAULT 0"}      # not now; still wanted; personal
 # msgs.kind: you | session (a message a session sent) | reply | update | decision (a question; q its id)
 # msgs.how: marker | thread | link | none; msgs.was: where it was filed before the owner moved it
 
@@ -172,6 +179,14 @@ class Store:
             c.execute("PRAGMA journal_mode=WAL")
             c.execute("PRAGMA synchronous=NORMAL")
             c.executescript(SCHEMA)
+            have = {r["name"] for r in c.execute("PRAGMA table_info(topics)")}
+            for k, d in FLOW.items():
+                if k not in have:
+                    try:
+                        c.execute(f"ALTER TABLE topics ADD COLUMN {k} {d}")
+                    except sqlite3.OperationalError as ex:        # another process was first
+                        if "duplicate" not in str(ex):
+                            raise
             os.chmod(self.path, 0o600)
             self.con = c
         return self.con
@@ -275,6 +290,27 @@ class Store:
         """the owner agrees with a grouping: it is theirs now"""
         self.tx(lambda c: c.execute("UPDATE topics SET parent_by = 'you' WHERE id = ? AND parent <> ''", (tid,)))
 
+    # ── the flow ──
+    def put(self, tid, title="", cop="", **cols):
+        """set some of the flow's columns of a topic"""
+        if not cols or set(cols) - set(FLOW):
+            raise ValueError("nothing the flow keeps")
+
+        def m(c):
+            self.touch(c, tid, title, cop)
+            c.execute(f"UPDATE topics SET {', '.join(k + ' = ?' for k in cols)} WHERE id = ?", (*cols.values(), tid))
+        self.tx(m)
+
+    def words(self, tops=None):
+        """[(time, the topic it shows in or '')]: everything the owner said to a copilot, and their answers, oldest first"""
+        tops = self.all() if tops is None else tops
+        rows = self.rows("SELECT t, topic FROM msgs WHERE kind = 'you' UNION ALL SELECT t, topic FROM decided ORDER BY t")
+        return [(r["t"], self.root(r["topic"], tops) if r["topic"] else "") for r in rows]
+
+    def saw(self, ids, t=None):
+        """the owner looked at the flow with these on it"""
+        self.tx(lambda c: c.executemany("UPDATE topics SET seen = ? WHERE id = ?", [(t or time.time(), i) for i in ids]))
+
     # ── filing ──
     def file(self, turn, entries, t=None, wake=0):
         """entries: [{topic, title, tcop, cop, kind, how, text, q}]. A turn is filed once. wake: the automatic update's number"""
@@ -375,7 +411,7 @@ class Store:
         def m(c):
             c.execute("DELETE FROM msgs WHERE t < ?", (now - KEEP_S,))
             c.execute("DELETE FROM wakes WHERE t < ?", (now - KEEP_S,))
-            c.execute("DELETE FROM topics WHERE t < ? AND pin = 0 AND now_t < ? AND open_t < ? AND id NOT IN (SELECT topic FROM msgs) "
+            c.execute("DELETE FROM topics WHERE t < ? AND pin = 0 AND now_t < ? AND open_t < ? AND focus < 1 AND own = 0 AND id NOT IN (SELECT topic FROM msgs) "
                       "AND id NOT IN (SELECT parent FROM topics)", (now - KEEP_S,) * 3)
             c.execute("DELETE FROM decided WHERE topic NOT IN (SELECT id FROM topics)")
         self.tx(m)
@@ -476,6 +512,8 @@ def section(tops, briefs, kids=lambda i: ()):
         bits = [f"now ({hm(r['now_t'])}): {r['now']}"] if r.get("now") else ["no brief yet: write its \"now\""]
         if r.get("open"):
             bits.append(f"open: {r['open']}")
+        if r.get("flow"):
+            bits.append(r["flow"])
         if dec:
             bits.append("the user decided: " + "; ".join(f"{say(d['title'], 80)} → {say(d['text'], 120)} ({hm(d['t'])})" for d in dec[-3:]))
         lines.append(f"- {tid} \"{r.get('name') or title}\"" + (f" (with {', '.join(kids(tid))})" if kids(tid) else "") + " · " + " · ".join(bits))

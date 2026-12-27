@@ -40,6 +40,7 @@ from secretmask import MARK, mask, mask_obj   # a key or code the owner pastes i
 import mdpage                                 # a Markdown report as a page
 import pagebase                               # what a report page gets so it reads on a phone
 import topics                                 # what the copilots say, filed by topic (a tracker)
+import topicflow                              # where each topic is, by what it waits for
 harness = board.harness                       # the agent CLI adapters (bin/tokenbaton-harness)
 _tcl = importlib.machinery.SourceFileLoader("tempclean", os.path.join(HERE, "tokenbaton-tempclean"))
 tempclean = importlib.util.module_from_spec(importlib.util.spec_from_loader("tempclean", _tcl))
@@ -1464,7 +1465,7 @@ def _body_build():
             "coptasks": cop_tasks_public(), "ws": ws_stamp(),
             "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(), "ghts": ght_stamp(),
             "watches": watches_public(), "trackers": trackers_public(), "asks": asks_public(), "decisions": decisions_public(), "dstore": dec_stamp(),
-            "copilots": pcop_public(), "topics": {"v": TOPICS.ver, "short": bool(TOPICS.pref("short")), "old": bool(TOPICS.pref("old"))}}
+            "copilots": pcop_public(), "topics": {"v": TOPICS.ver, "short": bool(TOPICS.pref("short")), "old": bool(TOPICS.pref("old")), **flow_stamp()}}
     strs = {k: _sec_json(k, v) for k, v in live.items()}
     head = strs.pop("now")
     if strs != _rest_was[0] or frag != _rest_was[1]:
@@ -7683,7 +7684,14 @@ never the nearest one. Keep each topic's brief true in the turn where it changes
    "now" is where it stands and "open" what is still undecided, one short sentence each; "open": "" clears it. The user's own
    answers are added by baton. When two of your topics are really one thing, group them: {"do": "topic", "id": "k2", "into": "k1"}
    shows k2 inside k1 (k2 keeps its marker and messages; "into": "" takes it out again). The user sees it and can undo it. Only
-   for a clear case, and never again for two they took apart. TOPICS in the snapshot has the briefs: after a fresh start they are what you know of a topic,
+   for a clear case, and never again for two they took apart. Say what a topic waits for whenever that changes: "wait": "you" (only
+   they can do it) | "k12" (another topic, e.g. the release it ships in) | "2026-12-30" or "09:15" | the reason in a few words | ""
+   (nothing: it is being worked on). What several topics wait for, a release above all, is a topic of its own with an eta: track it.
+   "news": "one plain sentence" only when it shipped, finished or failed, a time they were given moved, work was paused, it answers
+   what they asked, or customers, money or security are at risk; routine progress goes in "now" alone. On the user's word only:
+   "focus": true or false (their main thing, or not any more), "park": true (not now), "personal": true (kept out of the flow).
+   Asked only where things stand ("status?", "eta deploy?"), answer from TOPICS: the time of the next point on the line and whether
+   it moved, then what needs them, then core focus, a line each. TOPICS in the snapshot has the briefs: after a fresh start they are what you know of a topic,
    so trust them over a guess and never ask again what "the user decided" already says.
 
 Owner asks ledger: baton writes down everything the user says to you (and sends to a session) as a line in OWNER ASKS,
@@ -12909,8 +12917,9 @@ def cop_turn(msg, focus, tiles, emit, tabs=None, images=(), standing="", since="
     except Exception as ex:
         ask_notes = []
         print("asks:", ex, file=sys.stderr, flush=True)
-    topic_apply(marked)
+    parks = topic_apply(marked, "" if rec.get("wake") or origin_is_session() else msg)
     topic_file(rec, marked, msg, topic)
+    flow_said(parks)
     hop = max([0] + [int(h) for h in re.findall(r"\(hop (\d+)", msg)])
     cop_notes = pcop_apply(full, hop)              # open / close / message: applied at once (they touch no session)
     msg_ids = re.findall(r"^message ([0-9a-f]{8}) to ", "\n".join(cop_notes), re.M)   # their delivery records' ids
@@ -17044,6 +17053,7 @@ def track_one(a, now=None):
                 k.setdefault("ended", now)
                 if status == "done" and k["stages"]:
                     k["stage"] = k["stages"][-1]
+        was_eta = k.get("eta_t")
         if "eta" in a:
             k["eta"] = _wclean(a.get("eta"), 40)
             t = _wtime(k["eta"], now) if k["eta"] else None
@@ -17079,11 +17089,15 @@ def track_one(a, now=None):
         if res.get("linked"):
             _track_hist(k, "linked " + ", ".join(res["linked"]) + ", started for it before it existed", "baton", now)
         res.update(op="tracking" if new else "updated", id=tid, title=k["title"])
+        if was_eta and k.get("eta_t") and abs(k["eta_t"] - was_eta) >= 600:
+            res["moved"] = [was_eta, k["eta_t"]]
         if unlink is not None and not (note or status):
             _track_hist(k, "unlinked " + (", ".join(res["unlinked"]) or "nothing (none of those were linked)"), "copilot", now)
     trackers(up)
     cop_log(ev="track", id=tid, a={x: a.get(x) for x in ("title", "stage", "status", "eta", "note") if x in a},
             links=list(sids) + res.get("linked", []), unlinked=[v for v in res.get("unlinked", []) if v.startswith("%")])
+    if res.get("moved"):
+        flow_moved(tid, *res.pop("moved"), now)
     return res
 
 
@@ -18683,8 +18697,14 @@ def topic_links(evs):
     return out
 
 
-def topic_apply(text):
-    """{"do": "topic", "id": ..., "now": ..., "open": ...} blocks: the brief, applied at once, no card"""
+TOPIC_KEYS = {"now", "open", "into", "wait", "news", "focus", "park", "personal"}
+
+
+def topic_apply(text, said=""):
+    """{"do": "topic", "id": ..., "now": ..., "open": ...} blocks: the brief, applied at once, no card. said: the owner's message
+    this turn answers ('' in an automatic one): focus, park and personal are theirs to say. Returns the topics to park: once the
+    turn is filed, or the message that parks one would bring it back"""
+    parks = []
     for kind, body in BLOCK_RE.findall(text):
         try:
             a = json.loads(body) if kind == "action" else None
@@ -18696,9 +18716,11 @@ def topic_apply(text):
             tid = topic_resolve(a.get("id"))
             if not tid:
                 raise ValueError("no such topic: a topic is a tracker, by its id in ACTIVE TRACKERS")
-            if not {"now", "open", "into"} & set(a):
-                raise ValueError('nothing to change: give "now", "open" or "into"')
+            if not TOPIC_KEYS & set(a):
+                raise ValueError('nothing to change: give "now", "open", "wait", "news" or "into"')
             title, cop = topic_info(tid)
+            if {"focus", "park", "personal"} & set(a) and not said:
+                raise ValueError("focus, park and personal are the user's to say, and they said nothing in this turn")
             if "now" in a or "open" in a:
                 TOPICS.brief(TOPICS.root(tid), a.get("now"), a.get("open"), *(topic_info(TOPICS.root(tid))))
             if "into" in a:
@@ -18711,8 +18733,26 @@ def topic_apply(text):
                     if not to:
                         raise ValueError('"into" names no topic')
                     TOPICS.group(tid, to, "copilot", topic_info)
+            root, cols = TOPICS.root(tid), {}
+            if "wait" in a:
+                w = topicflow.parse_wait(a["wait"], lambda i: (t := topic_resolve(i)) and TOPICS.root(t), askstore.when)
+                if w == "topic:" + root:
+                    raise ValueError("a topic can't wait for itself")
+                if w != ((TOPICS.all().get(root) or {}).get("wait") or ""):
+                    cols.update(wait=w, wait_t=time.time())
+            if a.get("news"):
+                cols.update(news=topics.say(a["news"]), news_t=time.time())
+            if "personal" in a:
+                cols["own"] = int(bool(a["personal"]))
+            if cols:
+                TOPICS.put(root, *topic_info(root), **cols)
+            if "focus" in a:
+                flow_focus(root, bool(a["focus"]), f"You said “{topics.say(said, 120)}”.")
+            if a.get("park"):
+                parks.append(root)
         except Exception as ex:                    # noqa: BLE001 — told in the copilot's next snapshot
             _topic_fails.setdefault(cop_key(), []).append(f"- FAILED: topic {str(a.get('id'))[:20]} not updated: {str(ex)[:160]}")
+    return parks
 
 
 def topic_file(rec, text, msg, thread=""):
@@ -18805,6 +18845,202 @@ def topic_public(tid, before=0):
             "asks": [x for x in asks_public().get("lines", []) if x["id"] in held]}
 
 
+# ── the flow (bin/topicflow.py): the same topics, hung off what they wait for. Off until the owner switches it on ──
+HERE_F = os.path.join(COP_DIR, "owner-here.json")       # the owner's last sign of life here, and their last absence
+HERE_PATHS = (TYPING - {"/api/topic"}) | {"/api/copilot", "/api/copilot/question", "/api/decisions", "/api/new", "/api/approve", "/api/asks"}
+_here_lock = threading.Lock()
+_flow_was = [(None, None)]
+
+
+def owner_here(now=None):
+    """the owner did something here, or came back to the page. After 3 h or more without a sign of them that is an absence:
+    noted, and its start returned (0: they weren't away)"""
+    now = now or time.time()
+    with _here_lock:
+        d = json_ro(HERE_F, {})
+        last = max([d.get("t") or 0, *_owner_at.values()])
+        gone = last if last and now - last >= topicflow.AWAY else 0
+        if gone or now - (d.get("t") or 0) >= 30:
+            d = {"t": now, "away": [gone, now] if gone else d.get("away") or [0, 0]}
+            try:
+                os.makedirs(COP_DIR, exist_ok=True)
+                with open(HERE_F + ".tmp", "w") as f:
+                    json.dump(d, f)
+                os.replace(HERE_F + ".tmp", HERE_F)
+            except OSError as ex:
+                print("owner's last visit not saved:", ex, file=sys.stderr, flush=True)
+        return gone
+
+
+def flow_build(now=None):
+    """every topic as the flow shows it; worked out again when something it is made of changed, and every minute"""
+    t = now or time.time()
+    absent = tuple(json_ro(HERE_F, {}).get("away") or (0, 0))
+    k = (TOPICS.ver, absent, *(_dec_mt(f) for f in (TRACK_F, COP_Q_F, os.path.join(COP_DIR, "asks.json"))), int(t // 60))
+    was, v = _flow_was[0]
+    if was == k:
+        return v
+    tops, rows = topic_rows()
+    said, asked, out = {}, TOPICS.asked([q["id"] for q in cop_questions() if q.get("state") == "open"]), set(TOPICS.pref("flow_out") or [])
+    for at, i in TOPICS.words(tops):
+        if i:
+            said.setdefault(i, []).append(at)
+    qs = {}
+    for q in cop_questions():
+        if q.get("state") == "open" and asked.get(q["id"]):
+            qs.setdefault(TOPICS.root(asked[q["id"]], tops), []).append((q["t"], topics.say(q["title"], 160)))
+    rs, cops = [], {k["id"]: k.get("cop") or "" for k in trackers()["trackers"]}
+    for r, ids, trk in rows:
+        rec, own = tops.get(r) or {}, next((k for k in trk if k["id"] == r), None)
+        title, cop = (own["title"], cops.get(r, "")) if own else (rec.get("title", ""), rec.get("cop", ""))
+        rs.append({"id": r, "title": rec.get("name") or title or r, "cop": cop, "rec": {**rec, "own": rec.get("own") or cop in out}, "trk": trk,
+                   "qs": qs.get(r, []), "said": said.get(r, [])})
+    v = topicflow.build(rs, {x["id"]: x for x in ASKS.load()["lines"]}, t, TOPICS.pref("flow_t") or 0, absent)
+    v["focus"] = sorted(({"id": r["id"], "by": r["rec"]["focus_by"], "why": r["rec"]["focus_why"]} for r in rs if r["rec"].get("focus") == 1 and not r["rec"]["own"]),
+                        key=lambda f: -max([tops[f["id"]]["focus_t"], *said.get(f["id"], [])]))
+    _flow_was[0] = (k, v)
+    return v
+
+
+def flow_stamp():
+    """in /api/sessions while the flow is on: how many topics have something the owner hasn't seen"""
+    try:
+        return {"flow": sum(1 for x in flow_build()["topics"] if x["new"] and x["st"] in ("live", "done"))} if TOPICS.pref("flow") else {}
+    except Exception as ex:                        # noqa: BLE001 — the page's state never waits on it
+        print("flow:", repr(ex), file=sys.stderr, flush=True)
+        return {"flow": 0}
+
+
+def flow_public():
+    """GET /api/flow: the flow, how long the owner was away, and which copilots are in it"""
+    out = set(TOPICS.pref("flow_out") or [])
+    return {**flow_build(), "now": time.time(), "away": json_ro(HERE_F, {}).get("away") or [0, 0],
+            "cops": [{"key": c["key"], "in": c["key"] not in out} for c in pcop_public()]}
+
+
+def flow_said_find(q):
+    """GET /api/flow?q=: what the owner said with these words, newest first, and what became of each line"""
+    ws = [w for w in q.lower().split() if w][:8]
+    if not ws:
+        return {"said": []}
+    tops, st = TOPICS.all(), {x["id"]: x for x in flow_build()["topics"]}
+    held = {k["ask"]: k["id"] for k in trackers()["trackers"] if k.get("ask")}
+    title = lambda i: (tops.get(i) or {}).get("name") or topic_info(i)[0]
+    rows, seen = [], set()
+    for x in ASKS.load()["lines"]:
+        if x["state"] not in ("split", "merged") and x.get("by") in (None, "", "owner", "you"):
+            rows.append((x["t"], x.get("part") or x["words"], TOPICS.root(held[x["id"]], tops) if x["id"] in held else "", x["state"]))
+    for r in TOPICS.rows("SELECT t, topic, text FROM msgs WHERE kind = 'you' ORDER BY id DESC LIMIT 5000"):
+        rows.append((r["t"], r["text"], TOPICS.root(r["topic"], tops) if r["topic"] else "", ""))
+    out = []
+    for t, text, i, state in sorted(rows, key=lambda r: (-r[0], not r[2])):
+        key = (topics.say(text, 80).lower(), topicflow.day(t))
+        if key in seen or not all(w in f"{text} {title(i) if i else ''}".lower() for w in ws) or (st.get(i) is None and i):
+            continue                               # (a personal topic's words stay out as well)
+        seen.add(key)
+        out.append({"t": t, "text": topics.say(text, 240), "id": i, "title": title(i) if i else "", "st": st[i]["st"] if i else "", "state": state})
+        if len(out) == 30:
+            break
+    return {"said": out}
+
+
+def flow_undo(ids):
+    """what the owner's Undo puts back: these topics as they are now"""
+    tops = TOPICS.all()
+    return [{"id": i, **{k: (tops.get(i) or {}).get(k) or ("" if "TEXT" in topics.FLOW[k] else 0) for k in FLOW_OWN}} for i in ids]
+
+
+FLOW_OWN = ("focus", "focus_by", "focus_t", "focus_why", "park", "keep", "own")       # what the owner's taps change
+
+
+def flow_focus(tid, on, why, by="you"):
+    """in or out of core focus, on the owner's word. Five at most: a sixth takes the place of the guess they touched longest ago.
+    Returns (undo, the topic that made room or '')"""
+    tops, now = TOPICS.all(), time.time()
+    cur, out = [i for i, r in tops.items() if r["focus"] == 1 and i != tid], ""
+    if on and len(cur) >= topicflow.FOCUS_MAX:
+        last = {}
+        for t, i in TOPICS.words(tops):
+            last[i] = t
+        out = min((i for i in cur if tops[i]["focus_by"] != "you"), key=lambda i: max(last.get(i, 0), tops[i]["focus_t"]), default="")
+        if not out:
+            raise ValueError("all five are ones the user marked: one has to come out first")
+    undo = flow_undo([tid, *([out] if out else [])])
+    TOPICS.put(tid, *topic_info(tid), focus=1 if on else -1, focus_by=by, focus_t=now, focus_why=why if on else "", **({"park": 0} if on else {}))
+    if out:
+        TOPICS.put(out, focus=0, focus_by="", focus_why="")
+    return undo, out
+
+
+TELL_STOP = {"the", "and", "for", "not", "now", "with", "this", "that", "main", "thing", "focus", "core", "prio", "priority", "today", "stop", "park", "drop", "pause", "really", "next", "time", "topic"}
+TELL_PARK = re.compile(r"\b(park|drop|pause|not now|next time|later)\b|\bstop (work|with|on)", re.I)
+TELL_OFF = re.compile(r"\b(not|isn'?t|no longer|stop being)\b.*\b(main|focus|core|prio)", re.I)
+TELL_ON = re.compile(r"\b(main|core|top)\b.*\b(focus|thing|prio|priority|issue|problem)\b|\bfocus on\b|\bis my focus\b", re.I)
+
+
+def flow_tell(text):
+    """a sentence that only says "this is my main thing", "it isn't" or "not now" about one topic, done at once. Anything
+    else, a question or two topics it could mean: {} and the copilot reads it"""
+    on = -1 if TELL_OFF.search(text) else 1 if TELL_ON.search(text) else 0
+    park = not on and bool(TELL_PARK.search(text))
+    if not (on or park) or "?" in text or len(text.split()) > 14:
+        return {}
+    words = lambda s: {w for w in re.findall(r"[a-z0-9$/]{3,}", s.lower())} - TELL_STOP
+    said, hits = words(text), []
+    for t in flow_build()["topics"]:
+        if t["st"] in ("live", "quiet", "said") and (n := len(said & words(t["title"]))):
+            hits.append((n, t["id"], t["title"]))
+    hits.sort(reverse=True)
+    if not hits or len(hits) > 1 and hits[1][0] == hits[0][0] or len(said) > hits[0][0] + 2:
+        return {}
+    _, tid, title = hits[0]
+    if park:
+        undo = flow_undo([tid])
+        TOPICS.put(tid, *topic_info(tid), park=time.time(), focus=0, focus_by="", focus_why="")
+        return {"did": f"{title} is parked. It comes back when you mention it.", "undo": undo}
+    undo, out = flow_focus(tid, on > 0, f"You said “{topics.say(text, 120)}”.")
+    return {"did": f"{title} is core focus." + (f" {topic_info(out)[0]} made room." if out else "") if on > 0 else f"{title} is no longer core focus. It stays in the flow.", "undo": undo}
+
+
+def flow_said(parks=()):
+    """after a turn: what it parks, and who is in core focus by what the owner has been writing about"""
+    try:
+        for i in parks:
+            TOPICS.put(i, *topic_info(i), park=time.time(), focus=0, focus_by="", focus_why="")
+        if TOPICS.pref("flow"):
+            flow_refocus()
+    except Exception as ex:                        # noqa: BLE001 — never costs a reply
+        print("flow:", repr(ex), file=sys.stderr, flush=True)
+
+
+def flow_refocus():
+    tops, open_ = TOPICS.all(), {k["id"] for k in trackers()["trackers"] if k["status"] not in TRACK_CLOSED}
+    recs = {i: {**r, "closed": not any(k in open_ for k in TOPICS.under(i, tops))} for i, r in tops.items() if not r["parent"]}
+    add, out = topicflow.focus(recs, TOPICS.words(tops))
+    for i in out:
+        TOPICS.put(i, focus=0, focus_by="", focus_why="")
+    for i, by, why in add:
+        TOPICS.put(i, focus=1, focus_by=by, focus_t=time.time(), focus_why=why)
+
+
+def flow_moved(tid, was, to, now):
+    """a tracker's time changed by 10 minutes or more: the owner was told the old one"""
+    try:
+        root = TOPICS.root(tid)
+        if root == tid:
+            TOPICS.put(tid, *topic_info(tid), moved=f"Now {topicflow.clock(to, now)}. It was {topicflow.clock(was, now)}.", moved_t=now)
+    except Exception as ex:                        # noqa: BLE001
+        print("flow:", repr(ex), file=sys.stderr, flush=True)
+
+
+def flow_words(x, gates):
+    """a topic's place in the flow, for the copilots' snapshot"""
+    if x["st"] == "gone":
+        return "parked by the user" if x["why"] == "parked" else ""
+    w = "waits for the user" if x["need"] else f"waits for {gates[x['wait']]['title']}" if x["wait"] in gates else "no word on what it waits for: write its \"wait\"" if x["vague"] else ""
+    return " · ".join(b for b in (("core focus" if x["foc"] else ""), w) if b)
+
+
 def topic_updates():
     """update number -> [[topic, title, first words]]: what the chat shows of an update once updates are one line each"""
     tops, names, out = TOPICS.all(), {}, {}
@@ -18876,8 +19112,44 @@ def topic_op(req):
     elif op in ("apart", "keep"):
         topic_real(tid)
         (TOPICS.ungroup if op == "apart" else TOPICS.keep)(tid)
+    elif op == "flow":
+        TOPICS.set_pref("flow", bool(req.get("on")))
+        if req.get("on"):
+            if not TOPICS.pref("flow_t"):
+                TOPICS.set_pref("flow_t", time.time() - 86400)      # the first look shows the last day's news, not all there ever was
+            flow_refocus()
+    elif op == "flowcop":                          # a copilot whose topics are personal: none of them is in the flow
+        key = str(req.get("cop") or "")
+        if not any(c["key"] == key for c in pcop_public()):
+            raise ValueError("no such copilot")
+        TOPICS.set_pref("flow_out", sorted({*(TOPICS.pref("flow_out") or [])} - {key} | (set() if req.get("on") else {key})))
+    elif op == "back":                             # the page is in view again: were they away?
+        gone = owner_here()
+        return {"ok": True, "away": gone if TOPICS.pref("flow") else 0}
+    elif op == "testaway" and TEST_MODE:           # a test instance only: the owner was last here h hours ago
+        with open(HERE_F, "w") as f:
+            json.dump({"t": time.time() - float(req.get("h") or 0) * 3600, "away": [0, 0]}, f)
+        _owner_at.clear()
+    elif op == "looked":
+        ids = [str(i) for i in req.get("ids") or [] if isinstance(i, str)][:200]
+        TOPICS.saw([x for i in ids for x in TOPICS.under(topic_real(i))])
+    elif op == "tell":
+        return flow_tell(str(req.get("text") or "")[:500])
+    elif op == "focus":
+        tid = topic_real(tid)
+        undo, out = flow_focus(tid, bool(req.get("on")), "You marked it.")
+        return {"ok": True, "undo": undo, "out": out and ((TOPICS.all().get(out) or {}).get("name") or topic_info(out)[0])}
+    elif op in ("park", "still", "own"):           # not now | still wanted, or back from where it went | personal
+        tid = topic_real(tid)
+        undo, now = flow_undo([tid]), time.time()
+        TOPICS.put(tid, *topic_info(tid), **({"park": now, "focus": 0} if op == "park" else {"park": 0, "keep": now} if op == "still" else {"own": int(bool(req.get("on")))}))
+        return {"ok": True, "undo": undo}
+    elif op == "undo":
+        for r in [r for r in req.get("rows") or [] if isinstance(r, dict)][:3]:
+            cols = {k: str(r[k])[:300] if "TEXT" in topics.FLOW[k] else float(r[k]) for k in FLOW_OWN if k in r}
+            TOPICS.put(topic_real(str(r.get("id") or "")), **cols)
     else:
-        raise ValueError("op must be seen, move, pin, merge, apart, keep, short or old")
+        raise ValueError("op must be seen, move, pin, merge, apart, keep, short, old, flow, flowcop, back, looked, tell, focus, park, still, own or undo")
     return {"ok": True}
 
 
@@ -18889,8 +19161,14 @@ def topics_section(only, seen, nxt):
         if (only is None or only(k)) and track_listed(k, now, seen_t):
             i = TOPICS.root(k["id"], all_)
             tops.setdefault(i, k["title"] if i == k["id"] else (all_.get(i) or {}).get("title") or k["title"])
-    sec = topics.section(list(tops.items()), lambda i: (all_.get(i) or {}, TOPICS.decided(i, 3)),
+    fl = flow_build()
+    gates, place = {g["k"]: g for g in fl["gates"]}, {x["id"]: x for x in fl["topics"]}
+    sec = topics.section(list(tops.items()), lambda i: ({**(all_.get(i) or {}), "flow": flow_words(place[i], gates) if i in place else ""}, TOPICS.decided(i, 3)),
                          lambda i: [x for x in TOPICS.under(i, all_) if x != i])
+    if sec and gates:
+        sec += "\nthe line ahead, in order: " + "; ".join(
+            g["title"] + (f" (about {topicflow.clock(g['t'], now)})" if g["t"] and g["kind"] == "topic" and not g["guess"] else "") + (" (failed)" if g["failed"] else "")
+            + f", {g['n']} wait{'s' if g['n'] == 1 else ''} for it" for g in fl["gates"][:6])
     body = sec.split("\n")[1:] if sec else []
     fails = _topic_fails.pop(cop_key(), [])
     out = snap_delta(sec, (seen or {}).get("topics"), "TOPICS")
@@ -20770,7 +21048,7 @@ class H(BaseHTTPRequestHandler):
             pv = (q.get("pv") or [""])[0]
             return self.static(os.path.join(HERE, "tokenbaton-board-web.html"), "text/html; charset=utf-8", extra=ISOLATED,
                                cache="private, max-age=86400, immutable" if pv and pv == ui_version() else "no-cache")
-        if u.path in ("/page/usage.js", "/page/mainlist.js", "/page/work.js", "/page/menus.js", "/page/owner.js", "/page/fill.js", "/page/messages.js", "/page/shelf.js", "/page/topics.js"):   # each loaded when it is first used
+        if u.path in ("/page/usage.js", "/page/mainlist.js", "/page/work.js", "/page/menus.js", "/page/owner.js", "/page/fill.js", "/page/messages.js", "/page/shelf.js", "/page/topics.js", "/page/flow.js"):   # each loaded when it is first used
             return self.static(os.path.join(HERE, "page", os.path.basename(u.path)), "text/javascript", extra=ISOLATED)
         if u.path == "/voice/missing":                     # voice files not fetched yet (?retry=1: fetch them now)
             return self.json(voice_status(retry=(q.get("retry") or [""])[0] == "1"))
@@ -20782,6 +21060,8 @@ class H(BaseHTTPRequestHandler):
             return self.json(HUB.public())
         if u.path == "/api/topics":                     # the copilot panel's Topics list and a thread (page/topics.js)
             return self.json(topics_public())
+        if u.path == "/api/flow":                       # the same topics by what they wait for (page/flow.js); ?q= what was said
+            return self.json(flow_said_find(q["q"][0][:200]) if q.get("q") else flow_public())
         if u.path == "/api/topic":
             try:
                 b = (q.get("before") or ["0"])[0]
@@ -21453,6 +21733,8 @@ class H(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path in TYPING and (no := typing_refused(req_origin(), path)):
             return self.json({"error": no, "origin": "session"}, 403)
+        if path in HERE_PATHS and (req_origin() or {}).get("owner", True):
+            owner_here()
         _cop_tls.ctx = None                  # which copilot this request is for: "cop" in a copilot call's body
         ck = str(req.get("cop") or "") if path.startswith("/api/copilot") else ""
         if ck:
@@ -21954,7 +22236,7 @@ def https_url():
 def ui_version():
     """changes whenever the page or this server changes on disk"""
     try:
-        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web", "tokenbaton-delta", "page/usage.js", "page/mainlist.js", "page/shelf.js", "page/work.js", "page/menus.js", "page/owner.js", "page/fill.js", "page/topics.js",
+        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web", "tokenbaton-delta", "page/usage.js", "page/mainlist.js", "page/shelf.js", "page/work.js", "page/menus.js", "page/owner.js", "page/fill.js", "page/topics.js", "page/flow.js",
                                                                                    "voice/voice.js", "voice/vocab.js", "voice/keys.js", "voice/cache.js", "voice/stt-worker.js", "voice/stream-worker.js",
                                                                                    "voice/capture-worklet.js", "voice/models.json")) * 1000)
     except OSError:
