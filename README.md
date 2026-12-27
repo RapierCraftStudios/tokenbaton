@@ -298,9 +298,14 @@ Kinds come from a small registry (`batonPanels.register(name, def)` in the page)
   in the report points those frames at `/r/<key>-<nested key>/...`, the same files, still sandboxed, because no
   `frame-ancestors` value matches the sandboxed report above them. Test: `tests/webtile/e2e.sh`.
   Behind a page with no background is the theme's own `canvas`, never a fixed white, so one that only says
-  `color-scheme: light dark` is readable in every theme. Test: `tests/webscheme/e2e.sh`. A `.md` report is shown as its
-  text, in the theme's scheme (`?scheme=`). No page shows white while it loads: `tests/whiteflash/` (`frames.sh` films it
-  in Chromium and WebKit).
+  `color-scheme: light dark` is readable in every theme. Test: `tests/webscheme/e2e.sh`. No page shows white while it
+  loads: `tests/whiteflash/` (`frames.sh` films it in Chromium and WebKit).
+  **Markdown reports**: a `.md` file is drawn as a page by `bin/mdpage.py` (headings, lists, tables, code, links, images;
+  no script), in a tile in the theme's scheme (`?scheme=dark|light`), on the report server in the device's. The text is
+  not trusted: HTML in it is shown as text, only `http(s)`, `mailto` and relative addresses are kept, and the page's CSP
+  allows no script of its own. `?raw=1` is the file itself, which `curl` and a report's own `fetch()` get anyway (no
+  `text/html` in their `Accept`). An announced `X/index.md` opens `X/index.html` when there is one. Tests:
+  `tests/md-page.py`, `tests/mdpage/e2e.sh`.
   **Page baseline**: baton and the report server (`bin/tokenbaton-reports`) add a small fallback to each page as they
   serve it (`bin/pagebase.py`; the file is not changed): a phone width when the page sets none and, up to 600 px wide,
   tables and code that scroll inside themselves and pictures that fit. The page's own rules win, wider screens are

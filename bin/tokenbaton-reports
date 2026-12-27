@@ -3,26 +3,36 @@
 
   tokenbaton-reports <port> --bind <address> --directory <folder>
 
-The same arguments as http.server, so it replaces it in reports-http.service (bin/page/install.sh does that). Everything
-that is not an HTML page is served by http.server itself. Files are only read."""
+The same arguments as http.server, so it replaces it in reports-http.service (bin/page/install.sh does that). A browser that
+opens a .md file gets it as a page (bin/mdpage.py); ?raw=1, curl and a report's own fetch() get the file. Everything else is
+served by http.server itself. Files are only read."""
 import argparse, functools, hashlib, io, os, sys
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-import pagebase
+import mdpage, pagebase
 
 
 class Reports(SimpleHTTPRequestHandler):
     def page_file(self):
-        """the HTML file this request is for, or None (a folder without an index, a redirect, any other file)"""
+        """the HTML or Markdown file this request is for, or None (a folder without an index, a redirect, any other file)"""
         f, slash = self.translate_path(self.path), urlsplit(self.path).path.endswith("/")
         if os.path.isdir(f):
             f = next((p for p in (os.path.join(f, n) for n in ("index.html", "index.htm")) if os.path.isfile(p)), None) if slash else None
         elif slash:
             return None
-        return f if f and f.lower().endswith((".html", ".htm")) else None
+        return f if f and (f.lower().endswith((".html", ".htm")) or mdpage.is_md(f)) else None
+
+    def based(self, body):
+        """(content type, the page with the baseline)"""
+        try:                                               # the added lines may push the page's own charset out of reach
+            body.decode("utf-8")
+        except UnicodeDecodeError:
+            return "text/html", body                       # another encoding: served as it is
+        add = pagebase.fallback(body, top_only=True)
+        return "text/html; charset=utf-8", pagebase.insert(body, add) if add else body
 
     def send_head(self):
         f = self.page_file()
@@ -34,19 +44,26 @@ class Reports(SimpleHTTPRequestHandler):
         except OSError:
             self.send_error(HTTPStatus.NOT_FOUND, "File not found")
             return None
-        ctype = "text/html"
-        try:                                               # the added lines may push the page's own charset out of reach
-            body.decode("utf-8")
-            ctype += "; charset=utf-8"
-            add = pagebase.fallback(body, top_only=True)
-            body = pagebase.insert(body, add) if add else body
-        except UnicodeDecodeError:
-            pass                                           # another encoding: served as it is
+        ctype, md = "text/html", mdpage.is_md(f)
+        page = md and mdpage.wants_page(self.headers.get("Accept"), urlsplit(self.path).query)
+        if md and not page:
+            ctype = "text/plain; charset=utf-8"
+        elif md:
+            ctype, body = "text/html; charset=utf-8", mdpage.page(body, "", os.path.basename(f))
+        else:
+            ctype, body = self.based(body)
         # by content, not by date: a copy a browser kept from before the baseline has the same date
         etag = '"' + hashlib.sha256(body).hexdigest()[:20] + '"'
         same = etag in (self.headers.get("If-None-Match") or "")
         self.send_response(HTTPStatus.NOT_MODIFIED if same else HTTPStatus.OK)
         self.send_header("ETag", etag)
+        if md:                                             # one address, two answers: a kept copy is checked first
+            self.send_header("Vary", "Accept")
+            self.send_header("Cache-Control", "no-cache")
+        if page:                                           # the text isn't trusted: nothing in the page may run
+            self.send_header("Content-Security-Policy", mdpage.CSP.format("'none'"))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
         if not same:
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
