@@ -122,9 +122,18 @@ try {
   }
 
   // ── every theme ──
-  for (const t of ["graphite", "midnight", "light", "amber", "black"]) { await ev(t => { setTheme(t); }, t); await sleep(80);
+  for (const t of ["graphite", "midnight", "light", "amber", "black"]) { await ev(t => { setTheme(t); }, t); await sleep(300);     // a card's own colour change takes 120 ms
     const c = await ev(`(() => { const g = s => getComputedStyle(document.querySelector(s)); return [g(".flw").backgroundColor === g("#coptopics .flw .sc").backgroundColor || g(".flw").backgroundColor, g(".flw").backgroundColor !== g(".flw .fr b").color, g(".flw").backgroundColor !== "rgba(0, 0, 0, 0)"]; })()`);
-    check(`${t}: its own colours`, c[1] && c[2], c); if (t === "light") await shot("light"); }
+    check(`${t}: its own colours`, c[1] && c[2], c);
+    // every piece of text on the background it stands on, and a card's also on the hovered card: 4.5 to 1
+    const faint = await ev(`(() => { const x = new OffscreenCanvas(1, 1).getContext("2d", {willReadFrequently: true}), px = c => { x.clearRect(0, 0, 1, 1); x.fillStyle = c; x.fillRect(0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data]; };
+      const lum = c => { const f = v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; return .2126 * f(c[0]) + .7152 * f(c[1]) + .0722 * f(c[2]); }, out = {}, root = document.querySelector(".flw");
+      const ratio = (a, b) => { const [h, l] = [lum(px(a)), lum(px(b))].sort((m, n) => n - m); return (h + .05) / (l + .05); }, hover = getComputedStyle(document.documentElement).getPropertyValue("--hover"); let n = 0;
+      for (const e of root.querySelectorAll("*")) { if (!e.offsetParent || ![...e.childNodes].some(k => k.nodeType === 3 && k.data.trim())) continue; n++;
+        let b = e; while (px(getComputedStyle(b).backgroundColor)[3] < 255) b = b.parentElement; const col = getComputedStyle(e).color, bgs = [getComputedStyle(b).backgroundColor, ...(e.closest(".tp,.fr,.fold") ? [hover] : [])];
+        for (const g of bgs) { const r = ratio(col, g); if (r < 4.5) out[(e.className || e.tagName) + " in " + (e.parentElement.className || e.parentElement.tagName)] = +r.toFixed(2); } }
+      return n > 20 ? out : {measured: n}; })()`);
+    check(`${t}: all text reads at 4.5 to 1 or better`, !Object.keys(faint).length, faint); if (t === "light") await shot("light"); }
 
   // ── the list is still there ──
   check("all topics as a list, one tap further", await tap(F + "[data-list]") && await has("#coptopics .tpb", "Not filed") && await has("#coptopics .tpb", "Use the list instead")); await tap("#coptopics [data-flow]"); check("…and back", await has(F, "Core focus"));
