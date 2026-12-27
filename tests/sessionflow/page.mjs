@@ -72,7 +72,7 @@ try {
   check("new card: tracker line shows the tracker's title", /tracker Login redirect fix/.test(t), t);
   t = await text("exit");
   check("exit card: labelled End session", /End session/i.test(t), t);
-  check("exit card: says when it sends /exit", /sends \/exit once it is idle, its git checkout clean and every commit pushed/.test(t), t);
+  check("exit card: says when it sends /exit", /sends \/exit once it is idle, its own changes committed and its own commits pushed/.test(t), t);
   check("exit card: has Approve and Dismiss", await ev(`!!${CARD("exit")}?.querySelector('[data-dec="approve"], [data-cx="ok"]') && !!${CARD("exit")}?.querySelector('[data-dec="dismiss"], [data-cx="dismiss"]')`));
   check("the chat shows labels only: 'start → Fix login · waiting', 'exit → … · waiting'", await ev(`/^start → Fix login · waiting$/.test(${ltitle("new")}) && /^exit → .+ · waiting$/.test(${ltitle("exit")}) && !document.querySelector("#coplog .card, #coplog [data-cx]")`), await ev(`[${ltitle("new")}, ${ltitle("exit")}]`));
   await shot("1-cards-proposed");
@@ -112,6 +112,16 @@ try {
   check("approve-all: the clean session was typed /exit", typed.trim() === "/exit", typed);
   check("approve-all: the dirty session was typed nothing", (await ctl("/typed/3")).trim() === "");
   await shot("3-approve-all");
+
+  // a dirty session's folder is deleted (a removed worktree): nothing is left there, its card may run and says why
+  await ctl("/dirty/5"); await ctl("/gone/5");
+  check("folder gone: the reply with its exit card arrived", await propose([{do: "exit", to: P[4]}], 1));
+  check("folder gone: the tray's card says 'may exit: folder gone', with Approve", await until(`/may exit: folder gone/.test(${CARD("exit")}?.innerText || "") && !!${APPROVE("exit")}`, 15000), await text("exit"));
+  check("folder gone: the card fits its column", await ev(`(() => { const e = ${CARD("exit")}; return !!e && e.scrollWidth <= e.clientWidth + 1; })()`));
+  await shot("3b-exit-folder-gone");
+  await click(APPROVE("exit"));
+  check("folder gone: its label ends as 'sent /exit (folder gone)'", await until(`/sent \\/exit \\(folder gone\\)/.test(${ltitle("exit")})`, 15000), await ev(ltitle("exit")));
+  await until(`!D.decisions.items.some(x => x.to === ${JSON.stringify(P[4])})`, 15000);      // the server's tray has let it go: round 3 counts from here
 
   // round 3: an exit card for a session that can't end when it is proposed (a lasting reason: untracked files). It is
   // blocked at once: the reason on the label and in the tray, no Approve, out of every count; checked on desktop and at 390 px

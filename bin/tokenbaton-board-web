@@ -18,7 +18,7 @@ cookie on the device. Anyone with it can type into your sessions: keep it to
 yourself; delete the token file to sign every device out.
 TOKENBATON_BOARD_AUTOLABEL=0 turns automatic labelling off.
 """
-import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shlex, subprocess
+import hmac, importlib.machinery, importlib.util, itertools, json, os, re, secrets, shlex, stat, subprocess
 import collections, datetime, functools, glob, gzip, hashlib, queue, signal, socket, struct, sys, tempfile, threading, time, uuid, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 try:
@@ -4398,68 +4398,204 @@ EXIT_NOT_GIT = "not a git checkout: use archive instead"
 _exit_git, _exit_git_lock, _exit_git_v = {}, threading.Lock(), [0]
 
 
-def exit_git_why(d):
-    """the lasting reason /exit must not end a session in folder d ('' when it may): d must be in a git checkout (a
-    worktree or a main checkout) with nothing uncommitted or untracked, and every commit of HEAD on a remote. Runs git
-    (up to a few seconds): never call it on the request path, use exit_git"""
+EXIT_WALK_MAX = 20000                 # entries looked at in one untracked folder (breadth first), for its newest file
+# What /exit could leave behind (owner, 2026-12-27: finished sessions could not be ended because of files and commits that
+# were there before them). /exit deletes nothing, so only the session's own work holds it back: a change or an untracked
+# file written, or a commit made, at or after the session's start. exit_look reads git once per folder, for every session
+# in it; exit_judge holds what it found against one session's start. No known start: everything found blocks.
+
+
+def _exit_newest(p):
+    """when a path git status lists was last written. A folder: its newest file, over the first EXIT_WALK_MAX entries. A
+    path that is gone (a deletion): its closest folder left, which the deletion touched. Unreadable: now, so it counts"""
+    try:
+        st = os.lstat(p)
+    except (FileNotFoundError, NotADirectoryError):
+        while True:
+            p = os.path.dirname(p)
+            try:
+                return os.lstat(p).st_mtime
+            except (FileNotFoundError, NotADirectoryError):
+                if p in ("", "/"):
+                    return time.time()
+            except OSError:
+                return time.time()
+    except OSError:
+        return time.time()
+    if not stat.S_ISDIR(st.st_mode):
+        return st.st_mtime
+    new, todo, left = 0.0, collections.deque([p]), EXIT_WALK_MAX
+    while todo and left > 0:
+        try:
+            with os.scandir(todo.popleft()) as it:
+                for e in it:
+                    left -= 1
+                    try:
+                        if e.is_dir(follow_symlinks=False):
+                            todo.append(e.path)
+                        else:
+                            new = max(new, e.stat(follow_symlinks=False).st_mtime)
+                    except FileNotFoundError:     # this one was removed while we looked: on with the rest
+                        pass
+                    if left <= 0:
+                        break
+        except FileNotFoundError:                 # the folder was
+            continue
+        except OSError:
+            return time.time()
+    return new
+
+
+def exit_look(d):
+    """what git says of folder d: {"gone": True}; {"why": …} when no session there may end; else {"mod", "new": when the
+    newest uncommitted change and untracked file were written (None: none), "cts": the committer dates of HEAD's commits
+    that are on no remote, "cerr": they couldn't be counted}. Runs git (up to a few seconds): never on the request path"""
     if not d:
-        return "its folder is unknown"
+        return {"why": "its folder is unknown"}
+    if d.endswith(" (deleted)") and not os.path.exists(d) and os.path.isdir(d[:-10]):
+        d = d[:-10]                               # Linux's word for a removed folder; one of that name is there again
 
     def g(*a):
-        r = subprocess.run(["git", "-C", d, *a], capture_output=True, text=True, timeout=10)
-        return r.returncode, r.stdout.strip()
+        r = subprocess.run(["git", "-C", d, *a], capture_output=True, timeout=10)
+        return r.returncode, os.fsdecode(r.stdout)
     try:
-        if not os.path.isdir(d) or g("rev-parse", "--show-toplevel")[0]:
-            return EXIT_NOT_GIT
-        out = []
-        ch = g("status", "--porcelain")[1].splitlines()
-        if any(not l.startswith("??") for l in ch):
-            out.append("uncommitted changes")
-        elif ch:
-            out.append("untracked files")
-        rc, n = g("rev-list", "--count", "HEAD", "--not", "--remotes")
+        try:
+            os.stat(d)
+        except (FileNotFoundError, NotADirectoryError):
+            return {"gone": True}
+        rc, top = g("rev-parse", "--show-toplevel") if os.path.isdir(d) else (1, "")
         if rc:
-            out.append("couldn't count its unpushed commits")
-        elif n not in ("", "0"):
-            out.append(f"{n} unpushed commit{'s' if n != '1' else ''}")
-        return ", ".join(out)
-    except (OSError, subprocess.SubprocessError) as ex:
-        return f"couldn't check git ({ex})"
+            return {"why": EXIT_NOT_GIT}
+        top, f = top.rstrip("\n"), {"mod": None, "new": None, "cts": [], "cerr": False}
+        ch = iter(g("status", "--porcelain", "-z")[1].split("\0"))
+        for l in ch:
+            if not l:
+                continue
+            ps = [l[3:]] + ([next(ch, "")] if set("RC") & set(l[:2]) else [])      # a rename: its old path follows
+            k = "new" if l.startswith("??") else "mod"
+            f[k] = max([f[k] or 0.0] + [_exit_newest(os.path.join(top, p.rstrip("/"))) for p in ps if p])
+        rc, out = g("rev-list", "--timestamp", "HEAD", "--not", "--remotes")       # the committer's date, not the author's
+        f["cerr"] = bool(rc)
+        f["cts"] = [] if rc else [int(l.split()[0]) for l in out.splitlines() if l.strip()]
+        return f
+    except (OSError, ValueError, subprocess.SubprocessError) as ex:
+        return {"why": f"couldn't check git ({ex})"}
 
 
-def _exit_git_set(d, why):
+def exit_judge(f, start=0):
+    """(why, note) of what exit_look found, for a session that began at start (0: not known, so everything counts). why:
+    the lasting reason /exit must not end it ('' when it may); note: what an allowed exit leaves as it was before it"""
+    if f.get("gone"):
+        return "", "folder gone"
+    if f.get("why"):
+        return f["why"], ""
+    old = lambda t: bool(start) and t < start
+    mod, new, out, note = f["mod"], f["new"], [], []
+    if mod is not None and not old(mod):
+        out.append("uncommitted changes")
+    elif new is not None and not old(new):
+        out.append("untracked files")
+    if mod is not None:
+        note.append("uncommitted changes predate session")
+    if new is not None:
+        note.append("untracked files predate session")
+    n = sum(not old(t) for t in f["cts"])
+    if f["cerr"]:
+        out.append("couldn't count its unpushed commits")
+    elif n:
+        out.append(f"{n} unpushed commit{'s' if n != 1 else ''}")
+    elif f["cts"]:
+        note.append("unpushed commits predate session")
+    return (", ".join(out), "") if out else ("", ", ".join(note))
+
+
+def exit_git_why(d, start=0):
+    """the lasting reason /exit must not end a session in folder d that began at start ('' when it may). Runs git (up to
+    a few seconds): never call it on the request path, use exit_git"""
+    return exit_judge(exit_look(d), start)[0]
+
+
+_exit_t0 = {}                         # transcript -> its first message's time (it never changes)
+
+
+def transcript_start(path):
+    """when a transcript's first message was written (epoch s), 0 when it can't be told"""
+    if not path:
+        return 0
+    if path not in _exit_t0:
+        t = 0
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for l in itertools.islice(f, 200):          # titles, snapshots and other lines with no time come first
+                    try:
+                        d = json.loads(l)
+                    except ValueError:
+                        continue
+                    if isinstance(d, dict) and d.get("timestamp") and (t := _iso(d["timestamp"])):
+                        break
+        except OSError:
+            return 0
+        if not t:
+            return 0
+        if len(_exit_t0) > 500:
+            _exit_t0.clear()
+        _exit_t0[path] = t
+    return _exit_t0[path]
+
+
+def exit_start(pid, s=None):
+    """when this session began: the earlier of its pane's process and its conversation's first message (one that moved
+    panes on an account switch keeps its real start). 0 when either isn't known: the pane alone may be younger than the
+    conversation. A second early: /proc and commit dates count in whole seconds"""
+    try:
+        ppid = str(getattr(s, "ppid", "") or "") or board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip()
+        pane = proc_start(ppid) if ppid.isdigit() else 0
+        first = transcript_start(transcript_path(session_id_for(pid) or "")) if pane else 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
+    return int(min(pane, first)) - 1 if pane and first else 0
+
+
+def _exit_git_set(d, f):
     with _exit_git_lock:
         e = _exit_git.setdefault(d, {})
-        changed = e.get("why") != why
-        e.update(t=time.time(), why=why)
+        changed = e.get("f") != f
+        e.update(t=time.time(), f=f)
         if changed:
             _exit_git_v[0] += 1
     if changed:
         _dec_cache["key"] = None                # the tray shows the change on its next build
 
 
-def exit_git(d, wait=0.0):
-    """exit_git_why from a cache: the last known answer (None: not known yet). A stale or missing one is looked up
+def exit_git_judged(d, wait=0.0, start=0):
+    """exit_judge from a cache of exit_look: by the last look (None: not looked yet). A stale or missing one is looked up
     again in the background; wait: seconds to wait for that look (0 on the request path)"""
     if not d:
-        return "its folder is unknown"
+        return exit_judge(exit_look(d))
     with _exit_git_lock:
         e = _exit_git.setdefault(d, {})
-        fresh = "why" in e and time.time() - e["t"] < (EXIT_GIT_TTL_BLOCKED if e["why"] else EXIT_GIT_TTL)
+        fresh = "f" in e and time.time() - e["t"] < (EXIT_GIT_TTL_BLOCKED if exit_judge(e["f"])[0] else EXIT_GIT_TTL)
         ev = e.get("ev")
         if not fresh and not (ev and not ev.is_set()):
             ev = e["ev"] = threading.Event()
 
             def look(d=d, ev=ev):
                 try:
-                    _exit_git_set(d, exit_git_why(d))
+                    _exit_git_set(d, exit_look(d))
                 finally:
                     ev.set()
             threading.Thread(target=look, daemon=True, name="exit-git").start()
     if not fresh and wait and ev:
         ev.wait(wait)
     with _exit_git_lock:
-        return _exit_git.get(d, {}).get("why")
+        f = _exit_git.get(d, {}).get("f")
+    return None if f is None else exit_judge(f, start)
+
+
+def exit_git(d, wait=0.0, start=0):
+    """exit_git_why from the cache (None: not known yet)"""
+    r = exit_git_judged(d, wait, start)
+    return None if r is None else r[0]
 
 
 def exit_transient(pid, s=None):
@@ -4480,28 +4616,25 @@ def exit_cwd(pid):
 
 def exit_block(pid, s=None):
     """why /exit must not be sent to this session now (empty: it may end): it must be idle with an empty input box,
-    and its folder a git checkout (a worktree or a main checkout) with nothing uncommitted or untracked and every
-    commit of HEAD on a remote. Looks at git now (the run path): the cache learns the answer too"""
+    and its folder gone, or a git checkout (a worktree or a main checkout) where the session itself left nothing
+    uncommitted, untracked or on no remote. Looks at git now (the run path): the cache learns the answer too"""
     why = exit_transient(pid, s)
     if why:
         return why
     d = exit_cwd(pid)
-    why = exit_git_why(d)
+    f = exit_look(d)
     if d:
-        _exit_git_set(d, why)
-    return why
+        _exit_git_set(d, f)
+    return exit_judge(f, exit_start(pid, s))[0]
 
 
-def exit_blocked(c, cwd=None, wait=0.0):
-    """the lasting reason this exit card can't run ('' when none, or not known yet): from the cache, never git on the
-    caller's thread unless wait is given"""
-    if c.get("do") != "exit":
-        return ""
+def exit_judged(c, s=None, wait=0.0):
+    """(the lasting reason this exit card can't run, or '' when none or not known yet; why it may although something is
+    there): from the cache, never git on the caller's thread unless wait is given"""
     pid = str(c.get("to") or "")
-    if not re.fullmatch(r"%\d+", pid):
-        return ""
-    d = cwd if cwd is not None else exit_cwd(pid)
-    return exit_git(d, wait) or ""
+    if c.get("do") != "exit" or not re.fullmatch(r"%\d+", pid):
+        return "", ""
+    return exit_git_judged(exit_cwd(pid), wait, exit_start(pid, s)) or ("", "")
 
 
 _exit_blk = {}                        # tray item id -> (when, reason, copilot, title): blocked exit cards seen
@@ -4524,24 +4657,25 @@ EXIT_BLOCKED_HINT = ("it can't run and waits on nobody; don't propose it again u
                      "instead, or have the session commit and push")
 
 
-def exit_tray_blocked(iid):
-    """the blocked reason of this pending exit card as the tray shows it now ('' when not blocked)"""
+def exit_tray_said(iid):
+    """(the blocked reason, why it may exit) of this pending exit card as the tray shows it now ('' when none)"""
     try:
         x = next((x for x in decisions_public().get("items", []) if x.get("id") == iid), None)
     except Exception:
         x = None
-    return (x or {}).get("blocked", "")
+    return (x or {}).get("blocked", ""), (x or {}).get("mayexit", "")
 
 
 def exit_session(pid):
-    """send /exit to the session, after checking exit_block again at this moment"""
+    """send /exit to the session, after checking exit_block again at this moment. The answer says what it left there"""
     s = find(pid)
     why = exit_block(pid, s)
     if why:
         raise ValueError("not ending it: " + why)
+    note = exit_judged({"do": "exit", "to": pid}, s)[1]          # by the look exit_block just took
     type_text(s, harness.get(getattr(s, "harness", None)).exit_cmd, enter=True)
     sessions_stale()
-    return "sent " + harness.get(getattr(s, "harness", None)).exit_cmd
+    return "sent " + harness.get(getattr(s, "harness", None)).exit_cmd + (f" ({note})" if note else "")
 
 
 # ── an exit card approved too early (audit 2026-12-22, item 14: one card refused 4 times in 2 s with "it is waiting on its
@@ -7331,10 +7465,11 @@ happens. Allowed actions, exactly these:
      {"do": "new", "dir": "~/Projects/x", "name": "fix login", "group": "x", "track": "k1", "worktree": true, "prompt": "..."}
    "exit": end a finished session: {"do": "exit", "to": "%54", "why": "..."}. baton types /exit only if, at that
      moment, the session is "your move" with an empty input box, its folder is a git checkout (a worktree or a main
-     checkout) with nothing uncommitted or untracked, and every commit of its HEAD is on a remote; otherwise nothing is
-     sent. A lasting reason (not a git checkout, uncommitted or untracked files, unpushed commits) blocks the card at
-     once: ACTIONS and DECISION CHANGES show "BLOCKED: <reason>", it waits on nobody, and proposing it again does
-     nothing. For a folder that isn't a git checkout (e.g. ~/Projects) propose archive instead; for uncommitted or
+     checkout) and the session itself left nothing uncommitted, untracked or unpushed there; otherwise nothing is sent.
+     Files and commits from before the session began don't hold it back, nor does a folder that no longer exists: ACTIONS
+     then says "may exit: <reason>". A lasting reason (not a git checkout, its own uncommitted or untracked files or
+     unpushed commits) blocks the card at once: ACTIONS and DECISION CHANGES show "BLOCKED: <reason>", it waits on
+     nobody, and proposing it again does nothing. For a folder that isn't a git checkout (e.g. ~/Projects) propose archive instead; for uncommitted or
      unpushed work, have the session commit and push first, or propose archive. A session that is working or on its own
      job only waits: once the user approves, baton sends /exit when that is over, unless something was sent to it since.
      One showing a prompt or with text in its box can't be ended until that is gone.
@@ -8594,8 +8729,9 @@ def cop_actions_section():
                            + " (picking one runs nothing: re-ask this id with a card or \"then\" for each)")
             if rec["status"] == "pending" and rec["id"] in dec_state()["exitwait"]:
                 status += " · APPROVED by the owner: baton sends /exit once its session is done; don't propose it again"
-            elif rec["status"] == "pending" and not ask and (b := exit_tray_blocked(rec["id"])):
-                status += f" · BLOCKED: {b} ({EXIT_BLOCKED_HINT})"
+            elif rec["status"] == "pending" and a.get("do") == "exit":
+                b, ok_ = exit_tray_said(rec["id"])
+                status += f" · BLOCKED: {b} ({EXIT_BLOCKED_HINT})" if b else f" · may exit: {ok_}" if ok_ else ""
         elif a.get("invalid"):                          # never reached the owner's tray: nothing waits on them
             status = f"couldn't run: {a['invalid']} (never in the owner's Decisions tray)"
         elif cid in outcome:
@@ -8897,10 +9033,12 @@ def cop_card(a, live):
     elif do == "open" and a.get("tab"):
         card["tab"] = _sk_text(a.get("tab"), 40)
     elif do == "exit" and s:
-        # a lasting reason (not a git checkout, uncommitted or untracked files, unpushed commits) blocks it at once: it
-        # shows why, waits on nothing and counts nowhere until that changes. One that passes by itself (working, text
-        # in its box) leaves it waiting: approving it then says so, and it can be tried again
-        why = exit_blocked(card, wait=1.5)
+        # a lasting reason (not a git checkout, the session's own uncommitted or untracked files or unpushed commits)
+        # blocks it at once: it shows why, waits on nothing and counts nowhere until that changes. One that passes by
+        # itself (working, text in its box) leaves it waiting: approving it then says so, and it can be tried again
+        why, note = exit_judged(card, s, wait=1.5)
+        if note:
+            card["mayexit"] = note
         if why:
             card["blocked"] = why
         elif tr := exit_transient(tgt, s):
@@ -10230,7 +10368,7 @@ def dec_changes_section(since, cop=""):
         seen.add(it["id"])
         rows.append(f"- [[{it['id']}]] {it['title'][:90]}: {decstore.status_line(it)}")
     for iid, (t, why, c_, title) in list(_exit_blk.items()):
-        if c_ == cop and t >= (since or (time.time() - 3600)) and iid not in seen and exit_tray_blocked(iid) == why:
+        if c_ == cop and t >= (since or (time.time() - 3600)) and iid not in seen and exit_tray_said(iid)[0] == why:
             seen.add(iid)
             rows.append(f"- [[{iid}]] {title[:90]}: BLOCKED: {why} ({EXIT_BLOCKED_HINT})")
     if not rows:
@@ -10541,9 +10679,11 @@ def _decisions_build(sessions_now, now):
             it.update(upd=x["raised_at"], diff=x["diff"] or "proposed again", replaces=x["replaces"])
         if pend and a.get("do") == "exit":            # blocked: shown with its reason, waiting on nobody
             d_ = cwds.get(to, {}).get("cwd", "")
-            b_ = exit_git(d_) if d_ else None        # the cache only: a stale look is refreshed in the background
-            b_ = a.get("blocked", "") if b_ is None else b_
-            card.pop("blocked", None); card.pop("waits", None)
+            # the cache only: a stale look is refreshed in the background
+            b_, ok_ = (exit_git_judged(d_, start=exit_start(to, s)) if d_ else None) or (a.get("blocked", ""), a.get("mayexit", ""))
+            card.pop("blocked", None); card.pop("waits", None); card.pop("mayexit", None)
+            if ok_ and not b_:                       # what is there was there before the session, or its folder is gone
+                it["mayexit"] = card["mayexit"] = ok_
             if w_ := st["exitwait"].get(iid):        # approved already: it waits for its session, not for the owner
                 it["waiting"] = exit_wait_said(w_.get("on"))
             elif s and not b_ and (tr := exit_transient(to, s)):
@@ -21543,7 +21683,7 @@ class H(BaseHTTPRequestHandler):
                 sessions_stale()
                 return self.json({"ok": True, **r, **({"dup": True} if dup else {})})
             pid = str(req.get("id", ""))
-            if path == "/api/exit":                      # an exit card: /exit only when idle, clean and pushed
+            if path == "/api/exit":                      # an exit card: /exit only when idle, its own work committed and pushed
                 kept = exit_hold(pid, card_item(req) or cid)     # approved while it works or its job runs: it waits
                 r, dup = (kept, False) if kept else card_run_once(cid, lambda: {"done": exit_session(pid)}, item=card_item(req))
                 return self.json({"ok": True, **r, **({"dup": True} if dup else {})})

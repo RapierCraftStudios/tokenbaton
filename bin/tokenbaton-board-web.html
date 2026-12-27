@@ -3766,7 +3766,7 @@ function cardHTML(c, mi, ci, opt) {      // opt: a question's option card: no bu
   const left = (c.do === "send" || c.do === "draft") && s && s.draft && !c.done ? `<div class="cwarn">its input box has “${esc(s.draft.slice(0, 80))}”: this replaces it</div>` : "";
   const body = left + (c.do === "goal" || GOAL_DO.has(c.do) ? `<div class="gbody">${goalBody(c, s)}</div>` : c.do === "send" || c.do === "draft" ? `<textarea class="cbody" rows="${Math.min(8, 1 + (c.text.match(/\n/g) || []).length + Math.ceil(c.text.length / 60))}">${esc(c.text)}</textarea>`
     : c.do === "new" ? `<textarea class="cbody" rows="3">${esc(c.prompt)}</textarea>${[newHx(c), c.name && "name " + esc(c.name), c.group && "group " + esc(c.group), c.worktree && "new worktree off origin/main", c.track && tkName(c.track)].filter(Boolean).join(" · ").replace(/^(.+)$/, '<div class="cline small">$1</div>')}`
-    : c.do === "exit" ? `<div class="cline">sends /exit once it is idle, its git checkout clean and every commit pushed</div>${s && s.cwd ? `<div class="cline small">${esc(s.cwd)}${s.branch ? " · " + esc(s.branch) : ""}</div>` : ""}`
+    : c.do === "exit" ? `<div class="cline">sends /exit once it is idle, its own changes committed and its own commits pushed</div>${s && s.cwd ? `<div class="cline small">${esc(s.cwd)}${s.branch ? " · " + esc(s.branch) : ""}</div>` : ""}`
     : c.do === "copilot" ? `<div class="cline">to ${esc(c.copilot || "")}: ${esc(c.text)}</div>`
     : c.do === "watch" ? `<div class="cline">${esc(c.shown || [c.kind, c.target, c.until].filter(Boolean).join(" "))}</div>`
     : c.do === "unwatch" ? `<div class="cline">${esc(c.id)} ${esc(watchSum((D.watches || []).find(w => w.id === c.id)))}</div>`
@@ -3955,8 +3955,8 @@ function copItemHTML(it, mi, live) {
 // itself lives only in the Decisions tray (desktop: Waiting on you; phone: the Decisions sheet). A tap or Enter on a
 // label opens the tray on it (outlined for a moment); Escape there comes back to the label. A label changes state in
 // place (labSync, on every tray draw) and never its height. Notes (remember, tracker, retire) are one muted line ──
-// an exit card that can't run for a lasting reason (not a git checkout, uncommitted or untracked files, unpushed
-// commits): the server's tray has the live word on it, else what the card said when proposed. It waits on nobody
+// an exit card that can't run for a lasting reason (not a git checkout, the session's own uncommitted or untracked files
+// or unpushed commits): the server's tray has the live word on it, else what the card said when proposed. It waits on nobody
 function cardBlk(c) {
   if (c.do !== "exit" || c.done || c.dismissed || c.invalid) return "";
   const x = typeof D !== "undefined" && D.decisions ? D.decisions.items.find(x => x.kind === "approval" && !x.retired && decSame(x.card || {}, c)) : null;
@@ -4577,7 +4577,7 @@ function decCardMeta(c) {
   if (c.do === "new") { const m = [newHx(c), c.name && "name " + esc(c.name), c.group && "group " + esc(c.group), c.worktree && "new worktree off origin/main", c.track && tkName(c.track)].filter(Boolean);   // tkName escapes
     return m.length ? `<div class="decc decmeta">${m.join(" · ")}</div>` : ""; }
   if (c.do === "exit") { const s = c.to ? byId(c.to) : null;
-    return `<div class="decc decmeta">sends /exit once it is idle, its git checkout clean and every commit pushed${s?.cwd ? " · " + esc(s.cwd) + (s.branch ? " · " + esc(s.branch) : "") : ""}</div>`; }
+    return `<div class="decc decmeta">sends /exit once it is idle, its own changes committed and its own commits pushed${s?.cwd ? " · " + esc(s.cwd) + (s.branch ? " · " + esc(s.branch) : "") : ""}</div>`; }
   return "";
 }
 function decItemHTML(x, snoozed) {
@@ -4615,7 +4615,7 @@ function decItemHTML(x, snoozed) {
         : `<details class="decmore"${DEC.x.has(x.id) ? " open" : ""}><summary data-dec="x" title="Show all of it">${esc(decTr(named(tx), 140))}</summary><div class="decx">${esc(named(tx))}</div></details>`)
       + decCardMeta(c)
       + (c.why ? `<div class="decc" title="${esc(named(c.why))}">${esc(named(c.why))}</div>` : "")
-      + (x.blocked ? `<div class="decblk" role="status"><b>blocked</b>: ${esc(named(x.blocked))}</div>` : "")
+      + (x.blocked ? `<div class="decblk" role="status"><b>blocked</b>: ${esc(named(x.blocked))}</div>` : x.mayexit ? `<div class="decc" role="status">may exit: ${esc(named(x.mayexit))}</div>` : "")
       + (x.waiting ? `<div class="decblk" role="status">${esc(x.waiting)}</div>` : x.waits ? `<div class="decc decwaits" role="status">${esc(x.waits)}</div>` : "");
     main = x.blocked || x.waiting ? "" : `<button class="btn pri" data-dec="approve" title="${x.failed ? "Try it again" : "Approve the copilot's proposal"}: ${esc(named(x.what || c.do))}">${x.failed ? "Send again" : "Approve"}</button>`;
   } else if (z === "choice") {                   // quoted from its final message: answered in the session, or through the copilot's ask

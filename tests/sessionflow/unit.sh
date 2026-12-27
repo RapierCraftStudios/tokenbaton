@@ -59,11 +59,11 @@ ok(it[1]["group"] == "g" and "worktree" not in it[1] and "track" not in it[1], "
 def fake(state="idle", draft=""):
     return types.SimpleNamespace(id="%9", state=state, draft=draft, since=None, title="x", label="x")
 live = {"%9": fake()}
-m.exit_git = lambda d, wait=0.0: "uncommitted changes, 2 unpushed commits"
+m.exit_judged = lambda c, s=None, wait=0.0: ("uncommitted changes, 2 unpushed commits", "")
 m.panes_info = lambda: {"%9": {"cwd": "/x"}}
 c = m.cop_card({"do": "exit", "to": "%9", "why": "done"}, live)
 ok(c and c["do"] == "exit" and c.get("blocked") == "uncommitted changes, 2 unpushed commits" and "invalid" not in c, "exit card on a dirty session: blocked with the reasons (" + str(c.get("blocked")) + ")")
-m.exit_git = lambda d, wait=0.0: ""
+m.exit_judged = lambda c, s=None, wait=0.0: ("", "")
 c = m.cop_card({"do": "exit", "to": "%9", "why": "done"}, live)
 ok(c and "invalid" not in c and "blocked" not in c and c["to"] == "%9", "exit card on a clean idle session: neither blocked nor invalid")
 c = m.cop_card({"do": "exit", "to": "%404"}, live)

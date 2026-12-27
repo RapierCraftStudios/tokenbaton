@@ -2,7 +2,8 @@
 """Exit cards and their preconditions (owner's report 2026-12-16: an exit card for a session in ~/Projects or a dirty main
 checkout sat in the Decisions tray as if waiting, and the copilot kept proposing it). On real git repos in a temp dir:
 a worktree and a main checkout, clean and pushed, may end; uncommitted, untracked, unpushed and a folder outside git
-block the card at once, with the reason; a busy session or text in its box only waits. Then the accounting: a blocked
+block the card at once, with the reason (these sessions' start isn't known, so everything counts: tests/exit-relaxed.py
+has the rules by start); a busy session or text in its box only waits. Then the accounting: a blocked
 card is out of the tray's count and approve-all, the learner holds it and never counts it (not 'ignored', its
 dismissal no 'no'), the auto-mode 'cards waiting on you' badge skips it, and ACTIONS / DECISION CHANGES tell the
 copilot BLOCKED with the reason. The git look never runs on the request path: a cached answer comes back at once.
@@ -44,7 +45,7 @@ check("worktree, clean and pushed: may end", bw.exit_git_why(WT) == "", bw.exit_
 check("main checkout, clean and pushed: may end", bw.exit_git_why(MAIN) == "", bw.exit_git_why(MAIN))
 check("a subfolder of a clean main checkout: may end", bw.exit_git_why(SUB) == "", bw.exit_git_why(SUB))
 check("a folder outside git: 'not a git checkout: use archive instead'", bw.exit_git_why(PLAIN) == "not a git checkout: use archive instead", bw.exit_git_why(PLAIN))
-check("a folder that doesn't exist: the same", bw.exit_git_why(os.path.join(T, "nope")) == bw.EXIT_NOT_GIT)
+check("a folder that doesn't exist: may end (nothing is left there)", bw.exit_git_why(os.path.join(T, "nope")) == "")
 open(os.path.join(MAIN, "new.txt"), "w").write("u")
 check("main checkout, untracked file: 'untracked files'", bw.exit_git_why(MAIN) == "untracked files", bw.exit_git_why(MAIN))
 open(os.path.join(MAIN, "f"), "a").write("y")

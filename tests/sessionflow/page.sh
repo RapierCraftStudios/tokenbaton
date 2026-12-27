@@ -18,10 +18,10 @@ git_() { git -c user.email=t@t -c user.name=t -c init.defaultBranch=main "$@"; }
 # fixture: a bare origin, the project clone (new cards start worktrees off it) and one clone per stand-in session, all pushed
 git_ init -q --bare "$R/origin.git"
 git_ clone -q "$R/origin.git" "$R/proj" 2>/dev/null; echo hi > "$R/proj/README"; git_ -C "$R/proj" add -A; git_ -C "$R/proj" commit -qm init; git_ -C "$R/proj" push -q origin main
-for n in 1 2 3 4; do git_ clone -q "$R/origin.git" "$R/c$n" 2>/dev/null; done
+for n in 1 2 3 4 5; do git_ clone -q "$R/origin.git" "$R/c$n" 2>/dev/null; done
 HOST="$(tailscale ip -4 2>/dev/null | head -1)"; HOST="${HOST:-100.105.62.23}"; CP="$(( 7900 + RANDOM % 90 ))"
 cat > "$R/ctl.py" <<'PY'
-import http.server, os, sys
+import http.server, os, shutil, sys
 R, host, port = sys.argv[1:]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -29,6 +29,7 @@ class H(http.server.BaseHTTPRequestHandler):
         f = f"{R}/c{n}/dirty.txt"
         if op == "dirty": open(f, "w").write("x\n")
         elif op == "clean" and os.path.exists(f): os.remove(f)
+        elif op == "gone" and n in ("1", "2", "3", "4", "5"): shutil.rmtree(f"{R}/c{n}")      # a fixture clone, as a deleted worktree
         t = f"{R}/out/typed{n}"
         body = (open(t).read() if os.path.exists(t) else "") if op == "typed" else "ok"
         self.send_response(200); self.end_headers(); self.wfile.write(body.encode())
@@ -55,7 +56,7 @@ L = m.SourceFileLoader("bw", "bin/tokenbaton-board-web"); b = u.module_from_spec
 b.track_one({"do": "track", "id": "k1", "title": "Login redirect fix"})
 PY
 PANES=()
-for n in 1 2 3 4; do
+for n in 1 2 3 4 5; do
   p="$(tmux -L "$S" new-window -d -P -F '#{pane_id}' -t test -c "$R/c$n" -e "FAKE_SID=11111111-2222-4333-8444-0000000f0$n" -e "FAKE_OUT=$O/typed$n" "python3 $PWD/tests/decisions/fake-idle.py")"
   PANES+=("$p")
 done
@@ -83,5 +84,5 @@ for w in fix-login add-docs; do
   got=""; for i in $(seq 1 20); do got="$(grep -l "\"cwd\": \"$R/proj-wt/$w\"" "$H"/launched/*.json 2>/dev/null | head -1 || true)"; [[ -n "$got" ]] && break; sleep 0.5; done
   ok '[[ -n "$got" ]]' "a session was launched with cwd the $w worktree"
 done
-ok '[[ "$(cat "$O/typed1")" == "/exit" && "$(cat "$O/typed2")" == "/exit" && ! -s "$O/typed3" && ! -s "$O/typed4" ]]' "/exit reached exactly the two clean sessions"
+ok '[[ "$(cat "$O/typed1")" == "/exit" && "$(cat "$O/typed2")" == "/exit" && "$(cat "$O/typed5")" == "/exit" && ! -s "$O/typed3" && ! -s "$O/typed4" ]]' "/exit reached exactly the two clean sessions and the one whose folder is gone"
 echo; [[ $fails == 0 ]] && echo "sessionflow page e2e: all passed" || { echo "sessionflow page e2e: $fails failed"; exit 1; }
