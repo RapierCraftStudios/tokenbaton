@@ -3,20 +3,20 @@
 import {mkdirSync} from "node:fs";
 const PW = process.env.PW || `${process.env.HOME}/ux/node_modules/playwright-core/index.mjs`;
 const pw = (await import(PW)).default ?? await import(PW);
-const [base, kind, engine, out] = process.argv.slice(2), phone = kind === "phone", TOK = process.env.BATON_TEST_TOKEN, sleep = ms => new Promise(r => setTimeout(r, ms));
+const [base, kind, engine, out] = process.argv.slice(2), phone = kind === "phone", ipad = kind === "ipad", TOK = process.env.BATON_TEST_TOKEN, sleep = ms => new Promise(r => setTimeout(r, ms));
 if (!base || /:(7461|7465|7471)\b/.test(base)) { console.error("give a test instance's address, never the real baton"); process.exit(2); }
 mkdirSync(out, {recursive: true});
 let bad = 0; const t0 = Date.now();
 const check = (name, cond, info) => { if (!cond) bad++; console.log(`${cond ? "PASS" : "FAIL"}  ${name}${!cond && info !== undefined ? "  · " + JSON.stringify(info).slice(0, 600) : ""}`); return !!cond; };
 const browser = await pw[engine].launch(), eyeB = engine === "chromium" ? browser : await pw.chromium.launch();
-const ctx = await browser.newContext({viewport: phone ? {width: 390, height: 844} : {width: 1440, height: 900}, ...(phone ? {isMobile: true, hasTouch: true} : {})});
+const ctx = await browser.newContext(ipad ? {viewport: {width: 1024, height: 768}, isMobile: true, hasTouch: true, userAgent: "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"} : {viewport: phone ? {width: 390, height: 844} : {width: 1440, height: 900}, ...(phone ? {isMobile: true, hasTouch: true} : {})});
 const p = await ctx.newPage(), errs = [], reqs = [];
 p.setDefaultTimeout(9000);
 p.on("pageerror", e => /due to access control checks/.test(e) || errs.push(String(e)));      // how WebKit words a request that a reload cut short
 p.on("request", r => reqs.push(new URL(r.url()).pathname));
 const ev = (f, a) => p.evaluate(f, a), until = (f, ms = 10000) => p.waitForFunction(f, null, {timeout: ms}).then(() => true, () => false);
 const F = "#coptopics .flw ", loc = (s, text) => (text ? p.locator(s).filter({hasText: text}) : p.locator(s)).first();
-const tap = async (s, text) => { try { await loc(s, text)[phone ? "tap" : "click"](); await sleep(250); return true; } catch (e) { console.log("      no tap on " + s + " " + (text || "") + ": " + String(e.message).split("\n")[0]); return false; } };
+const tap = async (s, text) => { try { await loc(s, text)[phone || ipad ? "tap" : "click"](); await sleep(250); return true; } catch (e) { console.log("      no tap on " + s + " " + (text || "") + ": " + String(e.message).split("\n")[0]); return false; } };
 const text = s => ev(s => document.querySelector(s)?.innerText || "", s), has = (s, t, ms) => p.waitForFunction(([s, t]) => (document.querySelector(s)?.innerText || "").includes(t), [s, t], {timeout: ms || 10000}).then(() => true, () => false);
 const shot = n => p.screenshot({path: `${out}/${n}-${kind}-${engine}.png`});
 const boot = async () => { await p.goto(`${base}/?t=${TOK}`); await until(`typeof booted !== "undefined" && booted && !!D.topics`, 30000); };
@@ -25,11 +25,32 @@ const over = () => ev(`(() => { const p = document.querySelector("#coptopics"), 
 const fits = async name => { const o = await over(); check(name, !o.length, o); };
 // on a phone everything a finger presses in the panel: at least 44 px high (a heading's reach counts)
 const small = () => ev(`[...document.querySelectorAll("#coptopics :is(button,input,textarea,.fr)")].map(e => e.closest(".cmp") && !e.matches("button") ? e.closest(".cmp") : e).filter(e => e.offsetParent && (e.getBoundingClientRect().height < 43.5 || e.getBoundingClientRect().width < 43.5)).map(e => [e.className, e.textContent.slice(0, 24), Math.round(e.offsetWidth), Math.round(e.offsetHeight)])`);
-const finger = async w => { if (phone) { const s = await small(); check(`…${w}: everything is at least 44 px for a finger`, !s.length, s); } };
+const finger = async w => { if (phone || ipad) { const s = await small(); check(`…${w}: everything is at least 44 px for a finger`, !s.length, s); } };
 const names = s => ev(s => [...document.querySelectorAll(s)].filter(e => e.offsetParent).map(e => e.innerText.trim()), s);
 const point = k => `${F}.fg[data-g="${k}"] `;
 const last = b => b.innerText;
 
+// ── iPad, across: the side panel as it comes, dragged as wide as it goes, and full screen ──
+if (ipad) {
+  try {
+    await boot(); await ev(`api("/api/topic", {op: "flow", on: true}).then(() => 1)`); await until(`D.topics.flow != null`);
+    for (const [w, h] of [[1024, 768], [1180, 820]]) {
+      await p.setViewportSize({width: w, height: h}); await boot(); await cop(); await ev(`setTheme("black"), 1`);
+      if (!await ev(`!!document.querySelector("#cop.tpon")`)) await tap("#coptopicsb");
+      await has(F, "Core focus");
+      const n = () => ev(`[document.querySelector("#coptopics").clientWidth, document.querySelectorAll(".flw .cols>.line").length]`);
+      for (const [name, set, least] of [["as it comes", `document.documentElement.style.setProperty("--copw", "420px"), 1`, 0], ["dragged widest", `document.documentElement.style.setProperty("--copw", innerWidth * .6 + "px"), 1`, 2], ["full screen", `$("#copfocus").click(), 1`, 2]]) {
+        await ev(set); await sleep(500); const [pw_, c] = await n();
+        check(`${w} px, ${name}: ${pw_} px of panel, ${c || 1} column${c > 1 ? "s" : ""}`, least ? c >= least : c === 0, [pw_, c]);
+        await fits("…it fits"); await finger(name); await p.screenshot({path: `${out}/ipad-${w}-${name.replace(/ /g, "-")}-${engine}.png`});
+      }
+      await tap(point("run") + ".tp", "Search latency"); check("…full screen, a topic opens beside the flow", await has("#coptopics .tpn", "Waits for") && await ev(`!!document.querySelector("#coptopics .flw").offsetParent`)); await fits("…both fit"); await finger("both");
+      await tap("#coptopics [data-back]"); await ev(`$("#copfocus").click(), 1`); await sleep(300);
+    }
+    check("no error on the page", !errs.length, errs);
+  } catch (e) { bad++; console.log("FAIL  the run itself: " + String(e?.stack || e).slice(0, 700)); await shot("stopped").catch(() => {}); }
+  await browser.close(); await eyeB.close().catch(() => {}); process.exit(bad ? 1 : 0);
+}
 try {
   // ── off: as it was ──
   await boot(); await cop(); await ev(`setTheme("black"), 1`);
@@ -143,9 +164,19 @@ try {
   const away = h => ev(h => fetch("/api/topic", {method: "POST", headers: BH(), body: JSON.stringify({op: "testaway", h})}).then(r => r.json()), h);
   check("(the test can pretend an absence)", (await away(12)).ok);
   await ev(`localStorage.setItem("baton.cop", "false"), 1`); await boot();
+  if (phone && engine === "webkit") {      // this WebKit downloads the page again at each load, which is the line's case (below): here, back to a page left open
+    await until(`!!document.querySelector("#flowback")`); await away(12); await ev(`performance.now = () => 7e4, backT = 0, flowBack(), 1`); }
   check("back after 12 h: the flow is open by itself", await has(F + ".ft", "You were away 12 h", 15000), await text("#cop"));
   console.log("      loaded for it: " + await ev(`Math.round(performance.getEntriesByType("resource").filter(r => /page\\/(flow|topics)|api\\/(flow|topic)/.test(r.name)).reduce((s, r) => s + (r.transferSize || r.encodedBodySize), 0) / 1024)`) + " KB, on top of the page"); await shot("back");
   check("…with nothing to type into popping up", await ev(`!document.activeElement.matches("textarea,input")`)); await tap("#copchat"); check("…and the chat one tap away", await ev(`!!document.querySelector("#coplog").offsetParent`));
+  if (phone) {             // the same on a phone that has nothing stored: the flow's files wait for a tap
+    await away(12); const c2 = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true}), q = await c2.newPage(), got = []; q.on("request", r => got.push(r.url()));
+    await q.goto(`${base}/?t=${TOK}`); const line = await q.waitForFunction(`document.querySelector("#flowback")?.innerText`, null, {timeout: 20000}).then(h => h.jsonValue(), () => "");
+    check("nothing stored on the phone: a line says so, and the flow's files are not loaded", line === "You were away 12 h. Open the flow" && !got.some(u => /page\/(flow|topics)|api\/flow/.test(u)), [line, got.filter(u => /flow|topics/.test(u))]);
+    const r = await q.evaluate(`(() => { const r = document.querySelector("#flowback").getBoundingClientRect(); return [r.height, r.left, r.right]; })()`); check("…big enough for a finger, inside the screen", r[0] >= 43.5 && r[1] >= 0 && r[2] <= 390, r);
+    await q.screenshot({path: `${out}/cold-phone-${engine}.png`}); await q.tap("#flowback");
+    check("…one tap opens it, and the line goes", await q.waitForFunction(`document.querySelector("#coptopics .flw .ft")?.innerText.includes("You were away 12 h") && !document.querySelector("#flowback")`, null, {timeout: 15000}).then(() => true, () => false)); await c2.close();
+  }
   await boot(); await sleep(2500); check("only once", !await ev(`!!document.querySelector("#cop.tpon")`));
   await away(2); await boot(); await sleep(2500); check("2 hours away: it doesn't", !await ev(`!!document.querySelector("#cop.tpon")`));
   await cop(); await away(12); await ev(`(() => { const t = document.querySelector("#copin"); t.focus(); t.value = "half a sentence"; backT = 0; flowBack(); })(), 1`); await sleep(1500);

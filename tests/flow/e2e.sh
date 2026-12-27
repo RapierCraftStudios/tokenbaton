@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The flow on the page (page.mjs): 390 px with touch and 1440 px, each in Chromium and in WebKit, every run on a test instance of
+# The flow on the page (page.mjs): 390 px with touch and 1440 px, each in Chromium and in WebKit, and an iPad's 1024 and 1180 px in WebKit, every run on a test instance of
 # its own (units tokenbaton-board-test-flow-*), seeded by seed.py. The browsers run on Legion at nice 19 / idle I/O, three at
 # a time (the owner's limit). ONLY="phone-webkit desktop-chromium" picks runs; LOCAL=1 runs the browsers here.
 #   tests/flow/e2e.sh [shotdir]
@@ -27,7 +27,7 @@ one() {        # phone|desktop, chromium|webkit, its port
   "${r[@]}"
 }
 rc=0 port=8021
-runs=(${ONLY:-phone-chromium phone-webkit desktop-chromium desktop-webkit})
+runs=(${ONLY:-phone-chromium phone-webkit desktop-chromium desktop-webkit ipad-webkit})
 for r in "${runs[@]}"; do
   while [[ $(jobs -rp | wc -l) -ge 3 ]]; do wait -n; done
   ( (one "${r%-*}" "${r#*-}" "$port") > "$O/$r.log" 2>&1; echo $? > "$O/$r.rc") & port=$((port + 10))

@@ -515,7 +515,8 @@ baton works all of that out at each look (`bin/topicflow.py`) from the trackers,
 block: `"wait"` (you, another topic, a date, a reason) and `"news"`, for what is worth telling you; the rest only replaces its "now" line.
 Core focus is five topics at most. baton picks one you wrote about 4 times on 2 of your last 3 days here; a tap or a sentence
 ("search is my main focus") overrules it, and it ends after 3 days here without touching it. Personal topics, or a whole copilot's,
-stay out. After 3 h or more without a sign of you on any device, the page opens on the flow, with the chat one tap away.
+stay out. After 3 h or more without a sign of you on any device, the page opens on the flow, with the chat one tap away
+(a phone that just had to download the page itself shows a line that opens it instead, so its first load stays under 250 KB).
 The view is `bin/page/flow.js`, loaded when first shown. Tests: `tests/topic-flow.py`, `tests/flow/e2e.sh` (Chromium and WebKit, 1440 and 390 px).
 
 ## Caveats

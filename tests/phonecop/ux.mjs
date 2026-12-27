@@ -207,6 +207,12 @@ try {
   facts.load = L;
   check(`first paint on Slow 4G under 2.5 s (${L.fcp} ms)`, L.fcp > 0 && L.fcp < 2500, L);
   check(`the first load moves under 350 KB (${L.total} KB; the page ${L.html} KB of ${L.htmlRaw} KB)`, L.total < 350, L);
+  // the flow switched on and 12 h away: it would open by itself, and must not take the first load past the limit
+  await c.ev(`api("/api/topic", {op: "flow", on: true}).then(() => api("/api/topic", {op: "testaway", h: 12})).then(() => 1)`);
+  await c.cdp("Network.clearBrowserCache"); await c.goto();
+  check("back after 12 h with nothing stored: the flow is offered in one line", await c.until(`!!document.getElementById("flowback")`, 30000, 100)); await sleep(10000);
+  const fl = await c.ev(`Math.round(performance.getEntriesByType("navigation").concat(performance.getEntriesByType("resource")).reduce((s, r) => s + (r.transferSize || 0), 0) / 1024)`);
+  check(`…and 10 s later the page has fetched under 250 KB in all (${fl} KB)`, fl < 250, fl);
   c.close();
 } catch (e) { check("load measure: " + e.message, false); }
 console.log("FACTS " + JSON.stringify(facts));

@@ -1499,6 +1499,7 @@ del.dstale{color:var(--faint);text-decoration-color:var(--dim)}
 #decsheetb{overflow-anchor:none}
 #cop button,#decsheet button{touch-action:manipulation}
 #coplatest[hidden],#copconflict[hidden]{display:none!important}
+#flowback{flex:none;min-height:44px;margin:0 8px 6px}
 #coplatest{align-self:center;flex:none;border-radius:18px}
 #copconflict{padding:6px 10px;color:var(--text)}
 .copup [data-topgo]{display:block;width:100%;min-height:28px;padding:0;border:0;background:none;color:var(--dim);font:inherit;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}.copup [data-topgo]:hover{color:var(--text)}.copup b{font-weight:600;color:var(--text2)}
@@ -5289,7 +5290,11 @@ function flowBack() {
   if (q < 6e5 || POP || D.topics?.flow == null) return;
   api("/api/topic", {op: "back"}).then(j => {
     if (!j.away || mobId || DEC.sheet || $("#ov").innerHTML || document.activeElement?.value) return;
-    topicsJs(m => { COP.open || copToggle(true); m.open(); });
+    const go = () => topicsJs(m => { COP.open || copToggle(true); m.open(); });
+    // a phone that just downloaded the page itself: the flow's files would take the first load past 250 KB, so they wait for a tap
+    if (!phone() || !((performance.getEntriesByType("navigation")[0] || {}).transferSize > 2e5) || performance.now() > 6e4) return go();
+    $("#flowback")?.remove(); $("#cop .roomnav")?.insertAdjacentHTML("beforebegin", `<button id="flowback" class="btn">You were away ${Math.round((Date.now() / 1000 - j.away) / 3600)} h. Open the flow</button>`);
+    const b = $("#flowback"); b ? b.onclick = go : go();
   }, () => {});
 }
 document.addEventListener("visibilitychange", () => { backT = document.hidden ? 0 : backT; flowBack(); }); addEventListener("pointermove", flowBack, {passive: true});

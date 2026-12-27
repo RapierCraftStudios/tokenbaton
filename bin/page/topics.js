@@ -218,7 +218,7 @@ function go(to) {                                         // null: the list
 export function open(to = null) {
   const log = $("#coplog");
   if (!on) { log._top = log.scrollTop; on = true; id = null; plain_ = false; }
-  $("#cop").classList.add("tpon");
+  $("#cop").classList.add("tpon"); $("#flowback")?.remove();
   if (phone()) { sheetIn(4); if (to !== null) sheetIn(5); }
   go(to);
 }

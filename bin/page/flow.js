@@ -80,7 +80,7 @@ function columns(gs, most) {
   for (const c of cs) for (let more = true; more;) { more = false; for (const g of c) if (g.xs.filter(keep).length > shown(g, g.n_).length) { g.n_++; if (tall(c) > top) g.n_--; else more = true; } }
   return cs;
 }
-const line = () => { const gs = groups(), n = big && H.id() === null ? Math.min(4, gs.length, Math.floor(el.clientWidth / 300)) : 1;
+const line = () => { const gs = groups(), n = !big || H.id() === null ? Math.min(4, gs.length, Math.floor(el.clientWidth / 300)) : 1;
   if (n < 2) return `<div class="line">${gs.map(g => group(g)).join("")}</div>`;
   const cs = columns(gs, n); return `<div class="cols" style="--n:${cs.length}">${cs.map(c => `<div class="line">${c.map(g => group(g, g.n_)).join("")}</div>`).join("")}</div>`; };
 
