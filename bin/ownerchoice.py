@@ -3,6 +3,8 @@
 A session that ends its turn with 'The owner can choose one of these: (a) … (b) … (c) … I recommend (a)' shows no prompt
 on screen, so its state is plain 'your move' (2026-12-23: a release waited 1 h 40 min on such a message). find() reads it:
 
+  reply(option, listed) → the words the owner's tap on that option types into the session
+
   find(text) → None, or {"q": the sentence that asks, "options": [[key, text], …] (may be empty), "rec": key or "", "why": rule}
 
 Two rules, both on prose only (code, quotes and tables are not read):
@@ -87,6 +89,15 @@ def prose(text):
 
 def _next(k):
     return chr(ord(k) + 1)
+
+
+def reply(opt, listed=True):
+    """what the owner's tap on an option types: its number when the session's last message lists it under one, else its
+    text (with its letter or number in front). Never a text the session would take as a command"""
+    k, t = opt
+    if k.isdigit() and listed:
+        return k
+    return f"({k}) {t}" if k else f"My choice: {t}" if t[:1] in tuple("/!#@&") else t
 
 
 def lists(lines):

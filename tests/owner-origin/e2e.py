@@ -152,11 +152,11 @@ def off(base, home):
     calls = [("/api/send", {"id": "%0", "text": "x", "queue": 1}), ("/api/send", {"id": "%0", "text": "x"}), ("/api/draft", {"id": "%0", "text": "x"}),
              ("/api/key", {"id": "%0", "key": "1"}), ("/api/input", {"id": "%0", "keys": [{"text": "x"}]}), ("/api/sendq/now", {"id": "%0", "q": "1"}),
              ("/api/copilot/batch", {"cards": [{"do": "send", "to": "%0", "text": "x"}]}), ("/api/goal/act", {"card": {"do": "send", "to": "%0"}}),
-             ("/api/msg", {"op": "more", "thread": "m0000"})]
+             ("/api/msg", {"op": "more", "thread": "m0000"}), ("/api/choice", {"id": "t:0:0", "i": 0})]
     for path, body in calls:
         s, d, _ = req(base, "POST", path, body, heads(base, tok))
         check(f"curl with the board token: {path} is refused, and says what to use", no(s, d), (s, d))
-    for path, body in (calls[0], calls[2], calls[3]):
+    for path, body in (calls[0], calls[2], calls[3], calls[-1]):
         s, d, _ = req(base, "POST", path, body, heads(base, tok, browser=True), pane=True)
         check(f"forged browser headers from a session's process: {path} is refused too", no(s, d), (s, d))
         s, d, _ = req(base, "POST", path, body, heads(base, tok, browser=True), clean=True)

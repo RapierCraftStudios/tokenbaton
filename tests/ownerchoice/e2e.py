@@ -160,4 +160,35 @@ for _ in range(2):
     turn("a", "<task-notification>the job reported</task-notification>")
     time.sleep(10)
 check("two more turn ends with the same decision: still one wake, one item", len(asks()) == 1 and len(tray()) == 1, ([last(c)[:400] for c in asks()], tray()))
+
+# the owner taps an option in the tray (tap.mjs): typed into the session once, as their reply, and the item is closed with it.
+# Numbered options go as their number, lettered ones as their text
+LONG = "Ship the smaller change today behind the switch, keep the old path for one release, and compare both on the nightly run before anything is removed from src/billing/reconciliation/adapters/legacy_statement_importer_v2.py"
+TAPS = {390: (f"Which way do you want?\n1. {LONG}.\n2. Wait for Monday.\n3. Drop it.\n\nI recommend 1.", 1, "2"),
+        1440: (f"Which way do you want it?\n- **(a)** {LONG}.\n- **(b)** Wait for Monday.\n- **(c)** Drop it.\n\nI recommend (a).", 0, f"(a) {LONG}.")}
+trf = f"{tr}/11111111-2222-4333-8444-0000000c00{ord('a'):x}.jsonl"
+yours = lambda: [d["message"]["content"][0]["text"] for d in map(json.loads, open(trf)) if d["type"] == "user"]
+for W, (text, opt, want) in TAPS.items() if os.environ.get("PAGE") != "0" else ():
+    time.sleep(3)
+    open(f"{out}/reply-a", "w").write(text)
+    turn("a")
+    it = wait(lambda: [x for x in tray() if len(x["options"]) == 3], 60)
+    check(f"{W} px: a new choice is in the tray", it, tray())
+    open(f"{out}/reply-a", "w").write("Done: on it.")
+    n = len(yours())
+    p = subprocess.run([*run, "env", f"BATON_TEST_TOKEN={TOK}", "node", "tests/ownerchoice/tap.mjs", base, str(W), P["a"], str(opt)], cwd=REPO, capture_output=True, text=True)
+    log = p.stdout.splitlines()
+    print("\n".join(l for l in log if not l.startswith("SHOTB64:")))
+    check(f"tapping at {W} px", p.returncode == 0, p.stderr[-600:])
+    check(f"{W} px: the session got exactly that option, once", yours()[n:] == [want], yours()[n:])
+    check(f"{W} px: nothing waits in the tray", not tray(), tray())
+    if shots:
+        import base64
+        d = {}
+        for l in log:
+            m = re.match(r"SHOTB64:([\w-]+):(\S+)", l)
+            if m:
+                d[m[1]] = d.get(m[1], "") + m[2]
+        for k, v in d.items():
+            open(f"{shots}/{k}.png", "wb").write(base64.b64decode(v))
 sys.exit(1 if fails else 0)

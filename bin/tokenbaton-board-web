@@ -352,7 +352,7 @@ def origin_is_session():
 # What puts text or keys into a session. Only the owner's browser may ask for these (owner, q27, 2026-12-24): a session that
 # called them typed as if it were the owner, and could answer another session's prompt. Sessions write with tokenbaton-msg.
 # baton's own paths (cards that run by themselves, held sends, goals, the ledger) call the functions, not these routes.
-TYPING = {"/api/send", "/api/draft", "/api/key", "/api/input", "/api/sendq/now", "/api/sendq/cancel", "/api/copilot/batch", "/api/goal/act", "/api/msg", "/api/topic"}
+TYPING = {"/api/send", "/api/draft", "/api/key", "/api/input", "/api/sendq/now", "/api/sendq/cancel", "/api/copilot/batch", "/api/goal/act", "/api/msg", "/api/topic", "/api/choice"}
 
 
 def typing_refused(o, path):
@@ -10110,7 +10110,7 @@ def dec_sweep(ss, now=None):
 # has no prompt on screen: it was plain 'your move', and nothing reached the tray (2026-12-23 00:51: a release waited until
 # the owner asked at 02:32). bin/ownerchoice.py reads the final message of every turn end; a choice becomes an item of the
 # store ("choice"), shown in the tray with its options and in the snapshot's session line, and wakes its copilot at once.
-# It stays until the owner replies in the session (a turn that is not a notification, another session's message or a send
+# It stays until the owner taps an option (choice_pick), replies in the session (a turn that is not a notification, another session's message or a send
 # by standing approval), a copilot asks the user about that session ("ask" with "to") or retracts it, the owner dismisses
 # it, the session puts another choice, or the session is gone.
 # While the owner is in the session (owner_in) a new choice is held: no item, no wake. Still open when they have been away
@@ -10303,6 +10303,8 @@ def choice_sync(ss, now):
         return
     live, at = {s.id for s in ss}, None
     for x in pend:
+        if x["id"] in _picking:                        # the owner's tap is being typed: choice_pick closes it, with the option
+            continue
         pid, sid, t = x["session"], x["body"].get("sid"), x["raised_at"]
         here = session_id_for(pid) if pid in live else ""
         if here != sid and not (pid in live and here is None):          # None: the registry can't say right now
@@ -10323,6 +10325,81 @@ def choice_sync(ss, now):
         if r:                                          # when they replied, not when it was seen: the session may have asked again since
             ds().update_body(x["id"], {**x["body"], "replied": r["ts"]})
             dec_note(x["id"], "resolved", by="owner", how="in the session", answer=ownerchoice.cut(r["t"], 200))
+
+
+# The owner taps an option in the tray: it is typed into the session as their reply. Only a request from the owner's own
+# browser gets here (POST /api/choice, one of TYPING). It is no card and no action a copilot can write, so no approval,
+# rule, learned class or auto mode has a way to run it, and without such a request choice_pick itself refuses.
+_pick_lock, _picking = threading.Lock(), set()       # the items being typed now
+PICK_NOT = {"busy": "it is working now", "ask": "it is showing a prompt now", "job": "it is waiting on its own job now"}
+
+
+def choice_pick(iid, i):
+    """send option i of a session's choice as the owner's reply and close the item. Raises, with the note the item shows,
+    when it can't: nothing is typed over text in the box, nor into a session that isn't 'your move'. A tap that comes twice
+    is typed once"""
+    o = req_origin()
+    if not o or typing_refused(o, "/api/choice"):
+        raise ValueError("only the owner answers a session's choice, from their own browser")
+    iid = str(iid or "")[:80]
+    with _pick_lock:
+        if iid in _picking:                            # before the look at the store: one that just ended is closed there
+            raise ValueError("It is being sent right now.")
+        x = ds().get(iid)
+        if not x or x["kind"] != "choice" or x["id"] != iid:
+            raise ValueError("Nothing was sent: this choice is gone.")
+        b, opts = x["body"], x["body"].get("options") or []
+        if type(i) is not int or not 0 <= i < len(opts):
+            raise ValueError("Nothing was sent: there is no such option.")
+        if x["status"] != "pending":
+            if x["status"] == "resolved" and b.get("picked") == i:      # the first tap's answer was lost on the way
+                return {"done": "sent", "dup": True}
+            raise ValueError(f"Nothing was sent: it was already {decstore.status_line(x)}.")
+        _picking.add(iid)
+    try:
+        return choice_type(x, i)
+    except SendHold as e:
+        raise ValueError(f"Nothing was sent: {str(e).replace('its input box has', 'its reply box already has')}.")
+    except SendRefused:
+        raise ValueError("Nothing was sent: another session is in that pane now.")
+    finally:
+        _picking.discard(iid)
+        _dec_cache["key"] = None
+
+
+def choice_type(x, i):
+    pid, b = x["session"], x["body"]
+    if not test_may(pid):
+        raise ValueError("test instance: only sessions this test created")
+    s = find(pid)
+    if not s or session_id_for(pid) != b.get("sid"):
+        raise ValueError("Nothing was sent: its session isn't in that pane any more.")
+    if s.state != "idle":
+        raise SendHold(PICK_NOT.get(s.state, "it isn't your move any more"))
+    with _type_lock:
+        if pid in _type_q:
+            raise SendHold("something else is being typed there")
+    if sendq_of(pid):
+        raise SendHold("an earlier reply still waits to go in there")
+    path = transcript_path(b["sid"])                   # a bare number only to a message that lists it
+    c = ownerchoice.find(choice_final(task_turns(path))[1]) if path else None
+    text = ownerchoice.reply(b["options"][i], bool(c) and choice_words(mask_obj(c)) == choice_words(b))
+    t0 = time.time()
+    try:
+        done = type_wait(pid, text, True, s=s, hold=True, expect={"sid": b["sid"]})
+    except (SendHold, SendRefused):
+        raise
+    except ValueError as e:
+        print(f"choice {x['id']}: {pid}: {e}", file=sys.stderr, flush=True)
+        done = ""
+    if done != "sent":
+        raise ValueError("It was typed, but baton didn't see it go in. Open the session and look before you tap again.")
+    k, t = b["options"][i]
+    ds().update_body(x["id"], {**b, "replied": t0, "picked": i})
+    dec_note(x["id"], "resolved", by="owner", how="in the tray", answer=ownerchoice.cut((f"({k}) " if k else "") + t, 200), expect=("pending",))
+    dec_state(lambda st: st["snooze"].pop(x["id"], None))
+    sessions_stale()
+    return {"done": "sent"}
 
 
 def choice_scan(ss, new, now=None):
@@ -21146,7 +21223,7 @@ class H(BaseHTTPRequestHandler):
             pv = (q.get("pv") or [""])[0]
             return self.static(os.path.join(HERE, "tokenbaton-board-web.html"), "text/html; charset=utf-8", extra=ISOLATED,
                                cache="private, max-age=86400, immutable" if pv and pv == ui_version() else "no-cache")
-        if u.path in ("/page/usage.js", "/page/mainlist.js", "/page/work.js", "/page/menus.js", "/page/owner.js", "/page/fill.js", "/page/messages.js", "/page/shelf.js", "/page/topics.js", "/page/flow.js", "/page/prodact.js"):   # each loaded when it is first used
+        if u.path in ("/page/usage.js", "/page/mainlist.js", "/page/work.js", "/page/menus.js", "/page/owner.js", "/page/fill.js", "/page/messages.js", "/page/shelf.js", "/page/topics.js", "/page/flow.js", "/page/prodact.js", "/page/choice.js"):   # each loaded when it is first used
             return self.static(os.path.join(HERE, "page", os.path.basename(u.path)), "text/javascript", extra=ISOLATED)
         if u.path == "/voice/missing":                     # voice files not fetched yet (?retry=1: fetch them now)
             return self.json(voice_status(retry=(q.get("retry") or [""])[0] == "1"))
@@ -21900,7 +21977,7 @@ class H(BaseHTTPRequestHandler):
                                       "/api/watch", "/api/watch/result", "/api/watch/cancel", "/api/watch/approve",
                                       "/api/copilot/aa/settings", "/api/copilot/aa/check", "/api/copilot/aa/log", "/api/copilot/aa/learned",
                                       "/api/copilot/aa/claim", "/api/copilot/question", "/api/tracker/untrack", "/api/asks",
-                                      "/api/decisions", "/api/copilot/project", "/api/dec/guard", "/api/msg", "/api/topic"):
+                                      "/api/decisions", "/api/copilot/project", "/api/dec/guard", "/api/msg", "/api/topic", "/api/choice"):
             if not test_may(str(req.get("id", ""))):
                 return self.json({"error": "test instance: only sessions this test created"}, 403)
         if path == "/api/copilot":
@@ -21952,6 +22029,9 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"why": dec_guard_card(str(req.get("cid") or "")[:80])})
             if path == "/api/decisions":                  # the tray: dismiss, snooze or unsnooze one item
                 return self.json({"ok": True, "decisions": decisions_act(str(req.get("op", "")), req.get("id", ""), req.get("until"), req)})
+            if path == "/api/choice":                     # the owner tapped an option of a session's choice in the tray
+                r = choice_pick(req.get("id"), req.get("i"))
+                return self.json({"ok": True, **r, "decisions": decisions_build()})
             if path == "/api/copilot/tasks/read":
                 ids = {str(x) for x in req.get("ids", [])} if isinstance(req.get("ids"), list) else set()
 
@@ -22339,7 +22419,7 @@ def https_url():
 def ui_version():
     """changes whenever the page or this server changes on disk"""
     try:
-        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web", "tokenbaton-delta", "page/usage.js", "page/mainlist.js", "page/shelf.js", "page/work.js", "page/menus.js", "page/owner.js", "page/fill.js", "page/topics.js", "page/flow.js", "page/prodact.js", "prodact.py",
+        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web", "tokenbaton-delta", "page/usage.js", "page/mainlist.js", "page/shelf.js", "page/work.js", "page/menus.js", "page/owner.js", "page/fill.js", "page/topics.js", "page/flow.js", "page/prodact.js", "page/choice.js", "prodact.py",
                                                                                    "voice/voice.js", "voice/vocab.js", "voice/keys.js", "voice/cache.js", "voice/stt-worker.js", "voice/stream-worker.js",
                                                                                    "voice/capture-worklet.js", "voice/models.json")) * 1000)
     except OSError:

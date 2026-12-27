@@ -13,12 +13,12 @@ try {
   say("the item is in the tray", await until(`!!document.querySelector('${I}')`, 8000));
   await sleep(400);
   const r = await ev(`(() => { const e = document.querySelector('${I}'), q = s => e.querySelector(s), R = e.getBoundingClientRect(), g = [...e.querySelectorAll("button")].map(x => x.getBoundingClientRect());
-    return {x: R.left, right: R.right, w: R.width, h: R.height, text: e.innerText, li: [...e.querySelectorAll(".decq li")].map(l => l.innerText.replace(/\\s+/g, " ")), rec: [...e.querySelectorAll(".decq li.rec")].length,
+    return {x: R.left, right: R.right, w: R.width, h: R.height, text: e.innerText, li: [...e.querySelectorAll('[data-dec="pick"]')].map(l => l.innerText.replace(/\\s+/g, " ")), rec: [...e.querySelectorAll('[data-dec="pick"].rec')].length,
       go: q('.deca [data-dec="go"]')?.innerText, goH: q('.deca [data-dec="go"]')?.getBoundingClientRect().height, over: e.scrollWidth - e.clientWidth, out: g.filter(x => x.right > innerWidth + 1 || x.left < -1).length,
       retract: !!q('[data-dec="retract"]'), dismiss: !!q('[data-dec="dismiss"]'), edit: !!q('[data-dec="edit"]')}; })()`);
   say("on screen, nothing sticks out sideways", r.w > 200 && r.h > 80 && r.x >= -1 && r.right <= W + 1 && r.over <= 1 && !r.out, r);
   say("it names the session and what it asked", /launch plan/i.test(r.text) && /The owner can choose one of these/.test(r.text), r.text);
-  say("the three options are quoted", r.li.length === 3 && /^a ?Allow that one override/.test(r.li[0]) && /^b ?Keep the advisory/.test(r.li[1]) && /^c ?Approve patching/.test(r.li[2]), r.li);
+  say("the three options are quoted, each on a button", r.li.length === 3 && /^a ?Allow that one override/.test(r.li[0]) && /^b ?Keep the advisory/.test(r.li[1]) && /^c ?Approve patching/.test(r.li[2]), r.li);
   say("only (a) is marked recommended", r.rec === 1 && /recommended/i.test(r.li[0]), r.li);
   say("it says the copilot leaves it to the owner, who is in that session", /You are in this session: the copilot leaves it to you/.test(r.text), r.text);
   say("it can be opened, dismissed and snoozed, not retracted or edited", /Open session/.test(r.go) && r.dismiss && !r.retract && !r.edit && (!phone || r.goH >= 34), r);

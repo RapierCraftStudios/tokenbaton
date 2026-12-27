@@ -450,6 +450,19 @@ secrets live only in the memory of a non-dumpable keeper process (`bin/tokenbato
 This holds only while sessions can't become root. With passwordless `sudo`, any session can approve itself or read the
 keeper's memory.
 
+## Choices a session puts to you
+
+A session that ends its turn with a choice in plain text ("1. … 2. … I recommend 1.") gets an item in Decisions with its options as
+buttons. A tap is your reply to that session: baton types the option's number when the session's last message lists it under one,
+else the option's text, presses Enter, and closes the item as answered with that option.
+
+- Nothing is sent, and the item says why, when the session's reply box holds text, you have an unsent reply to it in this browser, or
+  it is no longer your move (working, showing a prompt, waiting on its own job).
+- Tapped twice, it is sent once. If baton can't see the text go in, the item stays and asks you to look first.
+- Only your own browser can do it (`POST /api/choice`): it is no card, so no copilot, learned approval, rule or auto mode can.
+
+Tests: `tests/owner-choice.py`, `tests/ownerchoice/e2e.sh` (390 and 1440 px).
+
 ## Production approvals
 
 AlterLab's production actions wait on GitHub for the owner. baton finds those runs itself (`bin/prodact.py`: the runs of

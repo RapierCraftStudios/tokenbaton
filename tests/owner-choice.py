@@ -7,7 +7,7 @@
    {"want": bool, "t": message, "options": n, "rec": key} a line (OWNERCHOICE_REAL names another file; never commit one)
 3. the server: the item in the tray, the snapshot's line, the wake (at once, in quiet hours too), and what closes it
 No tmux, no copilot turn.   python3 tests/owner-choice.py"""
-import datetime, importlib.machinery, importlib.util, json, os, sys, tempfile, time, types
+import datetime, importlib.machinery, importlib.util, json, os, sys, tempfile, threading, time, types
 
 TMP = tempfile.mkdtemp(prefix="baton-ownerchoice-test-")
 os.environ["TOKENBATON_HOME"] = TMP                 # never the real state dir
@@ -315,6 +315,113 @@ for _ in range(4):
 check("a choice made while baton was down is found at its start", "%5" in tray(), tray())
 SESS["%5"].state = "busy"
 check("a session at work keeps its choice until somebody answers it", "%5" in tray())
+
+# ── 4. the owner taps an option in the tray ──
+r = oc.reply
+check("a numbered option is typed as its number", r(["2", "Wait"]) == "2")
+check("…with its text once the session's last message no longer lists it", r(["2", "Wait"], False) == "(2) Wait")
+check("a lettered or plain option is typed as its text", r(["b", "Keep it"]) == "(b) Keep it" and r(["", "Blue"]) == "Blue")
+check("no option is typed as a command", all(r(["", t]) == "My choice: " + t for t in ("/clear it", "!rm -rf x", "# note", "@file")))
+OWNER, PEER = {"owner": True, "why": "test"}, {"owner": False, "pane": "%9", "why": "inside a session"}
+typed, fail = [], [None]
+
+
+def type_wait(pid, text, enter, s=None, hold=False, expect=None):
+    assert enter and hold and expect == {"sid": SID[pid]}
+    if fail[0]:
+        raise fail[0]
+    time.sleep(0.15)
+    typed.append((pid, text))
+    return "sent"
+
+
+bw.type_wait, bw.find = type_wait, lambda pid: SESS.get(pid)
+bw.sendq_of = lambda pid: HELD
+HELD = []
+
+
+def tap(iid, i, o=OWNER):
+    bw._origin_tls.h, bw._origin_tls.o = None, o
+    try:
+        return bw.choice_pick(iid, i)
+    except ValueError as ex:
+        return str(ex)
+    finally:
+        bw._origin_tls.o = None
+
+
+sess("%6", "eeeeeeee-6", label="pricing")
+ASKN = "Which do you want?\n1. Ship now.\n2. Wait for Monday.\n\nI recommend 1."
+ended("%6", ASKN, NOW - 2)
+it = tray()["%6"]
+iid = it["id"]
+still = lambda: not typed and "%6" in tray() and bw.ds().get(iid)["status"] == "pending"
+
+# owner only: a session's request, and everything baton or a copilot runs by itself, never gets there
+x = tap(iid, 0, PEER)
+check("a session's request is refused", "only the owner" in x and still(), x)
+x = tap(iid, 0, None)
+check("without a request (a wake turn, auto mode, a rule) it is refused", "only the owner" in x and still(), x)
+for by, how in (("auto", "standing approval"), ("learned:send", "learned"), ("copilot", "card")):
+    with bw.dec_as(by, how):
+        x = tap(iid, 0, None)
+    check(f"…run as {by} too", "only the owner" in x and still(), x)
+check("the route is one only the owner's browser may use", "/api/choice" in bw.TYPING and bw.typing_refused(PEER, "/api/choice"))
+WORDS = ("choice", "pick", "choose", "option", "choice_pick")
+check("it is no card: not one a copilot can write", all(bw.cop_card({"do": d, "to": "%6", "id": iid, "item": iid, "i": 0}, SESS) is None for d in WORDS)
+      and not bw.cop_actions("".join('```baton-action\n{"do": "%s", "to": "%%6", "item": "%s", "i": 0}\n```\n' % (d, iid) for d in WORDS)))
+check("…nor one a batch, a rule or a learned class can run", not set(WORDS) & (set(bw.COP_ACTIONS) | set(bw.BATCH_DO) | set(bw.LEARN_GROUPED)) and "/api/choice" not in bw.CARD_PATHS)
+src = open(os.path.join(HERE, "..", "bin", "tokenbaton-board-web")).read()
+check("only that route calls it", src.count("choice_pick(") == 2 and src.count("choice_type(") == 2, (src.count("choice_pick("), src.count("choice_type(")))
+for op in ("approve", "answer", "pick"):
+    try:
+        bw.decisions_act(op, iid)
+        x = "ran"
+    except ValueError as ex:
+        x = str(ex)
+    check(f"the tray's own {op} doesn't answer it", x != "ran" and still(), x)
+
+# never into a session that can't take it
+for st, w in (("busy", "working now"), ("ask", "showing a prompt"), ("job", "its own job")):
+    SESS["%6"].state = st
+    x = tap(iid, 0)
+    check(f"a session that is {st}: a note, nothing typed", w in x and still(), x)
+SESS["%6"].state = "idle"
+fail[0] = bw.SendHold("its input box has text")
+x = tap(iid, 0)
+check("text in its reply box: a note, nothing typed", x == "Nothing was sent: its reply box already has text." and still(), x)
+fail[0] = ValueError("unconfirmed: typed and Enter pressed once")
+x = tap(iid, 0)
+check("typed but not seen to go in: it says so and stays", "didn't see it go in" in x and still(), x)
+fail[0] = None
+HELD.append({"q": "1"})
+check("an earlier reply still held: a note", "earlier reply" in tap(iid, 0) and still())
+HELD.clear()
+SID["%6"] = "ffffffff-0"
+check("another session in that pane: a note", "isn't in that pane" in tap(iid, 0) and not typed)
+SID["%6"] = "eeeeeeee-6"
+check("no such option", all("no such option" in tap(iid, i) for i in (2, -1, "0", True, None)) and still())
+
+# the tap, four at once and once more
+got = []
+ths = [threading.Thread(target=lambda: got.append(tap(iid, 1))) for _ in range(4)]
+[t.start() for t in ths]
+bw.choice_sync(bw.sessions(), time.time())
+[t.join() for t in ths]
+x = bw.ds().get(iid)
+check("four taps at once type it once", typed == [("%6", "2")] and sum(isinstance(g, dict) and not g.get("dup") for g in got) == 1, (typed, got))
+check("the item is closed as answered with that option", x["status"] == "resolved" and x["decided_by"] == "owner" and x["how"] == "in the tray" and x["answer"] == "(2) Wait for Monday." and "%6" not in tray(), x)
+check("the same tap again (its answer was lost) says sent and types nothing", (tap(iid, 1) or {}).get("dup") and len(typed) == 1)
+x = tap(iid, 0)
+check("another option after that is refused", "already answered" in x and len(typed) == 1, x)
+
+# its last message no longer lists the options: the number alone would say nothing
+typed.clear()
+ended("%6", ASKN, time.time() + 1)
+iid = tray()["%6"]["id"]
+say("eeeeeeee-6", rec("user", time.time() + 20, "<task-notification>x</task-notification>"), rec("assistant", time.time() + 30, "The job reported: all green."))
+tap(iid, 0)
+check("a number the last message doesn't list goes with its text", typed == [("%6", "(1) Ship now.")], typed)
 
 print(f"\n{'all passed' if not fails else str(fails) + ' FAILED'}")
 sys.exit(1 if fails else 0)
