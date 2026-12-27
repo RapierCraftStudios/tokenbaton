@@ -31,12 +31,16 @@ css.textContent = `
 .flw .in{padding:4px 12px 10px} .flw .in .tp::before{display:none} .flw .hit{padding:8px 12px;border-bottom:1px solid var(--line);overflow-wrap:anywhere} .flw .hit p{margin-bottom:4px}
 .flw .fb{flex:none;display:flex;gap:6px;padding:8px;border-top:1px solid var(--line2)} .flw input{flex:1;min-width:0;min-height:32px;padding:0 9px;border:1px solid var(--line2);border-radius:0;background:var(--field);color:var(--text)} .flw input::placeholder{color:var(--soft)}
 .flw{container-type:inline-size} .flw .cols{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));align-items:start;gap:0 12px} .flw .cols .line{padding-bottom:0}
+/* a small request: one line of words, its state and who holds it. Pressed, it opens to the whole of it */
+.flw .tp.fsm{border-color:transparent;background:none;margin:0;padding-block:4px} .flw .tp.fsm:hover{background:var(--hover)} .flw .tp.fsm small{max-width:40cqw;overflow:hidden;text-overflow:ellipsis} .flw .cols .tp.fsm small{max-width:130px}
+.flw .tp.fop b{white-space:normal;overflow-wrap:anywhere;color:var(--text)} .flw .tp.fop p{display:block} .flw .fg:has(.fsm:last-child){padding-bottom:12px}
 @container (min-width:700px){.flw .foc{display:grid;grid-template-columns:auto repeat(var(--f),minmax(0,1fr));padding:0} .flw .foc>div{flex-direction:column;align-items:flex-start;gap:4px;padding:8px 12px} .flw .foc .fr{display:block;padding:8px 10px;border-left:1px solid var(--line)} .flw .foc .fr :is(b,span){display:block;max-width:none;text-align:left}}
 @media (max-width:820px),(pointer:coarse){.flw :is(.bt,.tp,.fold,.fr,.fh,input){min-height:44px} .flw .bt{min-width:44px} .flw input{font-size:16px} .flw button.fh{align-items:center;padding:0} .flw .fh::before{top:17px} .flw .fh:not(button){min-height:0;align-items:baseline;padding-bottom:6px} .flw .fh:not(button)::before{top:5px} .flw .fg::before{top:18px} .flw .tp::before{top:21px} .flw :is(.tp p,.fs,.ask span){font-size:13px} .flw .ft{flex-wrap:wrap} .flw .ft>div{flex:1 1 140px}}
 @media (prefers-reduced-motion:reduce){.flw .tp{transition:none}}`;
 document.head.append(css);
 
 const HOUR = 3600, SHOW = 3, WIDE = 700;
+const opened = new Set();                               // requests shown in full
 let H, el, box, V = null, bad = "", edit = false, only = false, say = null, hits = null, big = false, pend = 0, told = null, kept = null;
 const fold = new Set();
 const hm = t => ghm(t), day = t => { const d = new Date(t * 1000); return d.getDate() + " " + d.toLocaleDateString([], {month: "short"}); };
@@ -45,23 +49,26 @@ const plain = s => named(String(s || "").replace(/[*_`#]/g, ""));
 const T = i => V.topics.find(t => t.id === i), G = k => V.gates.find(g => g.k === k);
 const openT = i => { kept = box[2].scrollTop; H.open(i); };
 const inn = t => t.st === "live" || t.st === "done";
-const order = (a, b) => b.need - a.need || b.foc - a.foc || b.new - a.new || b.last - a.last;
+const order = (a, b) => b.need - a.need || b.foc - a.foc || b.new - a.new || !!a.small - !!b.small || (a.at === "wait" && b.at === "wait" ? (a.until_t || 9e9) - (b.until_t || 9e9) : 0) || b.last - a.last;
 
 // ── what is on the line ──
-const isGate = t => !t.need && V.gates.some(g => g.id === t.id);       // it is a point on the line, not a card
-function groups() {
-  const now = [["you", "You", "only you can do these", t => t.st === "live" && t.need], ["done", "Finished", "since you looked", t => t.st === "done"],
-    ["run", "Running", "nothing needed", t => t.st === "live" && !t.wait && !isGate(t)]].map(([k, title, sub, f]) => ({k, title, sub, c: k === "you" ? "fy" : "fnow", xs: V.topics.filter(f)}));
-  return [...now, ...V.gates.map(g => ({...g, xs: V.topics.filter(t => t.st === "live" && t.wait === g.k)}))].map(g => ({...g, xs: g.xs.sort(order)})).filter(g => g.xs.length);
-}
+const NOW = {you: ["You", "only you can do these", "fy"], done: ["Finished", "since you looked", "fnow"], wait: ["Waiting", "each for its own thing", "fnow"], run: ["Running", "nothing needed", "fnow"]};
+const groups = () => V.order.map(k => ({...(NOW[k] ? {k, title: NOW[k][0], sub: NOW[k][1], c: NOW[k][2]} : G(k)), xs: V.topics.filter(t => t.at === k).sort(order)})).filter(g => g.xs.length);
 const when = g => g.failed ? "failed" : g.sub || (g.kind === "topic" ? g.t && !g.guess ? "about " + at(g.t) : "no time yet" : g.kind === "time" ? "" : "no date");
-const keep = t => !only || t.new || t.need;
+const keep = t => (!only || t.new || t.need) && !(edit && t.ask);            // core focus is for topics
+const who = w => w === "main copilot" ? "Main" : String(w || "").replace(/ copilot$/, "");
+function task(t) {                                        // something you asked for that has no topic
+  const op = opened.has(t.id), s = t.need ? "" : t.st === "done" ? "done " + at(t.since) : t.until && t.at === "wait" ? "until " + plain(t.until) : t.wait ? "waiting" : "running";
+  return `<button class="tp ${t.small && !op ? "fsm" : ""} ${op ? "fop" : ""} ${t.new ? "new" : ""}" data-id="${esc(t.id)}" aria-expanded="${op}"><b>${esc(plain(t.title))}</b><small>${esc((op ? [s] : [/^(running|waiting)$/.test(s) ? "" : s, who(t.who)]).filter(Boolean).join(" · "))}</small>${t.line && (op || !t.small) ? `<p>${esc(plain(t.line))}</p>` : ""}${op ? `<p>You asked ${esc(at(t.asked))}. ${t.st === "done" ? "It was with" : "It is with"} ${esc(who(t.who))}${t.until ? `, waiting for: ${esc(plain(t.until))}` : ""}.</p>` : ""}</button>`;
+}
 function card(t) {
-  const right = edit ? `<small class="${t.foc ? "ck" : ""}">${t.foc ? "in focus" : "add"}</small>` : `<small>${t.new ? at(t.t) : t.st === "quiet" ? "leaves " + day(t.leaves) : t.eta ? "about " + at(t.eta) : t.vague ? "waiting" : ""}</small>`;
+  if (t.ask) return task(t);
+  if (t.small && !edit) return `<button class="tp fsm ${t.id === H.id() ? "on" : ""}" data-id="${esc(t.id)}"><b>${esc(named(t.title))}</b><small>${esc(state(t)[0])}</small></button>`;
+  const right = edit ? `<small class="${t.foc ? "ck" : ""}">${t.foc ? "in focus" : "add"}</small>` : `<small>${t.new ? at(t.t) : t.st === "quiet" ? "leaves " + day(t.leaves) : t.eta ? "about " + at(t.eta) : t.vague ? "waiting" : t.nasks > 1 ? t.nasks + " asks" : ""}</small>`;
   return `<button class="tp ${t.foc ? "f" : ""} ${t.new ? "new" : ""} ${t.st === "quiet" ? "fq" : ""} ${t.id === H.id() ? "on" : ""}" data-id="${esc(t.id)}" ${edit ? `aria-pressed="${t.foc}"` : ""}><b>${esc(named(t.title))}</b>${right}${t.line ? `<p>${esc(plain(t.line))}</p>` : ""}</button>`
     + (t.old && !edit ? `<div class="ask"><span>Waiting for you for 7 days. Still want it?</span><button class="bt" data-still="${esc(t.id)}">Keep</button><button class="bt" data-park="${esc(t.id)}">Drop</button></div>` : "");
 }
-const shown = (g, n) => { const xs = g.xs.filter(keep); return fold.has(g.k) || edit ? xs : xs.filter((t, i) => i < n || t.new || t.foc || t.need); };
+const shown = (g, n) => { let h = 0; const xs = g.xs.filter(keep); return fold.has(g.k) || edit ? xs : xs.filter(t => (h += t.small ? .6 : 1) <= n || t.new || t.foc || t.need || opened.has(t.id)); };      // five small ones take the room of three
 function group(g, n = SHOW) {
   const xs = shown(g, n), rest = g.xs.filter(keep).length - xs.length, tag = g.id ? "button" : "div";
   if (only && !xs.length && !g.new) return "";
@@ -69,7 +76,7 @@ function group(g, n = SHOW) {
 }
 // wide: the line goes on in the next column, cut where the columns come out equally long, so none is left half empty. A column
 // that is still the shorter one shows more of what it has folded
-const size = (g, n) => 1 + (g.note ? .5 : 0) + shown(g, n).reduce((s, t) => s + (t.line ? 1.35 : .9) + (t.old ? .9 : 0), 0) + (g.xs.filter(keep).length > shown(g, n).length ? .8 : 0);
+const size = (g, n) => 1 + (g.note ? .5 : 0) + shown(g, n).reduce((s, t) => s + (opened.has(t.id) ? 2.4 : t.small ? .65 : t.line ? 1.35 : .9) + (t.old ? .9 : 0), 0) + (g.xs.filter(keep).length > shown(g, n).length ? .8 : 0);
 function columns(gs, most) {
   gs.forEach(g => { g.n_ = SHOW; });
   const tall = c => c.reduce((s, g) => s + size(g, g.n_), 0), full = cs => { const h = cs.map(tall); return h.reduce((a, b) => a + b) / h.length / Math.max(...h) + Math.min(...h) / Math.max(...h); };
@@ -105,9 +112,9 @@ function folds() {
     + `<button class="fold" data-list>All topics as a list<span>unfiled, settings</span></button>`
     + (cops ? `<button class="fold" data-fold="cops" aria-expanded="${fold.has("cops")}">Personal<span>which copilots stay out</span></button>${fold.has("cops") ? `<div class="in">${cops}</div>` : ""}` : "");
 }
-const ASK = {doing: "asked, no topic yet", waiting: "waits, no topic", needs: "needs you, no topic", done: "done", noask: "answered"};
+const ASK = {doing: "running", waiting: "waiting", needs: "needs you", done: "done", noask: "answered"};
 const ST = {gone: "left the flow", done: "finished", quiet: "quiet", said: "nothing started yet"};
-const found = () => `<div class="hit fd">What you said, ${hits.length === 30 ? "the newest 30" : hits.length + " found"}</div>` + hits.map(h => `<div class="hit"><p>“${esc(plain(h.text))}” <small>${esc(day(h.t))}</small></p>${h.id
+const found = () => `<div class="hit fd">What you said, ${hits.length === 30 ? "the newest 30" : hits.length + " found"}</div>` + hits.map(h => `<div class="hit"><p>“${esc(plain(h.text))}” <small>${esc(day(h.t))}</small></p>${h.note ? `<p class="fd">${esc(plain(h.note))}</p>` : ""}${h.ask && T(h.ask) ? `<button class="bt" data-go="${esc(h.ask)}">Show in the flow</button> <small>${esc([h.until ? "until " + plain(h.until) : ASK[h.state], who(h.who)].filter(Boolean).join(" · "))}</small>` : h.id
   ? `<button class="bt" data-id="${esc(h.id)}">${esc(named(h.title))}</button> <small>${esc(ST[h.st] || state(T(h.id) || {st: "live"})[0])}</small>` : `<small>${esc(ASK[h.state] || "never became a topic")}</small>`}</div>`).join("");
 
 // ── drawing ──
@@ -127,7 +134,7 @@ export function draw() {
 }
 export async function load() {
   const n = ++pend;
-  try { const j = await api("/api/flow"); if (n !== pend) return; V = j; bad = ""; }
+  try { const j = await api("/api/flow"); if (n !== pend) return; j.topics.push(...j.tasks); V = j; bad = ""; }
   catch (e) { if (n !== pend) return; bad = e.message; setTimeout(() => n === pend && load(), 4000); }
   draw();
 }
@@ -146,11 +153,17 @@ async function op(o, text) {                              // one of your changes
 }
 const setFocus = (i, on) => op({op: "focus", id: i, on}, r => on ? `${T(i).title} is core focus.${r.out ? ` ${r.out} made room: you last touched it longest ago.` : ""}` : `${T(i).title} is no longer core focus. It stays in the flow.`);
 function go(i) {                                          // a focus line: to its place in the flow. Only the flow scrolls, never the page around it
+  if (hits) { hits = null; $("input", el).value = ""; opened.add(i); draw(); }
   const sc = box[2], g = V.gates.find(g => g.id === i), t = T(i);
   if (!(g && !t.need)) { const k = groups().find(g => g.xs.some(x => x.id === i))?.k; if (!k) return openT(i); if (!sc.querySelector(`.tp[data-id="${CSS.escape(i)}"]`)) { fold.add(k); only = false; draw(); } }
   const x = sc.querySelector(g && !t.need ? `.fh[data-id="${CSS.escape(i)}"]` : `.tp[data-id="${CSS.escape(i)}"]`); if (!x) return openT(i);
   const a = x.getBoundingClientRect(), b = sc.getBoundingClientRect();
   sc.scrollTop += a.top - b.top - Math.max(0, (b.height - a.height) / 2); x.focus({preventScroll: true});
+}
+async function toggle(t) {                                // a request, in full and back. Opened is seen
+  opened.has(t.id) ? opened.delete(t.id) : opened.add(t.id); draw();
+  $(`.tp[data-id="${CSS.escape(t.id)}"]`, el)?.focus({preventScroll: true});
+  if (t.new) try { await api("/api/topic", {op: "looked", ids: [t.id]}); await load(); } catch { }
 }
 async function tell() {
   const i = $("input", el), text = i.value.trim(); if (!text) return i.focus();
@@ -170,6 +183,7 @@ async function find() {
 }
 function click(e) {
   const b = e.target.closest("button"); if (!b) return; const d = b.dataset;
+  if (d.id && T(d.id)?.ask) return toggle(T(d.id));
   if (d.id) return edit && b.matches(".tp") ? setFocus(d.id, !T(d.id).foc) : openT(d.id);
   if (d.go) return go(d.go);
   if (d.fold) { fold.has(d.fold) ? fold.delete(d.fold) : fold.add(d.fold); return draw(); }
@@ -192,7 +206,8 @@ export function place(i, was) {
   const g = G(t.wait) || G(t.after), f = V.focus.find(f => f.id === i), wait = V.topics.filter(x => x.st === "live" && x.wait === "topic:" + i);
   return (was ? `<div><span>New since you looked:</span> ${esc(plain(was))}</div>` : "")
     + `<div><span>Waits for:</span> ${esc([t.need ? "you" : "", g ? named(g.title) + (g.kind === "topic" && g.t && !g.guess ? ", about " + at(g.t) : "") : ""].filter(Boolean).join(", then ") || "nothing")}</div>`
-    + (wait.length ? `<div><span>Behind it:</span> ${esc(wait.slice(0, 4).map(x => named(x.title)).join(", "))}${wait.length > 4 ? ` and ${wait.length - 4} more` : ""}</div>` : "")
+    + (t.asks?.length ? `<div><span>You asked:</span> ${t.asks.map(a => `“${esc(plain(a))}”`).join(", ")}${t.nasks > t.asks.length ? ` and ${t.nasks - t.asks.length} more` : ""}</div>` : "")
+    + (wait.length ? `<div><span>Behind it:</span> ${esc(wait.slice(0, 4).map(x => named(x.ask && x.title.length > 60 ? x.title.slice(0, 59) + "…" : x.title)).join(", "))}${wait.length > 4 ? ` and ${wait.length - 4} more` : ""}</div>` : "")
     + (f ? `<div><span>Core focus:</span> ${esc(f.why)}</div>` : "")
     + `<div class="tpa"><button class="btn" data-fl="focus" aria-pressed="${!!f}">${f ? "In core focus" : "Core focus"}</button><button class="btn" data-fl="park">Not now</button><button class="btn" data-fl="own">Personal</button></div>`;
 }

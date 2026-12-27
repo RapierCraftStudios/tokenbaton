@@ -68,12 +68,22 @@ try {
 
   // ── what is on it ──
   const gates = (await names(F + ".fh h3"));
-  check("the line: you, finished, running, then what has to happen, in order", JSON.stringify(gates.slice(0, 4)) === '["You","Finished","Running","Release 4"]' && gates.length === 7 && gates.at(-1) === "legal's answer", gates);
+  check("the line: you, finished, what has to happen, in order, then the small ones that wait, and running last", JSON.stringify(gates.slice(0, 3)) === '["You","Finished","Release 4"]' && gates.length === 8 && JSON.stringify(gates.slice(-3)) === `["legal's answer","Waiting","Running"]`, gates);
   check("the release says when, and that its time moved", (await text(point("topic:k1"))).includes("about ") && (await text(point("topic:k1"))).includes("It was 10:00"), await text(point("topic:k1")));
-  check("three show behind it, the rest is a count", (await names(point("topic:k1") + ".tp")).length === 3 && (await text(point("topic:k1"))).includes("2 more, no change"), await text(point("topic:k1")));
+  check("three show behind it, the rest is a count", (await names(point("topic:k1") + ".tp")).length === 3 && (await text(point("topic:k1"))).includes("3 more, no change"), await text(point("topic:k1")));
   check("core focus: one line each, what needs you first", /^Newsletter sign-up/.test((await names(F + ".fr"))[0]) && (await names(F + ".fr"))[0].includes("needs you") && (await names(F + ".fr")).length === 3, await names(F + ".fr"));
   check("a personal topic is nowhere on it", !(await text(F)).includes("Exam prep"));
   check("news shows its line, the rest what is going on", (await text(point("run"))).includes("Holds at 240 ms on the new index.") && (await text(point("done"))).includes("No rollback"), await text(point("run")));
+  // ── whatever they asked for is on it ──
+  const req = i => `${F}.tp[data-id="ask:${i}"]`, one = i => ev(s => { const e = document.querySelector(s); return e && {h: e.offsetHeight, lines: e.querySelectorAll("p").length, small: e.matches(".fsm"), t: e.innerText, bg: getComputedStyle(e).backgroundColor}; }, req(i));
+  const a4 = await one("a4"), a6 = await one("a6"), a5 = await one("a5");
+  check("a small request is one line: its words, what it waits for, who has it", a4?.small && !a4.lines && a4.h <= (phone ? 46 : 34) && /ask the host about the second IP/.test(a4.t) && /until the host replies · Main/.test(a4.t), a4);
+  check("one that needs you is a card, among what needs you", a6 && !a6.small && a6.lines === 1 && await ev(s => !!document.querySelector(s).closest('[data-g="you"]'), req("a6")), a6);
+  check("a finished one is marked new", a5?.small && /done/.test(a5.t) && await ev(s => document.querySelector(s).matches('.new') && !!document.querySelector(s).closest('[data-g="done"]'), req("a5")), a5);
+  check("what a copilot filed, a go-ahead, and one its topic stands for are not lines of their own", !(await one("a8")) && !(await one("a9")) && !(await one("a7")) && !(await one("a11")));
+  await tap(point("run") + "[data-fold]"); check("the old ones are all there: none left by the clock", (await one("a1"))?.small && (await one("a2"))?.small && (await one("a17"))?.small, await names(point("run") + ".tp"));
+  await tap(req("a1")); const a1 = await one("a1"); check("pressed, it opens to the whole of it", !a1.small && a1.t.includes("I will forget") && a1.t.includes("Raw port 9100") && a1.t.includes("You asked") && await ev(s => document.querySelector(s).getAttribute("aria-expanded") === "true", req("a1")), a1);
+  await fits("...inside the panel"); await shot("request"); await tap(req("a1")); check("...and closes", (await one("a1")).small);
   check("7 days waiting for you: keep or drop", (await text(point("you"))).includes("Still want it?"));
   const clash = await ev(`(() => { const out = new Set(), els = [...document.querySelectorAll(".flw, .flw *")], walk = rs => { for (const r of rs) { if (r.cssRules?.length && !r.selectorText) walk(r.cssRules); const q = r.selectorText; if (!q || /flw|#coptopics/.test(q)) continue;
     for (const e of els) for (const c of e.classList) if (new RegExp("\\\\." + c + "(?![\\\\w-])").test(q) && e.matches(q)) out.add(c + ": " + q.slice(0, 60)); } }; for (const s of document.styleSheets) walk(s.cssRules); return [...out]; })()`);
@@ -85,7 +95,7 @@ try {
   const s0 = await ev(`S0()`);
   await tap(F + ".fr", "Release 4");
   check("a focus line goes to its place, and only the flow scrolls", await ev(`S0()`) === s0 && await ev(`(() => { const r = document.activeElement.getBoundingClientRect(), b = document.querySelector("#coptopics .flw .sc").getBoundingClientRect(); return document.activeElement.matches(".fh") && r.top >= b.top - 1 && r.bottom <= b.bottom + 1; })()`), [s0, await ev(`S0()`), await ev(`document.activeElement.outerHTML.slice(0, 90)`)]);
-  await tap(point("topic:k1") + "[data-fold]"); check("the count opens to all of them", (await names(point("topic:k1") + ".tp")).length === 5);
+  await tap(point("topic:k1") + "[data-fold]"); check("the count opens to all of them, the request that waits for it too", (await names(point("topic:k1") + ".tp")).length === 6 && (await one("a10"))?.small, await names(point("topic:k1") + ".tp"));
 
   // ── quiet, said once, left ──
   await tap(F + '.fold[data-fold="quiet"]'); check("quiet: dimmed, with the day it leaves", await has(F, "Glossary pages") && /leaves \d|leaves \w+ \d/.test(await text(F)), (await text(F)).slice(-500));
@@ -110,6 +120,9 @@ try {
   check("search finds your own words and where they went", await has(F, "what happened to that ab testing thing") && (await text(F)).includes("Onboarding A/B test"), (await text(F)).slice(0, 300));
   await finger("the search"); await shot("search"); await tap(F + "[data-find]");
   await loc(F + "input").fill("video"); await tap(F + "[data-find]"); check("…also what never became a topic", await has(F, "never became a topic")); await tap(F + "[data-find]");
+  await loc(F + "input").fill("raw port printer"); await tap(F + "[data-find]"); check("search reads the notes on a request", await has(F, "Raw port 9100 answers.") && (await text(F)).includes("Show in the flow"), (await text(F)).slice(0, 300)); await fits("…it fits"); await finger("a found request"); await shot("search-request");
+  await tap(F + "[data-go]"); check("…and leads to its place in the flow, open", await ev(s => { const e = document.querySelector(s), r = e?.getBoundingClientRect(), b = document.querySelector("#coptopics .flw .sc").getBoundingClientRect(); return !!e && e.matches(".fop") && document.activeElement === e && r.top >= b.top - 1 && r.bottom <= b.bottom + 1; }, req("a1")), await one("a1")); await tap(req("a1"));
+  await loc(F + "input").fill("that label printer gadget"); await tap(F + "[data-find]"); check("half remembered is enough", await has(F, "What you said, 1 found") && (await text(F)).includes("printer label thing")); await tap(F + "[data-find]");
 
   // ── a topic ──
   const sc0 = await ev(`(() => { const s = document.querySelector("#coptopics .flw .sc"); s.scrollTop = 120; return s.scrollTop; })()`);
@@ -122,9 +135,9 @@ try {
   await (phone ? ev(`history.back(), 1`) : tap("#coptopics [data-back]")); await sleep(400);
   check("Back returns to the same place in the flow", await ev(`Math.abs(document.querySelector("#coptopics .flw .sc").scrollTop - ${sc0}) < 60 && !document.querySelector("#coptopics .tph").offsetParent`), [sc0, await ev(`document.querySelector("#coptopics .flw .sc").scrollTop`)]);
   check("…and it isn't new any more", await until(`!document.querySelector('#coptopics .fh[data-id="k1"]').matches(".new")`));
-  await tap(point("run") + "[data-fold]"); await tap(point("run") + ".tp", "Billing export"); await tap('#coptopics [data-fl="park"]');
+  await tap(point("run") + ".tp", "Billing export"); await tap('#coptopics [data-fl="park"]');
   check("Not now takes a topic out, and back to the flow", await has(F + ".say", "Billing export left the flow.") && await until(`!document.querySelector('#coptopics .line .tp[data-id="k19"]')`), await text(F)); await tap(F + "[data-undo]");
-  check("Seen clears the marks and the count", await tap(F + "[data-seen]") && await has(F + ".ft", "Nothing new") && await until(`document.querySelector("#coptopicsb").textContent === "Flow"`), await text(F + ".ft"));
+  check("Seen clears the marks and the count", await tap(F + "[data-seen]") && await has(F + ".ft", "Nothing new") && await ev(s => !!document.querySelector(s) && !document.querySelector(s).matches(".new"), req("a5")) && await until(`document.querySelector("#coptopicsb").textContent === "Flow"`), await text(F + ".ft"));
 
   // ── the copilot moves it, live ──
   const act = o => "\n```baton-action\n" + JSON.stringify(o) + "\n```\n";

@@ -18893,6 +18893,50 @@ def owner_here(now=None):
         return gone
 
 
+def flow_info(tops):
+    """id -> (title, copilot), as topic_info gives it, with the trackers read once for all of them"""
+    ks = {k["id"]: k for k in trackers()["trackers"]}
+
+    def info(i):
+        r = ks.get(i) or tops.get(i) or {}
+        return r.get("title", ""), r.get("cop") or ""
+    return info
+
+
+def flow_homes(tops, out, info):
+    """every ledger line in the owner's own words -> {"id", "topic": the one it belongs to or '', "bound": by its tracker, "own":
+    it is personal}. The topic is its tracker's, else the one the message it came from was filed in. Two topics: neither, never
+    a guess. out: the copilots whose topics are personal; info: flow_info's"""
+    norm = lambda s: re.sub(r"\s+", " ", s or "").strip()[:3000]
+    ls = {x["id"]: x for x in ASKS.load()["lines"]}
+    held, said, own = {k["ask"]: k["id"] for k in trackers()["trackers"] if k.get("ask")}, {}, {}
+    for r in TOPICS.rows("SELECT t, topic, text FROM msgs WHERE kind = 'you' AND topic <> '' ORDER BY id"):
+        said.setdefault(norm(r["text"]), []).append((r["t"], TOPICS.root(r["topic"], tops)))
+
+    def personal(i):
+        if i not in own:
+            own[i] = bool((tops.get(i) or {}).get("own")) or info(i)[1] in out
+        return own[i]
+
+    def home(x, deep=0):
+        if x["id"] in held:
+            return {TOPICS.root(held[x["id"]], tops)}, True
+        turns = [(t, i) for t, i in said.get(norm(x["words"]), ()) if t >= x["t"] - 60]
+        to = {i for t, i in turns if t == turns[0][0]}
+        up = (x.get("into") or [None])[0] if x["state"] == "merged" else x.get("parent")
+        return (to, False) if to or not up or up not in ls or deep > 5 else (home(ls[up], deep + 1)[0], False)
+    res = {}
+    for x in ls.values():
+        if x.get("by") in ASK_OWNER:
+            to, bound = home(x)
+            res[x["id"]] = {"id": x["id"], "topic": next(iter(to)) if len(to) == 1 else "", "bound": bound,
+                            "own": (x.get("cop") or "") in out or bool(to) and all(personal(i) for i in to)}
+    return res
+
+
+ASK_OWNER = (None, "", "owner", "you")                  # who a ledger line is by when the words are the owner's, not a copilot's
+
+
 def flow_build(now=None):
     """every topic as the flow shows it; worked out again when something it is made of changed, and every minute"""
     t = now or time.time()
@@ -18916,7 +18960,10 @@ def flow_build(now=None):
         title, cop = (own["title"], cops.get(r, "")) if own else (rec.get("title", ""), rec.get("cop", ""))
         rs.append({"id": r, "title": rec.get("name") or title or r, "cop": cop, "rec": {**rec, "own": rec.get("own") or cop in out}, "trk": trk,
                    "qs": qs.get(r, []), "said": said.get(r, [])})
-    v = topicflow.build(rs, {x["id"]: x for x in ASKS.load()["lines"]}, t, TOPICS.pref("flow_t") or 0, absent)
+    ls, saw = {x["id"]: x for x in ASKS.load()["lines"]}, TOPICS.pref("ask_seen") or {}
+    names = {pid: e.get("label") for pid, e in meta_load()["panes"].items() if e.get("label")}
+    reqs = [{**q, "who": _asks_hname(ls[i].get("holder"), names, ls[i].get("hname")), "seen": saw.get(i) or 0} for i, q in flow_homes(tops, out, flow_info(tops)).items()]
+    v = topicflow.build(rs, ls, t, TOPICS.pref("flow_t") or 0, absent, reqs)
     v["focus"] = sorted(({"id": r["id"], "by": r["rec"]["focus_by"], "why": r["rec"]["focus_why"]} for r in rs if r["rec"].get("focus") == 1 and not r["rec"]["own"]),
                         key=lambda f: -max([tops[f["id"]]["focus_t"], *said.get(f["id"], [])]))
     _flow_was[0] = (k, v)
@@ -18924,9 +18971,9 @@ def flow_build(now=None):
 
 
 def flow_stamp():
-    """in /api/sessions while the flow is on: how many topics have something the owner hasn't seen"""
+    """in /api/sessions while the flow is on: how many topics and tasks have something the owner hasn't seen"""
     try:
-        return {"flow": sum(1 for x in flow_build()["topics"] if x["new"] and x["st"] in ("live", "done"))} if TOPICS.pref("flow") else {}
+        return {"flow": sum(1 for x in (lambda v: v["topics"] + v["tasks"])(flow_build()) if x["new"] and x["st"] in ("live", "done"))} if TOPICS.pref("flow") else {}
     except Exception as ex:                        # noqa: BLE001 — the page's state never waits on it
         print("flow:", repr(ex), file=sys.stderr, flush=True)
         return {"flow": 0}
@@ -18939,30 +18986,55 @@ def flow_public():
             "cops": [{"key": c["key"], "in": c["key"] not in out} for c in pcop_public()]}
 
 
+FIND_STOP = {"the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "it", "is", "that", "this", "my", "me", "i", "you", "we", "with", "about", "thing"}
+
+
 def flow_said_find(q):
-    """GET /api/flow?q=: what the owner said with these words, newest first, and what became of each line"""
-    ws = [w for w in q.lower().split() if w][:8]
+    """GET /api/flow?q=: what the owner said with these words and what was noted about it, newest first, and what became of each.
+    Half remembered is enough: when nothing has all the words, what has most of them"""
+    ws = list(dict.fromkeys(q.lower().split()))[:8]
     if not ws:
         return {"said": []}
-    tops, st = TOPICS.all(), {x["id"]: x for x in flow_build()["topics"]}
-    held = {k["ask"]: k["id"] for k in trackers()["trackers"] if k.get("ask")}
-    title = lambda i: (tops.get(i) or {}).get("name") or topic_info(i)[0]
-    rows, seen = [], set()
-    for x in ASKS.load()["lines"]:
-        if x["state"] not in ("split", "merged") and x.get("by") in (None, "", "owner", "you"):
-            rows.append((x["t"], x.get("part") or x["words"], TOPICS.root(held[x["id"]], tops) if x["id"] in held else "", x["state"]))
-    for r in TOPICS.rows("SELECT t, topic, text FROM msgs WHERE kind = 'you' ORDER BY id DESC LIMIT 5000"):
-        rows.append((r["t"], r["text"], TOPICS.root(r["topic"], tops) if r["topic"] else "", ""))
-    out = []
-    for t, text, i, state in sorted(rows, key=lambda r: (-r[0], not r[2])):
-        key = (topics.say(text, 80).lower(), topicflow.day(t))
-        if key in seen or not all(w in f"{text} {title(i) if i else ''}".lower() for w in ws) or (st.get(i) is None and i):
-            continue                               # (a personal topic's words stay out as well)
-        seen.add(key)
-        out.append({"t": t, "text": topics.say(text, 240), "id": i, "title": title(i) if i else "", "st": st[i]["st"] if i else "", "state": state})
-        if len(out) == 30:
-            break
-    return {"said": out}
+    tops, fl, out = TOPICS.all(), flow_build(), set(TOPICS.pref("flow_out") or [])
+    info = flow_info(tops)
+    st, tasks, homes = {x["id"]: x for x in fl["topics"]}, {x["ask"]: x for x in fl["tasks"]}, flow_homes(tops, out, info)
+    title = lambda i: (tops.get(i) or {}).get("name") or info(i)[0]
+    ls, rows, seen = {x["id"]: x for x in ASKS.load()["lines"]}, [], set()
+
+    def end(x, n=0):                               # where a merged line's work went on
+        to = ls.get((x.get("into") or [""])[0]) if x["state"] == "merged" and n < 5 else None
+        return end(to, n + 1) if to else x
+    for i, h in homes.items():
+        x = ls[i]
+        if x["state"] == "split" or h["own"]:
+            continue
+        e = end(x)
+        if (homes.get(e["id"]) or {}).get("own"):
+            continue
+        rows.append({"t": x["t"], "text": x.get("part") or x["words"], "id": h["topic"], "state": e["state"], "notes": topicflow.notes(e), "ask": tasks.get(e["id"])})
+        seen.add((topics.say(x["words"], 80).lower(), topicflow.day(x["t"])))
+    for r in TOPICS.rows("SELECT t, topic, text, cop FROM msgs WHERE kind = 'you' ORDER BY id DESC LIMIT 5000"):
+        i, key = TOPICS.root(r["topic"], tops) if r["topic"] else "", (topics.say(r["text"], 80).lower(), topicflow.day(r["t"]))
+        if key not in seen and not (r["cop"] in out or i and i not in st):         # (a personal topic's words stay out as well)
+            seen.add(key)
+            rows.append({"t": r["t"], "text": r["text"], "id": i, "state": "", "notes": [], "ask": None})
+    hits = []
+    for r in rows:
+        r["id"] = r["id"] if r["id"] in st else ""
+        said = f"{r['text']} {title(r['id']) if r['id'] else ''}".lower()
+        hay = said + " " + " ".join(r["notes"]).lower()
+        r["n"] = sum(w in hay for w in ws)
+        r["key"] = [w for w in ws if w not in FIND_STOP and w in hay]
+        r["note"] = next((n for n in reversed(r["notes"]) if any(w not in said and w in n.lower() for w in ws)), r["notes"][-1] if r["notes"] else "")
+        hits.append(r)
+    full, key = [r for r in hits if r["n"] == len(ws)], [w for w in ws if w not in FIND_STOP]
+    if not full and len(key) > 1:
+        most = max((len(r["key"]) for r in hits), default=0)
+        full = [r for r in hits if len(r["key"]) == most] if most * 2 >= len(key) else []
+    full.sort(key=lambda r: -r["t"])
+    return {"said": [{"t": r["t"], "text": topics.say(r["text"], 240), "id": r["id"], "title": title(r["id"]) if r["id"] else "", "st": st[r["id"]]["st"] if r["id"] else "",
+                      "state": r["state"], "note": topics.say(r["note"], 200), "ask": r["ask"]["id"] if r["ask"] else "", "who": r["ask"]["who"] if r["ask"] else "",
+                      "until": r["ask"]["until"] if r["ask"] else ""} for r in full[:30]]}
 
 
 def flow_undo(ids):
@@ -19152,8 +19224,13 @@ def topic_op(req):
             json.dump({"t": time.time() - float(req.get("h") or 0) * 3600, "away": [0, 0]}, f)
         _owner_at.clear()
     elif op == "looked":
-        ids = [str(i) for i in req.get("ids") or [] if isinstance(i, str)][:200]
-        TOPICS.saw([x for i in ids for x in TOPICS.under(topic_real(i))])
+        ids = [str(i) for i in req.get("ids") or [] if isinstance(i, str)][:600]
+        asked, ls = {i[4:] for i in ids if i.startswith("ask:")}, {x["id"] for x in ASKS.load()["lines"]}
+        if asked - ls:
+            raise ValueError("no such request")
+        TOPICS.saw([x for i in ids if not i.startswith("ask:") for x in TOPICS.under(topic_real(i))])
+        if asked:
+            TOPICS.set_pref("ask_seen", {**{i: t for i, t in (TOPICS.pref("ask_seen") or {}).items() if i in ls}, **dict.fromkeys(asked, time.time())})
     elif op == "tell":
         return flow_tell(str(req.get("text") or "")[:500])
     elif op == "focus":

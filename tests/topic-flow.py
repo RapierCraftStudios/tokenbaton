@@ -129,6 +129,68 @@ ok([t["id"] for t in v["topics"]] == ["b"] and v["personal"] == 1, "a personal t
 t = one(row("a", trk(eta_t=N + 3 * H), moved="Now 11:00. It was 10:00.", moved_t=N - H, now="Waiting for the backup"))
 ok(t["line"] == "Now 11:00. It was 10:00." and t["eta"] == N + 3 * H, "a time that moved is news", t)
 
+# whatever the owner asked for is a task
+def ask(i, state="doing", ago=H, words="", since=None, **k):
+    t = N - ago
+    return {"id": i, "state": state, "words": words or f"request {i}", "t": t, "upd": t if since is None else N - since, "by": "owner", "holder": "copilot", "until": None,
+            "hist": [{"t": t, "text": "said in the main copilot panel", "state": "doing"}, *([{"t": N - since, "text": state, "state": state}] if since is not None else [])], **k}
+
+
+def asked(*xs, rows=(), topic={}, bound=(), own=(), seen={}, **k):
+    v = F.build(list(rows), {x["id"]: x for x in xs}, N, reqs=[{"id": x["id"], "topic": topic.get(x["id"], ""), "bound": x["id"] in bound, "own": x["id"] in own, "who": "Main", "seen": seen.get(x["id"], 0)} for x in xs], **k)
+    return {t["ask"]: t for t in v["tasks"]}, {t["id"]: t for t in v["topics"]}, v
+
+
+U = lambda s: m.askstore.parse_until(s, N)
+for days in (1, 8, 400):
+    ts, _, _ = asked(ask("a1", ago=days * D), ask("a2", "waiting", ago=days * D, until=U("the client replies")), ask("a3", "needs", ago=days * D))
+    ok(set(ts) == {"a1", "a2", "a3"} and {t["st"] for t in ts.values()} == {"live"}, f"open requests are there after {days} days: they never leave by the clock", ts)
+ok(ts["a1"]["small"] and ts["a2"]["small"] and not ts["a3"]["small"], "a small one is one line; one that needs you is a card")
+ok(ts["a2"]["until"] == "the client replies" and ts["a1"]["who"] == "Main" and ts["a1"]["title"] == "request a1", "its words, who holds it, what it waits for", ts["a2"])
+ok(len(asked(ask("a1", words="word " * 900))[0]["a1"]["title"]) <= 400, "long words are trimmed")
+ok(asked(ask("a1", part="the second half", words="both halves"))[0]["a1"]["title"] == "the second half", "a line that was split says its own part")
+ok(not asked(ask("a1", "noask"), ask("a2", "merged"), ask("a3", "split"))[0], "a go-ahead, a merged or a split line is no task")
+
+ts, _, _ = asked(ask("a1", "done", ago=20 * D, since=9 * D))
+ok(ts["a1"]["st"] == "done" and ts["a1"]["new"], "finished: shown until they saw it, however long that takes", ts)
+ts, _, _ = asked(ask("a1", "done", ago=20 * D, since=9 * D), seen={"a1": N - 23 * H})
+ok(ts["a1"]["st"] == "done" and not ts["a1"]["new"], "seen: not new any more, there for a day", ts)
+ok(not asked(ask("a1", "done", ago=20 * D, since=9 * D), seen={"a1": N - 25 * H})[0], "...then it has left: it shows as done once")
+ok(asked(ask("a1", "done", since=5 * H), floor=N - H)[0]["a1"]["new"] is False and not asked(ask("a1", "done", since=30 * H), floor=N - H)[0], "what finished long before the flow was switched on isn't news")
+ok(asked(ask("a1", "done", since=2 * H, upd=N, seen_upd=N), seen={"a1": N - H})[0]["a1"]["new"] is False, "a later note on a finished one doesn't make it new again")
+ts, _, _ = asked(ask("a1", "needs", since=2 * H), ask("a2", "needs", since=2 * H), seen={"a2": N - H})
+ok(ts["a1"]["new"] and not ts["a2"]["new"] and ts["a2"]["at"] == "you", "it needs them: new until seen, and there until it is done")
+
+ts, tp, v = asked(ask("a1"), ask("a2", "waiting", until=U("time:+2d")), ask("a3", "done", since=H), ask("a4", "needs"), ask("a5", "waiting", until=U("time:+3h")), ask("a6", "waiting", until=U("line:a7")), ask("a7"),
+                  rows=[row("r", trk(eta_t=N + 9 * H), title="Release 4"), row("b", trk(), wait="topic:r"), row("c", trk(), qs=q), row("e", trk())], topic={"a7": "r"}, bound={"a7"})
+ok(v["order"] == ["you", "done", "topic:r", "wait", "run"], "the order: needs you, finished, waiting, running", v["order"])
+ok({i: t["at"] for i, t in {**ts, **tp}.items()} == {"a1": "run", "a2": "wait", "a3": "done", "a4": "you", "a5": "wait", "a6": "wait", "r": "", "b": "topic:r", "c": "you", "e": "run"}, "each in its group", {**ts, **tp})
+ok([t["ask"] for t in v["tasks"] if t["at"] == "wait"] == ["a5", "a2", "a6"] and ts["a5"]["until"] == "11:00", "the waiting ones by what comes first, each with its until", v["tasks"])
+x = {**ask("a7"), "id": "a7"}
+ts, _, v = asked(ask("a6", "waiting", until=U("line:a7")), x, rows=[row("r", trk(ask="a7"), title="Release 4"), row("b", trk(), wait="topic:r")], topic={"a7": "r"}, bound={"a7"})
+ok(ts["a6"]["at"] == "topic:r" and v["gates"][0]["n"] == 2 and "a7" not in ts, "one that waits for a point already on the line hangs there", v)
+ts, _, v = asked(ask("a6", "waiting", until=U("line:a7")), x, rows=[row("r", trk(ago=9 * D, ask="a7"), title="Release 4")], topic={"a7": "r"}, bound={"a7"})
+ok(ts["a6"]["until"] == "Release 4" and not v["gates"], "...and makes no point of its own")
+
+old = trk(ago=20 * D)
+ts, tp, _ = asked(ask("a1", ago=20 * D), rows=[row("t", old)], topic={"a1": "t"})
+ok(not ts and tp["t"]["st"] == "live" and tp["t"]["small"] and tp["t"]["asks"] == ["request a1"], "it belongs to a topic: that stays in the flow, as one line once it is quiet", tp)
+ok(one(row("t", old))["st"] == "gone", "...a topic nobody asked for still leaves after 7 quiet days")
+ok(asked(ask("a1"), rows=[row("t", trk(work=False))], topic={"a1": "t"})[1]["t"]["st"] == "live", "...and is there though no work started yet")
+ok(not asked(ask("a1", ago=20 * D), rows=[row("t", trk())], topic={"a1": "t"})[1]["t"]["small"], "a topic with news of these two days stays a card")
+ok(asked(ask("a1", "needs"), rows=[row("t", old)], topic={"a1": "t"})[1]["t"]["at"] == "you", "a request that needs them: so does its topic")
+ts, tp, _ = asked(ask("a1", ago=20 * D), rows=[row("t", end(50))], topic={"a1": "t"})
+ok(tp["t"]["st"] == "gone" and ts["a1"]["st"] == "live", "its topic finished, it didn't: it goes on by itself", ts)
+ts, tp, _ = asked(ask("a1", "done", since=H), rows=[row("t", trk())], topic={"a1": "t"})
+ok(ts["a1"]["at"] == "done" and tp["t"]["st"] == "live", "it finished, its topic goes on: it says so", ts)
+for h, seen, st in ((200, 0, "done"), (200, 20, "done"), (200, 25, "gone")):
+    ts, tp, _ = asked(ask("a1", "done", since=h * H), rows=[row("t", end(h), seen=N - seen * H if seen else 0)], topic={"a1": "t"}, bound={"a1"})
+    ok(not ts and tp["t"]["st"] == st, f"a topic they asked for, finished {h} h ago, seen {seen or 'never'}: {st}", tp)
+ok(asked(ask("a1"), rows=[row("t", trk(), park=N)], topic={"a1": "t"})[1]["t"]["why"] == "parked", "their own \"not now\" still counts")
+ts, tp, v = asked(ask("a1", words="secret"), ask("a2", "waiting", until=U("line:a1")), rows=[row("t", trk(), own=1)], topic={"a1": "t"}, own={"a1"})
+ok(set(ts) == {"a2"} and "secret" not in json.dumps(v), "a personal one stays out, and nothing that waits for it says its words", v)
+ok(F.notes(ask("a1", hist=[{"t": 1, "text": "said in the main copilot panel"}, {"t": 2, "text": "holder copilot → %3; asked the host"}, {"t": 3, "text": "until Tue 09:15; they reply slowly"}], note="they reply slowly")) == ["asked the host", "they reply slowly"], "notes, without the ledger's own bookkeeping")
+
 # waits, as the copilot writes them
 res = lambda i: i if i in ("k1", "k12") else ""
 pw = lambda s: F.parse_wait(s, res, m.askstore.when, N)
@@ -268,7 +330,46 @@ ok(f["said"] and f["said"][0]["id"] == "k4" and "how many slides" in f["said"][0
 ok(m.flow_said_find("PITCH main")["said"][0]["id"] == "k4", "…also by the topic's title")
 m.askstore.capture(m.ASKS, "make a youtube video for me to record", {"kind": "copilot", "cop": ""}, "copilot")
 f = m.flow_said_find("youtube")
-ok(f["said"][0]["id"] == "" and f["said"][0]["state"] == "doing", "one that never became a topic says so", f)
+ok(f["said"][0]["id"] == "" and f["said"][0]["state"] == "doing" and f["said"][0]["ask"].startswith("ask:"), "one without a topic is found, with its place in the flow", f)
+ok(m.flow_said_find("that youtube clip to record")["said"][0]["text"].startswith("make a youtube"), "half remembered is enough: most of the words")
+ok(not m.flow_said_find("zebra quantum")["said"] and not m.flow_said_find("the zebra for me")["said"], "...but not the small words alone")
+
+# ── requests: the ledger's lines in the owner's own words ──
+S0 = {"kind": "copilot", "cop": ""}
+own_ask = lambda s: m.askstore.capture(m.ASKS, s, S0, "copilot")["id"]
+led = lambda **k: m.askstore.apply(m.ASKS, k, "copilot", lambda p: True, repo_dirs=lambda x, by: [])
+tasks = lambda: {t["ask"]: t for t in m.flow_build()["tasks"]}
+a = own_ask("check why the invoices look odd"); led(id=a, note="the VAT column was shifted by a pixel")
+ok(tasks()[a]["who"] == "main copilot" and tasks()[a]["line"].startswith("the VAT"), "a request is in the flow at once, with who has it", tasks())
+f = m.flow_said_find("vat pixel")["said"]
+ok(len(f) == 1 and f[0]["ask"] == "ask:" + a and "VAT" in f[0]["note"], "search reads the notes too, and shows the one it found", f)
+b = own_ask("is the invoice vat right"); led(merge=b, into=a)
+ok(b not in tasks() and [x["ask"] for x in m.flow_said_find("invoice right")["said"]] == ["ask:" + a], "a merged one is found by its own words, and leads to where it went")
+c = led(new="tidy the invoice code")["id"]
+ok(c not in tasks() and not m.flow_said_find("tidy invoice code")["said"], "a line a copilot filed is not theirs")
+ok(own_ask("ok") not in tasks(), "a go-ahead is no request")
+w = "make the mails shorter"
+d = own_ask(w); turn("[[t:k2]] On it.", w)
+w = m.ASKS.get(d)["words"]
+m.TOPICS.file("t-mail", [{"topic": "k2", "title": "Emails", "tcop": "", "cop": "", "how": "marker", "kind": "you", "text": w, "q": ""}])
+ok(d not in tasks() and w in now()["k2"]["asks"], "one filed in a topic belongs to it", now()["k2"])
+e = own_ask("move my exam prep to the evening")
+m.TOPICS.file("t-exam", [{"topic": "k3", "title": "Exam prep", "tcop": "", "cop": "", "how": "marker", "kind": "you", "text": "move my exam prep to the evening", "q": ""}])
+ok(e not in tasks() and not m.flow_said_find("exam evening")["said"], "one in a personal topic is nowhere", m.flow_said_find("exam evening"))
+g_ = m.askstore.capture(m.ASKS, "plan the mock week", {"kind": "copilot", "cop": A["key"]}, "copilot:" + A["key"], A["key"])["id"]
+ok(g_ not in tasks() and not m.flow_said_find("mock week")["said"], "nor one said to a copilot that stays out")
+m.ASKS.mut(lambda D_, ev: (m.askstore._find(D_, a).update(state="done"), m.askstore._hist(m.askstore._find(D_, a), "baton", "PR o/r#5 merged", time.time())))
+n0 = m.flow_stamp()["flow"]
+ok(tasks()[a]["new"] and tasks()[a]["at"] == "done" and n0 >= 1, "finished: new, and counted")
+op(op="looked", ids=["ask:" + a])
+ok(not tasks()[a]["new"] and tasks()[a]["st"] == "done" and m.flow_stamp()["flow"] == n0 - 1, "Seen: still there, no longer new")
+m.TOPICS.set_pref("ask_seen", {a: time.time() - 25 * H}); m.ASKS.mut(lambda D_, ev: [h.update(t=time.time() - 30 * H) for h in m.askstore._find(D_, a)["hist"]])
+ok(a not in tasks() and m.flow_said_find("invoices odd")["said"][0]["state"] == "done", "a day later it has left; search still finds it")
+try:
+    op(op="looked", ids=["ask:a99999"]); ok(False, "refused: a request there isn't")
+except ValueError:
+    ok(True, "refused: a request there isn't")
+ok(op(op="tell", text="park the youtube video") == {}, "a sentence never parks a request by mistake: the copilot reads it")
 ok(not m.flow_said_find("exam prep personal")["said"] and not m.flow_said_find("  ")["said"], "a personal topic's words stay out")
 
 # ── away and back ──

@@ -57,6 +57,31 @@ S.file("a3", [E("k1", "Roll back by itself if checks fail?", "decision", "q2")],
 S.answer("q2", "Yes", now - 3 * D + 60)
 S.file("a4", [E("k10", "what happened to that ab testing thing", "you"), E("k10", "It is running, with a verdict in two weeks.")], now - 4 * D)
 S.file("a5", [E("", "make a video about it some day", "you")], now - 5 * D)
+# the ledger: requests of theirs that no topic stands for, one that a topic does, and a line a copilot filed
+P = {"kind": "copilot", "cop": ""}
+
+
+def ask(n, words, state="doing", ago=3 * D, since=None, by="owner", until=None, note="", holder="copilot"):
+    t, s = now - ago, now - (since if since is not None else ago)
+    return {"id": f"a{n}", "words": words, "t": t, "where": P, "by": by, "cop": "", "holder": holder, "hsince": t, "state": state, "until": until, "proof": [], "note": note, "upd": s, "upd_by": "copilot",
+            "hist": [{"t": t, "by": by, "text": "said in the main copilot panel", "state": "doing"}, {"t": s, "by": "copilot", "text": note, "state": state}]}
+
+
+T_ = lambda t: {"kind": "time", "at": t, "text": "until " + time.strftime("%a %H:%M", time.localtime(t))}
+asks = [ask(1, "also check if the printer label thing can be done without the driver, I think there was a way to send it raw over the network, not urgent at all but I will forget", ago=12 * D, note="Raw port 9100 answers."),
+        ask(2, "rename the old backups folder", ago=9 * D), ask(3, "remind me about the domain renewal", "waiting", 10 * D, until=T_(now + 5 * D)),
+        ask(4, "ask the host about the second IP", "waiting", 11 * D, until={"kind": "text", "text": "until the host replies"}, note="Mailed them on Monday."),
+        ask(5, "make the favicon sharper", "done", 2 * D, 3 * H, note="New icon is live."), ask(6, "which invoice tool did we pick", "needs", D, 2 * H, note="Two are left: pick one."),
+        ask(7, "eta release?", ago=8 * H + 5), ask(8, "tidy the lint config", by="copilot"), ask(9, "ok", "noask"), ask(10, "tell people when the release is out", "waiting", 2 * D, until={"kind": "line", "line": "a11", "text": "until a11 is done"}),
+        ask(11, "ship release 4", ago=2 * D), *(ask(n, f"small thing number {n}", ago=n * D / 2) for n in range(12, 18))]
+ks[0]["ask"] = "a11"
+with open(f + ".tmp", "w") as h:
+    json.dump({"trackers": ks}, h)
+os.replace(f + ".tmp", f)
+f = os.path.join(home, "copilot", "asks.json")
+with open(f + ".tmp", "w") as h:
+    json.dump({"seq": 20, "seen": 0, "lines": asks}, h)
+os.replace(f + ".tmp", f)
 if "--away" in sys.argv:
     with open(os.path.join(home, "copilot", "owner-here.json"), "w") as h:
         json.dump({"t": now - 12 * H, "away": [0, 0]}, h)
