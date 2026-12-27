@@ -4556,6 +4556,7 @@ const decLive = () => decItems().filter(x => !x.retired && !x.blocked && !x.wait
 const decAsk = x => { const q = String(x.question || x.title || ""), m = q.match(/^Bash command: (.*?)\.? Do you want to proceed\?$/); return named(m ? `Run ${m[1]}?` : x.title || q); };
 // the next thing waiting on you, in one line: a session's prompt first, then questions, then approvals
 function decNext(L = decLive()) {
+  if (prodN()) return D.prod.t;
   const o = {session: 0, choice: 0, question: 1, approval: 2}, x = L.slice().sort((a, b) => o[a.kind] - o[b.kind] || b.t - a.t)[0];
   if (!x) return "";
   if (x.kind === "session") return `${named(x.src || x.to)}: ${x.about ? String(x.about).split("\n")[0] : decAsk(x).replace(/^Run /, "run ")}`;
@@ -4563,6 +4564,11 @@ function decNext(L = decLive()) {
   if (x.kind === "choice") return `${named(x.src || x.to)}: ${named(x.title)}`;
   return `${(DO_LABEL[x.card?.do] || "").toLowerCase()} ${named(x.target || "")}: ${named(x.what || "")}`.trim();
 }
+// production approvals (bin/prodact.py): only GitHub makes them, so they are never tray items: nothing here can answer, dismiss or
+// approve one. Their code comes when the list is on screen
+const prodN = () => D.prod?.n || 0;
+let prodR = 0;
+const prodDraw = el => { const e = $("[data-prod]", el); if (e) import("/page/prodact.js" + (prodR ? "?r=" + prodR : "")).then(m => m.draw(e), () => { prodR++; e.textContent = "The production approval didn't load. Close this list and open it again."; }); };
 const decFind = id => decD().items.find(x => x.id === id) || decD().later.find(x => x.id === id);
 const decTr = (s, n) => { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
 const decUntil = u => { const d = new Date(u * 1000); return (d.toDateString() === new Date().toDateString() ? "" : d.toLocaleDateString([], {weekday: "short"}) + " ") + ghm(u); };
@@ -4639,11 +4645,12 @@ const DEC_G = [["session", "Sessions needing you"], ["choice", "Choices sessions
 const decRecN = items => items.filter(x => !x.retired && !DEC.edit.has(x.id) && (x.kind === "approval" && x.batch && !x.blocked && !x.waiting && !x.failed) || (x.kind === "question" && askRec(x) >= 0)).length;
 function decHTML(mode) {
   const items = decItems(), later = (decD().later || []).filter(x => !DEC.ung.has(x.id)), cop = mode === "cop", nr = decRecN(items);
-  if (cop && !items.length && !later.length) return "";
+  const prod = D.prod?.v ? `<div data-prod></div>` : "";
+  if (cop && !items.length && !later.length) return prod;
   const all = nr ? `<button class="btn pri" data-dec="all" title="Approve every proposal that can run in one go and answer every question with its recommended option">Approve all recommended · ${nr}</button>` : "";
-  const live = items.filter(x => !x.retired && !x.blocked && !x.waiting).length;
-  let h = `<div class="cth trbar dech">${cop ? "" : `<b>Decisions</b><span class="small">${live ? live + " waiting" : "none waiting"}</span>`}<span class="sp"></span>${all}</div>`;
-  h += !items.length ? `<div class="decempty">Nothing is waiting on you.</div>`
+  const live = items.filter(x => !x.retired && !x.blocked && !x.waiting).length + prodN();
+  let h = `<div class="cth trbar dech">${cop ? "" : `<b>Decisions</b><span class="small">${live ? live + " waiting" : "none waiting"}</span>`}<span class="sp"></span>${all}</div>` + prod;
+  h += !items.length ? prod ? "" : `<div class="decempty">Nothing is waiting on you.</div>`
     : DEC_G.map(([k, t]) => { const L = items.filter(x => x.kind === k); return L.length ? `<div class="decg" data-kind="${k}">${L.map(x => decItemHTML(x)).join("")}</div>` : ""; }).join("");
   if (later.length) h += `<div class="declater"><button class="lnk" data-dec="later" title="Snoozed items come back by themselves">${DEC.later ? "hide" : "show"} snoozed · ${later.length}</button></div>` + (DEC.later ? later.map(x => decItemHTML(x, true)).join("") : "");
   return h;
@@ -4674,7 +4681,7 @@ function decDraw() {
   // an action's mark stays 3 s even when the server agrees: a poll answer built before the action (up to 1 s old) can still come after its reply
   if (d) for (const [id, t] of DEC.gone) if (Date.now() - t > (d.items.some(x => x.id === id) ? 20000 : 3000)) DEC.gone.delete(id);
   if (d) for (const [id, t] of DEC.ung) if (Date.now() - t > (d.later.some(x => x.id === id) ? 20000 : 3000)) DEC.ung.delete(id);
-  const n = d ? decLive().length : 0;
+  const n = (d ? decLive().length : 0) + prodN();
   for (const bb of [b, $("#copdecb")]) if (bb) {
     bb.classList.toggle("hidden", bb === b ? !d : !n);
     const k = $(".decn", bb); if (k && k.textContent !== (n ? String(n) : "")) { k.textContent = n || ""; bb.title = n ? `${n} decision${n === 1 ? "" : "s"} waiting on you` : "Decisions: nothing waiting"; }
@@ -4686,14 +4693,14 @@ function decDraw() {
   for (const e of $$("#ws .decbox[data-dectile]")) T.push([e, "tile"]);
   if (DEC.sheet) { const e = $("#decsheetb"); if (e) T.push([e, "tile"]); }
   if (!T.length) return notesPlace();
-  const key = JSON.stringify(d || 0) + "|" + DEC.v + "|" + COP.v + "|" + (now / 60 | 0) + "|" + narrow(), H = {};     // ages move once a minute; COP.v: a chat card changed
+  const key = JSON.stringify(d || 0) + "|" + D.prod?.v + "|" + DEC.v + "|" + COP.v + "|" + (now / 60 | 0) + "|" + narrow(), H = {};     // ages move once a minute; COP.v: a chat card changed
   for (const [el, mode] of T) {
     if (el._k === key + mode) continue;
     if (DEC.press && el.contains(DEC.press.b) && Date.now() - DEC.press.t < 10000) { DEC.press.late = true; continue; }     // drawn once the click has run
     el._k = key + mode;
     const ae = document.activeElement, keep = ae && el.contains(ae) && ae.matches?.("[data-dec-txt],[data-dec-ed]") ? {id: ae.closest(".deci")?.dataset.id, sel: ae.matches("[data-dec-ed]") ? `[data-dec-ed="${ae.dataset.decEd}"]` : "[data-dec-txt]", s: ae.selectionStart, e: ae.selectionEnd} : null;
     const kept = ae && el.contains(ae) && ae.matches(".deci") ? ae.dataset.id : null;      // a label's jump put focus on the item itself
-    el.innerHTML = H[mode] ??= decHTML(mode);
+    el.innerHTML = H[mode] ??= decHTML(mode); prodDraw(el);
     if (keep?.id) { const t = $(`.deci[data-id="${CSS.escape(keep.id)}"] ${keep.sel}`, el); if (t) { t.focus(); t.setSelectionRange(keep.s, keep.e); } }
     const hl = DEC.hl && Date.now() < DEC.hl.until ? $(`.deci[data-id="${CSS.escape(DEC.hl.id)}"]`, el) : null; if (hl) { hl.classList.add("labhl"); hl.tabIndex = -1; }
     if (kept) { const t = $(`.deci[data-id="${CSS.escape(kept)}"]`, el); if (t) { t.tabIndex = -1; t.focus({preventScroll: true}); } }
@@ -4981,12 +4988,12 @@ function statMeta() {
 function statDraw() { if (!statOpen()) return; asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); copTasks(); }
 function foldMeta() {          // what the phone's two targets and the desktop's two bars count
   const it = decLive();
-  return {dec: {n: it.length, hot: it.some(x => x.kind === "session" || x.kind === "question")}, stat: statMeta()};
+  return {dec: {n: it.length + prodN(), hot: prodN() > 0 || it.some(x => x.kind === "session" || x.kind === "question")}, stat: statMeta()};
 }
 function copWaitSync() {       // desktop: the "waiting on you" bar and the status line (writes only what changed)
   const w = $("#copwait"), s = $("#copstat"); if (!w || !COP.open) return;
-  const M = foldMeta(), n = M.dec.n, later = (decD().later || []).length, retired = decItems().length - n, S = M.stat;
-  w.classList.toggle("hidden", !n && !later && !retired); w.classList.toggle("open", WAIT.open);
+  const M = foldMeta(), n = M.dec.n, later = (decD().later || []).length, retired = decItems().length - n + prodN(), S = M.stat;
+  w.classList.toggle("hidden", !n && !later && !retired && !D.prod?.v); w.classList.toggle("open", WAIT.open);
   const wh = `<b>Waiting on you</b><span class="cn${n ? " need" : ""}">${n}</span><span class="cwn">${esc(n ? decNext() : "nothing right now" + (later ? `, ${later} snoozed` : ""))}</span>${CI.chev}`;
   const wb = $(".cwbar", w); if (wb._h !== wh) { wb._h = wh; wb.innerHTML = wh; }
   const any = S.asks || S.trk || S.tasks || S.goals || S.watches;
@@ -5672,7 +5679,7 @@ function srvCheck(s) {
   saveWs();
 }
 // sections the main view doesn't draw: when only these changed it isn't redrawn
-const SY_LIGHT = new Set(["topics", "trackers", "asks", "coptasks", "goals", "watches", "copauto", "ws", "sketch", "arts", "ghts", "dstore", "events", "https", "ver", "clients", "dirs"]);
+const SY_LIGHT = new Set(["topics", "prod", "trackers", "asks", "coptasks", "goals", "watches", "copauto", "ws", "sketch", "arts", "ghts", "dstore", "events", "https", "ver", "clients", "dirs"]);
 const SY_STAMP = new Set(["topics", "ws", "sketch", "arts", "ghts", "dstore", "copauto", "events", "https", "ver", "clients", "dirs"]);    // nothing at all to draw: a check each
 const syMs = [];                                // how long taking a change in took, the last 200 (tests/delta reads it)
 function adopt(j, ch) {                         // the new state; ch: the sections that changed, null: all of them (and redraw)

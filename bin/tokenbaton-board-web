@@ -41,6 +41,7 @@ import mdpage                                 # a Markdown report as a page
 import pagebase                               # what a report page gets so it reads on a phone
 import topics                                 # what the copilots say, filed by topic (a tracker)
 import topicflow                              # where each topic is, by what it waits for
+import prodact                                # production runs that wait for the owner's approval, read from GitHub
 harness = board.harness                       # the agent CLI adapters (bin/tokenbaton-harness)
 _tcl = importlib.machinery.SourceFileLoader("tempclean", os.path.join(HERE, "tokenbaton-tempclean"))
 tempclean = importlib.util.module_from_spec(importlib.util.spec_from_loader("tempclean", _tcl))
@@ -1465,7 +1466,7 @@ def _body_build():
             "coptasks": cop_tasks_public(), "ws": ws_stamp(),
             "copauto": auto_stamp(), "goals": goals_public(), "sketch": sketch_stamp(), "arts": art_stamp(), "ghts": ght_stamp(),
             "watches": watches_public(), "trackers": trackers_public(), "asks": asks_public(), "decisions": decisions_public(), "dstore": dec_stamp(),
-            "copilots": pcop_public(), "topics": {"v": TOPICS.ver, "short": bool(TOPICS.pref("short")), "old": bool(TOPICS.pref("old")), **flow_stamp()}}
+            "copilots": pcop_public(), "prod": PRODACT.stamp(), "topics": {"v": TOPICS.ver, "short": bool(TOPICS.pref("short")), "old": bool(TOPICS.pref("old")), **flow_stamp()}}
     strs = {k: _sec_json(k, v) for k, v in live.items()}
     head = strs.pop("now")
     if strs != _rest_was[0] or frag != _rest_was[1]:
@@ -14843,6 +14844,7 @@ AA_RULES = [                                                 # (category, patter
     ("deleting data", _Intent(re.compile(r"\bdelet\w*|\brm\s+-\w*[rf]|\brm\s+\S|\bdrop\s+(table|database|schema|column)|truncate|"
                                  r"\bwipe|\bpurge|\bdestroy|reset\s+--hard|\bgit\s+clean\b|\bprune\b|\bshred\b|\bdd\s+if=", re.I), strict=re.compile(r"\brm\s+-\w*[rf]|\bdrop\s+(table|database|schema|column)|truncate|reset\s+--hard|\bgit\s+clean\b|\bshred\b|\bdd\s+if=", re.I))),
     ("force-push", _Intent(_rx := re.compile(r"force[- ]?push|push\s+.*(-f\b|--force)|--force-with-lease", re.I), strict=_rx)),
+    ("production approval", _Intent(_rx := re.compile(r"PRODUCTION_ACTION_(?:APPROVAL|CONFIRMATION)|pending_deployments|production-action-approval|\breview deployments\b", re.I), strict=_rx)),
 ]
 
 
@@ -17829,6 +17831,25 @@ def ght_get(path, raw=False, keep=True, accept=""):
         while len(_ght_etag) > 400:
             _ght_etag.pop(next(iter(_ght_etag)))
     return val
+
+
+def _pa_blob(path):
+    """GET a GitHub API path as bytes (a run's artifact). A test's recorded reply holds them as base64"""
+    if GHT_FIX:
+        fx = _ght_fixture(path)
+        if int(fx.get("status", 200)) >= 400:
+            raise LookupError(f"{path}: not found")
+        return base64.b64decode(fx["b64"])
+    r = ghcache.run(["gh", "api", "--allow-escape-sequences", path], capture_output=True, timeout=40,
+                    env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
+    if r.returncode:
+        raise RuntimeError("gh: " + (r.stderr.decode("utf-8", "replace").strip().splitlines() or ["failed"])[-1][:200])
+    return r.stdout
+
+
+# production approvals (bin/prodact.py). Not through ghcache's files, which any session can write: straight from GitHub, with
+# this process's own ETags (an unchanged answer is free). A test instance looks only at recorded replies, and only when asked to
+PRODACT = prodact.Board(lambda path, raw=False: ght_get(path, raw=raw, keep=not raw), _pa_blob, lambda t: print(t, file=sys.stderr, flush=True))
 
 
 def _ght_gql(q):
@@ -21048,7 +21069,7 @@ class H(BaseHTTPRequestHandler):
             pv = (q.get("pv") or [""])[0]
             return self.static(os.path.join(HERE, "tokenbaton-board-web.html"), "text/html; charset=utf-8", extra=ISOLATED,
                                cache="private, max-age=86400, immutable" if pv and pv == ui_version() else "no-cache")
-        if u.path in ("/page/usage.js", "/page/mainlist.js", "/page/work.js", "/page/menus.js", "/page/owner.js", "/page/fill.js", "/page/messages.js", "/page/shelf.js", "/page/topics.js", "/page/flow.js"):   # each loaded when it is first used
+        if u.path in ("/page/usage.js", "/page/mainlist.js", "/page/work.js", "/page/menus.js", "/page/owner.js", "/page/fill.js", "/page/messages.js", "/page/shelf.js", "/page/topics.js", "/page/flow.js", "/page/prodact.js"):   # each loaded when it is first used
             return self.static(os.path.join(HERE, "page", os.path.basename(u.path)), "text/javascript", extra=ISOLATED)
         if u.path == "/voice/missing":                     # voice files not fetched yet (?retry=1: fetch them now)
             return self.json(voice_status(retry=(q.get("retry") or [""])[0] == "1"))
@@ -21068,6 +21089,9 @@ class H(BaseHTTPRequestHandler):
                 return self.json(topic_public((q.get("id") or [""])[0], int(b) if b.isdigit() else 0))
             except ValueError as ex:
                 return self.json({"error": str(ex)}, 404)
+        if u.path == "/api/prodact":                    # production approvals (page/prodact.js): what GitHub says; there is no POST
+            PRODACT.look()
+            return self.json(PRODACT.public())
         if u.path == "/api/sketches":
             return self.json({"sketches": sketch_list(), "stamp": sketch_stamp()})
         if u.path == "/api/sketch":
@@ -21731,6 +21755,8 @@ class H(BaseHTTPRequestHandler):
         if not isinstance(req, dict):
             return self.json({"error": "bad request"}, 400)
         path = urlparse(self.path).path
+        if path.startswith("/api/prodact"):  # only GitHub makes, changes or ends a production approval
+            return self.json({"error": "production approvals are read-only here: the owner approves on GitHub"}, 405)
         if path in TYPING and (no := typing_refused(req_origin(), path)):
             return self.json({"error": no, "origin": "session"}, 403)
         if path in HERE_PATHS and (req_origin() or {}).get("owner", True):
@@ -22236,7 +22262,7 @@ def https_url():
 def ui_version():
     """changes whenever the page or this server changes on disk"""
     try:
-        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web", "tokenbaton-delta", "page/usage.js", "page/mainlist.js", "page/shelf.js", "page/work.js", "page/menus.js", "page/owner.js", "page/fill.js", "page/topics.js", "page/flow.js",
+        return "%x" % int(max(os.stat(os.path.join(HERE, f)).st_mtime for f in ("tokenbaton-board-web.html", "tokenbaton-board-web", "tokenbaton-delta", "page/usage.js", "page/mainlist.js", "page/shelf.js", "page/work.js", "page/menus.js", "page/owner.js", "page/fill.js", "page/topics.js", "page/flow.js", "page/prodact.js", "prodact.py",
                                                                                    "voice/voice.js", "voice/vocab.js", "voice/keys.js", "voice/cache.js", "voice/stt-worker.js", "voice/stream-worker.js",
                                                                                    "voice/capture-worklet.js", "voice/models.json")) * 1000)
     except OSError:
@@ -22616,6 +22642,10 @@ def main():
     threading.Thread(target=watch_loop, daemon=True).start()
     if os.environ.get("TOKENBATON_TRACK_GH", "1") != "0":
         threading.Thread(target=track_gh_loop, name="tracker-gh", daemon=True).start()
+    if not TEST_MODE or GHT_FIX and os.environ.get("TOKENBATON_PRODACT") == "1":
+        if TEST_MODE:
+            prodact.EVERY = prodact.WAITING = prodact.SEEN = prodact.SLOW = prodact.STEP = 1
+        threading.Thread(target=PRODACT.loop, args=(_scan_kick.set,), name="prodact", daemon=True).start()
     if os.environ.get("TOKENBATON_ASKS_LOOP", "1") != "0":
         threading.Thread(target=asks_loop, name="asks", daemon=True).start()   # proofs, wake conditions, stale lines
     if COP_TOOLS:

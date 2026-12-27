@@ -450,6 +450,30 @@ secrets live only in the memory of a non-dumpable keeper process (`bin/tokenbato
 This holds only while sessions can't become root. With passwordless `sudo`, any session can approve itself or read the
 keeper's memory.
 
+## Production approvals
+
+AlterLab's production actions wait on GitHub for the owner. baton finds those runs itself (`bin/prodact.py`: the runs of
+`production-action.yml` that wait for `production-action-approval`), checks them, and puts a card on top of what waits on you, on
+every device. You approve on GitHub, as yourself: baton has no way to post, it only copies text and opens links.
+
+- **With a comment** (today's executor): the card copies the exact comment, good for 23 hours, and opens the action's issue. baton
+  reads that issue with the executor's own rules; the run's link comes only once a valid comment is on the right issue. A comment on
+  another issue, or with its expiry not filled in, is named.
+- **Review only**: when the run's artifact `production-action-approval` (`approval.json`) says `environment_review`, one button opens the run.
+- The digest comes from the approval job's name, the action and issue from the run's log, and all of it again from `approval.json`
+  and the run's title where there are any. Anything that doesn't agree, a dry run, another branch, a re-run or an executor `main`
+  doesn't pin: the reason, and no link. GitHub blanks a secret's digits in logs, also inside an action id: such a run needs an `approval.json`.
+- Then the card follows the run: approved, expired, failed or done (kept for a day). A run that waited over 7 days is only counted.
+
+No session, copilot, rule or file can make, change, approve or dismiss one: it is not a tray item or a card type, there is no request
+for it but `GET /api/prodact`, and its state is in the server's memory only, read from GitHub again after a restart. Auto mode and
+learned approvals never run a card that has a session post the comment or review the run. What this can't stop: a session runs as your
+Unix user and could change baton itself, so read the plan and digest on GitHub before you approve. baton also can't see the executor's
+record of used comments; it only knows those of runs it followed.
+
+GitHub is asked only with GETs: once a minute for new runs, every two minutes about one that waits, every 10 s while its card is on
+screen. Tests: `tests/prod-approval.py`, `tests/prodact/e2e.sh` (Chromium and WebKit, 390 and 1440 px).
+
 ## Messages between sessions
 
 A session writes to another, whichever of Claude Code, Codex and pi each runs, with `bin/tokenbaton-msg`:
