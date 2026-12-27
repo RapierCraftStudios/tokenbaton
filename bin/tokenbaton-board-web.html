@@ -1927,6 +1927,7 @@ function setTheme(t) {
   try { for (const id of Object.keys(SB)) delete SB[id]; $$("pre.sbk").forEach(x => x.innerHTML = ""); $$("pre.scr").forEach(x => x.dataset.h = ""); } catch (e) {}
   redrawAll?.();
   try { for (const id of Object.keys(PT.sk)) skTilePost(id); } catch (e) {}
+  $$('.ptf.web[src*=".md?scheme="]').forEach(f => { const u = webSrc(f.getAttribute("src").split("?")[0]); if (f.getAttribute("src") !== u) { f.parentNode.classList.remove("on"); f.src = u; } });
 }
 function cycleTheme() { const i = THEMES.findIndex(t => t[0] === document.documentElement.dataset.theme); const t = THEMES[(i + 1) % THEMES.length]; setTheme(t[0]); toast("Theme: " + t[1]); }
 function themePicker() {
@@ -2808,7 +2809,9 @@ function skShow(sid) {                             // a sketch link in a reply o
 
 // web tiles: a page under ~/reports (baton serves it at /r/<key>/…, sandboxed) or another http(s) URL, framed
 const WEB_SANDBOX = "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads";
-const webFrame = (url, title) => `<div class="pfw" data-t="${esc(title || "page")}"><iframe class="ptf web" sandbox="${WEB_SANDBOX}" credentialless referrerpolicy="no-referrer" src="${esc(url)}" title="${esc(title || "page")}"></iframe></div>`;
+// a Markdown report is told the theme: WebKit gives a frame the device's scheme, not baton's
+const webSrc = u => /^\/r\/[^?#]*\.md$/i.test(u) ? u + "?scheme=" + getComputedStyle(document.documentElement).colorScheme : u;
+const webFrame = (url, title) => `<div class="pfw" data-t="${esc(title || "page")}"><iframe class="ptf web" sandbox="${WEB_SANDBOX}" credentialless referrerpolicy="no-referrer" src="${esc(webSrc(url))}" title="${esc(title || "page")}"></iframe></div>`;
 // shown once loaded; a report says so itself as soon as it has drawn (report_inject). Its pixels can come a frame after that
 const webShow = f => setTimeout(() => f.parentNode?.classList.add("on"), 200);
 document.addEventListener("load", e => { if (e.target.matches?.(".pfw .ptf")) webShow(e.target); }, true);

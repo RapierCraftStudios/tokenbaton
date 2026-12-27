@@ -298,7 +298,9 @@ Kinds come from a small registry (`batonPanels.register(name, def)` in the page)
   in the report points those frames at `/r/<key>-<nested key>/...`, the same files, still sandboxed, because no
   `frame-ancestors` value matches the sandboxed report above them. Test: `tests/webtile/e2e.sh`.
   Behind a page with no background is the theme's own `canvas`, never a fixed white, so one that only says
-  `color-scheme: light dark` is readable in every theme. Test: `tests/webscheme/e2e.sh`.
+  `color-scheme: light dark` is readable in every theme. Test: `tests/webscheme/e2e.sh`. A `.md` report is shown as its
+  text, in the theme's scheme (`?scheme=`). No page shows white while it loads: `tests/whiteflash/` (`frames.sh` films it
+  in Chromium and WebKit).
   **Page baseline**: baton and the report server (`bin/tokenbaton-reports`) add a small fallback to each page as they
   serve it (`bin/pagebase.py`; the file is not changed): a phone width when the page sets none and, up to 600 px wide,
   tables and code that scroll inside themselves and pictures that fit. The page's own rules win, wider screens are

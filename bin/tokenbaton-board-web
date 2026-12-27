@@ -20631,10 +20631,11 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def report(self, path):
+    def report(self, path, query=""):
         """a file under ~/reports for a web tile: /r/<key>/<path>. Sandboxed (opaque origin, scripts allowed) and
         framable by baton only; a folder serves its index.html. /r/<key>-<nested key>/<path>: the same file inside one
-        of a report's own frames (REPORT_FRAMES_JS), as sandboxed"""
+        of a report's own frames (REPORT_FRAMES_JS), as sandboxed. A .md file with ?scheme=dark|light (a web tile's frame,
+        webSrc): its text as a page in that scheme; without it, the file itself"""
         m = re.match(r"^/r/([0-9a-f]{20})(?:-([0-9a-f]{20}))?(/.*)?$", path)
         nkey, nested = rkey_nested(self.peer()), bool(m and m.group(2))
         if not m or not hmac.compare_digest(m.group(1), rkey()) or nested and not hmac.compare_digest(m.group(2), nkey):
@@ -20654,6 +20655,12 @@ class H(BaseHTTPRequestHandler):
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
             ctype += "; charset=utf-8"
         body = open(f, "rb").read()
+        scheme = re.fullmatch(r"scheme=(dark|light)", query)
+        if scheme and f.lower().endswith(".md"):
+            import html
+            ctype = "text/html; charset=utf-8"
+            body = ('<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="%s"><style>pre{white-space:pre-wrap;overflow-wrap:anywhere}'
+                    '</style></head><body><pre>\n%s</pre></body></html>' % (scheme[1], html.escape(body.decode("utf-8", "replace")))).encode()
         if ctype.startswith("text/html"):
             body = report_inject(body, "" if nested else nkey)
         self.send_response(200)
@@ -20732,7 +20739,7 @@ class H(BaseHTTPRequestHandler):
         if u.path in HOME_ICONS:                  # home-screen icons (iOS takes PNG only); before sign-in, as the manifest is
             return self.static(os.path.join(HERE, "icons", u.path[1:]), "image/png", cache="public, max-age=86400")
         if u.path.startswith("/r/"):              # reports: the key in the path is the permission (frames carry no cookie)
-            return self.report(u.path)
+            return self.report(u.path, u.query)
         if not self.authed():
             return self.reply(LOCKED, "text/html; charset=utf-8", 403)
         if u.path == "/api/owner":                      # owner pairing: is it on, is this device paired (and its CSRF)
