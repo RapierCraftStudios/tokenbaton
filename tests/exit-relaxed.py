@@ -147,9 +147,10 @@ check("…renamed before it: may exit", judge(M)[0] == "", judge(M))
 
 # ── 3) commits on no remote ──
 C = repo("local", remote=False)
+git(C, "remote", "add", "origin", os.path.join(T, "never-pushed.git"))
 for i in range(3):
     git(C, "commit", "-q", "--allow-empty", "-m", f"c{i}", at=OLD + i)
-check("a local-only repo, every commit older: may exit, with the reason", judge(C) == ("", "unpushed commits predate session"), judge(C))
+check("a repo never pushed to its remote, every commit older: may exit, with the reason", judge(C) == ("", "unpushed commits predate session"), judge(C))
 check("…start not known: '4 unpushed commits'", judge(C, 0)[0] == "4 unpushed commits", judge(C, 0))
 git(C, "commit", "-q", "--allow-empty", "-m", "mine", at=NEW)
 check("one new commit blocks: '1 unpushed commit' (only its own is counted)", judge(C)[0] == "1 unpushed commit", judge(C))
@@ -164,6 +165,19 @@ put(B, "x", NEW)
 check("…both the session's: both are named", judge(B)[0] == "untracked files, 1 unpushed commit", judge(B))
 git(B, "push", "-q", "origin", "HEAD:main"); os.remove(os.path.join(B, "x"))
 check("…pushed and cleaned: may exit", judge(B) == ("", ""), judge(B))
+
+# ── 4) no remote configured at all: nowhere to push, so commits don't block; files still do ──
+N = repo("noremote", remote=False)
+git(N, "commit", "-q", "--allow-empty", "-m", "mine", at=NEW)
+check("no remote, clean, a commit by the session: may exit, with the reason", judge(N) == ("", "no remote to push to"), judge(N))
+check("…start not known: may exit too", judge(N, 0) == ("", "no remote to push to"), judge(N, 0))
+p = put(N, "x", NEW)
+check("no remote, an untracked file by the session: blocks, only the file is named", judge(N) == ("untracked files", ""), judge(N))
+os.remove(p); put(N, "f", NEW, "changed by the session")
+check("no remote, a tracked change by the session: blocks", judge(N) == ("uncommitted changes", ""), judge(N))
+P = repo("hasremote")
+git(P, "commit", "-q", "--allow-empty", "-m", "mine", at=NEW)
+check("a remote, an unpushed commit by the session: blocks", judge(P) == ("1 unpushed commit", ""), judge(P))
 
 # ── the session's start ──
 TR = os.path.join(T, "tr.jsonl")

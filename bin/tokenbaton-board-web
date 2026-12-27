@@ -4403,6 +4403,7 @@ EXIT_WALK_MAX = 20000                 # entries looked at in one untracked folde
 # were there before them). /exit deletes nothing, so only the session's own work holds it back: a change or an untracked
 # file written, or a commit made, at or after the session's start. exit_look reads git once per folder, for every session
 # in it; exit_judge holds what it found against one session's start. No known start: everything found blocks.
+# A checkout with no remote at all has nowhere to push: its commits never block, its files do as anywhere.
 
 
 def _exit_newest(p):
@@ -4449,7 +4450,8 @@ def _exit_newest(p):
 def exit_look(d):
     """what git says of folder d: {"gone": True}; {"why": …} when no session there may end; else {"mod", "new": when the
     newest uncommitted change and untracked file were written (None: none), "cts": the committer dates of HEAD's commits
-    that are on no remote, "cerr": they couldn't be counted}. Runs git (up to a few seconds): never on the request path"""
+    that are on no remote, "cerr": they couldn't be counted, "noremote": the checkout has no remote configured}. Runs git
+    (up to a few seconds): never on the request path"""
     if not d:
         return {"why": "its folder is unknown"}
     if d.endswith(" (deleted)") and not os.path.exists(d) and os.path.isdir(d[:-10]):
@@ -4477,6 +4479,8 @@ def exit_look(d):
         rc, out = g("rev-list", "--timestamp", "HEAD", "--not", "--remotes")       # the committer's date, not the author's
         f["cerr"] = bool(rc)
         f["cts"] = [] if rc else [int(l.split()[0]) for l in out.splitlines() if l.strip()]
+        rc, out = g("remote")
+        f["noremote"] = not rc and not out.strip()                                 # git failed: as if it had one
         return f
     except (OSError, ValueError, subprocess.SubprocessError) as ex:
         return {"why": f"couldn't check git ({ex})"}
@@ -4500,7 +4504,9 @@ def exit_judge(f, start=0):
     if new is not None:
         note.append("untracked files predate session")
     n = sum(not old(t) for t in f["cts"])
-    if f["cerr"]:
+    if f["noremote"]:
+        note.append("no remote to push to")
+    elif f["cerr"]:
         out.append("couldn't count its unpushed commits")
     elif n:
         out.append(f"{n} unpushed commit{'s' if n != 1 else ''}")
@@ -4617,7 +4623,8 @@ def exit_cwd(pid):
 def exit_block(pid, s=None):
     """why /exit must not be sent to this session now (empty: it may end): it must be idle with an empty input box,
     and its folder gone, or a git checkout (a worktree or a main checkout) where the session itself left nothing
-    uncommitted, untracked or on no remote. Looks at git now (the run path): the cache learns the answer too"""
+    uncommitted, untracked or on no remote (commits don't count when the checkout has no remote at all). Looks at git
+    now (the run path): the cache learns the answer too"""
     why = exit_transient(pid, s)
     if why:
         return why
@@ -7466,7 +7473,8 @@ happens. Allowed actions, exactly these:
    "exit": end a finished session: {"do": "exit", "to": "%54", "why": "..."}. baton types /exit only if, at that
      moment, the session is "your move" with an empty input box, its folder is a git checkout (a worktree or a main
      checkout) and the session itself left nothing uncommitted, untracked or unpushed there; otherwise nothing is sent.
-     Files and commits from before the session began don't hold it back, nor does a folder that no longer exists: ACTIONS
+     Files and commits from before the session began don't hold it back, nor do commits in a checkout with no remote
+     configured, nor does a folder that no longer exists: ACTIONS
      then says "may exit: <reason>". A lasting reason (not a git checkout, its own uncommitted or untracked files or
      unpushed commits) blocks the card at once: ACTIONS and DECISION CHANGES show "BLOCKED: <reason>", it waits on
      nobody, and proposing it again does nothing. For a folder that isn't a git checkout (e.g. ~/Projects) propose archive instead; for uncommitted or
