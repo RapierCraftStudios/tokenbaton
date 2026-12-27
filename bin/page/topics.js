@@ -26,6 +26,8 @@ css.textContent = `
 #coptopics .tpm footer{display:flex;align-items:center;gap:8px;min-height:24px} #coptopics .mv{padding:0 4px;border:0;background:none;color:var(--dim);font:inherit;font-size:var(--cs);cursor:pointer} #coptopics .mv:hover{color:var(--text)}
 #coptopics .tpq{padding:9px 10px;border:1px solid var(--line2);line-height:1.45;color:var(--text)} #coptopics .tpq.need{border-color:var(--acc);color:var(--text)!important} #coptopics .tpq p{margin:4px 0 0;color:var(--text2)}
 #coptopics .tpc{flex:none;padding:8px 10px 10px;border-top:1px solid var(--line2);background:var(--bg)} #coptopics .tpc small{display:block;margin-bottom:5px} #coptopics .tpc .cmp::before{content:none}
+#coptopics .tpw{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:3px 10px;align-items:baseline} #coptopics .tpw small{white-space:nowrap}
+#coptopics .btn[aria-pressed=true]{color:var(--bg);background:var(--text);border-color:var(--text)}
 #coptopics .tpa .btn{height:auto;white-space:normal;text-align:left}
 @media (max-width:820px),(pointer:coarse){#coptopics :is(.btn,.mv,.tpf,.tpa .btn){min-height:44px;min-width:44px} #coptopics .tpr{min-height:56px} #coptopics textarea{font-size:16px} #coptopics .send{width:44px;height:44px}}
 @media (prefers-reduced-motion:reduce){#coptopics .tpr{transition:none}}`;
@@ -39,6 +41,17 @@ const [head, note, more, body, foot] = el.children, ta = $("textarea", el);
 
 const UNFILED = "-";
 let on = false, id = null, L = null, T = null, bad = "", all = false, done = false, asks = false, info = false, top = 0, seen = 0, mine = null, tick = 0, req = 0, soon = 0;
+// the flow (page/flow.js) stands in for the list while it is switched on; the list itself is one tap further (plain)
+let F = null, fn = 0, plain_ = false, was = "";
+const flow = () => D.topics?.flow != null && !plain_;
+function flowJs() {
+  if (F || fn < 0) return; const r = fn; fn = -1;
+  import("/page/flow.js" + (r ? "?r=" + r : "")).then(m => { F = m;
+    F.mount(el, {id: () => id, open: i => { if (phone()) sheetIn(5); go(i); }, list: () => { plain_ = true; go(null); }, chat: () => $("#copchat").onclick(),
+      ask: (msg, fn) => { const a = {k: "ai", own: true, msg, t: "", acts: [], status: "", live: true, n: 0, run: Math.random().toString(36).slice(2, 10) + Date.now().toString(36)}, i = setInterval(fn, 200);
+        elsewhere(COP.cur, a).then(() => { clearInterval(i); fn(); if (!COP.busy) copLoad(true); }); return a; }});
+    draw(); F.load(); }, () => { fn = r + 1; bad = "the connection dropped"; draw(); setTimeout(() => on && flow() && flowJs(), 4000); });
+}
 const older = new Map();                                  // thread -> the older messages fetched so far
 const put = (n, h) => { if (n._h !== h) n.innerHTML = n._h = h; };
 const holder = t => copOf(t.cop) ? t.cop : "";            // a closed project copilot's topics are Main's again
@@ -64,7 +77,7 @@ function list() {
     + (L.unfiled ? `<button class="tpr off" data-top="${UNFILED}"><b>Not filed</b><small>${esc(age(L.unfiled.t))}</small><p>${esc(plain(L.unfiled.text))}</p></button>` : "") + prefs();
 }
 // how the chat shows automatic updates: one line each only once the filing was checked (the server holds it to that)
-const prefs = () => `<div class="tpe"><div>Automatic updates show in the chat ${L.short ? "as one line that opens their topic" : "in full"}.</div>${L.short || !L.unready
+const prefs = () => `<div class="tpe"><div>${D.topics?.flow != null ? "Topics show as the flow: by what they wait for." : "Topics can show as the flow: by what they wait for, in the order things happen."}</div><div class="tpa"><button class="btn" data-flowon="${D.topics?.flow != null ? "" : 1}">${D.topics?.flow != null ? "Use the list instead" : "Show the flow"}</button></div><div style="margin-top:14px">Automatic updates show in the chat ${L.short ? "as one line that opens their topic" : "in full"}.</div>${L.short || !L.unready
   ? `<div class="tpa"><button class="btn" data-short="${L.short ? "" : 1}">${L.short ? "Show them in full" : "Show one line each"}</button></div>` : `<small>One line each comes when the filing is good enough: ${esc(L.unready)}.</small>`}
   <div style="margin-top:14px">${L.old ? "Status also shows trackers, task results and asks." : "Trackers, task results and asks are hidden from Status."}</div><div class="tpa"><button class="btn" data-old="${L.old ? "" : 1}">${L.old ? "Hide them" : "Show them in Status"}</button></div></div>`;
 // one ledger line: your words, who has it, and your buttons
@@ -101,23 +114,26 @@ function details() {
     <div class="tpa"><button class="btn" data-untrack="${esc(k.id)}">Stop tracking</button></div>`).join("")
     + (T.kids.length ? `<h4>Topics in this one</h4>${T.kids.map(k => `<div class="tpa"><span style="flex:1;min-width:0;align-self:center">${esc(named(k.title))}${k.by === "copilot" ? " <small>by the copilot</small>" : ""}</span><button class="btn" data-apart="${esc(k.id)}">Take out</button></div>`).join("")}` : "")
     + `<div class="tpa"><button class="btn" data-pin="${T.pin ? "" : 1}">${T.pin ? "Unpin" : "Pin"}</button><button class="btn" data-merge>Merge into…</button></div>`
-    + (T.decided.length ? `<h4>You decided</h4>${T.decided.map(d => `<div>${esc(d.title)}: ${esc(d.text)}</div>`).join("")}` : "")
+    + (T.decided.length ? `<h4>You decided</h4>${`<div class="tpw">${T.decided.map(d => `<small>${esc(day(d.t))}</small><div>${esc(d.title)}: ${esc(d.text)}</div>`).join("")}</div>`}` : "")
     + (T.asks.length ? `<h4>What you asked for</h4>${T.asks.map(ask).join("")}` : "") + (T.trk.length ? "" : `<div><small>Nothing is tracked here any more. ${T.pin ? "Pinned, so the topic stays." : "The messages stay for 30 days."}</small></div>`);
 }
 
 function draw() {
   if (!on) return;
+  const fl = flow(); el.classList.toggle("fl", fl && !!F); el.classList.toggle("in", id !== null);
+  if (fl) { flowJs(); F?.draw(); if (F && id === null) return; }
   const t = id !== null && T?.key === id ? T : null, wait = bad ? `<div class="tpe">Topics didn't load: ${esc(bad)}. Trying again.</div>` : `<div class="tpe">Loading…</div>`;
-  put(head, id === null ? `<b>Topics</b>${COP.cur ? `<button class="btn" data-all aria-pressed="${all}">${all ? "Only " + esc(copName(COP.cur)) : "All projects"}</button>` : ""}`
+  put(head, id === null ? `<b>${fl ? "Flow" : "Topics"}</b>${plain_ ? `<button class="btn" data-flow>Flow</button>` : ""}${COP.cur && !fl ? `<button class="btn" data-all aria-pressed="${all}">${all ? "Only " + esc(copName(COP.cur)) : "All projects"}</button>` : ""}`
     : `<button class="btn" data-back>Back</button><b title="${esc(t?.title || "")}">${esc(named(t?.title || ""))}</b>${t && id !== UNFILED ? `<button class="btn" data-info aria-expanded="${info}">Details</button>` : ""}`);
   const put_ = (t?.kids || []).filter(k => k.by === "copilot");      // the copilot's own grouping: yours to undo
-  note.hidden = !t || !(t.now || t.open || put_.length);
-  put(note, t ? (t.now ? `<div><span>Now:</span> ${esc(named(t.now))}</div>` : "") + (t.open ? `<div><span>Open:</span> ${esc(named(t.open))}</div>` : "")
+  const pl = t && fl && id !== UNFILED ? F?.place(id, was) || "" : "";
+  note.hidden = !t || !(t.now || t.open || put_.length || pl);
+  put(note, t ? pl + (t.now ? `<div><span>Now:</span> ${esc(named(t.now))}</div>` : "") + (t.open ? `<div><span>Open:</span> ${esc(named(t.open))}</div>` : "")
     + put_.map(k => `<div class="tpa"><span style="flex:1;min-width:0;align-self:center">The copilot put “${esc(named(k.title))}” in this topic.</span><button class="btn" data-apart="${esc(k.id)}">Undo</button><button class="btn" data-keep="${esc(k.id)}">Keep</button></div>`).join("") : "");
   more.hidden = !t || !info; put(more, t && info ? details() : "");
   foot.hidden = !t || id === UNFILED;
   if (t) { const h = holder(t); put($("small", foot), h === COP.cur ? "" : `Goes to the ${esc(copName(h))} copilot`); $("small", foot).hidden = h === COP.cur; ta.placeholder = `Write in “${t.title}”`; }
-  if (id === null) return put(body, L ? list() : wait);
+  if (id === null) return put(body, L && !fl ? list() : wait);
   if (!t) return put(body, wait);
   const end = body._t !== id || body.scrollTop + body.clientHeight >= body.scrollHeight - 40, ms = [...(older.get(id) || []), ...t.msgs];
   put(body, ((older.get(id)?.more ?? t.more) ? `<button class="tpf" data-older>Older messages</button>` : "") + (ms.map(msg).join("") + sending() || `<div class="tpe">${id === UNFILED ? "Everything is filed." : "Nothing said here yet. What you write goes to the copilot that tracks it."}</div>`));
@@ -128,6 +144,7 @@ function draw() {
 // ── data: asked for when it opens, and again when the server says something changed ──
 async function load() {
   const n = ++req, at = id;
+  if (flow()) { F?.load(); if (at === null) return draw(); }
   try {
     const j = await api(at === null ? "/api/topics" : "/api/topic?id=" + encodeURIComponent(at === UNFILED ? "" : at));
     if (n !== req || !on) return;
@@ -193,14 +210,14 @@ function pick(head, none, fn) {                           // choose a topic
 // ── where you are ──
 function go(to) {                                         // null: the list
   if (id === null) top = body.scrollTop;
-  older.delete(to); id = to; T = null; info = false; seen = 0; bad = ""; body._t = null;
+  older.delete(to); id = to; T = null; info = false; seen = 0; bad = ""; body._t = null; was = to === null || !flow() ? "" : F?.news(to) || "";
   ta.value = to === null ? "" : localStorage.getItem(draftKey()) || ""; draw();
   if (to === null) body.scrollTop = top; else if (!phone() && to !== UNFILED) ta.focus();
   copGrow(ta); load();
 }
 export function open(to = null) {
   const log = $("#coplog");
-  if (!on) { log._top = log.scrollTop; on = true; id = null; }
+  if (!on) { log._top = log.scrollTop; on = true; id = null; plain_ = false; }
   $("#cop").classList.add("tpon");
   if (phone()) { sheetIn(4); if (to !== null) sheetIn(5); }
   go(to);
@@ -224,13 +241,16 @@ export function back(any) {                               // one step; the phone
 const step = () => phone() && history.state?.m === (id === null ? 4 : 5) ? history.back() : back(true);
 
 el.addEventListener("click", async e => {
-  const b = e.target.closest("button"); if (!b) return;
+  const b = e.target.closest("button"); if (!b || b.closest(".flw")) return;
   const d = b.dataset;
   if (d.top !== undefined) { if (phone()) sheetIn(5); return go(d.top); }
   if (d.back !== undefined) return step();
   if (d.all !== undefined) { all = !all; return draw(); }
   if (d.fold) { d.fold === "done" ? done = !done : asks = !asks; return draw(); }
   if (d.info !== undefined) { info = !info; return draw(); }
+  if (d.flow !== undefined) { plain_ = false; return go(null); }
+  if (d.fl) { if (await F.mark(d.fl, id) && d.fl !== "focus" && id !== null) step(); return draw(); }
+  if (d.flowon !== undefined) { if (await op({op: "flow", on: !!d.flowon}, "Not changed")) { plain_ = false; poll(); } return; }
   if (d.send !== undefined) return send();
   if (d.move) return pick("Move to", id !== UNFILED, to => op({op: "move", msg: +d.move, id: to}, "Not moved"));
   if (d.pin !== undefined) return op({op: "pin", id, on: !!d.pin}, "Not changed");

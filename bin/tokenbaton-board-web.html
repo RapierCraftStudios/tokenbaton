@@ -5280,6 +5280,20 @@ document.addEventListener("click", e => {          // an update's line in the ch
   topicsJs(m => m.open(b.dataset.topgo));
 });
 const topicsJs = fn => TP.m ? fn(TP.m) : import("/page/topics.js" + (TP.n ? "?r=" + TP.n : "")).then(m => fn(TP.m = m), () => { TP.n++; toast("Topics didn't load. Press Topics to try again.", true); });
+// back after 3 h or more away (the server knows, from every device): the flow opens by itself, the chat one tap away. Asked when the
+// page loads, comes into view, or the mouse moves after 10 quiet minutes; never while something is being written or is open on top
+let backT = 0;
+function flowBack() {
+  if (document.hidden) return;
+  const q = Date.now() - backT; backT = Date.now();
+  if (q < 6e5 || POP || D.topics?.flow == null) return;
+  api("/api/topic", {op: "back"}).then(j => {
+    if (!j.away || mobId || DEC.sheet || $("#ov").innerHTML || document.activeElement?.value) return;
+    topicsJs(m => { COP.open || copToggle(true); m.open(); });
+  }, () => {});
+}
+document.addEventListener("visibilitychange", () => { backT = document.hidden ? 0 : backT; flowBack(); }); addEventListener("pointermove", flowBack, {passive: true});
+function flowBtn() { const n = D.topics?.flow, t = n == null ? "Topics" : n ? "Flow · " + n : "Flow", b = $("#coptopicsb"); if (b && b.textContent !== t) b.textContent = t; }
 function workspaceInit() {
   restoreQueue();
   displayDraft(draftFor());
@@ -5675,7 +5689,8 @@ function adopt(j, ch) {                         // the new state; ch: the sectio
     if (S) tabGc();
     if (!ch || [...ch].some(k => !SY_LIGHT.has(k))) { render(); if (!ch) pollDrawn = Date.now(); }
     if (!ch || [...ch].some(k => !SY_STAMP.has(k))) { copTasks(); asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); decDraw(); }
-    if (!ch || ["topics", "trackers", "asks", "decisions"].some(k => ch.has(k))) TP.m?.changed();
+    if (!ch || ["topics", "trackers", "asks", "decisions"].some(k => ch.has(k))) { TP.m?.changed(); flowBtn(); }
+    if (!backT) flowBack();
     if (AUTO.short !== !!j.topics?.short) { AUTO.short = !!j.topics?.short; if (AUTO.feed) copAutoSync(true, true); }
     if (AUTO.old !== oldV()) { AUTO.old = oldV(); copTasks(); statDraw(); }
     wsCheck(j.ws); copAutoCheck(j.copauto); dsCheck(j.dstore); skCheck(j.sketch); artCheck(j.arts); ghOpensCheck(j.ghts);    // stamps: each does nothing unless its own moved

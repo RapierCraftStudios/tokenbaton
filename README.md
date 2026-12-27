@@ -506,6 +506,18 @@ The tracker strip, task results and the asks ledger are hidden from the Status l
 second switch there brings them back. An item in Decisions links to its topic.
 Tests: `tests/topic-filing.py`, `tests/topics/e2e.sh` (1440 and 390 px, browsers on Legion).
 
+**The flow** shows the same topics by what they wait for, down the page in the order things happen: you, what has finished, what is
+running, then each release, date or other condition with the topics behind it. It is off; the switch is at the end of the Topics list.
+A topic is in it once work on it starts, it has a date, or you mention it in a second sitting. It never dims while it waits for
+something, dims after 48 h without news or a word from you, and leaves once it is finished and seen, or after 7 quiet days. It comes
+back when its wait ends, it breaks, or you mention it. What needs you never leaves by itself: after 7 days it asks, keep or drop.
+baton works all of that out at each look (`bin/topicflow.py`) from the trackers, the ledger and what the copilots say in a `topic`
+block: `"wait"` (you, another topic, a date, a reason) and `"news"`, for what is worth telling you; the rest only replaces its "now" line.
+Core focus is five topics at most. baton picks one you wrote about 4 times on 2 of your last 3 days here; a tap or a sentence
+("search is my main focus") overrules it, and it ends after 3 days here without touching it. Personal topics, or a whole copilot's,
+stay out. After 3 h or more without a sign of you on any device, the page opens on the flow, with the chat one tap away.
+The view is `bin/page/flow.js`, loaded when first shown. Tests: `tests/topic-flow.py`, `tests/flow/e2e.sh` (Chromium and WebKit, 1440 and 390 px).
+
 ## Caveats
 
 - The usage endpoint isn't a documented public API and may change; the status line
