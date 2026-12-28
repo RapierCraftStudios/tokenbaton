@@ -4632,8 +4632,10 @@ function decItemHTML(x, snoozed) {
     main = x.blocked || x.waiting ? "" : `<button class="btn pri" data-dec="approve" title="${x.failed ? "Try it again" : "Approve the copilot's proposal"}: ${esc(named(x.what || c.do))}">${x.failed ? "Send again" : "Approve"}</button>`;
   } else if (z === "choice") {                   // quoted from its final message: a tap on an option is your reply there
     const P = DEC.pick[x.id] || {}, on = P.i >= 0, n = (x.options || []).length;
-    body += `<div class="decc">${esc(decAt(x))} ended its turn with this choice for you.${x.here ? ' <span class="dechere">You are in this session: the copilot leaves it to you.</span>' : ""}</div>`
-      + (n ? `<div class="decol">${x.options.map(([k, l], i) => `<button class="decb${k && k === x.rec ? " rec" : ""}${P.i === i ? " tap" : ""}" data-dec="pick" data-o="${i}"${on ? " disabled" : ""}><span class="dbl">${k ? `<b>${esc(k)}</b>` : ""}<span>${esc(named(l))}${k && k === x.rec ? ` <span class="decrb">Recommended</span>` : ""}</span></span></button>`).join("")}</div>` : "")
+    body += (x.here ? `<div class="decc"><span class="dechere">You are in this session: the copilot leaves it to you.</span></div>` : "")
+      + (!n && x.text ? `<div class="decx dectx">${esc(named(x.text.join("\n")))}</div>` : "")      // its own words, when its options were not found
+      + (n ? `<div class="decol">${x.options.map(([k, l], i) => `<button class="decb${(k || l) === x.rec ? " rec" : ""}${P.i === i ? " tap" : ""}" data-dec="pick" data-o="${i}"${on ? " disabled" : ""}><span class="dbl">${k ? `<b>${esc(k)}</b>` : ""}<span>${esc(named(l))}${(k || l) === x.rec ? ` <span class="decrb">Recommended</span>` : ""}</span></span></button>`).join("")}</div>` : "")
+      + (x.say ? `<div class="decc" title="${esc(named(x.say))}">${esc(named(x.say))}</div>` : "")
       + (on || P.note ? `<div class="${on ? "decc" : "decblk"}" role="status">${on ? "Sending…" : esc(P.note)}</div>` : "");
     main = `<button class="btn${n ? "" : " pri"}" data-dec="go" title="Open that session to read it and answer">Open session</button>`;
   } else {

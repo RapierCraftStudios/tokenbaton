@@ -3,11 +3,11 @@
 
 1. the detector (bin/ownerchoice.py) on messages shaped like real ones (their names and numbers are made up: this repo is
    public), and on plain summaries that must not trigger it
-2. the real messages themselves, when this machine has them: ~/.cache/baton-owner-choice/real.jsonl, one
-   {"want": bool, "t": message, "options": n, "rec": key} a line (OWNERCHOICE_REAL names another file; never commit one)
+2. the real messages themselves, when this machine has them: ~/.cache/baton-owner-choice/real*.jsonl, one
+   {"want": bool, "t": message, "q": part of the question, "options": n, "rec": key} a line (OWNERCHOICE_REAL names another file; never commit one)
 3. the server: the item in the tray, the snapshot's line, the wake (at once, in quiet hours too), and what closes it
 No tmux, no copilot turn.   python3 tests/owner-choice.py"""
-import datetime, importlib.machinery, importlib.util, json, os, sys, tempfile, threading, time, types
+import datetime, glob, importlib.machinery, importlib.util, json, os, sys, tempfile, threading, time, types
 
 TMP = tempfile.mkdtemp(prefix="baton-ownerchoice-test-")
 os.environ["TOKENBATON_HOME"] = TMP                 # never the real state dir
@@ -68,14 +68,43 @@ YES = [  # (name, text, number of options, recommended key)
     ("options for the owner, one marked", "**Options for the owner:**\n1. **Upgrade plus fixes (recommended):** I correct the values.\n2. **Pin the old one:** quick, but unsupported.\n3. **Take it as it is:** not recommended.", 3, "1"),
     ("your options, bullets without letters", "**Your options:**\n- **\"compact now\"** (recommended): I free the space when the task ends.\n- **\"wait\"**: do nothing for now.", 2, None),
     ("decision needed, one of", "**Decision needed, one of:**\n- **A (recommended):** allow the passphrase too, under the same rules.\n- **B:** I skip the rehearsal.", 2, None),
-    ("a question with 'or'", "The fix is on the branch. Should I merge it now, or wait for the nightly run?", 0, ""),
-    ("do you want A or B?", "The beat grid snaps now. Do you want the 120 BPM or the 96 BPM version for the ad?", 0, ""),
+    ("a question with 'or'", "The fix is on the branch. Should I merge it now, or wait for the nightly run?", 2, ""),
+    ("do you want A or B?", "The beat grid snaps now. Do you want the 120 BPM or the 96 BPM version for the ad?", 2, ""),
     ("your call, one sentence", "I haven't restarted the workers. That's your call, since it drops the open jobs.", 0, ""),
     ("needs your decision", "Everything else is merged. #812 still needs your decision on the retry limit.", 0, ""),
-    ("decision for you, a heading over the question", "**Decision for you:**\nShould a first bill paid from the balance earn the bonus?", 0, ""),
+    ("decision for you, a heading over the question", "**Decision for you:**\nShould a first bill paid from the balance earn the bonus?", 2, ""),
     ("up to you", "Both versions pass the checks. Which one ships is up to you.", 0, ""),
     ("the options come first", "Three looks are on the review page:\n- **A:** walnut table.\n- **B:** black marble.\n- **C:** light oak.\n\nThe 4K render waits for your pick.", 3, ""),
 ]
+# shaped after real messages of 27 and 28 December 2026 (ledger a1101): (name, text, its question, its options, recommended, plain text)
+YN = ["Yes", "No"]
+SHAPES = [
+    ("the empty card: 'Your call:' in a numbered report, and no options", "1. **PR open:** #12 asks each new signup once, in a banner.\n2. **Tests:** the new tests passed. One unrelated test failed.\n3. **Your call:** nothing is merged or deployed, and the switch (`ASK_ENABLED`) is off; turning it on needs migration 68. While the question shows it hides the offer banner.",
+     "Your call: nothing is merged or deployed, and the switch (ASK_ENABLED) is off; turning it on needs migration 68.", [], "", 3),
+    ("a yes or no, with its recommendation", "**Your decision: can the page add one manual job to CI?** The page is built and switched off. I recommend yes; it doesn't approve publishing the package.", "Can the page add one manual job to CI?", YN, "Yes", 0),
+    ("a yes or no after a condition", "**Your decision:** once the tests pass, may I push the fix to #12, rerun the checks, and merge if it's green? It changes one line.", "Once the tests pass, may I push the fix to #12, rerun the checks, and merge if it's green?", YN, "", 0),
+    ("the bullets under a yes or no are no options", "**Your decision:** can I merge #12 into `develop`? Nothing goes live until the next release, and then:\n- **Alerts:** they stay on the old mailer.\n- **Bounces:** the longer block takes effect.\n\nThe full tests haven't run.", "Can I merge #12 into develop?", YN, "", 0),
+    ("nor are its numbered steps", "**Your decision: can I do one fix round?** I recommend yes:\n1. Fix #1 and #2 on the branch.\n2. One full CI run.\n3. If it's green, deploy.\n\nReply \"yes, fix round\" to go ahead.", "Can I do one fix round?", YN, "Yes", 0),
+    ("…unless one of them is the recommended choice", "**Your decision: do I merge now, without a backup?**\n\n1. **Merge now (my recommendation).** The last one is recent enough.\n2. **Run another backup first.** That takes 80 minutes.", "Do I merge now, without a backup?", ["Merge now. The last", "Run another"], "1", 0),
+    ("two questions at once get no Yes button", "**Your decision:** do you approve the cleanup and one more backup? If it commits, may I then start the switch-on?", "Do you approve the cleanup and one more backup?", [], "", 1),
+    ("a list of questions is no list of options", "5 of 8 lanes run.\n\n**Two decisions for you:**\n1. **Can #12 add the job?** I recommend yes.\n2. **Can I close #13?** #14 replaces it.\n\nThe next check is at 11:42.", "Two decisions for you:", [], "", 2),
+    ("…nor under a list item", "4. **Gap:** the handle is wrong.\n5. **Decisions for you:**\n   - **Merge #12?** I recommend yes.\n   - **Publish the benchmark?** I'd wait.\n   - **Approve the plan?** Posts are yours.", "Decisions for you:", [], "", 3),
+    ("things to do together are no options", "**Your decision: how to free disk space.** Before another backup, I recommend both of these:\n1. **Delete the 11:10 copy.** The newer one replaces it.\n2. **Free 1 GB more.** I can send a list.", "Your decision: how to free disk space.", [], "", 3),
+    ("an open question keeps its recommendation", "**One question for you:** how should the job send its requests? I recommend sending them directly from our servers.", "How should the job send its requests?", [], "", 0),
+    ("the same word starts both options", "**One choice for you, not urgent:** should the package's source live in our existing `sdks` repository, or in its own one? I'd use `sdks`.", "Should the package's source live in our existing sdks repository, or in its own one?", ["In our existing sdks repository", "In its own one"], "", 0),
+    ("'Want me to X or Y?'", "The sample is small. Want me to draft that message, or wait a day for bigger samples?", "Want me to draft that message, or wait a day for bigger samples?", ["Draft that message", "Wait a day for bigger samples"], "", 0),
+    ("A or B?", "**Your decision: A or B?** If you want A, I'll open the PR.", "Your decision: A or B?", ["A", "B"], "", 0),
+    ("options as 'Option 1', asked for below them", "- **Option 1: deploy now.** Live in an hour.\n- **Option 2: fix the check first.** That needs another run.\n\nI still recommend option 1, because it saves minutes.\n\n**Which one do you want, 1 or 2?** I won't rerun anything until you answer.", "Which one do you want, 1 or 2?", ["deploy now.", "fix the check"], "1", 0),
+    ("'1 (recommended):'", "**I still need your choice:**\n- **1 (recommended):** deploy now.\n- **2:** fix the check first.", "I still need your choice:", ["deploy now.", "fix the check"], "1", 0),
+    ("bullets without letters, one 'my pick'", "**Your decision: how should I free up memory?**\n- **Close the browser (my pick).** It holds 6 GB.\n- **Or lower the limit to 5 GB.** It has 8 GB free.", "How should I free up memory?", ["Close the browser. It", "Or lower"], "Close the browser. It holds 6 GB.", 0),
+    ("the question before a remark about a later decision", "**Can I open one lane for #7 now?** I recommend yes. Getting it live sooner would be a separate decision for you.", "Can I open one lane for #7 now?", YN, "Yes", 0),
+    ("a question that quotes a text", "**Decision for you:** the customer wouldn't buy. While it's off, should checkout say \"Plans are paid by card. Your balance stays\"? I'd add it, because it answers the question.", "While it's off, should checkout say \"Plans are paid by card. Your balance stays\"?", YN, "", 0),
+]
+for name, t, q, opts, rec, n in SHAPES:
+    c = oc.find(t) or {"q": "", "options": [], "rec": ""}
+    o = [x for _, x in c["options"]]
+    check("shape: " + name, c["q"].endswith(q) and len(o) == len(opts) and all(a.startswith(b) for a, b in zip(o, opts)) and c["rec"] == rec and len(c.get("text", [])) == n, c)
+    check("…its card is never empty", c["options"] or c.get("text") or c.get("say"), c)
 for name, t, n, rec in YES:
     c = oc.find(t)
     check("a choice: " + name, c and len(c["options"]) == n and (rec is None or c["rec"] == rec), c)
@@ -97,6 +126,14 @@ NO = {
     "a choice for later": "Raising it to 100% is your call after 24 h of results. It runs at 25% now.",
     "if you need to choose": "The page has a picker. If you need to choose a region, it remembers the last one.",
     "'or so'": "I have 70 pages left. Should I run the remaining 70 or so?",
+    "a choice that was recorded": "Your choice is recorded on both issues. All three are in the queue now.",
+    "none right now": "The test is still running.\n\n**Decisions for you:** none right now. The rest waits for tomorrow.",
+    "other people's decisions": "Each needs its author or a rebuild. Others are drafts, have failing checks or wait for an owner decision.",
+    "another session's decision": "Release 4 isn't live. The release session says the check expects two old phrases. It's waiting for your decision on the next step.",
+    "a step for later, nothing to do now": "What's left:\n1. **Fix:** the other session merges it.\n2. **Release:** it ships in the next one, which is your call.\n\nYou don't need to do anything until the release.",
+    "a label and nothing else": "The page is up.\n\nYour call:",
+    "a status line": "Waiting on you: the label on #12, the merge method and the disk clean-up.",
+    "a call letter": "Your call letter is for the April course. Resend it from your phone.",
     "an artifact line": "The report is up.\nBATON: ARTIFACT: /tmp/x/ | Your call: A or B",
     "still waiting on its own job": "Still waiting on the build. I'll report when it finishes.",
     "empty": "",
@@ -109,13 +146,14 @@ oc.find(("- a line of a long report, with (a) and (b) in it, or something: " * 3
 check("a very long message is read in well under a second", time.time() - t0 < 1.0, time.time() - t0)
 
 # ── 2. the real ones ──
-REAL = os.environ.get("OWNERCHOICE_REAL") or os.path.expanduser("~/.cache/baton-owner-choice/real.jsonl")
-if os.path.exists(REAL):
-    rows = [json.loads(l) for l in open(REAL) if l.strip()]
+REAL = os.environ.get("OWNERCHOICE_REAL") or os.path.expanduser("~/.cache/baton-owner-choice/real*.jsonl")
+if glob.glob(REAL):
+    rows = [json.loads(l) for f in sorted(glob.glob(REAL)) for l in open(f) if l.strip()]
     bad = []
     for r in rows:
         c = oc.find(r["t"])
-        if bool(c) != r["want"] or c and ("options" in r and len(c["options"]) != r["options"] or "rec" in r and c["rec"] != r["rec"]):
+        if bool(c) != r["want"] or c and ("options" in r and len(c["options"]) != r["options"] or "rec" in r and c["rec"] != r["rec"]
+                                       or r.get("q", "").lower() not in c["q"].lower() or not (c["options"] or c.get("text") or c.get("say"))):
             bad.append((r["want"], c and c["q"][:80], r["t"][-120:]))
     check(f"{len(rows)} real final messages ({sum(r['want'] for r in rows)} choices) read right", not bad, bad)
 else:
@@ -321,6 +359,7 @@ r = oc.reply
 check("a numbered option is typed as its number", r(["2", "Wait"]) == "2")
 check("…with its text once the session's last message no longer lists it", r(["2", "Wait"], False) == "(2) Wait")
 check("a lettered or plain option is typed as its text", r(["b", "Keep it"]) == "(b) Keep it" and r(["", "Blue"]) == "Blue")
+check("a yes is typed as Yes, and says to what once the last message is another one", r(["", "Yes"]) == "Yes" and r(["", "Yes"], False, "Can I merge #12?") == 'Yes, about your question "Can I merge #12?"')
 check("no option is typed as a command", all(r(["", t]) == "My choice: " + t for t in ("/clear it", "!rm -rf x", "# note", "@file")))
 OWNER, PEER = {"owner": True, "why": "test"}, {"owner": False, "pane": "%9", "why": "inside a session"}
 typed, fail = [], [None]
@@ -422,6 +461,22 @@ iid = tray()["%6"]["id"]
 say("eeeeeeee-6", rec("user", time.time() + 20, "<task-notification>x</task-notification>"), rec("assistant", time.time() + 30, "The job reported: all green."))
 tap(iid, 0)
 check("a number the last message doesn't list goes with its text", typed == [("%6", "(1) Ship now.")], typed)
+
+
+# no options in it: the tray gets its words, the copilot's line too, and another list under the same heading is another decision
+typed.clear()
+sess("%7", "abababab-7", label="signup question")
+TWO = "Two decisions for you:\n1. Can I close #12?\n2. How should the job run?"
+ended("%7", "1. Built.\n2. Tested.\n3. **Your call:** nothing is merged, and the switch is off.", time.time() - 4)
+x = tray()["%7"]
+check("no options: the item carries the message's last lines", not x["options"] and x["text"] == ["1. Built.", "2. Tested.", "3. Your call: nothing is merged, and the switch is off."], x)
+check("…and so does the copilot's line", "2. Tested. / 3. Your call: nothing is merged" in bw.choice_text(bw.ds().get(x["id"])["body"]), bw.choice_text(bw.ds().get(x["id"])["body"]))
+check("two lists of questions under one heading are two decisions", bw.choice_words(oc.find(TWO)) != bw.choice_words(oc.find(TWO.replace("#12", "#13"))) and bw.choice_words(oc.find(TWO)) == bw.choice_words(oc.find("Hello.\n\n" + TWO)))
+ended("%7", "**Your decision:** can I merge #12? I recommend yes, because the checks are green.", time.time() + 2)
+x = tray()["%7"]
+check("a yes or no: two options, the recommended one and why", [o[1] for o in x["options"]] == ["Yes", "No"] and x["rec"] == "Yes" and x["say"].startswith("I recommend yes, because"), x)
+tap(x["id"], 0)
+check("…a tap types Yes", typed == [("%7", "Yes")], typed)
 
 print(f"\n{'all passed' if not fails else str(fails) + ' FAILED'}")
 sys.exit(1 if fails else 0)

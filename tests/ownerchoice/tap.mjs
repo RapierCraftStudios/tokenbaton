@@ -53,6 +53,7 @@ try {
   say("it shows Sending at once", await until(`_log.some(x => x[1] === "sending" && /Sending/.test(x[2]))`, 3000), await ev(`_log.slice(0, 8)`));
   await shot(`tap-${W}-sending`);
   say("sent: it leaves the tray", await until(`!document.querySelector('${I}')`, 20000), await ev(status));
+  await until(`/^Sent to /.test(document.querySelector("#toast").innerText)`, 3000);      // a poll may take the item out just before the tap's own answer is back
   const L = await ev(`({log: _log.filter((x, i, a) => !i || x[1] !== a[i - 1][1]).slice(0, 8), toast: document.querySelector("#toast").innerText})`);
   say("the first frame after the press shows it pressed", ["pressed", "sending"].includes(L.log[0][1]) && L.log[0][0] < 250, L);
   say("it says what was sent", /^Sent to launch plan: /.test(L.toast), L.toast);

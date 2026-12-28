@@ -10227,7 +10227,9 @@ def choice_asked(pid, t):
 def choice_text(b, n=160):
     """a choice on one line: its question, its options, what the session recommends"""
     o = "; ".join((f"({k}) " if k else "- ") + ownerchoice.cut(t, n) for k, t in b.get("options") or [])
-    return ownerchoice.cut(b.get("q"), 300) + (f" {o}" if o else "") + (f" [the session recommends ({b['rec']})]" if b.get("rec") else "")
+    o = o or ownerchoice.cut(" / ".join(b.get("text") or []), 600)          # no options were found: what it says
+    return ownerchoice.cut(b.get("q"), 300) + (f" {o}" if o else "") + (f" [the session recommends ({b['rec']})]" if b.get("rec") else "") \
+        + (f" [it says: {ownerchoice.cut(b['say'], n)}]" if b.get("say") else "")
 
 
 def choices_pending():
@@ -10237,7 +10239,8 @@ def choices_pending():
 
 def choice_words(b):
     """what makes two choices of a session the same decision: the words of the question and its options"""
-    return re.sub(r"\W+", " ", " ".join([str(b.get("q") or "")] + [str(t) for _, t in b.get("options") or []])).strip().lower()
+    o = [str(t) for _, t in b.get("options") or []] or (b.get("text") or [] if str(b.get("q") or "").endswith((":", "you", "owner")) else [])      # 'Two decisions for you:' alone says nothing
+    return re.sub(r"\W+", " ", " ".join([str(b.get("q") or "")] + o)).strip().lower()
 
 
 def choice_open_at(x, t):
@@ -10452,7 +10455,7 @@ def choice_type(x, i):
         raise SendHold("an earlier reply still waits to go in there")
     path = transcript_path(b["sid"])                   # a bare number only to a message that lists it
     c = ownerchoice.find(choice_final(task_turns(path))[1]) if path else None
-    text = ownerchoice.reply(b["options"][i], bool(c) and choice_words(mask_obj(c)) == choice_words(b))
+    text = ownerchoice.reply(b["options"][i], bool(c) and choice_words(mask_obj(c)) == choice_words(b), b.get("q") or "")
     t0 = time.time()
     try:
         done = type_wait(pid, text, True, s=s, hold=True, expect={"sid": b["sid"]})
@@ -10918,7 +10921,7 @@ def _decisions_build(sessions_now, now):
         if pid not in live or pid in shelved:
             continue
         items.append({"id": x["id"], "kind": "choice", "t": x["raised_at"], "to": pid, "title": x["title"],
-                      "options": b.get("options", []), "rec": b.get("rec", ""), **({"here": True} if pid in here else {}),
+                      "options": b.get("options", []), "rec": b.get("rec", ""), **{k: b[k] for k in ("say", "text") if b.get(k)}, **({"here": True} if pid in here else {}),
                       "src": (meta.get(pid, {}).get("label") or live[pid].title or b.get("label") or pid)[:60],
                       **({"pcop": pk} if (pk := (pcop_for_pid(pid) or {}).get("key")) else {})})
     vis, later = [], []

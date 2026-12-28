@@ -191,4 +191,27 @@ for W, (text, opt, want) in TAPS.items() if os.environ.get("PAGE") != "0" else (
                 d[m[1]] = d.get(m[1], "") + m[2]
         for k, v in d.items():
             open(f"{shots}/{k}.png", "wb").write(base64.b64decode(v))
+# a message without options shows its own last lines, a yes or no its two buttons and the recommendation (owner 2026-12-28)
+CARDS = {"text": ("1. PR open: #12 asks each new signup once, in a dismissible dashboard banner.\n2. Tests: the new tests passed. One unrelated metrics test failed, and full CI has not run.\n3. **Your call:** nothing is merged, deployed or emailed, and the switch (`ASK_NEW_SIGNUPS_ONCE_ENABLED`) is off; turning it on needs a migration.", 0),
+         "yes": ("**Your decision: can the page add one manual publishing job to CI?** I recommend yes, because it only runs when someone starts it.", 2)}
+for kind, (text, n) in CARDS.items() if os.environ.get("PAGE") != "0" else ():
+    time.sleep(3)
+    open(f"{out}/reply-a", "w").write(text)
+    turn("a")
+    it = wait(lambda: [x for x in tray() if len(x["options"]) == n and (n or x.get("text"))], 60)
+    check(f"{kind}: the card is in the tray", it, tray())
+    ps = {W: subprocess.Popen([*run, "env", f"BATON_TEST_TOKEN={TOK}", "node", "tests/ownerchoice/card.mjs", base, str(W), kind], cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for W in (390, 1440)}
+    for W, p in ps.items():
+        log = p.communicate()[0].splitlines()
+        print("\n".join(l for l in log if not l.startswith("SHOTB64:")))
+        check(f"the {kind} card at {W} px", p.returncode == 0, p.returncode)
+        if shots:
+            import base64
+            d = {}
+            for l in log:
+                m = re.match(r"SHOTB64:([\w-]+):(\S+)", l)
+                if m:
+                    d[m[1]] = d.get(m[1], "") + m[2]
+            for k, v in d.items():
+                open(f"{shots}/{k}.png", "wb").write(base64.b64decode(v))
 sys.exit(1 if fails else 0)
