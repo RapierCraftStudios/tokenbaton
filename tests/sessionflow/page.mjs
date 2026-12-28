@@ -129,6 +129,8 @@ try {
   const n0 = await ev(`decLive().length`);
   check("round 3: the reply with an exit card for a dirty session arrived", await propose([{do: "exit", to: P[3]}], 1));
   check("blocked at proposal: its label reads '… · blocked: untracked files'", await until(`/ · blocked: untracked files/.test(${ltitle("exit")})`, 10000), await ev(ltitle("exit")));
+  check("blocked: not among what waits on you, only behind the fold", await until(`!!document.querySelector('#copdec [data-dec="rest"]')`, 15000) && await ev(`!${CARD("exit")}`), await text("exit"));
+  await ev(`document.querySelector('#copdec [data-dec="rest"]').click(), 1`);
   check("blocked: the tray shows the card with its reason", await until(`/blocked: untracked files/.test(${CARD("exit")}?.innerText || "")`, 15000), await text("exit"));
   check("blocked: the tray item is the server's (not this page's copy)", await until(`(() => { const m = ${IDX("exit", 0)}; const x = labItem(m[0], m[1]); return !!x && !x.local && x.blocked === "untracked files"; })()`, 15000));
   check("blocked: no Approve on it, Dismiss still there", await ev(`!${APPROVE("exit")} && !!${CARD("exit")}?.querySelector('[data-dec="dismiss"]')`), await text("exit"));

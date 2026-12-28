@@ -21,15 +21,15 @@ const copied = new Map(), boxes = new Set();             // run → {t: when its
 const clock = () => Date.now() / 1000 + skew;             // the server's: a phone's own clock may be off
 const day = t => new Date(t * 1000).toDateString(), at = t => ghm(t) + (day(t) === day(clock()) ? "" : day(t) === day(clock() + 86400) ? " tomorrow" : ", " + new Date(t * 1000).toLocaleDateString([], {day: "numeric", month: "short"}));
 const out = (url, text, cls = "", more = "") => `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-ghout${cls ? ` class="${cls}"` : ""}${more}>${text}</a>`;
-const HEAD = {blocked: "can't be approved here", comment: "needs your comment", review: "ready for your review", expired: "expired", approved: "approved, running", failed: "failed", done: "done"};
+const HEAD = {blocked: "can't be approved here", comment: "needs your comment", review: "ready for your review", expired: "expired"};
 
 const what = (k, v) => v ? `<dt>${k}</dt><dd>${v}</dd>` : "";
 function facts(c) {
-  const b = c.blast || {}, ends = c.end ? "" : c.said ? `your comment is good until ${at(c.said.expires)}` : c.expires ? at(c.expires) : c.comment ? "23 hours after you copy the comment" : "";
+  const b = c.blast || {}, ends = c.said ? `your comment is good until ${at(c.said.expires)}` : c.expires ? at(c.expires) : c.comment ? "23 hours after you copy the comment" : "";
   return `<div class="pw"><small>What the executor will do</small><p>${c.plan ? esc(c.plan) : c.state === "blocked" ? "Not known for certain." : "This run doesn't publish the executor's plan yet. It is in the run's summary on GitHub: read it there before you approve."}</p></div>`
     + (c.agent ? `<div class="pw ag"><small>The agent's own words, not checked</small><p>${esc(c.agent)}</p>${b.wrong ? `<p>If it goes wrong: ${esc(b.wrong)}</p>` : ""}</div>` : "")
-    + `<dl>${what("Issue", c.issue ? `#${c.issue}${c.title ? " " + esc(c.title) : ""}` : "")}${what("Size", esc(b.scale || ""))}${b.recoverable == null ? "" : what("Undo", b.recoverable ? esc(b.recovery || "possible") : "not possible")}${c.mode === "retry_rollback" ? what("Mode", "retries a rollback") : ""}${what("Expires", ends)}`
-    + `${c.action ? `<dt>Action</dt><dd class="m">${esc(c.action)}</dd>` : ""}${c.digest ? `<dt>Digest</dt><dd class="m">${esc(c.digest)}</dd>` : ""}<dt>Run</dt><dd class="m">${esc(c.id)}</dd></dl>`;
+    + `<dl>${what("Repo", esc(c.repo))}${what("Issue", c.issue ? `#${c.issue}${c.title ? " " + esc(c.title) : ""}` : "")}${what("Size", esc(b.scale || ""))}${b.recoverable == null ? "" : what("Undo", b.recoverable ? esc(b.recovery || "possible") : "not possible")}${c.mode === "retry_rollback" ? what("Mode", "retries a rollback") : ""}${what("Expires", ends)}`
+    + `<dt>Action</dt><dd class="m">${esc(c.action || "not known for certain")}</dd>${c.digest ? `<dt>Digest</dt><dd class="m">${esc(c.digest)}</dd>` : ""}<dt>Run</dt><dd class="m">${esc(c.id)}</dd></dl>`;
 }
 const slips = c => (c.bad || []).map(x => `<p class="bad">Your comment${x.t ? " of " + at(x.t) : ""} doesn't count: ${esc(x.why)}. ${out(x.url, `See it on #${x.n}`)}</p>`).join("");
 function steps(c) {
@@ -43,16 +43,14 @@ function steps(c) {
     + `</li><li class="no">2. Approve the run. Its link comes here once your comment is on ${n} and valid.</li></ol>`;
 }
 function card(c) {
-  const over = c.state === "done" || c.state === "failed", head = `<div class="pt"><b>Production approval${c.issue ? `, #${c.issue}` : ""}</b><span>${HEAD[c.state] || ""}${over ? " " + at(c.end) : c.state === "approved" ? "" : `, waiting since ${at(c.since)}`}</span></div>`;
-  if (over || c.state === "approved") return `<div class="pra off" data-run="${c.id}">${head}<p class="ps">${esc(c.note || (over ? "The executor finished and checked it." : "The executor is working on it."))} ${out(c.run, "Open the run")}</p></div>`;
-  if (c.state === "blocked") return `<div class="pra" data-run="${c.id}">${head}<div class="pw"><small>Why there is no button</small><ul>${c.why.map(w => `<li>${esc(w)}</li>`).join("")}</ul></div>${facts(c)}</div>`;
+  const head = `<div class="pt"><b>Production approval${c.issue ? `, #${c.issue}` : ""}</b><span>${HEAD[c.state] || ""}, waiting since ${at(c.since)}</span></div>`;
+  if (c.state === "blocked") return `<div class="pra" data-run="${c.id}">${head}<div class="pw"><small>Why there is no button</small><ul>${c.why.map(w => `<li>${esc(w)}</li>`).join("")}</ul><p>GitHub still holds this run for you. If you don't want it, cancel run ${esc(c.id)} there.</p></div>${facts(c)}</div>`;
   return `<div class="pra" data-run="${c.id}">${head}${facts(c)}${c.state === "expired" && !c.comment ? `<ol><li>The time to approve it has passed. It needs a new run.</li></ol>` : steps(c)}</div>`;
 }
 
-const older = L => L.length ? `<p class="pra off ps">${L.length === 1 ? "One older run still waits" : `${L.length} older runs still wait`} on GitHub, the oldest since ${at(Math.min(...L.map(c => c.since)))}. Too old to approve from here.</p>` : "";
 function paint(e) {
   const h = !V ? `<div class="pra off"><p class="ps">${bad ? `The production approval didn't load: ${esc(bad)}. Trying again.` : "Loading the production approval…"}</p></div>`
-    : V.cards.filter(c => c.state !== "old").map(card).join("") + older(V.cards.filter(c => c.state === "old")) + (V.err && V.cards.length ? `<p class="pra off ps">GitHub didn't answer just now: ${esc(V.err)}</p>` : "");
+    : V.cards.map(card).join("") + (V.err && V.cards.length ? `<p class="pra off ps">GitHub didn't answer just now: ${esc(V.err)}</p>` : "");
   if (e._h === h || e.contains(document.activeElement) && document.activeElement.matches("textarea")) return;
   const on = e.contains(document.activeElement) && document.activeElement.getAttribute("href");
   e._h = h; e.innerHTML = h;
@@ -63,6 +61,7 @@ async function load() {
   if (busy) return; busy = true; clearTimeout(timer);
   try { V = await api("/api/prodact"); skew = V.now - Date.now() / 1000; bad = ""; } catch (e) { bad = e.message; }
   busy = false; boxes.forEach(paint);
+  if (V && V.cards.length !== prodN()) poll();              // the count over the cards is the page's: bring it up at once
   timer = setTimeout(() => shown() && load(), 5000);
 }
 document.addEventListener("visibilitychange", () => shown() && load());      // back from GitHub

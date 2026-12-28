@@ -2354,7 +2354,7 @@ function dsGo(ref) {             // a chip: open the item in Decisions while it 
   const x = DS.refs.get(ref); if (!x) return;
   const tid = x.kind === "ask" ? "q:" + x.ref : x.id, d = decItems().find(y => y.id === tid);
   if (!d || x.status !== "pending") { toast(`${x.kind === "prompt" ? "prompt " + named(x.session) : named(x.title || x.id)}: ${named(x.line)}`); return; }
-  DEC.hl = {id: d.id, until: Date.now() + 1600};
+  DEC.hl = {id: d.id, until: Date.now() + 1600}; DEC.rest ||= decRest(d);
   if (narrow()) decSheet(true); else { WAIT.open = true; localStorage.setItem("baton.waitopen", "true"); }
   DEC.v++; decDraw(); copWaitSync();
   const el = $(`${narrow() ? "#decsheetb" : "#copdec"} .deci[data-id="${CSS.escape(d.id)}"]`);
@@ -4109,7 +4109,7 @@ function labGo(k) {
   const [mi, ci] = k.split(":").map(Number), it = COP.items?.[mi], c = it?.acts?.[ci]; if (!c) return;
   const x = labItem(mi, ci);
   if (!x || x.retired) { const L = labInfo(c, mi, it, labS()); toast(`${L.head}: ${L.due ? "about to run" : L.st}. Nothing waits on you here`); return; }
-  DEC.from = k; DEC.hl = {id: x.id, until: Date.now() + 1600};
+  DEC.from = k; DEC.hl = {id: x.id, until: Date.now() + 1600}; DEC.rest ||= decRest(x);
   if (narrow()) decSheet(true); else { WAIT.open = true; localStorage.setItem("baton.waitopen", "true"); }
   DEC.v++; decDraw(); copWaitSync();
   const el = $(`${narrow() ? "#decsheetb" : "#copdec"} .deci[data-id="${CSS.escape(x.id)}"]`); if (!el) return;
@@ -4550,14 +4550,15 @@ function decChatDone(x) {
   return x.kind === "question" && !!COP.qst[x.q + "@" + x.t];
 }
 const decAt = x => { const s = byId(x.to); return named(s?.label || s?.title || x.src || x.to); };
-const decLive = () => decItems().filter(x => !x.retired && !x.blocked && !x.waiting);     // a blocked card, or an approved one waiting for its session, waits on nobody
+const decRest = x => !!(x.retired || x.blocked || x.waiting);     // a blocked card, or an approved one waiting for its session, waits on nobody: behind a fold, never among what is counted
+const decLive = () => decItems().filter(x => !decRest(x));
 // a session's prompt as what it would do: "Bash command: X. Do you want to proceed?" reads "Run X?"
 const decAsk = x => { const q = String(x.question || x.title || ""), m = q.match(/^Bash command: (.*?)\.? Do you want to proceed\?$/); return named(m ? `Run ${m[1]}?` : x.title || q); };
 // the next thing waiting on you, in one line: a session's prompt first, then questions, then approvals
 function decNext(L = decLive()) {
-  if (prodN()) return D.prod.t;
+  if (D.prod?.go) return D.prod.t;
   const o = {session: 0, choice: 0, question: 1, approval: 2}, x = L.slice().sort((a, b) => o[a.kind] - o[b.kind] || b.t - a.t)[0];
-  if (!x) return "";
+  if (!x) return prodN() ? D.prod.t : "";
   if (x.kind === "session") return `${named(x.src || x.to)}: ${x.about ? String(x.about).split("\n")[0] : decAsk(x).replace(/^Run /, "run ")}`;
   if (x.kind === "question") return named(x.title);
   if (x.kind === "choice") return `${named(x.src || x.to)}: ${named(x.title)}`;
@@ -4645,15 +4646,16 @@ function decItemHTML(x, snoozed) {
 const DEC_G = [["session", "Sessions needing you"], ["choice", "Choices sessions put to you"], ["question", "Questions"], ["approval", "Approvals"]];
 const decRecN = items => items.filter(x => !x.retired && !DEC.edit.has(x.id) && (x.kind === "approval" && x.batch && !x.blocked && !x.waiting && !x.failed) || (x.kind === "question" && askRec(x) >= 0)).length;
 function decHTML(mode) {
-  const items = decItems(), later = (decD().later || []).filter(x => !DEC.ung.has(x.id)), cop = mode === "cop", nr = decRecN(items);
-  const prod = D.prod?.v ? `<div data-prod></div>` : "";
-  if (cop && !items.length && !later.length) return prod;
+  const every = decItems(), items = every.filter(x => !decRest(x)), rest = every.filter(decRest), later = (decD().later || []).filter(x => !DEC.ung.has(x.id)), cop = mode === "cop", nr = decRecN(items);
+  const prod = prodN() ? `<div data-prod></div>` : "";
+  if (cop && !every.length && !later.length) return prod;
   const all = nr ? `<button class="btn pri" data-dec="all" title="Approve every proposal that can run in one go and answer every question with its recommended option">Approve all recommended · ${nr}</button>` : "";
-  const live = items.filter(x => !x.retired && !x.blocked && !x.waiting).length + prodN();
+  const live = items.length + prodN();
   let h = `<div class="cth trbar dech">${cop ? "" : `<b>Decisions</b><span class="small">${live ? live + " waiting" : "none waiting"}</span>`}<span class="sp"></span>${all}</div>` + prod;
   h += !items.length ? prod ? "" : `<div class="decempty">Nothing is waiting on you.</div>`
     : DEC_G.map(([k, t]) => { const L = items.filter(x => x.kind === k); return L.length ? `<div class="decg" data-kind="${k}">${L.map(x => decItemHTML(x)).join("")}</div>` : ""; }).join("");
   if (later.length) h += `<div class="declater"><button class="lnk" data-dec="later" title="Snoozed items come back by themselves">${DEC.later ? "hide" : "show"} snoozed · ${later.length}</button></div>` + (DEC.later ? later.map(x => decItemHTML(x, true)).join("") : "");
+  if (rest.length) h += `<div class="declater"><button class="lnk" data-dec="rest" title="Blocked, waiting for a session, or taken back: nothing for you to do now">${DEC.rest ? "hide" : "show"} what doesn't need you now · ${rest.length}</button></div>` + (DEC.rest ? rest.map(x => decItemHTML(x)).join("") : "");
   return h;
 }
 // a press on a tray button counts even if the tray changes under it: a tray isn't redrawn between press and click (the click
@@ -4884,7 +4886,7 @@ document.addEventListener("click", e => {
   const act = b.dataset.dec, row = b.closest(".deci"), x = row && decFind(row.dataset.id);
   if (act === "close") return decSheet(false);
   if (act === "fold") { if (narrow()) return; WAIT.open = !WAIT.open; localStorage.setItem("baton.waitopen", JSON.stringify(WAIT.open)); DEC.v++; return decDraw(); }
-  if (act === "later") { DEC.later = !DEC.later; DEC.v++; return decDraw(); }
+  if (act === "later" || act === "rest") { DEC[act] = !DEC[act]; DEC.v++; return decDraw(); }
   const late = DEC.clicked?.late && DEC.clicked.sig;
   if (act === "all") return decApproveAll(late);
   if (act === "x" && x) { DEC.x.has(x.id) ? DEC.x.delete(x.id) : DEC.x.add(x.id); return; }        // the <details> toggles itself
@@ -4997,12 +4999,12 @@ function statMeta() {
 function statDraw() { if (!statOpen()) return; asksDraw(); trackDraw(); goalsDraw(); watchesDraw(); copTasks(); }
 function foldMeta() {          // what the phone's two targets and the desktop's two bars count
   const it = decLive();
-  return {dec: {n: it.length + prodN(), hot: prodN() > 0 || it.some(x => x.kind === "session" || x.kind === "question")}, stat: statMeta()};
+  return {dec: {n: it.length + prodN(), hot: D.prod?.go > 0 || it.some(x => x.kind === "session" || x.kind === "question")}, stat: statMeta()};
 }
 function copWaitSync() {       // desktop: the "waiting on you" bar and the status line (writes only what changed)
   const w = $("#copwait"), s = $("#copstat"); if (!w || !COP.open) return;
   const M = foldMeta(), n = M.dec.n, later = (decD().later || []).length, retired = decItems().length - n + prodN(), S = M.stat;
-  w.classList.toggle("hidden", !n && !later && !retired && !D.prod?.v); w.classList.toggle("open", WAIT.open);
+  w.classList.toggle("hidden", !n && !later && !retired); w.classList.toggle("open", WAIT.open);
   const wh = `<b>Waiting on you</b><span class="cn${n ? " need" : ""}">${n}</span><span class="cwn">${esc(n ? decNext() : "nothing right now" + (later ? `, ${later} snoozed` : ""))}</span>${CI.chev}`;
   const wb = $(".cwbar", w); if (wb._h !== wh) { wb._h = wh; wb.innerHTML = wh; }
   const any = S.asks || S.trk || S.tasks || S.goals || S.watches;

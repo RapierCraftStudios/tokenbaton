@@ -58,6 +58,7 @@ async function run(dev, phone) {
   if (phone) await ev(`decSheet(true), 1`); else await ev(`WAIT.open = true, DEC.v++, decDraw(), 1`);
   await sleep(300);
   const sheet = phone ? "#decsheetb" : "#copdec";
+  await ev(`DEC.rest = true, DEC.v++, decDraw(), 1`);
   check(pre + "the tray draws the old one struck, with no Approve button", await until(`(e => e && e.classList.contains("retired") && !e.querySelector('[data-dec="approve"]') && /replaced by/.test(e.textContent))(document.querySelector(${Q(`${sheet} .deci[data-id="${old?.id}"]`)}))`, 5000, 100));
   check(pre + "the new one says 'replaces' and what changed", await ev(`(e => !!e && /replaces ${old?.id}/.test(e.textContent) && /v1/.test(e.textContent) && /v2/.test(e.textContent))(document.querySelector(${Q(`${sheet} .deci[data-id="${nw?.id}"]`)}))`));
   await shot(`${dev}-superseded`);

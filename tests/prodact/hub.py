@@ -89,6 +89,8 @@ class Hub:
         flat = sorted((c for L in self.comments.values() for c in L), key=lambda c: c["created_at"], reverse=True)
         base = f"{R}/actions/runs/{RUN}"
         return {**self.d, f"{R}/actions/workflows/production-action.yml/runs": {"workflow_runs": [self.run]}, base: self.run, base + "/jobs": {"jobs": self.jobs},
+                f"{R}/check-runs/3/annotations": [{"annotation_level": "warning", "message": "Node.js 20 is deprecated"}, {"annotation_level": "failure", "message": "Process completed with exit code 1."},
+                                                  {"annotation_level": "failure", "message": f"PreconditionsFailedError: Preconditions failed for action {ACTION[:20]}***{ACTION[23:]}: ['fresh_backup_within']"}],
                 base + "/artifacts": {"artifacts": self.arts}, base + "/pending_deployments": self.pend, f"{R}/issues/comments": flat,
                 **{f"{R}/issues/{n}/comments": L for n, L in self.comments.items()}}
 
@@ -130,6 +132,11 @@ def scene(state, now=None):
         h.end()
     if state == "failed":
         h.end("failure", execute="failure")
+    if state in ("old", "olddry"):                          # left waiting for two weeks; main pins another executor by now
+        h.run["created_at"], h.jobs[1]["started_at"] = iso(n - 14 * 86400), iso(n - 14 * 86400 + 60)
+        h.run["referenced_workflows"][0]["sha"] = "d" * 40
+        if state == "olddry":
+            h.d[f"{R}/actions/jobs/1/logs"] = log(dry="true")
     if state == "none":
         h.run["status"], h.jobs = "completed", h.jobs[:1]
         h.run["conclusion"] = "cancelled"
@@ -145,6 +152,8 @@ if __name__ == "__main__":                                  # recorded replies, 
         paged = re.search(r"/(jobs|artifacts)$|/issues/\d+/comments$", path)
         full = path + ("?per_page=100&page=1" if paged else next((x for k, x in q.items() if path.endswith(k)), ""))
         new[full] = {"status": 200, "body": v if isinstance(v, str) else json.dumps(v)}
+    lst = f"{R}/actions/workflows/production-action.yml/runs"
+    new[lst + "?status=waiting&per_page=100"] = {"status": 200, "body": json.dumps({"workflow_runs": [h.run] if h.run["status"] == "waiting" else []})}
     for i, z in h.zips.items():
         new[f"{R}/actions/artifacts/{i}/zip"] = {"status": 200, "b64": base64.b64encode(z).decode()}
     for path, v in new.items():

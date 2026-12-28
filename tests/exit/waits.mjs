@@ -19,6 +19,7 @@ try {
   await ev(`(WAIT.open = true), localStorage.setItem("baton.waitopen", "true"), copToggle(true), 1`);
   check("the stand-ins read as waiting on their own job", await until(`${Q(P)}.every(p => byId(p)?.state === "job")`, 25000), await ev(`D.sessions.map(s => [s.id, s.state])`));
 
+  await ev(`DEC.rest = true, 1`);                            // approved and waiting: it needs nothing from you, so it is behind the fold
   const D = "#copdec", n0 = await ev(`decLive().length`);
   check("desktop: the card arrives", await propose(P[0]));
   await until(`!!${el(D, P[0])}`, 8000);
@@ -49,7 +50,7 @@ try {
   await propose(P[1]); await propose(P[3]);
   await b.viewport(390, 844, true); await b.goto();
   await until(`!!document.querySelector("#decbtn")`, 15000);
-  await ev(`decSheet(true), 1`);
+  await ev(`DEC.rest = true, decSheet(true), 1`);
   const S = "#decsheetb";
   await until(`!!${el(S, P[1])} && !!${el(S, P[3])}`, 10000);
   t = await text(S, P[1]);

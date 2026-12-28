@@ -19064,7 +19064,8 @@ def flow_build(now=None):
 def flow_stamp():
     """in /api/sessions while the flow is on: how many topics and tasks have something the owner hasn't seen"""
     try:
-        return {"flow": sum(1 for x in (lambda v: v["topics"] + v["tasks"])(flow_build()) if x["new"] and x["st"] in ("live", "done"))} if TOPICS.pref("flow") else {}
+        return {"flow": sum(1 for x in (lambda v: v["topics"] + v["tasks"])(flow_build()) if x["new"] and x["st"] in ("live", "done")),
+                "bad": [[r["id"], r["done"]] for r in PRODACT.failed()]} if TOPICS.pref("flow") else {}
     except Exception as ex:                        # noqa: BLE001 — the page's state never waits on it
         print("flow:", repr(ex), file=sys.stderr, flush=True)
         return {"flow": 0}
@@ -19073,7 +19074,7 @@ def flow_stamp():
 def flow_public():
     """GET /api/flow: the flow, how long the owner was away, and which copilots are in it"""
     out = set(TOPICS.pref("flow_out") or [])
-    return {**flow_build(), "now": time.time(), "away": json_ro(HERE_F, {}).get("away") or [0, 0],
+    return {**flow_build(), "runs": PRODACT.failed(), "now": time.time(), "away": json_ro(HERE_F, {}).get("away") or [0, 0],
             "cops": [{"key": c["key"], "in": c["key"] not in out} for c in pcop_public()]}
 
 

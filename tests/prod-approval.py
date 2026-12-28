@@ -115,7 +115,8 @@ h = H().artifact(G.approval(N, dry_run=True)); h.d[f"{G.R}/actions/jobs/1/logs"]
 refused("dry run", h, "dry run")
 h = H(); h.d[f"{G.R}/actions/jobs/1/logs"] = G.log(dry="true")
 refused("dry run, no approval.json", h, "dry run")
-ok(look(h)[1].stamp()["n"] == 0, "…and it doesn't count as waiting for you")
+s = look(h)[1].stamp()
+ok((s["n"], s["go"]) == (1, 0), "…GitHub holds it for the owner, so it is a card and counts as one, not as one to approve", s)
 h = H(); h.run["head_branch"] = "feature/x"
 refused("wrong branch", h, "branch feature/x, not main")
 h = H(); h.run["path"] = P.FLOW + "@refs/heads/x"
@@ -180,8 +181,9 @@ refused("two of them", H().artifact().artifact(), "more than one")
 refused("one from another run", H().artifact(workflow_run={"id": 1}), "refused")
 
 # ── what becomes of it ──
-for name, how, state, word in [("approved", dict(conclusion=None, execute=None), "approved", ""), ("done", {}, "done", ""), ("the executor failed", dict(conclusion="failure", execute="failure"), "failed", "Execute production action"),
-                               ("rejected", dict(conclusion="failure", review="failure"), "failed", "Nothing ran"), ("cancelled while waiting", dict(conclusion="cancelled", review="cancelled"), "failed", "cancelled before"),
+GONE = {"n": 0, "go": 0, "t": "", "v": ""}
+for name, how, state, word in [("approved", dict(conclusion=None, execute=None), "approved", ""), ("done", {}, "done", ""), ("the executor failed", dict(conclusion="failure", execute="failure"), "failed", "fresh_backup_within"),
+                               ("rejected", dict(conclusion="failure", review="failure"), "failed", "nothing ran"), ("cancelled while waiting", dict(conclusion="cancelled", review="cancelled"), "failed", ""),
                                ("the run is green but nothing was executed", dict(execute="skipped"), "failed", "ended as success")]:
     for kind in ("comment", "review"):
         h = H().artifact() if kind == "review" else H()
@@ -189,9 +191,24 @@ for name, how, state, word in [("approved", dict(conclusion=None, execute=None),
         _, b = look(h)
         h.end(**how)
         c, _ = look(h, b, 130)
-        ok(c["state"] == state and bare(c) and word in c.get("note", ""), f"{name} ({kind}): {state}, no approval link", c)
+        f = b.failed()
+        ok(c is None and b.stamp() == GONE and b._cards[G.RUN]["state"] == state, f"{name} ({kind}): its card is gone at once, and the count with it", (c, b.stamp()))
+        ok(not word and not f or word and len(f) == 1 and word in f[0]["fail"] and (f[0]["repo"], f[0]["action"], f[0]["issue"], f[0]["id"]) == (P.REPO, G.ACTION, G.ISSUE, G.RUN),
+           "…" + (f"the flow says it failed: {word}" if word else "and nothing of it in the flow"), f)
 _, b = look(h, b, 130 + 86400 + 60)
-ok(not b.public()["cards"] and b.stamp() == {"n": 0, "t": "", "v": ""}, "a day later it is gone")
+ok(not b.public()["cards"] and not b.failed() and not b._cards, "a day later it is gone")
+h = H(); h.end("failure", execute="failure")
+f = look(h)[1].failed()
+ok(len(f) == 1 and (f[0]["action"], f[0]["issue"], f[0]["what"], f[0]["fail"]) == (G.ACTION, G.ISSUE, "Raise the example switch to 100%", "Preconditions failed: fresh_backup_within"),
+   "failed before baton started: the same line, with the executor's own error", f)
+h.d[f"{G.R}/actions/jobs/1/logs"] = G.log(action=G.ACTION.replace("4222", "4***"))
+ok(look(h)[1].failed()[0]["action"] == G.ACTION.replace("4222", "4***"), "…GitHub blanked digits of its action: shown as GitHub shows it")
+h.d[f"{G.R}/actions/jobs/1/logs"] = None
+f = look(h)[1].failed()
+ok(len(f) == 1 and not f[0]["action"] and f[0]["id"] == G.RUN and f[0]["fail"], "…and with its log gone it still says which run, and why", f)
+h = H(); _, b = look(h); h.end("failure", execute="failure"); look(h, b, 130)
+b._cards[7009] = {**b._cards[G.RUN], "id": 7009, "state": "done", "end": b._cards[G.RUN]["end"] + 500}
+ok([x["done"] for x in b.failed()] == [b._cards[7009]["end"]], "the same plan finished in a later run: said on the line", b.failed())
 h = H(); h.say(G.mark(N)); _, b = look(h); h.end("failure", execute="failure"); look(h, b, 130)
 h.run = dict(h.run, id=7003, status="waiting", conclusion=None); h.jobs = H().jobs
 R3 = h.replies
@@ -200,7 +217,22 @@ c = next(c for c in (look(h, b, 200), b.public()["cards"])[1] if c["id"] == 7003
 ok(c["state"] == "comment" and "already used" in c["bad"][0]["why"], "a comment that went with an earlier run isn't taken again", c)
 h = H(); h.run["created_at"] = G.iso(N - 20 * 86400)
 c, b = look(h)
-ok(c["state"] == "old" and bare(c) and b.stamp()["n"] == 0 and len(h.calls) == 1, "a run left waiting for weeks: counted, not offered, and not asked about", (c, h.calls))
+ok(c["state"] == "comment" and b.stamp()["n"] == 1, "a run left waiting for weeks is a card like any other", c)
+h = G.scene("old", N)
+c, b = look(h)
+ok(bare(c) and c["state"] == "blocked" and (c["repo"], c["action"], c["issue"], c["id"]) == (P.REPO, G.ACTION, G.ISSUE, G.RUN) and (b.stamp()["n"], b.stamp()["go"]) == (1, 0),
+   "…also when it can't be approved any more: repository, action, issue and run, and why", c)
+k = len(h.calls)
+for s in range(5, 3600, 5):
+    look(h, b, s)
+ok(len(h.calls) - k <= 100 and "hasn't answered" not in str(b.public()), f"…which is asked about rarely ({len(h.calls) - k} calls an hour)", b.public())
+h.end("cancelled", review="cancelled")
+ok(look(h, b, 3700)[0] is None and not b.failed(), "…cancelled on GitHub: gone within the minute", b.public())
+h = G.scene("old", N); top = h.replies
+h.replies = lambda: {k: ({"workflow_runs": []} if k.endswith("production-action.yml/runs") and "status=waiting" not in h.calls[-1] else v) for k, v in top().items()}
+c, b = look(h)
+ok(c and c["id"] == G.RUN, "…pushed off GitHub's list by newer runs, and baton restarted: still found", c)
+ok(look(h, b, 130)[0] and look(h, b, 260)[0], "…and kept")
 ok(look(G.scene("none", N))[0] is None, "a run that never reached its approval has no card")
 h = H(); h.run["head_branch"] = "x"; h.end()
 ok(look(h)[0] is None, "a finished look-alike never shows as done")

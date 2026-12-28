@@ -28,6 +28,7 @@ css.textContent = `
 .flw :is(.fh.new h3,.tp.new b)::before{content:"";display:inline-block;width:6px;height:6px;margin:0 7px 2px 0;border-radius:50%;background:var(--text)} .flw .tp.fq{border-style:dashed;background:none} #coptopics .flw .tp small.ck{color:var(--text);border-bottom:1px solid var(--text2)}
 .flw .ask{display:flex;gap:6px;align-items:center;margin:0 0 7px} .flw .ask span{flex:1;min-width:0;color:var(--text2);font-size:12px;overflow-wrap:anywhere}
 .flw .fold{display:flex;gap:8px;width:100%;min-height:34px;align-items:center;padding:4px 12px;border:0;border-top:1px solid var(--line);background:none;color:var(--text2);text-align:left} .flw .fold:hover{background:var(--hover)} .flw .fold span{margin-left:auto;color:var(--soft)}
+.flw a.bt{display:inline-flex;align-items:center;text-decoration:none}
 .flw .in{padding:4px 12px 10px} .flw .in .tp::before{display:none} .flw .hit{padding:8px 12px;border-bottom:1px solid var(--line);overflow-wrap:anywhere} .flw .hit p{margin-bottom:4px}
 .flw .fb{flex:none;display:flex;gap:6px;padding:8px;border-top:1px solid var(--line2)} .flw input{flex:1;min-width:0;min-height:32px;padding:0 9px;border:1px solid var(--line2);border-radius:0;background:var(--field);color:var(--text)} .flw input::placeholder{color:var(--soft)}
 .flw{container-type:inline-size} .flw .cols{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));align-items:start;gap:0 12px} .flw .cols .line{padding-bottom:0}
@@ -55,20 +56,28 @@ const order = (a, b) => b.need - a.need || b.foc - a.foc || b.new - a.new || !!a
 const NOW = {you: ["You", "only you can do these", "fy"], done: ["Finished", "since you looked", "fnow"], wait: ["Waiting", "each for its own thing", "fnow"], run: ["Running", "nothing needed", "fnow"]};
 const groups = () => V.order.map(k => ({...(NOW[k] ? {k, title: NOW[k][0], sub: NOW[k][1], c: NOW[k][2]} : G(k)), xs: V.topics.filter(t => t.at === k).sort(order)})).filter(g => g.xs.length);
 const when = g => g.failed ? "failed" : g.sub || (g.kind === "topic" ? g.t && !g.guess ? "about " + at(g.t) : "no time yet" : g.kind === "time" ? "" : "no date");
-const keep = t => (!only || t.new || t.need) && !(edit && t.ask);            // core focus is for topics
+const keep = t => (!only || t.new || t.need) && !(edit && (t.ask || t.run));            // core focus is for topics
 const who = w => w === "main copilot" ? "Main" : String(w || "").replace(/ copilot$/, "");
 function task(t) {                                        // something you asked for that has no topic
   const op = opened.has(t.id), s = t.need ? "" : t.st === "done" ? "done " + at(t.since) : t.until && t.at === "wait" ? "until " + plain(t.until) : t.wait ? "waiting" : "running";
   return `<button class="tp ${t.small && !op ? "fsm" : ""} ${op ? "fop" : ""} ${t.new ? "new" : ""}" data-id="${esc(t.id)}" aria-expanded="${op}"><b>${esc(plain(t.title))}</b><small>${esc((op ? [s] : [/^(running|waiting)$/.test(s) ? "" : s, who(t.who)]).filter(Boolean).join(" · "))}</small>${t.line && (op || !t.small) ? `<p>${esc(plain(t.line))}</p>` : ""}${op ? `<p>You asked ${esc(at(t.asked))}. ${t.st === "done" ? "It was with" : "It is with"} ${esc(who(t.who))}${t.until ? `, waiting for: ${esc(plain(t.until))}` : ""}.</p>` : ""}</button>`;
 }
+// a production run that failed (bin/prodact.py): what failed where, and why. Pressed, it says which run, with the way there
+const cut = s => s.length > 70 ? s.slice(0, 69).trimEnd() + "…" : s;
+function ranBad(t) {
+  const r = t.run, op = opened.has(t.id);
+  return `<button class="tp fsm fop" data-id="${esc(t.id)}" aria-expanded="${op}"><b>${esc(r.repo.split("/")[1])}: “${esc(cut(r.what || "action " + (r.action || "not known")))}” failed: ${esc(r.fail)}</b><small>${esc(at(r.end))}</small></button>`
+    + (op ? `<div class="ask"><span>${esc(r.repo)}. Action ${esc(r.action || "not known for certain")}${r.issue ? `, #${esc(r.issue)}` : ""}, run ${esc(r.id)}.${r.done ? ` A later run of the same plan finished ${esc(at(r.done))}.` : ""}</span><a class="bt" href="${esc(r.run)}" target="_blank" rel="noopener noreferrer" data-ghout>Open the run</a></div>` : "");
+}
 function card(t) {
+  if (t.run) return ranBad(t);
   if (t.ask) return task(t);
   if (t.small && !edit) return `<button class="tp fsm ${t.id === H.id() ? "on" : ""}" data-id="${esc(t.id)}"><b>${esc(named(t.title))}</b><small>${esc(state(t)[0])}</small></button>`;
   const right = edit ? `<small class="${t.foc ? "ck" : ""}">${t.foc ? "in focus" : "add"}</small>` : `<small>${t.new ? at(t.t) : t.st === "quiet" ? "leaves " + day(t.leaves) : t.eta ? "about " + at(t.eta) : t.vague ? "waiting" : t.nasks > 1 ? t.nasks + " asks" : ""}</small>`;
   return `<button class="tp ${t.foc ? "f" : ""} ${t.new ? "new" : ""} ${t.st === "quiet" ? "fq" : ""} ${t.id === H.id() ? "on" : ""}" data-id="${esc(t.id)}" ${edit ? `aria-pressed="${t.foc}"` : ""}><b>${esc(named(t.title))}</b>${right}${t.line ? `<p>${esc(plain(t.line))}</p>` : ""}</button>`
     + (t.old && !edit ? `<div class="ask"><span>Waiting for you for 7 days. Still want it?</span><button class="bt" data-still="${esc(t.id)}">Keep</button><button class="bt" data-park="${esc(t.id)}">Drop</button></div>` : "");
 }
-const shown = (g, n) => { let h = 0; const xs = g.xs.filter(keep); return fold.has(g.k) || edit ? xs : xs.filter(t => (h += t.small ? .6 : 1) <= n || t.new || t.foc || t.need || opened.has(t.id)); };      // five small ones take the room of three
+const shown = (g, n) => { let h = 0; const xs = g.xs.filter(keep); return fold.has(g.k) || edit ? xs : xs.filter(t => (h += t.small ? .6 : 1) <= n || t.new || t.foc || t.need || t.run || opened.has(t.id)); };      // five small ones take the room of three
 function group(g, n = SHOW) {
   const xs = shown(g, n), rest = g.xs.filter(keep).length - xs.length, tag = g.id ? "button" : "div";
   if (only && !xs.length && !g.new) return "";
@@ -134,7 +143,7 @@ export function draw() {
 }
 export async function load() {
   const n = ++pend;
-  try { const j = await api("/api/flow"); if (n !== pend) return; j.topics.push(...j.tasks); V = j; bad = ""; }
+  try { const j = await api("/api/flow"); if (n !== pend) return; j.topics.push(...j.tasks, ...(j.runs || []).map(r => ({id: "run:" + r.id, run: r, title: "", at: "done", st: "done", small: true, last: r.end, since: r.end}))); V = j; bad = ""; }
   catch (e) { if (n !== pend) return; bad = e.message; setTimeout(() => n === pend && load(), 4000); }
   draw();
 }
@@ -183,7 +192,7 @@ async function find() {
 }
 function click(e) {
   const b = e.target.closest("button"); if (!b) return; const d = b.dataset;
-  if (d.id && T(d.id)?.ask) return toggle(T(d.id));
+  if (d.id && (T(d.id)?.ask || T(d.id)?.run)) return toggle(T(d.id));
   if (d.id) return edit && b.matches(".tp") ? setFocus(d.id, !T(d.id).foc) : openT(d.id);
   if (d.go) return go(d.go);
   if (d.fold) { fold.has(d.fold) ? fold.delete(d.fold) : fold.add(d.fold); return draw(); }

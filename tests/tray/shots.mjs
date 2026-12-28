@@ -50,7 +50,8 @@ try {
     await ev(`document.querySelector("#copdec")?.scrollIntoView(), 1`);
     check("tray shows items", await ev(`document.querySelectorAll(${JSON.stringify(SEL.item)}).length`) >= 5);
     check("an updated marker shows", await ev(`!!document.querySelector(${JSON.stringify(SEL.upd)})`));
-    check("a retired row shows", await ev(`!!document.querySelector(${JSON.stringify(SEL.retired)})`));
+    await ev(`DEC.rest = true, DEC.v++, decDraw(), 1`);
+    check("a retired row shows, behind the fold", await ev(`!!document.querySelector(${JSON.stringify(SEL.retired)})`));
     await shot("desktop-tray-open");
     await ev(`document.querySelector('.deci[data-kind="approval"] [data-dec="edit"]')?.click(), 1`); await sleep(500);
     check("an item in edit mode", await ev(`!!document.querySelector(".deci.editing")`));

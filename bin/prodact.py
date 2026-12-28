@@ -11,7 +11,10 @@ What it can't stop: a session runs as the same Unix user as baton and could chan
 own press on GitHub, where the executor checks everything again.
 
 Two ways, by run: an artifact approval.json that says "environment_review" needs only the review of the run. Any other run needs
-the owner's comment on the action's issue first; the rules for it are scripts/execute-production-action.py's (reject())."""
+the owner's comment on the action's issue first; the rules for it are scripts/execute-production-action.py's (reject()).
+
+A card is there exactly as long as GitHub holds the run for the owner's review (owner, 2026-12-28), however old the run: approved,
+done and failed ones have none. One that failed is a line in the flow for a day (failed()): repository, action and why."""
 import base64, datetime, hashlib, io, json, re, threading, time, urllib.parse, zipfile
 
 REPO = "RapierCraftStudios/AlterLab"
@@ -24,7 +27,7 @@ EVERY, WAITING, SEEN = 60, 120, 10            # s between looks: for new runs, a
 STEP = 5                                      # s between two checks whether a look is due
 SLOW = 60                                     # s a fact that hardly moves is good for while the owner looks
 STALE = 300                                   # s without an answer from GitHub after which the links go
-OLD = 7 * 86400                               # s after which a run still waiting is only counted: nobody is coming for it
+OLD, RARE = 7 * 86400, 900                    # a run waiting this long that can't be approved here is checked again only this often
 KEEP = 86400                                  # a finished run stays this long
 TTL = 24 * 3600                               # the executor's longest approval
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -57,6 +60,12 @@ def plain(s, n=400):
 def line(s):
     """text for the owner's own comment: nothing in it can be a second marker, a mention or a link"""
     return re.sub(r"[<>@`\[\]]|--+|https?://\S+", "", plain(s, 200)).strip() or "this production action"
+
+
+def cause(s):
+    """an error message of the executor in a few words: without its class, the action's id and the brackets"""
+    s = re.sub(r"^[\w.]*(?:Error|Exception): ", "", plain(s, 300))
+    return plain(re.sub(r"[\[\]'\"]", "", re.sub(r" for action [0-9a-f*-]{20,}", "", s)), 160).rstrip(".")
 
 
 def natural(x):
@@ -278,7 +287,18 @@ class Board:
                 c[k] = old[k]
         done, why = ap[0][0].get("conclusion"), self._origin(run)
         if done or over:                                    # past the review: what became of it (a look-alike's end is no news)
-            return None if why else {**c, **self._outcome(run, jobs, done, now), **({"said": old["said"]} if old.get("said") else {})}
+            if why:
+                return None
+            c.update(self._outcome(run, jobs, done, now), **({"said": old["said"]} if old.get("said") else {}))
+            if c["state"] == "failed" and not c.get("quiet") and not c.get("action"):      # first seen when it was over
+                try:
+                    art, bad, log, _ = self._fixed(run, jobs)
+                    A = art if art and not bad else {}
+                    c.update(action=A.get("action") or log.get("action") or log.get("hid", {}).get("action", ""), issue=A.get("issue") or log.get("issue"), plan=A.get("plan") or "",
+                             agent=A.get("agent") or log.get("reason") or "")
+                except Exception as ex:                     # noqa: BLE001  its log is gone: the line says which run
+                    self._log(f"production approval, run {rid}: {plain(ex, 160)}")
+            return c
         c["why"] = why
         if run.get("status") != "waiting" or len(ap) != 1 or ap[0][0].get("status") != "waiting":
             why.append("The run isn't waiting for exactly one approval.")
@@ -390,14 +410,29 @@ class Board:
         """after the review: approved (running), failed or done"""
         end = when(run.get("updated_at")) or now
         if run.get("status") != "completed":
-            return {"state": "approved"} if review == "success" else {"state": "failed", "end": end, "note": "The review was rejected. Nothing ran."}
+            return {"state": "approved"} if review == "success" else {"state": "failed", "end": end, "fail": "the review was rejected, nothing ran"}
         ex = [j.get("conclusion") for j in jobs if str(j.get("name")).endswith(EXECUTE)]
         if run.get("conclusion") == "success" and ex == ["success"]:
             return {"state": "done", "end": end}
         if review != "success":
-            return {"state": "failed", "end": end, "note": "The run was cancelled before it was approved. Nothing ran." if run.get("conclusion") == "cancelled" else "The review was rejected or timed out. Nothing ran."}
+            return {"state": "failed", "end": end, "quiet": True} if run.get("conclusion") == "cancelled" else {"state": "failed", "end": end, "fail": "the review was rejected or timed out, nothing ran"}
         steps = [s.get("name") for j in jobs if j.get("conclusion") not in ("success", "skipped", None) for s in j.get("steps") or [] if s.get("conclusion") == "failure"]
-        return {"state": "failed", "end": end, "note": f"The run ended as {plain(run.get('conclusion'), 30)}" + (f" at “{plain(steps[0], 80)}”" if steps else "") + ". Read the run before trying again."}
+        return {"state": "failed", "end": end, "fail": self._cause(jobs) or (f"it stopped at “{plain(steps[0], 80)}”" if steps else f"the run ended as {plain(run.get('conclusion'), 30)}, and the action didn't run")}
+
+    def _cause(self, jobs):
+        """what the executor said went wrong: the error GitHub shows on the failed job"""
+        for j in jobs:
+            if j.get("conclusion") != "failure" or not natural(j.get("id")):
+                continue
+            try:
+                notes = self._ask(f"repos/{REPO}/check-runs/{j['id']}/annotations")
+            except Exception:                               # noqa: BLE001  the failed step is said instead
+                continue
+            for a in notes if isinstance(notes, list) else []:
+                s = cause(a.get("message")) if a.get("annotation_level") == "failure" else ""
+                if s and not s.startswith("Process completed with exit code"):
+                    return s
+        return ""
 
     # ── the poller ──
     def look(self):
@@ -409,16 +444,19 @@ class Board:
     def tick(self, now=None):
         """one look at GitHub, when one is due. True when a card changed"""
         now = now or self.clock()
-        seen, live = now - self._seen < 45, any(c["state"] not in ("done", "failed", "old") for c in self._cards.values())
+        seen, live = now - self._seen < 45, any(c["state"] not in ("done", "failed") for c in self._cards.values())
         gap = (SEEN if seen else WAITING) if live else EVERY
         if now < self._next or (not self._fails and now - self._last < min(gap, EVERY)):
             return False
         self._last, was = now, self._sig()
         try:
             found = self._ask(f"repos/{REPO}/actions/workflows/{FLOW.rsplit('/', 1)[1]}/runs?per_page=30").get("workflow_runs") or []
+            if self._first:                                 # after a restart: also those that newer runs pushed off that list
+                late = self._ask(f"repos/{REPO}/actions/workflows/{FLOW.rsplit('/', 1)[1]}/runs?status=waiting&per_page=100").get("workflow_runs") or []
+                found = [r for r in late if r.get("status") == "waiting"] + found
             runs = {r["id"]: r for r in found if r.get("name") == NAME}
             for i in self._runs.keys() - runs.keys():       # pushed off the list by newer runs
-                if (self._cards.get(i) or {}).get("state") not in ("done", "failed", "old"):
+                if (self._cards.get(i) or {}).get("state") not in ("done", "failed"):
                     try:
                         runs[i] = self._ask(f"repos/{REPO}/actions/runs/{i}")
                     except LookupError:                     # deleted
@@ -432,11 +470,13 @@ class Board:
                 if not ended and r.get("status") not in ("waiting", "in_progress"):
                     continue
                 k, c = (r.get("status"), r.get("updated_at"), r.get("run_attempt")), self._cards.get(i)
-                if ended and c and self._runs.get(i) == k or not ended and c and now - c["t"] < gap - 1 and self._runs.get(i) == k:
+                if c and self._runs.get(i) == k and (ended or now - c["t"] < (RARE if c.get("rare") else gap) - 1):
                     continue
                 try:
                     born = when(r.get("created_at")) or now
-                    c = self._card(r, now) if ended or now - born < OLD else {"id": i, "t": now, "since": born, "state": "old", "why": []}
+                    c = self._card(r, now)
+                    if c and c["state"] == "blocked" and now - born >= OLD:
+                        c["rare"] = True
                 except Exception as ex:                     # noqa: BLE001  this one is looked at again; its links go when it is old
                     self._log(f"production approval, run {i}: {plain(ex, 160)}")
                     if c or ended:
@@ -466,16 +506,14 @@ class Board:
         return self._sig() != was
 
     def _sig(self):
-        return json.dumps([{k: v for k, v in c.items() if k != "t"} for c in self._shown(self.clock())], sort_keys=True)
+        return json.dumps([{k: v for k, v in c.items() if k != "t"} for c in self._shown(self.clock())] + self.failed(), sort_keys=True)
 
     def _shown(self, now):
-        """the cards as they may be shown now: a link only while what it rests on was checked a moment ago"""
+        """the runs that wait for the owner, as they may be shown now: a link only while what it rests on was checked a moment ago"""
         with self._lock:
-            cs = [dict(c) for c in self._cards.values()]
+            cs = [{**c, "repo": REPO} for c in self._cards.values() if c["state"] not in ("approved", "done", "failed")]
         for c in cs:
-            if c["state"] in ("done", "failed", "old"):
-                continue
-            if now - c["t"] > STALE:
+            if now - c["t"] > STALE + (RARE if c.pop("rare", 0) else 0):
                 c.update(state="blocked", why=["GitHub hasn't answered since the last check, so this may be out of date."])
             elif c["state"] == "review" and c.get("expires") and c["expires"] <= now:
                 c.update(state="blocked", why=["The approval has expired. Checking again."])
@@ -483,8 +521,17 @@ class Board:
                 continue
             for k in ("review", "comment", "open"):
                 c.pop(k, None)
-        o = {"old": 3, "done": 2, "failed": 2, "approved": 1}
-        return sorted(cs, key=lambda c: (o.get(c["state"], 0), c["since"]))
+        return sorted(cs, key=lambda c: (c["state"] == "blocked", c["since"]))
+
+    def failed(self, now=None):
+        """what the flow says of runs that failed in the last day. One you cancelled is no failure"""
+        now = now or self.clock()
+        with self._lock:
+            cs = list(self._cards.values())
+        out = [{"id": c["id"], "repo": REPO, "run": c["run"], "action": c.get("action") or "", "issue": c.get("issue"), "what": c.get("plan") or c.get("agent") or "", "fail": c["fail"], "end": c["end"],
+                "done": max((d["end"] for d in cs if d["state"] == "done" and d["digest"] == c["digest"] and d["end"] > c["end"]), default=0)}
+               for c in cs if c["state"] == "failed" and not c.get("quiet") and now - c["end"] <= KEEP]
+        return sorted(out, key=lambda c: -c["end"])
 
     def public(self, now=None):
         """GET /api/prodact"""
@@ -492,11 +539,10 @@ class Board:
         return {"now": now, "cards": self._shown(now), "err": self._err}
 
     def stamp(self):
-        """what every page gets with the sessions: how many wait for the owner, one line, and a version"""
+        """what every page gets with the sessions: how many cards there are, how many of them can be approved now, one line, and a version"""
         cs = self._shown(self.clock())
-        w = [c for c in cs if (c["state"] in ("comment", "review", "blocked") or c.get("comment")) and not c.get("dry")]
-        n = w[0].get("issue") if w else None
-        return {"n": len(w), "t": "Production approval" + (f", #{n}" if n else "") if w else "",
+        n = cs[0].get("issue") if cs else None
+        return {"n": len(cs), "go": sum(c["state"] == "review" or "comment" in c for c in cs), "t": "Production approval" + (f", #{n}" if n else "") if cs else "",
                 "v": hashlib.sha1(self._sig().encode()).hexdigest()[:12] if cs else ""}
 
     def loop(self, on_change=lambda: None):
