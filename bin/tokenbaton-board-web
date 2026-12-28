@@ -2387,6 +2387,20 @@ def up_image(path):
     return k[2], base64.b64encode(data).decode()
 
 
+UP_TAG_RE = re.compile(r"\[image: ([^\]\n]+)\]")        # what the page puts in the box for an attached image (attTag)
+
+
+def msg_images(msg, listed=()):
+    """the images one copilot message carries, at most 8: every [image: path] in its text, then those the page listed.
+    The text decides: a steer, a queued correction, or an upload that ended after its message was sent arrives with the
+    tag but nothing listed (live 2026-12-28: the copilot got the path alone). up_image takes only our own uploads"""
+    out = {}
+    for p in [*UP_TAG_RE.findall(msg), *(x for x in listed if isinstance(x, str))]:
+        if "\0" not in p:
+            out.setdefault(os.path.realpath(p.strip()), None)
+    return list(out)[:8]
+
+
 _last_since = {}             # pane -> the turn-end time last seen
 
 
@@ -21576,7 +21590,7 @@ class H(BaseHTTPRequestHandler):
                         raise BatonStopping()
                     tabs = req.get("tabs") if isinstance(req.get("tabs"), list) else None
                     cop_turn(msg, str(req.get("focus", "")), [str(x) for x in req.get("tiles", [])][:12], emit, tabs,
-                             images=[str(x) for x in req.get("images", []) if isinstance(x, str)][:8], since=auto_since(), topic=topic)
+                             images=msg_images(msg, req.get("images") or []), since=auto_since(), topic=topic)
                 except TurnStopped:
                     emit({"t": "error", "text": "stopped", "stopped": True})
                 except ValueError as e:

@@ -116,6 +116,24 @@ for p in "$T/acc/board-web.token" "$T/acc/board-web.json" "$T/acc/copilot/gh-tok
 done
 for p in "$T/acc/copilot/state.json" "$H/.claude-2/projects/p/s.jsonl" "$H/Projects/app/src/main.py"; do
   check allow read "$p"; done
+# the images the owner attached: the Read tool opens them (main and project copilots run this same guard), and nothing
+# else of baton's state comes with them
+U="$T/acc/baton-uploads"; mkdir -p "$U/copilot" "$U/session-abcd1234"
+echo '{}' > "$T/acc/.credentials.json"; echo x > "$T/acc/x"; echo x > "$T/acc/x.png"; echo x > "$T/acc/backups/x.png"
+echo x > "$U/copilot/notes.txt"
+ln -s "$T/acc/.credentials.json" "$U/copilot/link.png"; ln -s "$T/acc/backups" "$U/copilot/dir"
+for p in "$U/copilot/screenshot-090336.png" "$U/copilot/a.jpg" "$U/copilot/a.JPEG" "$U/copilot/a.webp" "$U/copilot/a.gif" \
+         "$U/copilot/api-token-090336.png" "$U/session-abcd1234/a.png" "$U/copilot/../copilot/a.png"; do
+  check allow read "$p"; done
+hook allow '{"tool_name":"Read","tool_input":{"file_path":"'"$U"'/copilot/screenshot-090336.png"}}'
+for p in "$T/acc/.credentials.json" "$T/acc/board-web.token" "$T/acc/backups/x.png" "$U" "$U/copilot" "$U/copilot/notes.txt" \
+         "$U/copilot/.credentials.json" "$U/copilot/a.png.json" "$U/../.credentials.json" "$U/../board-web.token" \
+         "$U/../backups/x.png" "$U/copilot/../../backups/x.png" "$U/copilot/link.png" "$U/copilot/dir/x.png" \
+         "$T/acc/baton-uploads-x/../backups/x.png"; do
+  check deny read "$p"; done
+hook deny '{"tool_name":"Read","tool_input":{"file_path":"'"$U"'/../.credentials.json"}}'
+check deny bash "cat $U/copilot/a.png"
+check deny write "$U/copilot/a.png"
 # curl may not reach this machine or baton's ports
 for u in http://127.0.0.1:7461/ http://localhost:8080/ http://127.0.0.2/ 'http://[::1]/' http://0.0.0.0:7462/ \
          http://100.105.62.23:7463/api/send https://example.com:7464/ http://1.1.1.1:7462/ http://user@1.1.1.1/ file:///etc/passwd; do

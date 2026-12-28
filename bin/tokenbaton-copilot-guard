@@ -4,7 +4,7 @@ out through the broker, is decided here. Deny by default; nothing the copilot re
 
   tokenbaton-copilot-guard hook            PreToolUse hook (JSON on stdin, decision on stdout); any error denies
   tokenbaton-copilot-guard bash '<cmd>'    print allow/deny for a shell command (tests)
-  tokenbaton-copilot-guard read <path>     print allow/deny for reading a path (tests)
+  tokenbaton-copilot-guard read <path>     print allow/deny for the Read tool on a path (tests)
   tokenbaton-copilot-guard write <path>    print allow/deny for writing a path (tests)
   tokenbaton-copilot-guard screen <tmux capture-pane args>   run it, and say which text in an input box nobody typed
 
@@ -97,6 +97,20 @@ def check_read(p, cwd=None):
     if why:
         raise Deny(f"{p}: {why}")
     return real
+
+
+UPLOADS = os.path.join(ACC, "baton-uploads")
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+
+
+def check_read_tool(p, cwd=None):
+    """the Read tool: as check_read, plus the images the owner attached (baton-uploads), whatever their name says.
+    Judged by the resolved path, so .. or a symlink that leads out of the folder gets the ordinary rules"""
+    if p and "\x00" not in p:
+        real = resolve(p, cwd)
+        if real.startswith(UPLOADS + "/") and real.lower().endswith(IMAGE_EXT):
+            return real
+    return check_read(p, cwd)
 
 
 def check_write(p, cwd=None):
@@ -925,7 +939,7 @@ def decide(tool, inp, cwd=None):
                                                  BASH_TIMEOUT_MS))
         return "allow", "", upd
     if tool == "Read":
-        check_read(str(inp.get("file_path", "")), cwd)
+        check_read_tool(str(inp.get("file_path", "")), cwd)
         return "allow", "", None
     if tool == "Glob":
         check_read(str(inp.get("path") or cwd or COP_HOME), cwd)
@@ -979,7 +993,7 @@ def main():
         return rc
     if len(a) == 2 and a[0] in ("bash", "read", "write"):
         try:
-            r = {"bash": check_bash, "read": check_read, "write": check_write}[a[0]](a[1])
+            r = {"bash": check_bash, "read": check_read_tool, "write": check_write}[a[0]](a[1])
             print("allow" + (f" -> {r}" if a[0] == "bash" and r != a[1] else ""))
         except Deny as e:
             print("deny: " + str(e))
