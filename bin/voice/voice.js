@@ -140,7 +140,7 @@ function pill(err) {
   }
   b.classList.toggle("err", !!fail);
   b.title = fail ? `The speech model didn't load: ${fail}. Click to try again.` : `Downloading the speech model (${k}) to this device, once`;
-  if (gpuLoading && !fail) b.title = "The GPU speech server is loading its model (it drops it after 10 min unused); dictation waits for it";
+  if (gpuLoading && !fail) b.title = "The GPU speech server is loading its model; dictation waits for it";
   b.textContent = fail ? "voice model failed · Retry" : gpuLoading ? "loading voice model…" : `voice model ${loadPct(k) ?? 0}%`;
 }
 
@@ -291,11 +291,16 @@ const FIELD = 'textarea:not(.kin), input:not([type]), input[type="text"], input[
 const editable = el => !!el && el.matches?.(FIELD) && !el.disabled && !el.readOnly && !el.closest(".vdrawer, .veditor");
 // the box that has focus wins (any text box on the page); else the copilot or focused session, as set in Voice settings
 function pickTarget() {
-  const a = document.activeElement, t = H.target(S.target);
+  const a = document.activeElement, ed = a?.closest?.(".veditor");
+  if (ed?._t) return ed._t;                                   // talking on in an editor: its session, whichever tile has focus
+  const t = H.target(S.target);
   if (editable(a) && !(t && H.composer(t) === a)) return {kind: "field", el: a};
   return t;
 }
-const composerOf = t => !t ? null : t.kind === "field" ? (t.el.isConnected ? t.el : null) : H.composer(t);
+// the box a target's words go into: its own, else its open editor (a terminal tile that couldn't take them: talk goes on there)
+const composerOf = t => !t ? null : t.kind === "field" ? (t.el.isConnected ? t.el : null) : H.composer(t) || edOf(t)?.querySelector("textarea");
+const edKey = t => !t ? "" : t.kind === "session" ? t.id : t.kind;
+const edOf = t => [...document.querySelectorAll(".veditor")].find(e => e._k === edKey(t));
 const anchorOf = t => !t ? null : t.kind === "field" ? t.el : H.anchor(t);
 const nameOf = t => t.kind === "field" ? (t.el.getAttribute("aria-label") || t.el.placeholder || "this box").replace(/[…:.]+$/, "").slice(0, 40) : H.targetName(t);
 function liveBox(t) {
@@ -336,7 +341,14 @@ function deliver(r, text) {
   const box = composerOf(t);
   if (S.autoSend && !lost && t && t.kind !== "field") return autoSend(r, text, box);
   if (box) { insertAt(box, text); return; }
+  if (t && t.kind === "session") return typeIn(r, text);
   editor(r, text, t && t.kind === "field" ? "That box is gone" : "");
+}
+// a terminal tile has no box of baton's: the words go into the session's own prompt, after what is there, for you to
+// send with Enter; one dictation at a time, in order. Where it can't take them, the editor has them, and says why
+let typing = Promise.resolve();
+function typeIn(r, text) {
+  typing = typing.then(() => H.type(r.target, text)).catch(e => editor(r, text, "Not typed in: " + (e.message || e), true));
 }
 function insertAt(ta, text) {
   const a = ta.selectionStart ?? ta.value.length, b = ta.selectionEnd ?? a;
@@ -369,15 +381,17 @@ function autoSend(r, text, box) {
   }, 1500);
 }
 
-// a small editor on the tile (terminal tiles have no reply box, and lost targets land here): Enter sends, Esc closes
-function editor(r, text, note) {
-  $(".veditor")?.remove();
-  const t = r.target;
+// a small editor on the tile (a terminal that can't take text now, and lost targets, land here): Enter sends, Esc closes.
+// One per target: more words for it go on after what is there, never in place of it
+function editor(r, text, note, canSend = !note) {
+  const t = r.target, open = edOf(t);
+  if (open) { insertAt(open.querySelector("textarea"), text); return; }
   const ed = el("div", "veditor", `<div class="vh">${note ? `<span class="vn">${H.esc(note)}</span>` : ""}<span>${t ? "To <b>" + H.esc(nameOf(t)) + "</b>" : "Dictated text"}</span>
     <span class="sp"></span><button class="ib" data-vx title="Close (Esc)">✕</button></div>
     <textarea rows="3"></textarea><div class="vf"><span class="vk">↵ send · ⇧↵ new line · Esc close</span><span class="sp"></span>
-    <button class="btn" data-vcopy>Copy</button>${t && t.kind !== "field" && !note ? `<button class="btn pri" data-vsend>Send</button>` : ""}</div>`);
+    <button class="btn" data-vcopy>Copy</button>${t && t.kind !== "field" && canSend ? `<button class="btn pri" data-vsend>Send</button>` : ""}</div>`);
   const anchor = anchorOf(t);
+  ed._t = t; ed._k = edKey(t);
   document.body.appendChild(ed);
   place(ed, anchor);
   const ta = ed.querySelector("textarea"); ta.value = text; ta.focus(); ta.setSelectionRange(text.length, text.length);

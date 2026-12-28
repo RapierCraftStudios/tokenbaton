@@ -81,6 +81,7 @@ try {
       await show(w === 390 ? "mob" : "tile");
       const v = await voice(`voice to a prompt @${w}`);
       check(`@${w}: a voice send to a session on a prompt shows QUEUED on its ${w === 390 ? "view" : "terminal tile"} at once (${Math.round(v)} ms <= ${BUDGET})`, v >= 0 && v <= BUDGET, v);
+      await until(`/Queued for|Not sent/.test(${TOAST})`, 3000).catch(() => {});      // the row can be pushed to the page before the send's own answer
       check(`@${w}: …and says so, not 'not sent'`, /Queued for/.test(await ev(TOAST)) && !/Not sent/.test(await ev(TOAST)), await ev(TOAST));
       if (w !== 390) await show("row");
       const t = await typed(`typed to a prompt @${w}`);

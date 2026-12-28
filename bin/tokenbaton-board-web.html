@@ -8724,6 +8724,11 @@ window.batonVoiceHost = {
     try { toast(sqToast(s, await sendOrQueue(s, text))); setTimeout(poll, 900); }
     catch (e) { toast("Not sent: " + e.message, true); }
   },
+  async type(t, text) {               // dictated into a terminal tile: into the session's own prompt, after what is there, unsent
+    await api("/api/draft", {id: t.id, text, add: 1});
+    const p = this.panel(t), a = document.activeElement;
+    if (p && !phone() && (!a || a === document.body)) $(".kin", p)?.focus({preventScroll: true});      // Enter sends it
+  },
   knownNames: () => (D.all || D.sessions).flatMap(s => [s.label, s.group, s.dir, ...(s.tags || [])]),
   httpsHint: () => D.https && location.protocol === "http:" ? `Open baton over HTTPS: <a href="${esc(D.https)}">${esc(D.https)}</a>` : "",
   httpsUrl: () => D.https && location.protocol === "http:" ? D.https : "",           // this baton's HTTPS address (the mic needs it)

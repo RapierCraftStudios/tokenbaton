@@ -28,7 +28,10 @@ def draw():
     else:
         o += ["", "─" * W, "❯ " + (shown or "\x1b[2mTry \"fix the tests\"\x1b[0m"), "─" * W,
               "  account 1 · 5h 20% · 7d 41%", "  ⏵⏵ bypass permissions on (shift+tab to cycle)"]
-    sys.stdout.write("\x1b[H\x1b[2J" + "\r\n".join(o)); sys.stdout.flush()
+    at = max((k for k, l in enumerate(o) if l.startswith("❯")), default=0) if st.get("state") != "ask" else 0
+    rows = "\r\n".join(o[:at + 1]).split("\r\n")      # the cursor at the end of the box, as Claude Code leaves it
+    cur = f"\x1b[{len(rows)};{len(rows[-1]) + 1 if box else 3}H" if at and len(rows[-1]) < W else ""
+    sys.stdout.write("\x1b[H\x1b[2J" + "\r\n".join(o) + cur); sys.stdout.flush()
 
 
 fd = sys.stdin.fileno(); old = termios.tcgetattr(fd); tty.setraw(fd)

@@ -5182,6 +5182,61 @@ def _type_text(s, text, enter, hold):
     kick(s.id)
 
 
+# Claude Code folds a burst of more than ~800 characters into '[Pasted text #1]' (2.1.358), and the owner no longer sees
+# what they said: a long dictation goes in as pieces this long, this far apart (300 characters every 30 ms still folded)
+ADD_CHUNK, ADD_GAP_S = 500, 0.12
+
+
+def type_add(s, text):
+    """dictated text into the session's own input box, at its cursor, after whatever is there; never cleared, never sent
+    (voice.js, a terminal tile: a second press goes on where the first stopped). Raises, with nothing typed, when a
+    prompt or menu is on screen (the keys would answer it) or no Claude Code is running there"""
+    text = _norm(text)                     # one line: a newline would be an Enter
+    if not text:
+        raise ValueError("empty text")
+    with pane_lock(s.id):
+        s = find(s.id)                     # as it is now: the dictation may have waited behind another send
+        if not s:
+            raise ValueError("that session is gone")
+        if getattr(s, "tb_prompt", None):
+            raise ValueError("Claude Code isn't running there")
+        if s.state == "ask":
+            raise ValueError("it is showing a prompt")
+        before, _busy = send_look(s.id)
+        if before is None:
+            raise ValueError("a prompt or menu is on screen")
+        if before:                         # a space after the last word, unless the cursor already follows one
+            x, y = (int(n) for n in board.tmux("display-message", "-p", "-t", s.id, "#{cursor_x} #{cursor_y}").split())
+            rows = board.tmux("capture-pane", "-p", "-t", s.id).split("\n")
+            row, left, col = rows[y] if y < len(rows) else "", "", 0
+            for ch in row:
+                if col >= x:
+                    break
+                left += ch; col += board.cw(ch)
+            # (tmux leaves a row's trailing spaces out: a row that ends before the cursor has one there. A cursor at the
+            # start of a wrapped row follows the row above)
+            if (col >= x and not left[-1:].isspace()) or (not left.strip() and not row.startswith("❯")):
+                text = " " + text
+        owner_input(s.id)
+        touch_note(s.id, [{"text": text}])
+        for i in range(0, len(text), ADD_CHUNK):
+            if i:
+                time.sleep(ADD_GAP_S)
+            r = subprocess.run(["tmux", *board.TMUX_ARGS, "send-keys", "-t", s.id, *board.lit(text[i:i + ADD_CHUNK])],
+                               capture_output=True, text=True)
+            if r.returncode:
+                raise ValueError("that session is gone")
+        kick(s.id)
+        end, tail = time.time() + TYPED_WAIT_S * 4, _squash(text)[-12:]
+        while True:
+            box = claude_box(s.id)
+            if box is None or tail in _squash(box) or FOLDED_RE.search(_squash(box)):
+                return
+            if time.time() >= end:
+                raise ValueError("typed, but it isn't showing in its input box: look there before sending it again")
+            time.sleep(0.04)
+
+
 SEND_CONFIRM_S = float(os.environ.get("TOKENBATON_SEND_CONFIRM_S") or 3)
 SEND_RECHECK_S = float(os.environ.get("TOKENBATON_SEND_RECHECK_S") or 5)   # the look again before a card fails
 SEND_RECHECK_MAX_S = float(os.environ.get("TOKENBATON_SEND_RECHECK_MAX_S") or 15)   # backoff cap of those looks
@@ -22265,7 +22320,9 @@ class H(BaseHTTPRequestHandler):
                     asks_capture_session(pid, text)       # sent (typed now or held): on the ledger, held by that session
                     sessions_stale()
                     return self.json({"ok": True, **r})
-                if path in ("/api/send", "/api/draft", "/api/key"):
+                if path == "/api/draft" and req.get("add"):    # dictated into a terminal tile: after what is in its box
+                    type_add(s, str(req.get("text", "")))
+                elif path in ("/api/send", "/api/draft", "/api/key"):
                     card_act(path, pid, s, req)
                 elif path == "/api/archive":
                     on = bool(req.get("on", True))
