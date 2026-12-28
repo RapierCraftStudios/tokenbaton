@@ -37,7 +37,7 @@ const blkS = [{kind: "approval", id: "c:9", card: {do: "exit", to: "%2"}, blocke
 check("exit blocked (the server's tray says so): 'exit → header · blocked', muted, waits on nobody", (x => T(x) === "exit → header · blocked" && x.cls === "done bad" && x.more === "blocked: not a git checkout: use archive instead")(L(card({do: "exit", to: "%2", text: undefined}), fresh, blkS)), L(card({do: "exit", to: "%2", text: undefined}), fresh, blkS));
 check("exit blocked when proposed, before the tray holds it: blocked from the card", T(L(card({do: "exit", to: "%2", text: undefined, blocked: "untracked files"}), fresh, null)) === "exit → header · blocked");
 check("exit the tray holds unblocked (cleaned up since): waiting again", T(L(card({do: "exit", to: "%2", text: undefined, blocked: "untracked files"}), fresh, [{kind: "approval", id: "c:9", card: {do: "exit", to: "%2"}}])) === "exit → header · waiting");
-check("a blocked exit card is no local tray item waiting on you", (x => x.length === 1 && x[0].blocked === "untracked files" && !x[0].batch)((env.COP.items = [{k: "ai", doneAt: now - 1000, acts: [card({do: "exit", to: "%2", text: undefined, blocked: "untracked files"})]}], M.decLocal([]))), M.decLocal([]));
+check("a blocked exit card is no local tray item waiting on you", (x => x.length === 1 && x[0].blocked === "untracked files" && !x[0].batch)((env.COP.items = [{k: "ai", doneAt: now - 3000, acts: [card({do: "exit", to: "%2", text: undefined, blocked: "untracked files"})]}], M.decLocal([]))), M.decLocal([]));
 env.COP.items = [];
 check("couldn't run: the title says why", /title="exit → header · couldn&#39;t run: can&#39;t end it now|title="exit → header · couldn't run: can't end it now/.test(M.labHTML(card({do: "exit", to: "%2", invalid: "can't end it now: untracked files"}), 0, 0, fresh, [])), M.labHTML(card({do: "exit", to: "%2", invalid: "can't end it now: untracked files"}), 0, 0, fresh, []));
 check("send done: 'sent', the server's long text cut at its note", T(L(card({done: "sent (it had changed: was idle, now busy)"}))) === "send → lanes · sent");
@@ -99,7 +99,7 @@ check("notes: a failure marks the line", /class="cnotes bad"/.test(M.notesHTML({
 check("no notes: nothing", M.notesHTML({}) === "");
 
 // 6. decLocal: this page's own tray items, only in the gap or the undo window
-env.COP.items = [{k: "you"}, {k: "ai", doneAt: now, acts: [card(), card({to: "%2", text: "b"}), ask(), card({done: "sent"})]}, {k: "ai", doneAt: now - 5 * 60000, acts: [card({to: "%3", text: "c"}), card({to: "%3", text: "d", aauto: "queued", adue: 1})]}];
+env.COP.items = [{k: "you"}, {k: "ai", doneAt: now - 3000, acts: [card(), card({to: "%2", text: "b"}), ask(), card({done: "sent"})]}, {k: "ai", doneAt: now - 5 * 60000, acts: [card({to: "%3", text: "c"}), card({to: "%3", text: "d", aauto: "queued", adue: 1})]}];
 env.COP.qs = [{id: "q7"}];
 let loc = M.decLocal([]);
 check("fresh reply: its pending cards and open ask are local tray items", ["1:0", "1:1", "1:2"].every(k => loc.some(x => `${x.mi}:${x.ci}` === k)), loc.map(x => x.id));
@@ -108,6 +108,10 @@ check("old reply's pending card: not local (the server's tray is the truth)", !l
 check("a card in its undo window is local, whatever its age (its Undo lives in the tray)", loc.some(x => x.id === "l:2:1" && x.busy));
 loc = M.decLocal([{kind: "approval", card: {do: "send", to: "%1", text: "go"}}, {kind: "question", q: "q7"}]);
 check("the server holds it: no local copy (no duplicate)", !loc.some(x => x.id === "l:1:0" || x.id === "l:1:2") && loc.some(x => x.id === "l:1:1"));
+// the tray stays still (owner, 2026-12-28): the server's copy comes first, and a card auto mode checks doesn't leave and come back
+env.COP.items = [{k: "ai", doneAt: Date.now(), acts: [card(), ask(), card({to: "%2", text: "b", stale: "boom"}), card({to: "%3", text: "c", aauto: "queued", adue: 1})]}];
+check("a reply just in: its cards wait for the server's copy, a refused one and one about to run don't", M.decLocal([]).map(x => x.id).join() === "l:0:2,l:0:3", M.decLocal([]).map(x => x.id));
+check("a card auto mode is checking or running stays in the tray", ["queued", "checking", "running"].every(aauto => { env.COP.items = [{k: "ai", doneAt: now - 5 * 60000, acts: [card({aauto})]}]; return M.decLocal([]).length === 1 && M.decLocal([])[0].busy; }));
 check("local ids are l:<mi>:<ci> with kind", loc.every(x => /^l:\d+:\d+$/.test(x.id) && ["approval", "question"].includes(x.kind)));
 
 // 6b. approve-all on this page's own items (copApproveAll): a refused or unanswered card is back in the tray, and in its

@@ -3989,6 +3989,7 @@ function askOpenNow(q, it) {      // an ask's state as askHTML reads it: answere
 // the server's tray for the labels: its items and its snoozed ones (_later); null while it hasn't loaded
 const labS = () => D.decisions ? [...D.decisions.items, ...(D.decisions.later || []).map(x => Object.assign({_later: 1}, x))] : null;
 const LAB_GAP = 60000;            // a reply's cards reach the server's tray within a poll or two; until then the tray shows this page's copy
+const LAB_WAIT = 1500;             // …and that long the server's copy has to come first: this page's own is another shape, so shown at once and swapped 0.3 s later the tray jumped twice for each card
 const labFresh = it => !!it?.doneAt && Date.now() - it.doneAt < LAB_GAP;
 // an exit approved while its session worked or its job ran: the card says "approved: exits when …" until the server has run
 // it, or gave it back to the tray with the reason
@@ -4121,16 +4122,16 @@ function labGo(k) {
 const LOCAL_BATCH = new Set(["send", "draft", "key", "label", "archive", "unarchive", "new", "exit"]);   // the server's BATCH_DO
 function decLocal(S) {
   const out = [];
-  (COP.items || []).forEach((it, mi) => { if (it.k !== "ai" || it.live) return; (it.acts || []).forEach((c, ci) => {
+  (COP.items || []).forEach((it, mi) => { if (it.k !== "ai" || it.live) return; const early = Date.now() - it.doneAt < LAB_WAIT; (it.acts || []).forEach((c, ci) => {
     if (c.do === "ask") {
       const o = askOpenNow(c, it);
-      if (!labFresh(it) || c.invalid || o.closed || (o.qst && o.qst.st !== "error") || S.some(x => x.kind === "question" && x.q === c.q)) return;
+      if (!labFresh(it) || early || c.invalid || o.closed || (o.qst && o.qst.st !== "error") || S.some(x => x.kind === "question" && x.q === c.q)) return;
       out.push({id: `l:${mi}:${ci}`, local: 1, mi, ci, kind: "question", t: it.at || 0, q: c.q, title: c.title || "", options: c.options || []});
       return;
     }
     if (c.q || c.done || c.dismissed || c.invalid || c.auto === "undone" || c.auto === "done" || c.retired) return;
-    const busy = c.aauto === "queued" || c.auto === "queued" || c.auto === "page";
-    if (!busy && (!labFresh(it) || aaBusy(c) || S.some(x => x.kind === "approval" && decSame(x.card || {}, c)))) return;
+    const busy = aaBusy(c) || c.auto === "queued";          // also while auto mode checks it: held back, it would be gone and back in a moment
+    if (!busy && (!labFresh(it) || early && !c.stale || S.some(x => x.kind === "approval" && decSame(x.card || {}, c)))) return;
     const blocked = cardBlk(c);
     out.push({id: `l:${mi}:${ci}`, local: 1, busy, mi, ci, kind: "approval", t: it.at || 0, card: c, batch: !busy && !blocked && LOCAL_BATCH.has(c.do), blocked, target: labTarget(c), what: named(c.why || c.text || c.prompt || ""), title: c.why || ""});
   }); });
@@ -4272,7 +4273,7 @@ function copTurnEvent(a, ev) {
   copEvent(a, ev);
   if (ev.t === "sketch") { (a.sk = a.sk || []).push(ev); skArrived(ev); }
   if (ev.t === "done" && ev.copnotes?.length) { const n = ev.copnotes.filter(n => !/^message \w+ to .+ failed: /s.test(n)); if (n.length) toast(n.join(" · ")); poll(); }   // a failed message toasts from its record (copAutoSync), once
-  if (ev.t === "done") { a.live = false; a.doneAt = Date.now(); a.acts = ev.actions || []; a.mem = ev.memory || []; a.copnotes = ev.copnotes || []; a.msgs = ev.msgs || []; if (a.msgs.length) setTimeout(() => copAutoSync(false, true), 300); a.trk = ev.trackers || []; a.asks = ev.asks || []; a.ret = ev.retired || []; if (a.trk.length || a.ret.length || a.asks.length) poll(); a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
+  if (ev.t === "done") { a.live = false; a.doneAt = Date.now(); a.acts = ev.actions || []; if (a.acts.length) poll(); a.mem = ev.memory || []; a.copnotes = ev.copnotes || []; a.msgs = ev.msgs || []; if (a.msgs.length) setTimeout(() => copAutoSync(false, true), 300); a.trk = ev.trackers || []; a.asks = ev.asks || []; a.ret = ev.retired || []; if (a.trk.length || a.ret.length || a.asks.length) poll(); a.activity = ev.activity; a.status = ""; if (a.mem.length && MEM.open) memLoad(); }
   else if (ev.t === "aa") { const c = (a.acts || [])[ev.i]; if (c) aaSet(c, ev.aa); }
 }
 // read one NDJSON response into the reply. A stream that goes quiet (a phone that slept: the socket is dead but never
@@ -4570,7 +4571,7 @@ function decNext(L = decLive()) {
 // approve one. Their code comes when the list is on screen
 const prodN = () => D.prod?.n || 0;
 let prodR = 0;
-const prodDraw = el => { const e = $("[data-prod]", el); if (e) import("/page/prodact.js" + (prodR ? "?r=" + prodR : "")).then(m => m.draw(e), () => { prodR++; e.textContent = "The production approval didn't load. Close this list and open it again."; }); };
+const prodDraw = el => { const e = $("[data-prod]", el); if (e && !(e._v === D.prod?.v && Date.now() - e._t < 6000)) e._v = D.prod?.v, e._t = Date.now(), import("/page/prodact.js" + (prodR ? "?r=" + prodR : "")).then(m => m.draw(e), () => { prodR++; e.textContent = "The production approval didn't load. Close this list and open it again."; }); };
 const decFind = id => decD().items.find(x => x.id === id) || decD().later.find(x => x.id === id);
 const decTr = (s, n) => { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
 const decUntil = u => { const d = new Date(u * 1000); return (d.toDateString() === new Date().toDateString() ? "" : d.toLocaleDateString([], {weekday: "short"}) + " ") + ghm(u); };
@@ -4682,7 +4683,35 @@ document.addEventListener("click", e => {
   if (e.detail && !p.b.contains(e.target) && p.b.isConnected && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 12) { e.stopImmediatePropagation(); e.preventDefault();
     p.b.dispatchEvent(new PointerEvent("click", {bubbles: true, cancelable: true, view: window, clientX: e.clientX, clientY: e.clientY, detail: e.detail, pointerType: e.pointerType})); }
 }, true);
+// a tray is changed in place, never emptied and filled again (owner 2026-12-28, "twitching a lot"): a card with nothing new keeps its
+// node, with its focus, what is typed in it and its place on screen; only its age moves. The production card's box always stays: its
+// content comes later than the list's, so a new box was a hole of its height for a frame or more
+const decNk = n => n.dataset.id ? "i:" + n.dataset.id : n.dataset.kind ? "g:" + n.dataset.kind : "prod" in n.dataset ? "prod" : n.className + ($("[data-dec=later],[data-dec=rest]", n)?.dataset.dec || "");
+const DEC_AGE = ".cage,[data-due]";
+function decShown(n) {                          // a card as it is on screen (a button left disabled counts, a jump's outline doesn't)
+  const c = n.cloneNode(true); c.classList.remove("labhl", "dechl"); c.removeAttribute("tabindex"); c.removeAttribute("style");
+  $$(DEC_AGE, c).forEach(e => { e.textContent = ""; });
+  $$("textarea,input", c).forEach(e => { if (e.matches(".cbody")) e.textContent = ""; else if (e.matches("textarea")) e.textContent = e.value; else e.setAttribute("value", e.value); });
+  return c.outerHTML;
+}
+function decPut(el, kids) {
+  const was = new Map([...el.children].map(n => [decNk(n), n])), held = [];
+  const out = kids.map(n => {
+    const k = decNk(n), o = was.get(k); was.delete(k);
+    if (!o || k === "prod") return o || n;
+    if (k.startsWith("g:")) { decPut(o, [...n.children]); return o; }
+    const own = e => $$(".cbody", e).map(t => t.defaultValue).join("\0");      // a chat card's own text: what you typed over it stays until that changes
+    if (own(o) !== own(n) || decShown(o) !== decShown(n)) { if (k.startsWith("i:") && ![o, n].some(e => e.matches(".editing"))) held.push([n, o.getBoundingClientRect().height]); return n; }
+    const A = $$(DEC_AGE, o); $$(DEC_AGE, n).forEach((e, i) => { if (A[i].textContent !== e.textContent) A[i].textContent = e.textContent; });
+    return o;
+  }), on = new Set(out);
+  for (const n of [...el.childNodes]) if (!on.has(n)) n.remove();
+  let at = el.firstChild; for (const n of out) if (n === at) at = at.nextSibling; else el.insertBefore(n, at);
+  for (const [n, h] of held) if (n.getBoundingClientRect().height < h) n.style.cssText = `min-height:${h}px;box-sizing:border-box;align-content:start`;      // its status changed: it may grow, but the cards below never move up under a finger
+}
+let decWaitT = 0;                                // a reply's cards held for the server's copy (LAB_WAIT): looked at again when that is over
 function decDraw() {
+  if (!decWaitT && (COP.items || []).some(it => it.acts?.length && Date.now() - it.doneAt < LAB_WAIT)) decWaitT = setTimeout(() => { decWaitT = 0; DEC.v++; decDraw(); }, LAB_WAIT + 20);
   copSwDraw();
   const d = D.decisions, b = $("#decbtn");
   // an action's mark stays 3 s even when the server agrees: a poll answer built before the action (up to 1 s old) can still come after its reply
@@ -4707,8 +4736,8 @@ function decDraw() {
     el._k = key + mode;
     const ae = document.activeElement, keep = ae && el.contains(ae) && ae.matches?.("[data-dec-txt],[data-dec-ed]") ? {id: ae.closest(".deci")?.dataset.id, sel: ae.matches("[data-dec-ed]") ? `[data-dec-ed="${ae.dataset.decEd}"]` : "[data-dec-txt]", s: ae.selectionStart, e: ae.selectionEnd} : null;
     const kept = ae && el.contains(ae) && ae.matches(".deci") ? ae.dataset.id : null;      // a label's jump put focus on the item itself
-    el.innerHTML = H[mode] ??= decHTML(mode); prodDraw(el);
-    if (keep?.id) { const t = $(`.deci[data-id="${CSS.escape(keep.id)}"] ${keep.sel}`, el); if (t) { t.focus(); t.setSelectionRange(keep.s, keep.e); } }
+    const nt = document.createElement("template"); nt.innerHTML = H[mode] ??= decHTML(mode); decPut(el, [...nt.content.children]); prodDraw(el);
+    if (keep?.id) { const t = $(`.deci[data-id="${CSS.escape(keep.id)}"] ${keep.sel}`, el); if (t && t !== document.activeElement) { t.focus(); t.setSelectionRange(keep.s, keep.e); } }
     const hl = DEC.hl && Date.now() < DEC.hl.until ? $(`.deci[data-id="${CSS.escape(DEC.hl.id)}"]`, el) : null; if (hl) { hl.classList.add("labhl"); hl.tabIndex = -1; }
     if (kept) { const t = $(`.deci[data-id="${CSS.escape(kept)}"]`, el); if (t) { t.tabIndex = -1; t.focus({preventScroll: true}); } }
   }
