@@ -110,6 +110,29 @@ loc = M.decLocal([{kind: "approval", card: {do: "send", to: "%1", text: "go"}}, 
 check("the server holds it: no local copy (no duplicate)", !loc.some(x => x.id === "l:1:0" || x.id === "l:1:2") && loc.some(x => x.id === "l:1:1"));
 check("local ids are l:<mi>:<ci> with kind", loc.every(x => /^l:\d+:\d+$/.test(x.id) && ["approval", "question"].includes(x.kind)));
 
+// 6b. approve-all on this page's own items (copApproveAll): a refused or unanswered card is back in the tray, and in its
+// count, with the answer; its click's "gone" mark (3 s or more) must not hide it (sessionflow page e2e, 2026-12-28)
+{
+  const fn = page.slice(page.indexOf("async function copApproveAll("), page.indexOf("const fullNote ="));
+  const failFn = page.match(/^function decFail\(.*$/m)[0];
+  const run = async lines => {
+    const acts = [card({do: "exit", text: undefined}), card({do: "exit", to: "%2", text: undefined}), card({do: "exit", to: "%3", text: undefined})];
+    const COP = {items: [{k: "you", t: "go"}, {k: "ai", doneAt: Date.now(), acts}]}, toasts = [];
+    const DEC = {gone: new Map([0, 1, 2].map(i => [`l:1:${i}`, Date.now()])), v: 0}, atFail = [];
+    const bytes = new TextEncoder().encode(lines.map(l => JSON.stringify(l) + "\n").join("")); let sent = false;
+    const g = {COP, DEC, D: {tmux: ["t"]}, $: () => null, byId: env.byId, cardBlk: () => "", aaBusy: () => false, BATCH_DO: new Set(["exit"]), TAG: {}, labSync() {}, copDraw() {},
+      requestAnimationFrame: f => f(), copApprove() {}, draftDrop() {}, draftSent() {}, pendingNew: [], BH: () => ({}), poll() {}, named: String, decTr: x => x, labTarget: c => c.to, LAB_VERB: {exit: "exit"},
+      toast: m => toasts.push(m), decDraw: () => atFail.push([...DEC.gone.keys()].join()),
+      fetch: async () => ({ok: true, body: {getReader: () => ({read: async () => sent ? {done: true} : (sent = true, {done: false, value: bytes})})}})};
+    await new Function(...Object.keys(g), `${failFn}\n${fn}\nreturn copApproveAll;`)(...Object.values(g))(1, null);
+    return {acts, gone: [...DEC.gone.keys()], toasts, atFail};
+  };
+  const r = await run([{i: 0, done: "sent /exit"}, {i: 1, error: "not ending it: untracked files"}]);
+  check("approve-all: the card that ran keeps its mark (it stays out of the tray)", r.acts[0].done === "sent /exit" && r.gone.join() === "l:1:0", r.gone);
+  check("approve-all: the refused card is unmarked and the tray redrawn at once, with its reason", !r.acts[1].done && r.acts[1].stale === "not ending it: untracked files" && r.atFail[0] === "l:1:0,l:1:2" && r.toasts.some(m => /not ending it: untracked files/.test(m)), r);
+  check("approve-all: a card with no answer is back too", !r.acts[2].done && /didn't go through/.test(r.acts[2].stale) && !r.gone.includes("l:1:2"), r);
+}
+
 // 7. the page itself: nothing actionable in the chat body any more; the server sends retire notes
 const ci = page.slice(page.indexOf("function copItemHTML("), page.indexOf("// ── a reply's cards and questions in the chat"));
 check("copItemHTML draws labels and notes, not cards, asks or approve-all", /labsHTML\(it, mi\)/.test(ci) && /notesHTML\(it\)/.test(ci) && !/cardHTML\(|askHTML\(|data-all=/.test(ci));

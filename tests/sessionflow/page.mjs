@@ -105,6 +105,7 @@ try {
   check("approve-all: the new card's label shows 'started in worktree add-docs (add-docs)'", await until(`/started in worktree add-docs \\(add-docs\\)/.test(${ltitle("new")})`, 30000), await ev(ltitle("new")));
   check("approve-all: the clean session's exit label shows 'sent /exit'", await until(`/sent \\/exit/.test(${ltitle("exit", 0)})`, 30000), await ev(ltitle("exit", 0)));
   check("approve-all: the dirty session's exit label shows the reason", await until(`/not ending it: untracked files/.test(${ltitle("exit", 1)})`, 30000), await ev(ltitle("exit", 1)));
+  check("approve-all: the refused card is back in the tray, and counted, once its label says so", await ev(`decLive().filter(x => x.card?.to === ${JSON.stringify(P[2])}).length === 1`), await ev(`[decLive().map(x => [x.id, x.card?.to]), [...DEC.gone.keys()]]`));
   const urls = await ev(`window.__f`), api = urls.filter(u => /\/api\//.test(u));
   check("approve-all went through /api/copilot/batch", api.some(u => /\/api\/copilot\/batch POST/.test(u)), api);
   check("approve-all made no /api/exit and no /api/new request of its own", !api.some(u => /\/api\/(exit|new)\b/.test(u)), api);
