@@ -38,6 +38,18 @@ function S() {
 
 // ── the local GPU server: one socket, opened when the page loads voice and kept; tried again at most every 20 s ──
 const GPU_URL = "ws://127.0.0.1:7471";
+// Once it has answered, a lost connection is opened again by itself (the server restarted, the PC slept): a press must never
+// be what reconnects it, that whole clip would go to the in-browser model
+let gpuSeen = false, gpuBack = 0, gpuTimer = null;
+function gpuAgain() {
+  if (!gpuSeen || !useGpu || gpuTimer) return;
+  gpuTimer = setTimeout(() => {
+    gpuTimer = null;
+    if (gpu || !useGpu) return;
+    gpuTry = 0;
+    Promise.resolve(gpuConnect()).then(() => { if (!gpu) gpuAgain(); });
+  }, Math.min(30000, 1000 * 2 ** gpuBack++));
+}
 let gpu = null, gpuTry = 0, gpuWait = null;   // gpu: {ws, info, loading} while connected (loading: the server is loading its model)
 let useGpu = true;                             // the Voice drawer can turn it off
 function gpuConnect() {
@@ -51,10 +63,11 @@ function gpuConnect() {
     try { ws = new WebSocket(GPU_URL); } catch (e) { return fin(false); }
     ws.binaryType = "arraybuffer";
     ws.onerror = () => fin(false);
-    ws.onclose = () => { fin(false); if (gpu && gpu.ws === ws) { if (gpu.loading) postMessage({t: "gpuload", key, on: false}); gpu = null; if (clip?.gpu) gpuDrop(clip, "closed"); else wasmLoad(); announce(); } };
+    ws.onclose = () => { fin(false); if (gpu && gpu.ws === ws) { if (gpu.loading) postMessage({t: "gpuload", key, on: false}); gpu = null; if (clip?.gpu) gpuDrop(clip, "closed"); else wasmLoad(); announce(); gpuAgain(); } };
     ws.onmessage = ({data}) => {
       let m; try { m = JSON.parse(data); } catch (e) { return; }
-      // a server that loads its model on demand (the Main PC: dropped after 10 min idle) says "loading" first: it is the
+      gpuSeen = true; gpuBack = 0;
+      // a server that loads its model on demand (stt-ws.py --idle-unload) says "loading" first: it is the
       // engine all the same (clips wait for it there), so no in-browser fallback; the page shows "loading voice model…"
       if (m.t === "loading") { gpu = {ws, info: m, loading: true}; fin(true); postMessage({t: "gpuload", key, on: true}); return; }
       if (m.t === "ready") { const was = gpu?.loading; gpu = {ws, info: m}; fin(true); if (was) postMessage({t: "gpuload", key, on: false}); announce(); return; }

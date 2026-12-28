@@ -6,6 +6,7 @@ import vm from "node:vm";
 const src = readFileSync(new URL("../../bin/voice/stream-worker.js", import.meta.url), "utf8");
 let ok = true; const check = (n, c, i = "") => { if (!c) ok = false; console.log(`${c ? "PASS" : "FAIL"}  ${n}${i ? "  · " + i : ""}`); };
 const tick = () => new Promise(r => setTimeout(r, 5));
+const wait = ms => new Promise(r => setTimeout(r, ms));
 
 function make(serverUp, first = "ready") {
   const sub = [], out = [], sockets = [];
@@ -55,5 +56,19 @@ function make(serverUp, first = "ready") {
   check("loaded: ready on the GPU, loading cleared", w.out.some(m => m.t === "gpuload" && !m.on) && w.out.some(m => m.t === "ready" && m.device === "gpu-local"));
   w.sockets[0].say({t: "final", text: "hi", ms: 5});
   check("loaded: the clip's final comes from the server", w.out.some(m => m.t === "final" && m.src === "gpu" && m.text === "hi"));
+}
+{ // the server restarts while nobody talks: the connection comes back by itself, so the next press is the GPU's
+  const w = make(true);
+  w.send({t: "load", key: "live-en", gpu: true}); await tick(); await tick();
+  w.sockets[0].close(); await wait(1200);
+  check("connection lost while idle: opened again by itself", w.sockets.length === 2, w.sockets.length + " sockets");
+  w.sub.length = 0;
+  w.send({t: "start", id: 4, key: "live-en", gpu: true}); w.send({t: "audio", id: 4, pcm: new Float32Array(320)});
+  check("...and the next press goes to the server", w.sockets[1]?.sent.length === 2 && w.sub.length === 0, JSON.stringify(w.sub.map(m => m.t)));
+}
+{ // a machine that never had a server: no reconnecting
+  const w = make(false);
+  w.send({t: "load", key: "live-en", gpu: true}); await tick(); await wait(1200);
+  check("no server ever: not tried over and over", w.sockets.length === 1, w.sockets.length + " sockets");
 }
 console.log(ok ? "ALL PASS" : "SOME FAILED"); process.exit(ok ? 0 : 1);

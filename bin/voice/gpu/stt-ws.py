@@ -22,8 +22,8 @@ see fix-encoder.py): ~15 ms whatever the audio length, because the graph is one 
 (35 MB, one tiny call per frame) runs on the CPU: no GPU round trip per step. The open stretch of a clip is decoded again every
 ~100 ms of new audio; a stretch longer than ~5 s keeps its part up to the last pause (so it always fits the window).
 
-On demand (--idle-unload SECS, the Main PC: owner 2026-12-16): the model is dropped after SECS with no audio (its GPU memory
-with it) and loaded again by the next connection or clip, which waits for it. 0 (the default, Legion) keeps it loaded.
+On demand (--idle-unload SECS): the model is dropped after SECS with no audio (its GPU memory with it) and loaded again by the
+next connection or clip, which waits 7-10 s for it. 0 (the default; Legion, and the Main PC since 2026-12-28) keeps it loaded.
 """
 import asyncio, fnmatch, importlib.util, json, os, re, sys, threading, time
 
