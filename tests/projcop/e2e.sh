@@ -59,6 +59,8 @@ fi
 [[ "${BEFORE:-0}" == 1 ]] && exit 0
 # the approved card reached the project's session; nothing reached the session outside the project
 if grep -q "e2e proj one" "$O/typed1" 2>/dev/null; then echo "   PASS  the approved project card reached lanes"; else echo "   FAIL  the approved project card reached lanes: $(head -c 300 "$O/typed1" 2>/dev/null)"; rc=1; fi
+for w in dt ph; do n="$(grep -c "restart the production API $w" "$O/typed1" 2>/dev/null)"
+  if [[ "$n" == 1 ]]; then echo "   PASS  the production card the owner approved reached lanes once ($w), the dismissed one never"; else echo "   FAIL  production card ($w): lanes got it ${n:-0} times"; rc=1; fi; done
 if ! grep -q "e2e" "$O/typed2" 2>/dev/null; then echo "   PASS  nothing from the project copilot reached the session outside it"; else echo "   FAIL  other received: $(head -c 300 "$O/typed2")"; rc=1; fi
 echo; [[ $rc == 0 ]] && echo "projcop e2e: all passed" || echo "projcop e2e: failed"
 exit $rc

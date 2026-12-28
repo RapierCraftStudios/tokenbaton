@@ -53,7 +53,7 @@ try {
   check("the executor's plan comes first, the agent's words after it, labelled", t.indexOf("What the executor will do") < t.indexOf("The agent's own words, not checked") && t.includes("doesn't publish the executor's plan yet") && t.includes("Raise the example switch to 100%"), t);
   check("…and the repository", t.includes("RapierCraftStudios/AlterLab"), t); await same(1, "one run waits");
   check("no way to the run yet", JSON.stringify(await links()) === JSON.stringify([ISSUE]), await links());
-  check("nothing on it answers, dismisses or approves", !await ev(s => document.querySelectorAll(`${s} [data-dec],${s} [data-ap],${s} button`).length, C) && !await ev(s => !!document.querySelector(s).closest(".deci,.card"), C));
+  check("one that can be approved: nothing on it answers, dismisses or approves", !await ev(s => document.querySelectorAll(`${s} [data-dec],${s} [data-ap],${s} button`).length, C) && !await ev(s => !!document.querySelector(s).closest(".deci,.card"), C));
   await fits("comment"); await shot("comment");
   await ev(`(() => { window.took = []; const real = document.execCommand.bind(document); document.execCommand = (c, ...a) => { const e = document.activeElement; if (c === "copy") took.push(e.value.slice(e.selectionStart, e.selectionEnd)); return real(c, ...a); }; })(), 1`);
   const url = await popup("[data-pacopy]"), took = await ev(`took`), m = /^<!-- ALTERLAB:PRODUCTION_ACTION_APPROVAL action_id=0a1b2c3d-1111-4222-8333-444455556666 digest=(ab){32} expires=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) -->\nApproved: Raise the example switch to 100%$/.exec(took[0] || "");
@@ -115,6 +115,15 @@ try {
   check("…a second one: its own card too", await has("cancel run 7011"), await text()); await same(2, "two old runs");
   check("…each names repository, action and run", await ev(s => [...document.querySelectorAll(s)].every(e => ["RapierCraftStudios/AlterLab", "0a1b2c3d-1111-4222-8333-444455556666", e.dataset.run].every(x => e.innerText.includes(x))), C), await text());
   await fits("two old runs"); await shot("old");
+  // dismissed (owner 2026-12-28: "those notifications, they're just standing there"): off the list at once, and for good
+  check("…each has one Dismiss, and nothing that approves", await ev(s => [...document.querySelectorAll(s)].every(e => e.querySelectorAll("[data-padrop]").length === 1 && e.querySelectorAll("button,a.btn").length === 1), C), await text());
+  await press('[data-padrop="7010"]');
+  check("Dismiss: that card is gone within a second, the other stays", await until(`!document.querySelector('.pra[data-run="7010"]') && !!document.querySelector('.pra[data-run="7011"]')`, 1000), await text());
+  await same(1, "one dismissed"); await sleep(6500); await same(1, "…still, after baton looked at GitHub again"); await shot("dismissed");
+  await boot(); await list(true);
+  check("the page loaded again: it stays gone", await has("cancel run 7011") && !await ev(`document.querySelector('.pra[data-run="7010"]')`), await text()); await same(1, "loaded again");
+  await press('[data-padrop="7011"]'); await same(0, "both dismissed");
+  check("…and no line about a production approval is left", await until(`!D.prod.n && !/Production approval/.test(document.querySelector("#copbar").innerText + document.querySelector("#copwait .cwbar").innerText)`), await ev(`D.prod`));
 
   // ── refused, and hostile words ──
   await ctl("/state", {s: "mismatch", run: 7003}); await list(true);
@@ -127,7 +136,7 @@ try {
   await fits("hostile words"); await shot("hostile");
 
   // ── what the page itself did ──
-  check("the page only ever read it", reqs.filter(r => /prodact/.test(r[1])).every(r => r[0] === "GET") && reqs.some(r => r[1] === "/api/prodact"), reqs.filter(r => /prodact/.test(r[1]) && r[0] !== "GET"));
+  check("the page only read it, but for the two dismissals", reqs.filter(r => /prodact/.test(r[1]) && r[0] !== "GET").map(r => r.join(" ")).join() === "POST /api/prodact,POST /api/prodact", reqs.filter(r => /prodact/.test(r[1]) && r[0] !== "GET"));
   check("…and on GitHub it opened pages, nothing else", away.length >= 3 && away.every(([m, u]) => m === "GET" && (u === ISSUE || /\/actions\/runs\/\d+$/.test(u) || !u.startsWith(REPO))), away);
   const refusals = await ev(`Promise.all(["/api/prodact", "/api/prodact/approve"].map(u => fetch(u, {method: "POST", headers: {"X-Board": "1", "Content-Type": "application/json"}, body: "{}"}).then(r => r.status)))`);
   check("asking baton to approve one is refused, signed in too", refusals.every(s => s === 405), refusals);

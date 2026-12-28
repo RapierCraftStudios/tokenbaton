@@ -17998,7 +17998,26 @@ def _pa_blob(path):
 
 # production approvals (bin/prodact.py). Not through ghcache's files, which any session can write: straight from GitHub, with
 # this process's own ETags (an unchanged answer is free). A test instance looks only at recorded replies, and only when asked to
-PRODACT = prodact.Board(lambda path, raw=False: ght_get(path, raw=raw, keep=not raw), _pa_blob, lambda t: print(t, file=sys.stderr, flush=True))
+PRODACT_OFF = os.path.join(COP_DIR, "prodact-off.json")      # the cards the owner dismissed: {run: attempt}
+
+
+def _pa_off():
+    try:
+        with open(PRODACT_OFF) as f:
+            return {int(k): v for k, v in json.load(f).items() if type(v) is int}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _pa_keep(off):
+    os.makedirs(COP_DIR, exist_ok=True)
+    with open(PRODACT_OFF + ".tmp", "w") as f:
+        json.dump(off, f)
+    os.replace(PRODACT_OFF + ".tmp", PRODACT_OFF)
+
+
+PRODACT = prodact.Board(lambda path, raw=False: ght_get(path, raw=raw, keep=not raw), _pa_blob, lambda t: print(t, file=sys.stderr, flush=True),
+                        _pa_off(), _pa_keep)
 
 
 def _ght_gql(q):
@@ -21316,7 +21335,7 @@ class H(BaseHTTPRequestHandler):
                 return self.json(topic_public((q.get("id") or [""])[0], int(b) if b.isdigit() else 0))
             except ValueError as ex:
                 return self.json({"error": str(ex)}, 404)
-        if u.path == "/api/prodact":                    # production approvals (page/prodact.js): what GitHub says; there is no POST
+        if u.path == "/api/prodact":                    # production approvals (page/prodact.js): what GitHub says
             PRODACT.look()
             return self.json(PRODACT.public())
         if u.path == "/api/sketches":
@@ -21982,6 +22001,15 @@ class H(BaseHTTPRequestHandler):
         if not isinstance(req, dict):
             return self.json({"error": "bad request"}, 400)
         path = urlparse(self.path).path
+        if path == "/api/prodact" and req.get("op") == "dismiss":      # the owner takes a card nothing can approve off the list
+            if typing_refused(req_origin(), path):
+                return self.json({"error": "only the owner dismisses a production approval, from their own browser", "origin": "session"}, 403)
+            try:
+                PRODACT.dismiss(req["id"] if type(req.get("id")) is int else 0)
+            except (ValueError, OSError) as ex:
+                return self.json({"error": str(ex)}, 400)
+            _scan_kick.set()
+            return self.json({**PRODACT.public(), "stamp": PRODACT.stamp()})
         if path.startswith("/api/prodact"):  # only GitHub makes, changes or ends a production approval
             return self.json({"error": "production approvals are read-only here: the owner approves on GitHub"}, 405)
         if path in TYPING and (no := typing_refused(req_origin(), path)):

@@ -2,9 +2,12 @@
 GitHub, with the links the owner needs to approve them there. Loaded by tokenbaton-board-web; drawn by page/prodact.js.
 
 What makes it safe to show:
-- Only GitHub makes a card. Board.tick() finds the runs itself; no request, copilot, session, setting or file can add, change,
-  approve or dismiss one. The state is in this process's memory only: not in the decision store, not in baton's shared gh cache
+- Only GitHub makes a card. Board.tick() finds the runs itself; no request, copilot, session, setting or file can add, change or
+  approve one. The state is in this process's memory only: not in the decision store, not in baton's shared gh cache
   (both are files every session can write), so a restart reads it all from GitHub again.
+- The owner may dismiss a card that nothing can approve (idle(), owner 2026-12-28): it leaves the list, the run stays on GitHub.
+  That is all that is kept on disk, and it holds only while the run can't be approved: a run that can be always shows, whatever
+  that file says.
 - Read-only: Board is given two functions that GET. It has no way to post, and the page only opens links.
 - Every fact is checked against a second one. Whatever doesn't agree is said on the card, and then the card carries no link.
 What it can't stop: a session runs as the same Unix user as baton and could change baton itself. The approval is the owner's
@@ -13,7 +16,7 @@ own press on GitHub, where the executor checks everything again.
 Two ways, by run: an artifact approval.json that says "environment_review" needs only the review of the run. Any other run needs
 the owner's comment on the action's issue first; the rules for it are scripts/execute-production-action.py's (reject()).
 
-A card is there exactly as long as GitHub holds the run for the owner's review (owner, 2026-12-28), however old the run: approved,
+A card is there as long as GitHub holds the run for the owner's review (owner, 2026-12-28), however old the run: approved,
 done and failed ones have none. One that failed is a line in the flow for a day (failed()): repository, action and why."""
 import base64, datetime, hashlib, io, json, re, threading, time, urllib.parse, zipfile
 
@@ -194,11 +197,18 @@ def reject(c, action, digest, issue, allow, used, now):
     return {"id": i, "by": login, "t": made, "expires": exp, "url": f"https://github.com/{REPO}/issues/{issue}#issuecomment-{i}"}, None
 
 
+def idle(c):
+    """nothing the owner does can approve this run any more: only such a card can be dismissed"""
+    return c["state"] == "blocked" or (c["state"] == "expired" and "comment" not in c)
+
+
 class Board:
     """get(path, raw=False): a GET of api.github.com (LookupError on 404, another exception when it can't be read); blob(path):
-    the same, as bytes. Nothing here writes, and nothing but tick() changes a card"""
+    the same, as bytes. Nothing here writes, and nothing but tick() changes a card. off: {run: attempt} the owner dismissed;
+    keep(off) saves it"""
 
-    def __init__(self, get, blob, log=lambda s: None):
+    def __init__(self, get, blob, log=lambda s: None, off=None, keep=lambda off: None):
+        self._off, self._keep = dict(off or {}), keep
         self._get, self._blob, self._log = get, blob, log
         self._cards, self._runs, self._once, self._memo, self._slips, self._used = {}, {}, {}, {}, {}, set()
         self._lock, self.wake = threading.Lock(), threading.Event()
@@ -308,7 +318,7 @@ class Board:
         pins = set(re.findall(rf"^\s*uses:\s*{re.escape(REPO)}/{re.escape(EXEC)}@([0-9a-f]{{40}})\s*(?:#.*)?$", text, re.M))
         used = [(str(w.get("path")).split("@")[0], w.get("sha")) for w in run.get("referenced_workflows") or []]
         if len(pins) != 1 or used != [(f"{REPO}/{EXEC}", next(iter(pins), ""))]:
-            why.append(f"The run doesn't use the executor that {BRANCH} pins now.")
+            why.append(f"The run doesn't use the executor that {BRANCH} pins now" + (", so it needs a new run." if len(pins) == 1 else "."))
         # what it would do, from every place that says so
         art, bad, log, unread = self._fixed(run, jobs)
         tt = TITLE.match(str(run.get("display_title")))
@@ -495,6 +505,10 @@ class Board:
             with self._lock:
                 for i in [i for i, c in self._cards.items() if c.get("end") and now - c["end"] > KEEP]:
                     self._cards.pop(i); self._runs.pop(i, None)
+                off = {i: a for i, a in self._off.items() if i in self._cards and idle(self._cards[i])}      # over, or it can be approved after all
+                if off != self._off:
+                    self._off = off
+                    self._keep(off)
             for x in [x for x in self._once if x[0] not in self._runs]:
                 self._once.pop(x)
             self._memo = {p: v for p, v in self._memo.items() if now - v[0] < 3600}
@@ -511,7 +525,8 @@ class Board:
     def _shown(self, now):
         """the runs that wait for the owner, as they may be shown now: a link only while what it rests on was checked a moment ago"""
         with self._lock:
-            cs = [{**c, "repo": REPO} for c in self._cards.values() if c["state"] not in ("approved", "done", "failed")]
+            cs = [{**c, "repo": REPO, **({"drop": True} if idle(c) else {})} for c in self._cards.values()
+                  if c["state"] not in ("approved", "done", "failed") and not self._dropped(c)]
         for c in cs:
             if now - c["t"] > STALE + (RARE if c.pop("rare", 0) else 0):
                 c.update(state="blocked", why=["GitHub hasn't answered since the last check, so this may be out of date."])
@@ -522,6 +537,23 @@ class Board:
             for k in ("review", "comment", "open"):
                 c.pop(k, None)
         return sorted(cs, key=lambda c: (c["state"] == "blocked", c["since"]))
+
+    def _dropped(self, c):
+        """the owner dismissed it, this attempt of the run, and it still can't be approved"""
+        a = self._off.get(c["id"])
+        return a is not None and idle(c) and (not a or c.get("attempt") in (None, a))
+
+    def dismiss(self, rid):
+        """the owner takes a card off the list. The run itself is untouched: GitHub holds it until it is cancelled there"""
+        with self._lock:
+            c = self._cards.get(rid)
+            if not c or c["state"] in ("approved", "done", "failed"):
+                raise ValueError("that run isn't waiting any more")
+            if not idle(c):
+                raise ValueError("this run can still be approved, so it stays here until you approve it or cancel it on GitHub")
+            off = {**self._off, rid: c.get("attempt") or 0}
+            self._keep(off)
+            self._off = off
 
     def failed(self, now=None):
         """what the flow says of runs that failed in the last day. One you cancelled is no failure"""

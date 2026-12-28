@@ -1,6 +1,6 @@
 // The production approval card (owner, 2026-12-27), at the top of the list of what waits on you; loaded when that list is on screen.
-// What it says comes checked from the server (bin/prodact.py), which leaves a link out unless everything agrees. Nothing is posted
-// from here: a press copies the comment and opens GitHub, where you post and approve as yourself. A module that uses the page's globals.
+// What it says comes checked from the server (bin/prodact.py), which leaves a link out unless everything agrees. Nothing is approved
+// from here: a press copies the comment and opens GitHub, where you post and approve as yourself. Dismiss is only on a card that nothing can approve. A module that uses the page's globals.
 const css = document.createElement("style");
 css.textContent = `
 .pra{margin:8px 12px 0;padding:10px 12px 12px;border:1px solid var(--line2);background:var(--panel);color:var(--body);line-height:1.45;overflow-wrap:anywhere;--soft:color-mix(in oklab,var(--dim) 72%,var(--text))}
@@ -11,12 +11,14 @@ css.textContent = `
 .pra ol{list-style:none;margin-top:12px;border-top:1px solid var(--line)} .pra li{padding:9px 0 0} .pra li.no{color:var(--soft)}
 .pra .bad{margin-top:8px;color:var(--text)} .pra ul{margin:6px 0 0;padding-left:18px;color:var(--text)}
 .pra :is(a,button).btn{display:flex;width:fit-content;max-width:100%;box-sizing:border-box;align-items:center;margin-top:8px;height:auto;min-height:var(--ctap);padding:4px 14px;border:1px solid var(--text);background:var(--text)!important;color:var(--bg)!important;text-decoration:none}
+.pra button.btn{border-color:var(--line2);background:none!important;color:var(--text)!important} .pra button.btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .pra a:not(.btn){color:var(--text);text-decoration:underline;text-underline-offset:2px} .pra a:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .pra textarea{display:block;width:100%;box-sizing:border-box;margin-top:8px;padding:8px;border:1px solid var(--line2);border-radius:0;background:var(--field);color:var(--text);font-family:var(--mono)!important;font-size:12px!important;resize:none}
 @media (max-width:820px),(pointer:coarse){.pra dd.m{font-size:13px!important} .pra textarea{font-size:16px!important} .pra .btn{width:100%!important;justify-content:center} .pra a:not(.btn){display:inline-block;padding:13px 0;margin:-13px 0}}`;
 document.head.append(css);
 
-let V = null, bad = "", skew = 0, timer = 0, busy = false;
+let V = null, bad = "", skew = 0, timer = 0, busy = false, turn = 0;      // turn: an answer asked for before a dismissal is not shown after it
+const nodrop = new Map();                                // run → why it couldn't be dismissed
 const copied = new Map(), boxes = new Set();             // run → {t: when its comment was copied, exp, text: shown when copying failed}
 const clock = () => Date.now() / 1000 + skew;             // the server's: a phone's own clock may be off
 const day = t => new Date(t * 1000).toDateString(), at = t => ghm(t) + (day(t) === day(clock()) ? "" : day(t) === day(clock() + 86400) ? " tomorrow" : ", " + new Date(t * 1000).toLocaleDateString([], {day: "numeric", month: "short"}));
@@ -42,10 +44,11 @@ function steps(c) {
       : out(c.open, `Copy the comment and open ${n}`, "btn pri", ` data-pacopy="${c.id}"`) + (w ? `<p class="ps" role="status">Copied at ${ghm(w.t)}, good until ${at(w.exp)}. baton looks for it on ${n}.</p>` : ""))
     + `</li><li class="no">2. Approve the run. Its link comes here once your comment is on ${n} and valid.</li></ol>`;
 }
+const drop = c => c.drop ? `<button class="btn" data-padrop="${c.id}">Dismiss</button>${nodrop.has(c.id) ? `<p class="bad" role="status">Not dismissed: ${esc(nodrop.get(c.id))}</p>` : ""}` : "";
 function card(c) {
   const head = `<div class="pt"><b>Production approval${c.issue ? `, #${c.issue}` : ""}</b><span>${HEAD[c.state] || ""}, waiting since ${at(c.since)}</span></div>`;
-  if (c.state === "blocked") return `<div class="pra" data-run="${c.id}">${head}<div class="pw"><small>Why there is no button</small><ul>${c.why.map(w => `<li>${esc(w)}</li>`).join("")}</ul><p>GitHub still holds this run for you. If you don't want it, cancel run ${esc(c.id)} there.</p></div>${facts(c)}</div>`;
-  return `<div class="pra" data-run="${c.id}">${head}${facts(c)}${c.state === "expired" && !c.comment ? `<ol><li>The time to approve it has passed. It needs a new run.</li></ol>` : steps(c)}</div>`;
+  if (c.state === "blocked") return `<div class="pra" data-run="${c.id}">${head}<div class="pw"><small>Why it can't be approved</small><ul>${c.why.map(w => `<li>${esc(w)}</li>`).join("")}</ul><p>GitHub still holds this run for you. If you don't want it, cancel run ${esc(c.id)} there.${c.drop ? " Dismiss only takes it off this list." : ""}</p>${drop(c)}</div>${facts(c)}</div>`;
+  return `<div class="pra" data-run="${c.id}">${head}${facts(c)}${c.state === "expired" && !c.comment ? `<ol><li>The time to approve it has passed. It needs a new run.${drop(c)}</li></ol>` : steps(c)}</div>`;
 }
 
 function paint(e) {
@@ -59,7 +62,8 @@ function paint(e) {
 const shown = () => { for (const e of boxes) if (!e.isConnected) boxes.delete(e); return !document.hidden && [...boxes].some(e => e.offsetParent); };
 async function load() {
   if (busy) return; busy = true; clearTimeout(timer);
-  try { V = await api("/api/prodact"); skew = V.now - Date.now() / 1000; bad = ""; } catch (e) { bad = e.message; }
+  const n = turn;
+  try { const v = await api("/api/prodact"); if (n === turn) V = v; skew = v.now - Date.now() / 1000; bad = ""; } catch (e) { bad = e.message; }
   busy = false; boxes.forEach(paint);
   if (V && V.cards.length !== prodN()) poll();              // the count over the cards is the page's: bring it up at once
   timer = setTimeout(() => shown() && load(), 5000);
@@ -74,7 +78,14 @@ function copy(text) {
   try { ok = document.execCommand("copy"); } catch (e) { }
   t.remove(); was?.focus?.({preventScroll: true}); return ok;
 }
+async function dismiss(b) {
+  const id = +b.dataset.padrop; b.disabled = true; turn++;
+  try { const v = await api("/api/prodact", {op: "dismiss", id}); V = v; D.prod = v.stamp; nodrop.delete(id); DEC.v++; decDraw(); }
+  catch (e) { nodrop.set(id, e.message); b.disabled = false; }
+  turn++; boxes.forEach(paint); poll();
+}
 function press(e) {
+  const x = e.target.closest?.("[data-padrop]"); if (x) return e.button ? undefined : void dismiss(x);
   const a = e.target.closest?.("[data-pacopy]"), c = a && V?.cards.find(c => c.id === +a.dataset.pacopy);
   if (!a || e.button > 1) return;
   if (!c?.comment || a.getAttribute("href") !== c.open) return e.preventDefault();       // it changed under the press

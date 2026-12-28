@@ -476,11 +476,13 @@ every device. You approve on GitHub, as yourself: baton has no way to post, it o
 - **Review only**: when the run's artifact `production-action-approval` (`approval.json`) says `environment_review`, one button opens the run.
 - The digest comes from the approval job's name, the action and issue from the run's log, and all of it again from `approval.json`
   and the run's title where there are any. Anything that doesn't agree, a dry run, another branch, a re-run or an executor `main`
-  doesn't pin: the reason, and no link. GitHub blanks a secret's digits in logs, also inside an action id: such a run needs an `approval.json`.
+  doesn't pin: the reason, no link, and a **Dismiss**. That takes the card off your list for good, also after a reload or a restart.
+  The run stays on GitHub until it is cancelled there, and if it can be approved after all, its card comes back. GitHub blanks a secret's digits in logs, also inside an action id: such a run needs an `approval.json`.
 - Then the card follows the run: approved, expired, failed or done (kept for a day). A run that waited over 7 days is only counted.
 
-No session, copilot, rule or file can make, change, approve or dismiss one: it is not a tray item or a card type, there is no request
-for it but `GET /api/prodact`, and its state is in the server's memory only, read from GitHub again after a restart. Auto mode and
+No session, copilot, rule or file can make, change or approve one: it is not a tray item or a card type, and its state is in the
+server's memory only, read from GitHub again after a restart. The one request that isn't a GET is your browser's Dismiss, refused to
+sessions and for a run that can still be approved. The list of dismissed runs is a file, and it can't hide a run that can be approved. Auto mode and
 learned approvals never run a card that has a session post the comment or review the run. What this can't stop: a session runs as your
 Unix user and could change baton itself, so read the plan and digest on GitHub before you approve. baton also can't see the executor's
 record of used comments; it only knows those of runs it followed.

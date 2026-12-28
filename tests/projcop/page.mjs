@@ -102,6 +102,30 @@ function mkApprove(pre) {
     const r = await tap(sel); await sleep(300); if (PH) await ev(`decSheet(false), 1`); return r;
   };
 }
+// a card that touches production (owner, 2026-12-28): it never runs by itself, the owner's press on Approve runs it, and one
+// that is dismissed stays gone when the page is loaded again
+async function production(pre) {
+  const PH = pre.startsWith("phone"), box = PH ? "#decsheet" : "#copdec", word = `restart the production API ${PH ? "ph" : "dt"}`;
+  const show = () => ev(PH ? `decSheet(true), 1` : `WAIT.open = true, DEC.v++, decDraw(), copWaitSync(), 1`);
+  if (await ev(`COP.cur`) !== KEY) { await ev(`copSwitch(${Q(KEY)}), 1`); await until(`COP.cur === ${Q(KEY)} && !COP.loading`, 10000); }
+  check(pre + "a project turn with two production cards", await turn([{do: "send", to: P1, text: word, key: "prod-a", why: "production"}, {do: "send", to: P1, text: word + " later", key: "prod-b", why: "production too"}]));
+  const find = t => until(`(D.decisions?.items || []).find(x => x.card?.text === ${Q(t)})`, 15000), a = await find(word), b = await find(word + " later");
+  check(pre + "both wait for the owner, tagged with the project", a?.pcop === KEY && b?.pcop === KEY, [a, b]);
+  const forged = {...a.card, aa: {decision: "approve", rule: "learned", conf: 1}, aauto: "running"};
+  check(pre + "the check before an automatic run refuses it, whatever the card claims", /always asks: production/.test((await api("/api/copilot/aa/check", {card: forged})).why), await api("/api/copilot/aa/check", {card: forged}));
+  await sleep(14000);                                     // longer than an automatic approval's undo window
+  check(pre + "…and it hasn't run by itself", await ev(`(I => [${Q(a.id)}, ${Q(b.id)}].every(i => I.some(x => x.id === i && x.status === "pending")))(D.decisions.items)`), await ev(`D.decisions.items`));
+  await show();
+  const at = (id, act) => `${box} .deci[data-id="${id}"] [data-dec="${act}"]`;
+  check(pre + "Approve is there", await until(`!!document.querySelector(${Q(at(a.id, "approve"))})`, 8000));
+  await sleep(300); await shot(pre.replace(/\W+/g, "") + "-production"); await tap(at(a.id, "approve"));
+  check(pre + "the owner's press runs it: sent, and out of the tray", await until(`(c => /^sent/.test(c?.done || ""))(COP.items.flatMap(it => it.acts || []).find(c => c.text === ${Q(word)})) && !D.decisions.items.some(x => x.id === ${Q(a.id)})`, 20000), await ev(`COP.items.at(-1).acts`));
+  await sleep(700); await tap(at(b.id, "dismiss"));
+  check(pre + "Dismiss: the other leaves", await until(`!document.querySelector(${Q(`${box} .deci[data-id="${b.id}"]`)}) && !D.decisions.items.some(x => x.id === ${Q(b.id)})`, 8000));
+  await B.goto(); await ev(`copToggle(true), 1`); await until(`Array.isArray(COP.items) && !COP.loading && !!D.decisions`, 20000); await show(); await sleep(1500);
+  check(pre + "…and both stay gone when the page is loaded again", await ev(`![${Q(a.id)}, ${Q(b.id)}].some(i => D.decisions.items.some(x => x.id === i) || document.querySelector('${box} .deci[data-id="' + i + '"]'))`), await ev(`D.decisions.items`));
+  if (PH) await ev(`decSheet(false), 1`);
+}
 // group tabs (owner, 2026-12-18: "group sessions by area" never showed on screen): a project copilot labels its sessions
 // into groups and makes, then closes, their group tab; a group another project's session carries is refused. Its message
 // to the main copilot shows its fate under the reply (on its way, then delivered), never vanishing without a word.
@@ -218,6 +242,7 @@ async function desktop() {
   await shot("desktop-project");
   await ownTab(pre);
   await groupTabs(pre);
+  await production(pre);
   check(pre + "no page errors", (await ev(`window.__errs`)).length === 0, await ev(`window.__errs`));
 }
 async function phone() {
@@ -242,6 +267,7 @@ async function phone() {
   await ownTab(pre);
   await ev(`copToggle(true), 1`);
   await groupTabs(pre);
+  await production(pre);
   check(pre + "a phone turn", await turn([{do: "send", to: P1, text: "e2e proj ph", why: "phone"}]));
   check(pre + "the tray sheet shows it tagged Proj", await until(`(D.decisions?.items || []).some(x => x.card?.text === "e2e proj ph" && x.pcop === ${Q(KEY)})`, 15000)
     && (await ev(`decSheet(true), 1`), await until(`[...document.querySelectorAll("#decsheet .deci")].some(e => /e2e proj ph/.test(e.textContent) && e.querySelector(".decproj")?.textContent === "Proj")`, 8000)));

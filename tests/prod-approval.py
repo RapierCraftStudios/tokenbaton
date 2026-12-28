@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The production approval card (bin/prodact.py and its hooks in tokenbaton-board-web), against a made-up GitHub (prodact/hub.py):
 what gets a link and what is refused with a reason, the executor's comment rules, what becomes of a run, how often GitHub is
-asked, and that no session, copilot, rule, file or request can make, change, approve or dismiss one. No server on the network but a
+asked, that no session, copilot, rule, file or request can make, change or approve one, and that the owner alone can dismiss one, and
+only one that nothing can approve any more. No server on the network but a
 local one, no GitHub.   python3 tests/prod-approval.py
 With the AlterLab repository at hand (ALTERLAB=<path>, or ~/Projects/AlterLab) the comment rules are also run side by side with the
 executor's own code, read with git show origin/develop; nothing of it is kept here."""
@@ -234,6 +235,44 @@ c, b = look(h)
 ok(c and c["id"] == G.RUN, "…pushed off GitHub's list by newer runs, and baton restarted: still found", c)
 ok(look(h, b, 130)[0] and look(h, b, 260)[0], "…and kept")
 ok(look(G.scene("none", N))[0] is None, "a run that never reached its approval has no card")
+
+# ── dismissed by the owner (2026-12-28: "just standing there for no reason") ──
+
+
+def no(f, *a):
+    try:
+        f(*a)
+    except ValueError as ex:
+        return str(ex)
+    return ""
+
+
+saved = []
+board = lambda h, off=None: P.Board(h.get, h.blob, off=off, keep=lambda off: saved.append(dict(off)))
+h = G.scene("old", N)
+c, b = look(h, board(h))
+ok(c["drop"] is True and "needs a new run" in c["why"][0], "a run nothing can approve: it can be dismissed, and says what it needs", c)
+b.dismiss(G.RUN)
+ok(b.public()["cards"] == [] and b.stamp()["n"] == 0 and saved == [{G.RUN: 1}], "dismissed: gone at once, from the count too, and kept", (b.public(), saved))
+ok(not any(look(h, b, s)[0] for s in range(60, 7200, 60)) and b._cards[G.RUN]["state"] == "blocked", "…it stays gone while GitHub still holds the run")
+h.down = True
+ok(not any(look(h, b, s)[0] for s in range(7200, 14400, 60)), "…also while GitHub is away")
+h.down = False
+ok(look(h, board(h, saved[-1]))[0] is None, "…and after a restart")
+ok(no(b.dismiss, 1), "a run that isn't there can't be dismissed")
+h.end("cancelled", review="cancelled"); look(h, b, 90000)
+ok(b._off == {} and saved[-1] == {}, "…and is forgotten once the run is over", (b._off, saved[-1]))
+c, b = look(G.scene("expired", N))
+ok(c["state"] == "expired" and c.get("drop") and not no(b.dismiss, G.RUN) and not b.public()["cards"], "an expired run that needs a new one: dismissed too", c)
+posted = H(); posted.say(G.mark(N))
+for name, h in (("comment", H()), ("review", posted), ("review only", G.scene("review", N))):
+    c, b = look(h, board(h, {G.RUN: 1}))
+    ok(c and "drop" not in c and c["state"] in ("comment", "review"), f"one that can be approved ({name}) shows, whatever the file says", c)
+    ok("can still be approved" in no(b.dismiss, G.RUN) and look(h, b, 130)[0], "…and can't be dismissed")
+h = H(); pin = h.run["referenced_workflows"][0]["sha"]; h.run["referenced_workflows"][0]["sha"] = "d" * 40
+_, b = look(h, board(h)); b.dismiss(G.RUN)
+h.run["referenced_workflows"][0]["sha"] = pin
+ok(look(h, b, 200)[0]["state"] == "comment" and b._off == {}, "a dismissed run that can be approved after all comes back", b.public())
 h = H(); h.run["head_branch"] = "x"; h.end()
 ok(look(h)[0] is None, "a finished look-alike never shows as done")
 
@@ -350,11 +389,26 @@ was = json.dumps(m.PRODACT.public()["cards"], sort_keys=True)
 for path in ("/api/prodact", "/api/prodact/approve", "/api/prodact/dismiss"):
     for body in ({"id": G.RUN, "op": "approve"}, {"cards": [card], "op": "add"}, {"id": G.RUN, "op": "dismiss"}):
         st, _ = req("POST", path, body)
-        ok(st == 405, f"POST {path} {body['op']}: refused", st)
+        ok(st in ((400, 403) if path == "/api/prodact" and body["op"] == "dismiss" else (405,)), f"POST {path} {body['op']}: refused", st)
 for method in ("PUT", "DELETE", "PATCH"):
     ok(req(method, "/api/prodact")[0] in (405, 501), f"{method}: refused")
 req("POST", "/api/decisions", {"op": "dismiss", "id": rid}); req("POST", "/api/copilot/aa/check", {"card": forged[0]}); req("POST", "/api/copilot/question", {"id": rid, "answer": "approve"})
 ok(json.dumps(m.PRODACT.public()["cards"], sort_keys=True) == was, "after all of that the card is as GitHub made it")
+# one that can be dismissed: by the owner's browser, never by a session
+hub_3 = G.scene("old"); m.PRODACT.__init__(hub_3.get, hub_3.blob, off=m._pa_off(), keep=m._pa_keep); m.PRODACT.tick()
+real_origin = m.H.classify
+m.H.classify = lambda self, ws=False: {"owner": False, "pane": "%7", "name": "a session", "why": "the request names its session"}
+st, body = req("POST", "/api/prodact", {"op": "dismiss", "id": G.RUN})
+ok(st == 403 and m.PRODACT.stamp()["n"] == 1 and not m._pa_off(), "a session can't dismiss one either", (st, body))
+m.H.classify = lambda self, ws=False: {"owner": True}
+for bad_id in (str(G.RUN), None, True, [G.RUN], 5):
+    ok(req("POST", "/api/prodact", {"op": "dismiss", "id": bad_id})[0] == 400, f"no such run: {bad_id!r}")
+st, body = req("POST", "/api/prodact", {"op": "dismiss", "id": G.RUN})
+ok(st == 200 and json.loads(body)["cards"] == [] and json.loads(body)["stamp"]["n"] == 0 and m._pa_off() == {G.RUN: 1}, "the owner's browser can, and it is on disk", (st, body, m._pa_off()))
+m.H.classify = real_origin
+with open(m.PRODACT_OFF, "w") as fh:
+    fh.write('{"7001": "x", "y": 1}')
+ok(m._pa_off() == {}, "a broken file dismisses nothing")
 srv.shutdown()
 
 # ── the executor's own comment rules, side by side ──
