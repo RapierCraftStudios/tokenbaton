@@ -74,6 +74,9 @@ try {
   await fits("wrong issue"); await shot("slip");
   await ctl("/state", {s: "placeholder", run: 7001});
   check("the placeholder left in: said, no way to the run", await has("its digest or expiry isn't filled in") && !(await links()).includes(RUN(7001)), await text());
+  // the comment is still selected to copy by hand: that must not keep an old card, with its old button, on screen
+  await ev(`(t => { t.focus(); t.select(); })(document.querySelector(".pra textarea")), 1`); await sleep(6000);
+  check("the comment stays selected while it is still the thing to do", await ev(`document.activeElement.matches(".pra textarea") && document.activeElement.selectionEnd > 50`));
   await ctl("/state", {s: "posted", run: 7001});
   check("a valid comment on the right issue: now the run's link", await has("Your comment on #101 is valid") && (await links()).includes(RUN(7001)) && !await ev(`!!document.querySelector("[data-pacopy]")`), [await text(), await links()]);
   await fits("review"); await shot("posted");
@@ -124,6 +127,11 @@ try {
   check("the page loaded again: it stays gone", await has("cancel run 7011") && !await ev(`document.querySelector('.pra[data-run="7010"]')`), await text()); await same(1, "loaded again");
   await press('[data-padrop="7011"]'); await same(0, "both dismissed");
   check("…and no line about a production approval is left", await until(`!D.prod.n && !/Production approval/.test(document.querySelector("#copbar").innerText + document.querySelector("#copwait .cwbar").innerText)`), await ev(`D.prod`));
+
+  await ctl("/state", {s: "old", run: 7012}); await list(true);
+  check("another old run comes", await has("cancel run 7012"), await text()); await same(1, "another old run");
+  await ctl("/state", {s: "oldcancel", run: 7012});
+  await same(0, "cancelled on GitHub, nothing pressed here: its card leaves by itself");
 
   // ── refused, and hostile words ──
   await ctl("/state", {s: "mismatch", run: 7003}); await list(true);

@@ -132,9 +132,11 @@ def scene(state, now=None):
         h.end()
     if state == "failed":
         h.end("failure", execute="failure")
-    if state in ("old", "olddry"):                          # left waiting for two weeks; main pins another executor by now
+    if state in ("old", "olddry", "oldcancel"):                          # left waiting for two weeks; main pins another executor by now
         h.run["created_at"], h.jobs[1]["started_at"] = iso(n - 14 * 86400), iso(n - 14 * 86400 + 60)
         h.run["referenced_workflows"][0]["sha"] = "d" * 40
+        if state == "oldcancel":
+            h.end("cancelled", review="cancelled")
         if state == "olddry":
             h.d[f"{R}/actions/jobs/1/logs"] = log(dry="true")
     if state == "none":

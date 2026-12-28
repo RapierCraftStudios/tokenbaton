@@ -51,10 +51,12 @@ function card(c) {
   return `<div class="pra" data-run="${c.id}">${head}${facts(c)}${c.state === "expired" && !c.comment ? `<ol><li>The time to approve it has passed. It needs a new run.${drop(c)}</li></ol>` : steps(c)}</div>`;
 }
 
+// a comment being copied by hand keeps its selection, but only while posting it is still the step: an old card never stays
+const copying = e => { const a = document.activeElement, id = e.contains(a) && a.matches("textarea") && +a.closest("[data-run]").dataset.run; return !!id && !!V?.cards.some(c => c.id === id && c.comment); };
 function paint(e) {
   const h = !V ? `<div class="pra off"><p class="ps">${bad ? `The production approval didn't load: ${esc(bad)}. Trying again.` : "Loading the production approval…"}</p></div>`
     : V.cards.map(card).join("") + (V.err && V.cards.length ? `<p class="pra off ps">GitHub didn't answer just now: ${esc(V.err)}</p>` : "");
-  if (e._h === h || e.contains(document.activeElement) && document.activeElement.matches("textarea")) return;
+  if (e._h === h || copying(e)) return;
   const on = e.contains(document.activeElement) && document.activeElement.getAttribute("href");
   e._h = h; e.innerHTML = h;
   if (on) [...e.querySelectorAll("a")].find(a => a.getAttribute("href") === on)?.focus({preventScroll: true});
@@ -88,7 +90,7 @@ function press(e) {
   const x = e.target.closest?.("[data-padrop]"); if (x) return e.button ? undefined : void dismiss(x);
   const a = e.target.closest?.("[data-pacopy]"), c = a && V?.cards.find(c => c.id === +a.dataset.pacopy);
   if (!a || e.button > 1) return;
-  if (!c?.comment || a.getAttribute("href") !== c.open) return e.preventDefault();       // it changed under the press
+  if (!c?.comment || a.getAttribute("href") !== c.open) { e.preventDefault(); document.activeElement?.blur?.(); return void setTimeout(() => boxes.forEach(paint)); }      // it changed under the press: show what it is now
   const t = Math.floor(clock()), exp = t + 23 * 3600, text = c.comment.head + new Date(exp * 1000).toISOString().replace(/\.\d+Z$/, "Z") + c.comment.tail, ok = copy(text);
   copied.set(c.id, {t, exp, text: ok ? "" : text});
   if (!ok) e.preventDefault();                            // never open the issue with something else on the clipboard
