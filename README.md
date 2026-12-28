@@ -21,6 +21,7 @@ tokenbaton-profile: account 2 (~/.claude-2)
 ## Install
 
 Requirements: Linux or macOS, `bash` 4+, `python3`, and Claude Code (`claude` on your `PATH`).
+For Windows, see [Windows](#windows).
 
 ```sh
 git clone https://github.com/RapierCraftStudios/tokenbaton.git
@@ -28,6 +29,26 @@ ln -s "$PWD/tokenbaton/bin/tokenbaton" "$PWD/tokenbaton/bin/tokenbaton-profile" 
       "$PWD/tokenbaton/bin/tokenbaton-statusline" "$PWD/tokenbaton/bin/tokenbaton-exec" \
       "$PWD/tokenbaton/bin/tokenbaton-ctl" ~/.local/bin/
 ```
+
+### Windows
+
+Runs natively in PowerShell, Windows Terminal or cmd. Requirements: Python 3.11+ from python.org (not the Microsoft
+Store), Claude Code, and Developer Mode on (Settings > System > For developers), which lets Windows link files.
+
+```powershell
+git clone https://github.com/RapierCraftStudios/tokenbaton.git
+py -3 tokenbaton\bin\tokenbaton_win.py install-shims    # tokenbaton.cmd, tokenbaton-exec.cmd in ~\.local\bin
+```
+
+`tokenbaton`, `tokenbaton-exec`, `login`, `status`, `keepalive` and `prime` work as described below, with these
+differences:
+
+- `keepalive --install` and `prime --install` make a scheduled task instead of a systemd timer.
+- Windows can't ask Claude to stop politely, so a switch ends the process. As everywhere, that only happens when no
+  turn is running; text typed but not sent is lost.
+- baton (the board and its tmux windows) and the Codex and pi harnesses aren't available; use WSL for those.
+
+Test: `py -3 tests/windows.py`.
 
 ## Set up accounts
 

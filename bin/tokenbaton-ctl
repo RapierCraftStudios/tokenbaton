@@ -32,6 +32,7 @@ LOCK_SETTLE = float(os.environ.get("TOKENBATON_LOCK_SETTLE") or 15)
 LOCK_STALE = float(os.environ.get("TOKENBATON_LOCK_STALE") or 60)
 REFRESH_TIMEOUT = float(os.environ.get("TOKENBATON_REFRESH_TIMEOUT") or 90)
 SELF = os.path.realpath(__file__)
+WIN = os.name == "nt"      # native Windows: reached through bin/tokenbaton_win.py
 BIN = os.path.dirname(SELF)
 UNIT = "tokenbaton-keepalive"
 LOG = os.path.join(ACC, "keepalive.log")
@@ -72,7 +73,7 @@ def profiles():
     """Every existing numeric profile that has a login file."""
     out = set(range(1, COUNT + 1))
     for p in glob.glob(os.path.join(HOME, ".claude-[0-9]*")):
-        m = re.fullmatch(r".*/\.claude-(\d+)", p)
+        m = re.fullmatch(r"\.claude-(\d+)", os.path.basename(p))
         if m and os.path.isdir(p):
             out.add(int(m.group(1)))
     return sorted(out)
@@ -234,7 +235,18 @@ def claude_bin():
     shim = os.path.join(ACC, "shim")
     path = os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep)
                            if os.path.realpath(p) != os.path.realpath(shim))
-    return shutil.which("claude", path=path) or "claude"
+    found = shutil.which("claude", path=path) or "claude"
+    if WIN and found.lower().endswith(".cmd"):
+        # npm's wrapper: cmd.exe would mangle JSON and multi-line arguments, so run the program it wraps
+        try:
+            with open(found) as f:
+                m = re.search(r'"%dp0%\\([^"]+\.exe)"', f.read())
+            exe = m and os.path.join(os.path.dirname(found), m.group(1))
+            if exe and os.path.isfile(exe):
+                return exe
+        except OSError:
+            pass
+    return found
 
 
 def lock_age(lock):
@@ -350,6 +362,17 @@ def cmd_keepalive(args):
 
 def notify(title, body):
     """Desktop notification, where one can be shown; the log has it either way."""
+    if WIN and not os.environ.get("TOKENBATON_NO_NOTIFY"):
+        # the text goes through the environment, so nothing in it can be read as script
+        ps = ("Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $n = New-Object Windows.Forms.NotifyIcon; "
+              "$n.Icon = [Drawing.SystemIcons]::Warning; $n.Visible = $true; "
+              "$n.ShowBalloonTip(10000, $env:TB_TITLE, $env:TB_BODY, 'Warning'); Start-Sleep 10; $n.Dispose()")
+        try:
+            subprocess.run(["powershell.exe", "-NoProfile", "-Command", ps], timeout=30, capture_output=True,
+                           env=dict(os.environ, TB_TITLE=title, TB_BODY=body))
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return
     tool = shutil.which("notify-send") or shutil.which("osascript")
     if not tool or os.environ.get("TOKENBATON_NO_NOTIFY"):
         return
@@ -383,8 +406,56 @@ def unit_dir():
         os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "systemd", "user")
 
 
+def schtasks(*a):
+    return subprocess.run(["schtasks.exe", *a], capture_output=True, text=True, errors="replace")
+
+
+def install_task(unit, cmd, log, desc, every, jitter):
+    """The systemd timer's equivalent on Windows: a scheduled task of this user's, only while signed in."""
+    from xml.sax.saxutils import escape
+    os.makedirs(ACC, exist_ok=True)
+    env = {"TOKENBATON_HOME": ACC, "TOKENBATON_PROFILES": str(COUNT),
+           "TOKENBATON_KEEPALIVE_HOURS": "%g" % KEEPALIVE_HOURS, "TOKENBATON_PRIME_MODEL": PRIME_MODEL}
+    with open(os.path.join(ACC, "timer.json"), "w", encoding="utf-8") as f:
+        json.dump(env, f)
+    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    args = subprocess.list2cmdline(["-X", "utf8", os.path.join(BIN, "tokenbaton_win.py"), "--timer", ACC, cmd])
+    xml = """<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>%s</Description></RegistrationInfo>
+  <Triggers><TimeTrigger>
+    <Repetition><Interval>%s</Interval></Repetition>
+    <StartBoundary>2026-01-01T00:00:00</StartBoundary><RandomDelay>PT%dS</RandomDelay>
+  </TimeTrigger></Triggers>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT1H</ExecutionTimeLimit>
+  </Settings>
+  <Actions><Exec><Command>%s</Command><Arguments>%s</Arguments></Exec></Actions>
+</Task>
+""" % (escape("tokenbaton %s: %s" % (cmd, desc)), "PT6H" if cmd == "keepalive" else "PT5M", jitter,
+       escape(pyw), escape(args))
+    fd, tmp = tempfile.mkstemp(suffix=".xml")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-16") as f:
+            f.write(xml)
+        r = schtasks("/Create", "/TN", unit, "/XML", tmp, "/F")
+    finally:
+        os.unlink(tmp)
+    if r.returncode:
+        sys.stderr.write("tokenbaton: the scheduled task could not be created (%s)\n" % r.stderr.strip())
+        return 1
+    print("installed scheduled task %s (%s, log: %s)" % (unit, every, log))
+    return 0
+
+
 def install_timer(unit=UNIT, cmd="keepalive", log=LOG, desc="renew Claude Code logins before they expire",
                   calendar="*-*-* 00/6:00:00", every="every 6 hours", jitter=300):
+    if WIN:
+        return install_task(unit, cmd, log, desc, every, jitter)
     os.makedirs(ACC, exist_ok=True)
     os.makedirs(unit_dir(), exist_ok=True)
     cb = claude_bin()
@@ -438,6 +509,11 @@ WantedBy=timers.target
 
 
 def uninstall_timer(unit=UNIT):
+    if WIN:
+        r = schtasks("/Delete", "/TN", unit, "/F")
+        print("removed scheduled task %s" % unit if not r.returncode else
+              "tokenbaton: %s was not removed (%s)" % (unit, r.stderr.strip()))
+        return 1 if r.returncode else 0
     systemctl("disable", "--now", unit + ".timer")
     for name in (".service", ".timer"):
         try:
@@ -775,8 +851,9 @@ def cmd_login(args):
     env["PATH"] = os.pathsep.join(
         p for p in env.get("PATH", "").split(os.pathsep)
         if os.path.realpath(p) != os.path.realpath(os.path.join(ACC, "shim")))
-    rc = subprocess.call([os.path.join(BIN, "tokenbaton-profile"), str(n), "auth", "login", *extra],
-                         env=env)
+    run = [sys.executable, "-X", "utf8", os.path.join(BIN, "tokenbaton_win.py"), "--profile"] if WIN else \
+        [os.path.join(BIN, "tokenbaton-profile")]
+    rc = subprocess.call([*run, str(n), "auth", "login", *extra], env=env)
     o = read_oauth(n)
     if rc != 0 or not o.get("refreshToken"):
         print("tokenbaton: login for profile %d did not complete (claude exit %d)" % (n, rc),

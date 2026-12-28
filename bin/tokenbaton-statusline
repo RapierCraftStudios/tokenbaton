@@ -43,8 +43,13 @@ if not own:
         pass
 if own and "tokenbaton-statusline" not in own:
     import subprocess
+    sh = True
+    if os.name == "nt":      # Claude Code runs it in Git Bash there, not cmd.exe; this runs under the same one
+        import shutil
+        bash = os.environ.get("CLAUDE_CODE_GIT_BASH_PATH") or (os.environ.get("MSYSTEM") and shutil.which("bash"))
+        own, sh = ([bash, "-c", own], False) if bash else (["powershell", "-NoProfile", "-Command", own], False)
     try:
-        r = subprocess.run(own, shell=True, input=raw, capture_output=True, text=True, timeout=10)
+        r = subprocess.run(own, shell=sh, input=raw, capture_output=True, text=True, timeout=10)
         sys.stdout.write(r.stdout)
     except (OSError, subprocess.SubprocessError):
         pass
