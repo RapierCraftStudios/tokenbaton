@@ -244,9 +244,27 @@ def claude_run(ppid, depth=4):
         elif x.startswith("--resume="):
             sid = x.split("=", 1)[1]
     for e in env:
-        if m := re.fullmatch(r"CLAUDE_CONFIG_DIR=.*/\.claude-(\d+)/?", e):
+        if m := re.fullmatch(r"CLAUDE_CONFIG_DIR=.*[\\/]\.claude-(\d+)[\\/]?", e):
             n = m.group(1)
     return sid, n
+
+
+_acct_of = {}                             # claude pid -> its profile number, "" when it has none
+
+
+def claude_acct(p):
+    """"account N" of a running Claude, from its CLAUDE_CONFIG_DIR: right from its first moment, where the status line on
+    screen is the last account's until the new Claude has drawn its own (and is missing below a dialog)"""
+    if p not in _acct_of:
+        try:
+            with open(f"/proc/{p}/environ", "rb") as f:
+                m = re.search(rb"(?:^|\0)CLAUDE_CONFIG_DIR=[^\0]*[\\/]\.claude-(\d+)[\\/]?(?=\0|$)", f.read())
+        except (OSError, TypeError):
+            return ""
+        if len(_acct_of) > 300:
+            _acct_of.clear()
+        _acct_of[p] = m[1].decode() if m else ""
+    return f"account {_acct_of[p]}" if _acct_of[p] else ""
 
 
 def owner_sess(pid, loc, title, acct, ppid, plain, od):
@@ -1134,7 +1152,7 @@ def scan(only=None):
         # long draft can cover the footer for minutes and the session must not drop out meanwhile
         if not hook and not UI_RE.search(foot) and not runs_claude(ppid):
             continue
-        acct = (re.search(r"account \d+", foot) or [""])[0]
+        acct = h is not None and h.name == "claude" and claude_acct(hp) or (re.search(r"account \d+", foot) or [""])[0]
         titles = c.get("titles", lambda: [m.group(1) for l in plain[-40:] if (m := BORDER_TITLE_RE.match(l))])
         title = re.sub(r" \(Branch\)$", "", titles[-1]) if titles else cwd
         if (od := owner_dialog(plain)) and runs_claude(ppid):
