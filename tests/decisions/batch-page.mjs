@@ -75,6 +75,9 @@ try {
 
   // round 2: a reply written 30 minutes ago (outdated), 6 cards over 3 sessions, Approve all double-clicked (an
   // impatient owner): each card runs once, no per-card "click again to approve", the whole batch in about 3 s
+  // Once round 1's turns are over: a session that goes idle between the card and the click makes the card read "sent (it had
+  // changed: ...)", which is right, but isn't what this round looks at.
+  await until(`${JSON.stringify(P)}.every(p => byId(p).state === "idle")`, 15000, 200);
   const P3 = P.slice(0, 3), cards2 = []; for (let k = 0; k < 6; k++) { const p = P3[k % 3]; cards2.push({do: "send", to: p, text: `DBL-E2E card ${k} to ${p}`, why: "", state: "idle"}); }
   await ev(`(() => { const at = Date.now() / 1000 - 1800; const cs = ${JSON.stringify(cards2)}.map(c => Object.assign(c, {state: byId(c.to).state, since: byId(c.to).since}));
     COP.items.push({k: "you", t: "another round"}, {k: "ai", at, doneAt: Date.now(), t: "Six sends.", acts: cs}); copDraw(); DEC.v++; decDraw(); return 1; })()`);
