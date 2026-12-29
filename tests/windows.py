@@ -43,6 +43,19 @@ if do:
     with open(cfg + "/projects/p/" + sid + ".jsonl", "a") as f:
         f.write('{"type":"session-owner","accountUuid":"u%s"}\n' % n)
         f.write(json.dumps(e, separators=(",", ":")) + "\n")
+        if do.get("request"):                    # refused, and asked again: that turn runs
+            f.write('{"type":"api-request","timestamp":"%s"}\n' % now())
+    sub = cfg + "/projects/p/" + sid + "/subagents"
+    def helper(i, *entries):                     # a helper agent's own transcript
+        os.makedirs(sub, exist_ok=True)
+        with open(sub + "/agent-%d.jsonl" % i, "a") as f:
+            for kind, content in entries: f.write(json.dumps({"type": kind, "timestamp": now(), "message": {"content": content}}) + "\n")
+    TOOL, DONE = ("assistant", [{"type": "tool_use", "name": "Bash"}]), ("assistant", [{"type": "text", "text": "done"}])
+    for i, how in enumerate(do.get("agents", [])):
+        helper(i, TOOL, *([DONE] if how == "done" else []))
+        if isinstance(how, (int, float)):
+            import threading
+            threading.Timer(how, helper, (i, DONE)).start()
     time.sleep(do.get("busy", 0)); rec(do["status"]); time.sleep(do.get("stay", 25)); kid.kill()
 '''
 
@@ -130,19 +143,19 @@ def picks():
     b.done()
 
 
-def switch(name, do, last=None, expect=True, wait=60, **live):
+def switch(name, do, last=None, expect=True, wait=60, within=(0, 20), agents_s=60, other=0, **live):
     """Account 1 does `do`; the conversation should (or shouldn't) reach account 2."""
     b = Box()
-    b.acct(1, live.get("p5", 100), 10, 50 * H), b.acct(2, 0, 10, 50 * H)
+    b.acct(1, live.get("p5", 100), 10, 50 * H), b.acct(2, other, 10, 50 * H)
     t = time.time()
-    r = b.run("1", timeout=wait, FAKE=json.dumps({"1": do}))
+    r = b.run("1", timeout=wait, FAKE=json.dumps({"1": do}), TOKENBATON_LIMIT_AGENTS_S=str(agents_s))
     took, c = time.time() - t, b.calls()
     if not expect:
         check(name, len(c) == 1, (c, r.stderr))
         b.done()
         return
     ok = len(c) == 2 and c[1]["n"] == "2" and c[0]["args"][:1] == ["--settings"]
-    check(name, ok and took < 20, (c, took, r.stderr))
+    check(name, ok and within[0] <= took < within[1], (c, took, r.stderr))
     if ok:
         sid = c[0]["args"][3]
         check(name + " / same conversation, right message", c[1]["args"][2:4] == ["--resume", sid]
@@ -169,6 +182,15 @@ SWITCHES = [
     lambda: switch("background tasks: switches and says so", {"status": "shell"}, "Background tasks"),
     lambda: switch("login refused: switches and continues", {"status": "waiting", "error": "authentication_failed"},
            ["continue"], p5=5),
+    # refused at the limit while helper agents run: Claude still says "busy" (2026-12-29, "example session")
+    lambda: switch("limit, helper agents at work: they get their time, then it switches", {"status": "busy", "error": "rate_limit", "agents": ["works"] * 3},
+           "helper agents", within=(7, 22), agents_s=7),
+    lambda: switch("limit, helper agents finished: switches at once", {"status": "busy", "error": "rate_limit", "agents": ["done", "done"]},
+           "helper agents", within=(0, 16)),
+    lambda: switch("limit, the last helper agent finishes: switches then", {"status": "busy", "error": "rate_limit", "agents": ["done", 6]},
+           "helper agents", within=(6, 22)),
+    lambda: switch("limit, but a new turn runs: never ended", {"status": "busy", "error": "rate_limit", "request": 1, "stay": 9}, expect=False),
+    lambda: switch("limit, no other account has room: stays", {"status": "busy", "error": "rate_limit", "stay": 9}, expect=False, other=100),
     lambda: switch("a running turn is never ended", {"status": "busy", "stay": 7}, expect=False),
     lambda: switch("a question or permission prompt is never closed", {"status": "waiting", "stay": 7}, expect=False),
     lambda: switch("room left: stays", {"status": "idle", "stay": 7}, expect=False, p5=50),
@@ -241,7 +263,7 @@ def console():
 
 
 # every scenario has its own home folder, so they run side by side
-with ThreadPoolExecutor(4) as pool:
+with ThreadPoolExecutor(6) as pool:
     for f in [pool.submit(f) for f in SWITCHES + [picks, window, console]]:
         f.result()
 print("%d passed, %d failed" % (passed, failed))

@@ -1,6 +1,6 @@
 """baton on native Windows: the terminal emulator, the process reader, the pane host, the stand-ins for tmux and /proc, and
 the board itself with a stand-in for Claude Code. A throwaway home and port: no network, no account, nothing in the real
-~/.claude or ~/.tokenbaton.   py -3 tests/winboard.py [vt keys proc panes move board resume]   (needs Git for Windows and pywinpty)"""
+~/.claude or ~/.tokenbaton.   py -3 tests/winboard.py [vt keys proc panes move board resume limit]   (needs Git for Windows and pywinpty)"""
 import json, os, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -288,6 +288,10 @@ class Board:
         except OSError:
             return None
 
+    def screen(self, pid):
+        return subprocess.run([sys.executable, "-X", "utf8", os.path.join(BIN, "panehost.py"), "-L", self.sock, "capture-pane", "-p", "-t", pid], env=self.env,
+                              capture_output=True, text=True, encoding="utf-8").stdout.rstrip()
+
     def end(self):
         self.p.terminate()
         subprocess.run([sys.executable, os.path.join(BIN, "panehost.py"), "-L", self.sock, "kill-server"], env=self.env, capture_output=True)
@@ -389,6 +393,124 @@ def test_resume():
         b.end()
 
 
+# Claude Code at its limit: claude.exe is the launcher's own child, as the real one is, and this is what it does. Started on
+# account 1: refused, with two helper agents, one of them at work; it says "busy" and draws no status line. Resumed: idle, and
+# what is typed is kept
+LIMITED = r'''
+import json, os, sys, time
+sys.stdout.reconfigure(encoding="utf-8")
+a, cfg, pid, home = sys.argv[1:], os.environ["CLAUDE_CONFIG_DIR"], os.getppid(), os.environ["USERPROFILE"]
+i = a.index("--resume" if "--resume" in a else "--session-id"); sid, n = a[i + 1], cfg[-1]
+now = lambda: time.strftime("%Y-%m-%dT%H:%M:%S.", time.gmtime()) + "%03dZ" % (time.time() % 1 * 1000)
+def log(**k):
+    with open(home + "/calls", "a", encoding="utf-8") as f: f.write(json.dumps({"n": n, "sid": sid, "t": time.time(), **k}) + "\n")
+def put(path, *rows):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f: f.writelines(json.dumps({"timestamp": now(), **r}, separators=(",", ":")) + "\n" for r in rows)
+log(args=a[i:])
+with open(cfg + f"/sessions/{pid}.json", "w") as f:
+    json.dump({"pid": pid, "sessionId": sid, "startedAt": int(time.time() * 1000), "kind": "interactive", "status": "busy" if a[i] != "--resume" else "idle"}, f)
+t = cfg + "/projects/p/" + sid
+if a[i] != "--resume":
+    time.sleep(1)
+    tool = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}}
+    put(t + "/subagents/agent-1.jsonl", tool); put(t + "/subagents/agent-2.jsonl", tool, {"type": "assistant", "message": {"content": [{"type": "text", "text": "done"}]}})
+    put(t + ".jsonl", {"type": "user", "cwd": os.getcwd(), "message": {"content": "go"}}, {"type": "api-request"},
+        {"type": "assistant", "error": "rate_limit", "quotaLimits": {"rateLimitType": "five_hour", "resetsAt": int(time.time()) + 7200},
+         "message": {"content": [{"type": "text", "text": "You've hit your 5-hour limit"}]}},
+        {"type": "system", "subtype": "informational", "content": "Usage limit reached · set to continue automatically at 12:30pm"})
+import msvcrt
+box = ""
+while True:                                       # an input box: keys show in it, C-u empties it, Enter sends
+    print("\x1b[2J\x1b[H● hello from the stand-in\n\n" + "─" * 150 + "\n❯ " + "\n  ".join(box[i:i + 146] for i in range(0, len(box) or 1, 146))
+          + "\n" + "─" * 150 + "\n  ? for shortcuts", end="", flush=True)
+    keys = msvcrt.getwch()
+    while msvcrt.kbhit() and len(keys) < 40: keys += msvcrt.getwch()       # drawn as it comes in, as Claude does
+    for k in keys:
+        if k == "\r":
+            if box: log(typed=box)
+            box = ""
+        elif k == "\x15": box = ""
+        elif k.isprintable(): box += k
+'''
+SHIM = r'''class P { static int Main() { var c = System.Environment.CommandLine; int i = c[0] == '"' ? c.IndexOf('"', 1) + 1 : c.IndexOf(' ');
+  var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(@"PY", "-X utf8 \"FAKE\"" + (i < 0 ? "" : c.Substring(i))) { UseShellExecute = false });
+  p.WaitForExit(); return p.ExitCode; } }'''
+
+
+def test_limit():
+    """two sessions refused at account 1's limit while a helper agent works, one in a window on the current launcher and one in a
+    window started before it knew of this: with no room the list says why; once account 2 has room both move, and the list
+    says so soon. No status line is drawn here, so the account can only come from the process"""
+    csc = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    if not os.path.isfile(csc):
+        return print("not run: limit (no C# compiler for the stand-in)")
+    home, d = os.path.join(TMP, "limit home"), os.path.join(TMP, "limit home", "Projects", "app")
+    os.makedirs(d); os.makedirs(os.path.join(home, ".claude", "projects"))
+    x = os.path.join(TMP, "limited"); os.makedirs(x)
+    for f, t in (("fake.py", LIMITED), ("s.cs", SHIM.replace("PY", sys.executable).replace("FAKE", os.path.join(x, "fake.py").replace("\\", "\\\\")))):
+        with open(os.path.join(x, f), "w", encoding="utf-8") as h:
+            h.write(t)
+    c = subprocess.run([csc, "/nologo", "/out:" + os.path.join(x, "claude.exe"), os.path.join(x, "s.cs")], capture_output=True, text=True)
+    old = os.path.join(TMP, "old", "bin")                          # the launcher as it was: no rule for "busy", no auto file
+    shutil.copytree(BIN, old, ignore=shutil.ignore_patterns("sketch", "voice", "__pycache__", "tokenbaton-board*", "page"))
+    with open(os.path.join(old, "tokenbaton_win.py"), encoding="utf-8") as f:
+        t = f.read()
+    was = t
+    t = t.replace('"waiting", "busy") or', '"waiting") or').replace("self.auto = self.auto or auto_file(take=True)", "").replace("        auto_file(take=True) ", "        pass ")
+    ok("the old launcher", c.returncode == 0 and len(was) - len(t) > 60, c.stdout)
+    with open(os.path.join(old, "tokenbaton_win.py"), "w", encoding="utf-8") as f:
+        f.write(t)
+    sh = os.path.join(x, "launch")
+    with open(sh, "w", newline="\n") as f:                         # "old" as the prompt starts that one
+        f.write(f"#!/usr/bin/env bash\nexport TOKENBATON_CLAUDE='{x}/claude.exe' TOKENBATON_PROFILES=2 TOKENBATON_USAGE_URL=http://127.0.0.1:9/ TOKENBATON_LIMIT_AGENTS_S=10\n"
+                f"b='{BIN}'; [[ \"${{!#}}\" == old ]] && b='{old}'\nexec \"$(cygpath -m \"$b\")/win/tokenbaton\" \"$@\"\n".replace("\\claude", "/claude"))
+    b = Board("t4", USERPROFILE=home, HOME=home, TOKENBATON_TEST_LAUNCH=sh.replace("\\", "/"), TOKENBATON_PROFILES="2", TOKENBATON_TEST_LIMIT="1",
+              TOKENBATON_USAGE_URL="http://127.0.0.1:9/", TOKENBATON_LIMIT_AGENTS_S="10", TOKENBATON_LIMIT_GRACE_S="6", TOKENBATON_LIMIT_RETRY_S="8", TOKENBATON_LOGIN_NUDGE_S="2")
+
+    def acct(n, used):
+        now, c = int(time.time()), os.path.join(home, f".claude-{n}")
+        os.makedirs(c, exist_ok=True)
+        for f, v in ((c + "/.credentials.json", '{"claudeAiOauth":{"accessToken":"x","refreshToken":"r"}}'), (c + "/.claude.json", '{"oauthAccount":{"accountUuid":"u%d"}}' % n),
+                     (f"{b.home}/live.{n}", f"{used} {now + 7200} 10 {now + 180000} {now}"), (f"{b.home}/used.{n}", f"{used} {now}"), (f"{b.home}/used.{n}.retry", f"{now + 900}\n0\n")):
+            with open(f, "w") as h:
+                h.write(v)
+    acct(1, 100), acct(2, 100)
+
+    def calls(sid=None, **k):
+        try:
+            with open(os.path.join(home, "calls"), encoding="utf-8") as f:
+                return [c for c in map(json.loads, f) if sid in (None, c["sid"]) and all(x in c for x in k)]
+        except OSError:
+            return []
+    listed = lambda: {s["id"]: s for s in b.api("/api/sessions")["sessions"]}
+    try:
+        ok("the board starts", b.start(), b.said()[-700:] if os.path.exists(b.log) else "")
+        ids = [b.api("/api/new", {"dir": d, "account": "1", "prompt": p}).get("id") for p in ("new", "old")]
+        ok("both started on account 1", until(lambda: len(calls()) == 2, 25) and all(c["n"] == "1" for c in calls()), calls())
+        sid = {c["args"][2]: c["sid"] for c in calls()}
+        ok("the list has their account, with no status line drawn", until(lambda: [listed().get(i, {}).get("acct") for i in ids] == ["account 1"] * 2, 10), listed())
+        say = lambda: [listed().get(i, {}).get("limit", "") for i in ids]
+        ok("while a helper agent works: said, not moved", until(lambda: all("5-hour limit" in x and "1 helper agent has finished" in x for x in say()), 12), say())
+        ok("no account with room: said why", until(lambda: all("no other account has room" in x for x in say()), 30), say())
+        ok("…and nothing was ended", len(calls()) == 2, calls())
+        ok("…in the copilot's notices too", "no account has room" in b.said(), b.said()[-500:])
+        acct(2, 5); t0 = time.time()
+        moved = lambda p: [c for c in calls(sid[p], args=1) if c["n"] == "2"]
+        ok("account 2 has room: the window moves itself", until(lambda: moved("new"), 25), calls())
+        ok("baton moves the one in the older window", until(lambda: moved("old"), 40), (calls(), b.said()[-900:]))
+        eq("the same conversations", [moved(p)[0]["args"][:2] if moved(p) else None for p in ("new", "old")], [["--resume", sid["new"]], ["--resume", sid["old"]]])
+        ok("told that helper agents were stopped", "helper agents" in (moved("new") or [{"args": [""]}])[0]["args"][-1], moved("new"))
+        ok("the list shows account 2", until(lambda: [listed().get(i, {}).get("acct") for i in ids] == ["account 2"] * 2, 10), [(s["acct"], s["state"]) for s in listed().values()])
+        seen = time.time() - max(c["t"] for p in ("new", "old") for c in moved(p)[:1] or [{"t": 0}])
+        ok("…soon after the switch", seen < 12, seen)
+        ok("…and no limit any more", until(lambda: say() == ["", ""], 12), say())
+        ok("the older window's is told as well", until(lambda: any("helper agents" in c["typed"].lower() for c in calls(sid["old"], typed=1)), 25), (b.screen(ids[1])[-700:], b.said()[-300:]))
+        ok("no errors in its log", "Traceback" not in b.said(), b.said()[-900:])
+    finally:
+        b.end()
+
+
 def test_board():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
     home, d = os.path.join(TMP, "board"), os.path.join(TMP, "My Projects", "app one")
@@ -457,7 +579,7 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     t0 = time.time()
     stand_in()                                                        # two of them use it
-    tests = [test_vt, test_keys, test_proc, test_panes, test_move, test_board, test_resume]
+    tests = [test_vt, test_keys, test_proc, test_panes, test_move, test_board, test_resume, test_limit]
     tests = [t for t in tests if not sys.argv[1:] or t.__name__[5:] in sys.argv[1:]]
     try:
         with ThreadPoolExecutor(len(tests)) as ex:                   # they share nothing
