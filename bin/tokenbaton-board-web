@@ -3227,6 +3227,8 @@ def session_registry():
     """[(claude pid, its entry)] from ~/.claude/sessions, each file parsed again only when it changed: session_id_for
     runs per pane, and parsing all ~50 files for each was the snapshot's second cost (2026-12-22)"""
     d, out, seen = os.path.expanduser("~/.claude/sessions"), [], set()
+    if not os.path.isdir(d):              # no Claude has run here yet
+        return []
     with os.scandir(d) as it:
         for f in it:
             if not f.name.endswith(".json"):
@@ -3252,13 +3254,22 @@ def session_registry():
     return out
 
 
+def _reg_live(proc, d):
+    """is the Claude this registry entry is about still running? (an ended one's number can be another program's by now)"""
+    if not str(proc).isdigit() or not os.path.isdir(f"/proc/{proc}"):
+        return False
+    t0, t = float(d.get("startedAt") or 0) / 1000, proc_start(proc)
+    return not t0 or not t or abs(t - t0) < 120
+
+
 def session_id_for(pid):
     """the Claude session running in this pane: Claude's own registry, then our hook's note"""
     if not re.fullmatch(r"%\d+", str(pid or "")):
         return None
     best = None
     for proc, d in session_registry():
-        if str(d.get("tmux", "")).endswith("." + pid) and os.path.isdir("/proc/" + proc) and pane_owns(pid, proc):
+        # in a pane that isn't tmux's (Windows), Claude writes no "tmux": the process alone says where it is
+        if (WIN and not d.get("tmux") or str(d.get("tmux", "")).endswith("." + pid)) and _reg_live(proc, d) and pane_owns(pid, proc):
             if not best or d.get("updatedAt", 0) > best.get("updatedAt", 0):
                 best = d
     if best:
@@ -3974,7 +3985,7 @@ def project_detail(d):
 # ── actions ─────────────────────────────────────────────────────────────────
 CODEX_ACCT_RE = r"codex(:[1-9]\d?)?"
 PI_ACCT_RE = r"pi(:[1-9]\d?)?(:[a-z0-9][a-z0-9._-]{0,40})?"
-NEW_KEYS = ("dir", "prompt", "tmux", "name", "group", "tags", "track", "worktree", "harness", "account", "model", "again")
+NEW_KEYS = ("dir", "prompt", "tmux", "name", "group", "tags", "track", "worktree", "harness", "account", "model", "again", "resume")
 
 
 def new_harness(a):
@@ -4057,7 +4068,8 @@ def tmux_ensure(target="0"):
 
 def new_session(req):
     d = os.path.realpath(os.path.expanduser(str(req.get("dir") or PROJECTS_T).strip()))
-    if not (d == HOME or d.startswith(HOME + os.sep)) or not os.path.isdir(d):
+    # a conversation being reopened goes where it was, also outside home: start_session took that folder from its transcript
+    if not (d == HOME or d.startswith(HOME + os.sep) or req.get("resume")) or not os.path.isdir(d):
         raise ValueError(f"no such folder in your home: {d}")
     target = str(req.get("tmux") or "0")
     if target not in board.tmux("list-sessions", "-F", "#{session_name}").split():
@@ -4073,7 +4085,8 @@ def new_session(req):
     err = harness_ready(hn, hx.get("account", ""))
     if err:
         raise ValueError(err)
-    cmd = harness.get(hn).call("launch_cmd", {**req, "account": hx.get("account", ""), "model": hx.get("model", "")})
+    launch = lambda more: harness.get(hn).call("launch_cmd", {**req, "account": hx.get("account", ""), "model": hx.get("model", ""), **more})
+    cmd = launch({})
     if not cmd:
         raise ValueError(f"baton can't start {harness.get(hn).label} sessions")
     args = ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"{target}:", "-c", d]
@@ -4082,6 +4095,12 @@ def new_session(req):
     pid = board.tmux(*args).strip()
     if not pid.startswith("%"):
         raise ValueError("tmux could not open a window")
+    if sid := resume_id(req.get("resume")):
+        try:
+            cmd = launch({"resume_file": resume_file(pid, sid)})
+        except OSError as ex:
+            board.tmux("kill-window", "-t", pid)
+            raise ValueError(f"not started: {ex}")
     time.sleep(0.3)                                 # let the shell start
     board.tmux("send-keys", "-t", pid, *board.lit(cmd))
     board.tmux("send-keys", "-t", pid, "Enter")
@@ -4246,7 +4265,7 @@ def codex_launch_cmd(req):
 
 
 def claude_launch_cmd(req):
-    """the command typed into a new window to start Claude Code: tokenbaton [account] ['prompt']"""
+    """the command typed into a new window to start Claude Code: tokenbaton [account] [--resume-from FILE] ['prompt']"""
     # a test instance may start a stand-in instead of Claude (TOKENBATON_TEST_LAUNCH, same arguments)
     cmd = shlex.quote(os.environ.get("TOKENBATON_TEST_LAUNCH") or TOKENBATON if TEST_MODE else TOKENBATON)
     if TEST_MODE:      # the shell's rc file may export the real TOKENBATON_HOME: the session's hooks must write the test's
@@ -4256,6 +4275,8 @@ def claude_launch_cmd(req):
         if not re.fullmatch(r"[1-9]", acct):
             raise ValueError("bad account")
         cmd += " " + acct
+    if req.get("resume_file"):
+        cmd += " --resume-from " + shlex.quote(req["resume_file"])
     prompt = str(req.get("prompt") or "").strip()
     if prompt:
         cmd += " " + shlex.quote(prompt)
@@ -4333,7 +4354,7 @@ def new_dup(req, now=None, live=None):
     if req.get("again") in (True, "true", 1, "1"):
         return None
     name, d = _new_key(req)
-    if not name or not d:
+    if not name or not d or req.get("resume"):      # a conversation is told by its ID (conversation_free)
         return None
     now = now or time.time()
     for e in reversed(_new_started):
@@ -4354,6 +4375,133 @@ def new_dup_why(e):
             + ": send it a message instead, or add \"again\": true to start a second one on purpose")
 
 
+# ── reopening a saved Claude Code conversation by its ID ("resume": from a card, or the New dialog) ──
+RESUME_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+RESUME_START_S = 90               # s a reopened conversation counts as open before its Claude says so itself
+_resuming, _resuming_lock = {}, threading.Lock()          # conversation id -> (its pane, "" while the window opens; when)
+
+
+class ConversationOpen(ValueError):
+    """it is open already. show: the pane it is in, "" when that isn't one of baton's"""
+    def __init__(self, text, show=""):
+        super().__init__(text)
+        self.show = show
+
+
+def resume_id(v):
+    """a conversation ID as asked for, checked; '' when none was. ValueError: not one"""
+    v = "" if v is None else v.strip().lower() if isinstance(v, str) else repr(v)
+    if v and not RESUME_RE.fullmatch(v):
+        raise ValueError(f"{v[:60]!r} is not a conversation ID (it looks like 01234567-89ab-cdef-0123-456789abcdef)")
+    return v
+
+
+def conversation(sid):
+    """a saved Claude Code conversation of any account: {"id", "path", "dir" (where it began), "first" (what was asked
+    first), "at" (last written)}. ValueError: there is none. A transcript lies in a folder named after the one it belongs to,
+    which settles it when the conversation has moved between folders"""
+    path = transcript_path(sid)
+    if not path or is_harness_path(path):
+        raise ValueError(f"no saved Claude Code conversation {sid} on any account here")
+    slug, cwd, first = os.path.basename(os.path.dirname(path)), "", ""
+    at = os.path.getmtime(path)
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for l in itertools.islice(f, 4000):
+            try:
+                d = json.loads(l)
+            except ValueError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            c = str(d.get("cwd") or "")
+            if c and (not cwd or re.sub(r"[^A-Za-z0-9]", "-", c) == slug):
+                cwd = c
+            if not first and d.get("type") == "user" and not d.get("isMeta") and not d.get("isSidechain"):
+                m = d.get("message")
+                m = m.get("content") if isinstance(m, dict) else ""
+                t = m if isinstance(m, str) else "\n".join(str(b.get("text") or "") for b in m or [] if isinstance(b, dict) and b.get("type") == "text")
+                first = " ".join(re.sub(r"(?s)<([\w-]+)[^>]*>.*?</\1>", "", t).split())[:90]      # reminders and the like go
+            if first and cwd and re.sub(r"[^A-Za-z0-9]", "-", cwd) == slug:
+                break
+    if not cwd:
+        raise ValueError(f"conversation {sid} doesn't say which folder it belongs to")
+    d = os.path.realpath(cwd)
+    if not os.path.isdir(d):
+        raise ValueError(f"conversation {sid} belongs to a folder that is gone: {cwd}")
+    return {"id": sid, "path": path, "dir": d, "first": mask(first), "at": at}
+
+
+def conversation_open(sid):
+    """where this conversation is open now: {"pane" ("": in no pane of baton's), "name"}, or None"""
+    ss, meta = sessions_last(), meta_load()["panes"]
+
+    def named(pid):
+        s = next((x for x in ss if x.id == pid), None)
+        return {"pane": pid, "name": str(meta.get(pid, {}).get("label") or getattr(s, "title", "") or pid)}
+    for s in ss:                          # also a window whose Claude has ended and that offers to continue it
+        tb = str((getattr(s, "tb_prompt", None) or {}).get("sid") or "")
+        if len(tb) >= 8 and sid.startswith(tb) or not tb and session_id_for(s.id) == sid:
+            return named(s.id)
+    for proc, d in session_registry():
+        if d.get("sessionId") == sid and _reg_live(proc, d):
+            pid = next((x for x in panes_info() if pane_owns(x, proc)), "")        # begun since the last scan
+            return named(pid) if pid else {"pane": "", "name": str(d.get("name") or f"process {proc}")}
+    with _resuming_lock:
+        pid, t = _resuming.get(sid) or ("", 0)
+    if time.time() - t < RESUME_START_S and (not pid or pid in panes_info()):
+        return named(pid) if pid else {"pane": "", "name": "a session that is starting now"}
+    return None
+
+
+def conversation_free(sid):
+    """raises ConversationOpen when the conversation is open: two Claudes on one would each write it their way"""
+    o = conversation_open(sid)
+    if o:
+        raise ConversationOpen(f"not started: conversation {sid} is already open in “{o['name']}”"
+                               + (f" ({o['pane']})" if o["pane"] else ", which isn't one of baton's windows"), o["pane"])
+
+
+def resume_check(a):
+    """the conversation a new session is to reopen (conversation()), None when it isn't asked to; else why not (ValueError).
+    Every other field that can't go with it is refused, never dropped"""
+    sid = resume_id(a.get("resume"))
+    if not sid:
+        return None
+    hx, err = new_harness(a)
+    if err or hx["harness"] != "claude":
+        raise ValueError(err or "only a Claude Code conversation can be reopened by its ID")
+    if a.get("worktree") in (True, "true", 1, "1"):
+        raise ValueError("a reopened conversation starts in its own folder, so it can't get a new worktree")
+    c = conversation(sid)
+    conversation_free(sid)
+    return c
+
+
+def conversation_share(c):
+    """every account reads its conversations from ~/.claude/projects. One saved by an account whose folder isn't linked to
+    it yet is put there too: a second name for the same file, so whichever account continues it writes the one conversation"""
+    dst = os.path.join(os.path.expanduser("~/.claude/projects"), os.path.basename(os.path.dirname(c["path"])), c["id"] + ".jsonl")
+    if os.path.exists(dst):
+        return
+    try:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.link(c["path"], dst)
+    except OSError as ex:
+        raise ValueError(f"conversation {c['id']} is saved where only one account can read it, and sharing it failed: {ex.strerror or ex}")
+
+
+def resume_file(pid, sid):
+    """the ID a window is to reopen, in a file its tokenbaton takes it from (--resume-from) and removes: so it reaches Claude
+    Code as an argument of its own, and is never part of a line typed into a shell. Returns the file"""
+    d = os.path.join(ACC, "resume")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    f = os.path.join(d, pid.lstrip("%"))
+    with open(f + ".tmp", "w") as h:
+        h.write(sid + "\n")
+    os.replace(f + ".tmp", f)
+    return f
+
+
 def start_session(req, cop=None, t0=None):
     """start a session the way a "new" card (or a goal spawn) asks: dir, prompt, name, group, account, tmux, plus
     worktree (true: a fresh git worktree off origin/main) and track (a tracker id: the session and its task are linked
@@ -4363,6 +4511,27 @@ def start_session(req, cop=None, t0=None):
     why = new_block(req)                  # before a worktree is made: a missing harness or login leaves nothing behind
     if why:
         raise ValueError(why)
+    conv = resume_check(req)
+    if conv:                              # its own folder, whatever else was said; and one window for it, however many ask
+        sid = conv["id"]
+        conversation_share(conv)
+        req.update(resume=sid, dir=conv["dir"])
+        with _resuming_lock:
+            t = (_resuming.get(sid) or ("", 0))[1]
+            taken = time.time() - t < RESUME_START_S and not _resuming[sid][0]
+            if not taken:
+                _resuming[sid] = ("", time.time())
+        if taken:
+            conversation_free(sid)
+        try:
+            out = _start_session(req, cop, t0, out, notes, None)
+        except BaseException:
+            with _resuming_lock:
+                _resuming.pop(sid, None)
+            raise
+        with _resuming_lock:
+            _resuming[sid] = (out["id"], time.time())
+        return {**out, "resumed": sid, "dir": conv["dir"].replace(HOME, "~", 1)}
     res = None
     if cop:                               # a copilot's card: one session per name and project (new_dup)
         live = {x.id for x in sessions_last()}
@@ -5912,6 +6081,8 @@ BATCH_DO = ("send", "draft", "key", "label", "archive", "unarchive", "new", "exi
 
 def new_done(r):
     """what a started session's card says"""
+    if r.get("resumed"):
+        return f"reopened conversation {r['resumed']} in {r['dir']}" + (f" · on tracker {r['track']}" if r.get("track") else "") + (f" · {r['note']}" if r.get("note") else "")
     return "started" + (f" {harness.get(r['harness']).label}" + (f" on {r['account']}" if r.get("account") else "") if r.get("harness") else "") + (f" in worktree {os.path.basename(r['worktree'])} ({r['branch']})" if r.get("worktree") else "") \
         + (f" · on tracker {r['track']}" if r.get("track") else "") + (f" · {r['note']}" if r.get("note") else "")
 
@@ -6458,7 +6629,7 @@ def batch_run(cards, emit):
                 seen = r.pop("s", None) or seen
                 after = r.pop("after", None)
             except Exception as ex:                    # noqa: BLE001 — that card's error, the others go on
-                r = {"i": c.get("i"), "error": str(ex)[:200]}
+                r = {"i": c.get("i"), "error": str(ex)[:200], **({"show": ex.show} if getattr(ex, "show", "") else {})}
             with lock:                                 # the result first: the page shows it now
                 try:
                     emit(r)
@@ -7559,6 +7730,14 @@ happens. Allowed actions, exactly these:
      on an Anthropic model). Codex sessions run in bypass mode and never ask before commands; pi sessions still ask
      before risky commands. Claude slash commands don't apply to either, and they answer their prompts by option number (a key card), never by free text.
      {"do": "new", "dir": "~/Projects/x", "name": "fix login", "group": "x", "track": "k1", "worktree": true, "prompt": "..."}
+     "resume": "<conversation ID>" reopens that saved Claude Code conversation instead of starting an empty one (what
+     the user may call "new session --resume <id>"): {"do": "new", "resume": "01234567-89ab-cdef-0123-456789abcdef"}.
+     The ID is the full 36 characters, copied exactly, never guessed or completed. "prompt" is then optional (without one it
+     just reopens; with one it is sent at once), and so are "name", "group", "track" and "account" (leave "account" out:
+     tokenbaton takes one with room, whichever account the conversation was on). baton finds the conversation's own
+     folder, so leave "dir" out; "worktree" and other harnesses can't go with it. An unknown ID starts nothing and the
+     card says so. One that is open already isn't opened twice: the card names that session; offer an "open" card
+     for it instead. A session's line in the snapshot shows its ID as "conversation <id>".
    "exit": end a finished session: {"do": "exit", "to": "%54", "why": "..."}. baton types /exit only if, at that
      moment, the session is "your move" with an empty input box, its folder is a git checkout (a worktree or a main
      checkout) and the session itself left nothing uncommitted, untracked or unpushed there; otherwise nothing is sent.
@@ -8059,6 +8238,7 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
         here = bool(ch) and owner_in(d["id"])       # its decision is the owner's own: they are typing there
         ch = None if here or ch and "iid" in ch else ch       # "iid": held, and about to be raised
         state = tag.get(d["state"], d["state"]) + (", owner is in this session" if here else ", PENDING OWNER DECISION" if ch else "")
+        conv = session_id_for(d["id"])
         A = lambda t: "\x01" + _ago(t) + "\x02"    # times: shown, but not part of what counts as a change
         last = next((t for kind, t in reversed(d["paras"]) if kind == "text"), "")
         extra = ("  options on screen: " + " | ".join(f"{k}. {v}" for k, v in d["options"])) if d["options"] else ""
@@ -8067,6 +8247,7 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
         sl = [f"- {d['id']} \"{name}\"{' ARCHIVED' if d['archived'] else ''} [{d['group'] or 'no group'}] {state} for "
               f"{A(d['since'])} · {d['cwd']} ⎇{_branch(d['cwd']) or '-'} · acct {d['acct'] or '?'}"
               + (f" · {harness.get(d['harness']).label}{' (' + d['model'] + ')' if d.get('model') else ''}" if d.get("harness") else "")
+              + (f" · conversation {conv}" if conv else "")
               + (f" · queue {queue[d['id']][0]} (oldest {A(queue[d['id']][1])})" if d["id"] in queue else " · queue 0")
               + extra]
         h = hung_info(d["id"]) if d["state"] == "busy" else None
@@ -8095,7 +8276,7 @@ def cop_snapshot(focus="", tiles=(), tabs=None, seen=None, nxt=None, keep=(), ty
                 or prev is not None and prev.get(d["id"]) != sig or prev is None and d["state"] == "ask":
             body += [re.sub("[\x01\x02]", "", x) for x in sl]
         elif d["archived"]:
-            archived.append(f"{d['id']} \"{name[:40]}\"")
+            archived.append(f"{d['id']} \"{name[:40]}\"" + (f" (conversation {conv})" if conv else ""))
         else:
             body.append(f"- {d['id']} \"{name}\" {state} for {_ago(d['since'])}")
             short.append(d["id"])
@@ -8584,6 +8765,9 @@ def _card_sum(c):
     tgt = c.get("to") or c.get("id") or ""
     if do in ("send", "draft"):
         what = re.sub(r"\s+", " ", str(c.get("text", "")))[:90]
+    elif do == "new" and c.get("resume"):
+        first = str((c.get("resumes") or {}).get("first") or "")
+        what = f"reopen conversation {c['resume']}" + (f" “{first[:60]}”" if first else "") + f" in {c.get('dir', '')}"
     elif do == "new":
         what = f"{c.get('dir', '')}: " + re.sub(r"\s+", " ", str(c.get("prompt", "")))[:70]
     elif do == "tab":
@@ -8868,6 +9052,8 @@ def card_key(c):
         return f"{do} · {send_kind(c.get('text', ''))}"
     if do == "tab":
         return f"tab {c.get('op', '')}".strip()
+    if do == "new" and c.get("resume"):               # a type of its own: what the owner lets new sessions do says nothing about it
+        return "new · reopen"
     return do
 
 
@@ -9090,6 +9276,15 @@ def cop_card(a, live):
                     **({"name": str(a["name"]).strip()[:48]} if str(a.get("name") or "").strip() else {}), **new_extras(a),
                     **({"again": True} if a.get("again") in (True, "true", 1, "1") else {}))
         why = new_block(a)
+        if not why and a.get("resume"):               # which one, in words the owner knows it by, and where it goes
+            try:
+                c = resume_check(a)
+                card.update(resume=c["id"], dir=c["dir"].replace(HOME, "~", 1), resumes={"first": c["first"], "at": int(c["at"])})
+            except ValueError as ex:
+                why = str(ex)
+                card["resume"] = str(a["resume"])[:60]
+                if getattr(ex, "show", ""):
+                    card["show"] = ex.show
         if why:
             card["invalid"] = why
         return card
@@ -9624,7 +9819,7 @@ def dec_target(c):
     """what a card acts on: a later card with the same action and target supersedes it"""
     do = c.get("do")
     if do == "new":                                   # the session's name, else its folder: a later 'new' card there revises it
-        return (do, c.get("name") or str(c.get("dir", "")).rstrip("/"))
+        return (do, c.get("resume") or c.get("name") or str(c.get("dir", "")).rstrip("/"))
     if do == "watch":
         return (do, f"{c.get('kind', '')}|{c.get('target', '')}")
     if do in ("tab", "layout"):
@@ -9718,7 +9913,7 @@ _ds = [None]
 _ds_lock = threading.Lock()
 _dec_tls = threading.local()
 _dec_keys = {}                    # pid -> (t, key, by, how): the last key baton sent to a session's prompt
-DEC_REV_FIELDS = ("text", "prompt", "key", "label", "group", "name", "dir", "why")
+DEC_REV_FIELDS = ("text", "prompt", "key", "label", "group", "name", "dir", "resume", "why")
 DEC_STRUCK_S = 60                 # s a superseded or retracted item stays in the tray, struck through
 
 
@@ -11039,7 +11234,7 @@ def dec_edit(it, f):
         raise ValueError("only a card or a question can be edited")
     c = it["card"]
     fld = "prompt" if c.get("do") == "new" else "text" if c.get("do") in ("send", "draft") else None
-    if not fld or not isinstance(f.get(fld), str) or not f[fld].strip():
+    if not fld or not isinstance(f.get(fld), str) or not f[fld].strip() and not c.get("resume"):
         raise ValueError(f"edit: a non-empty {fld or 'text'} (send, draft and new cards)")
     st0 = dec_state()
     prev = st0["edits"].get(it["id"])
@@ -11507,7 +11702,7 @@ def cop_acts_recent(cop):
 
 def cop_card_key(c):
     return (str(c.get("do", "")), str(c.get("to") or c.get("id") or c.get("goal") or ""),
-            re.sub(r"\s+", " ", str(c.get("text") or c.get("prompt") or c.get("name") or c.get("title") or ""))[:80])
+            re.sub(r"\s+", " ", str(c.get("text") or c.get("resume") or c.get("prompt") or c.get("name") or c.get("title") or ""))[:80])
 
 
 def cop_outcomes(rec, log_tail=None, feed=None):
@@ -14319,7 +14514,7 @@ def aa_run_card(c):
         r = start_session({**{k: c.get(k) for k in NEW_KEYS}, "tmux": tm},
                           {"why": c.get("why", ""), "user": "(automatic: auto mode)"})
         sessions(fresh=True)
-        return new_done(r).replace("started", "started " + r["id"], 1)
+        return new_done(r).replace("reopened" if r.get("resumed") else "started", ("reopened in " if r.get("resumed") else "started ") + r["id"] + (":" if r.get("resumed") else ""), 1)
     s = find(c.get("to", ""))
     if not s:
         raise ValueError("that session is gone")
@@ -15178,7 +15373,7 @@ def aa_type_on(key, st=None, types=None):
 
 def aa_fields(c):
     """the card as the classifier sees it: structured fields only, trimmed"""
-    keep = ("do", "op", "key", "label", "group", "name", "tab", "kind", "rule", "dir", "why", "task", "goal", "until", "target")
+    keep = ("do", "op", "key", "label", "group", "name", "tab", "kind", "rule", "dir", "resume", "why", "task", "goal", "until", "target")
     f = {k: str(c[k])[:200] for k in keep if c.get(k)}
     if c.get("text"):
         f["text"] = str(c["text"])[:600]
@@ -15509,6 +15704,8 @@ def learn_class(c, grp=None):
         return (f"send {send_kind(c.get('text', ''))}" if do == "send" else do) + f" · {g}"
     if do == "tab":
         return f"tab {c.get('op', '')}".strip()
+    if do == "new" and c.get("resume"):
+        return "new · reopen"
     return do
 
 
@@ -21541,6 +21738,12 @@ class H(BaseHTTPRequestHandler):
             return self.json({"projects": projects()})
         if u.path == "/api/copilot/folders":            # the project-copilot picker: ~/Projects' folders, one listing
             return self.json(pcop_folders())
+        if u.path == "/api/conversation":              # what the New dialog says about a pasted ID, before it starts anything
+            try:
+                c = resume_check({"resume": q.get("id", [""])[0]})
+                return self.json({"id": c["id"], "dir": c["dir"].replace(HOME, "~", 1), "first": c["first"], "at": int(c["at"])} if c else {})
+            except ValueError as e:
+                return self.json({"error": str(e), "show": getattr(e, "show", "")})
         if u.path == "/api/project":
             try:
                 return self.json(project_detail(q.get("dir", [""])[0]))
@@ -22388,7 +22591,7 @@ class H(BaseHTTPRequestHandler):
                 else:
                     return self.json({"error": "not found"}, 404)
         except ValueError as e:
-            return self.json({"error": str(e)}, 400)
+            return self.json({"error": str(e), **({"show": e.show} if getattr(e, "show", "") else {})}, 400)
         if path != "/api/input":
             sessions_stale()                # the page's next poll looks again; this reply doesn't wait for a scan
         self.json({"ok": True})
