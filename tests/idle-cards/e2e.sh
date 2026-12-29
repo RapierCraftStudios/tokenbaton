@@ -68,7 +68,7 @@ while (( $(date +%s) - T0 < 68 )); do api /api/sessions >/dev/null; sleep 2; don
 ok '(( $(wakes "IDLE \\d+m: $B") == 1 ))' "B still held just before 60 min (scaled) past its card"
 for i in $(seq 1 40); do api /api/sessions >/dev/null; (( $(wakes "IDLE \\d+m: $B") >= 2 )) && break; sleep 0.5; done
 ok '(( $(wakes "IDLE \\d+m: $B") == 2 ))' "B 60 min (scaled) past its card, no click: wakes again ($(( $(date +%s) - T0 )) s after its card)"
-# the page, last (a slow the test runner run must not eat into B's 60 min): B's cards are still unclicked past card_stale
+# the page, last (a slow run there must not eat into B's 60 min): B's cards are still unclicked past card_stale
 TOK="$(cat "$H/board-web.token")"
 if [[ "${LOCAL:-0}" == 1 ]]; then
   BATON_TEST_TOKEN="$TOK" nice -n19 node tests/idle-cards/page.mjs "$BASE" > "$O/page.log" 2>&1 && rc=0 || rc=$?

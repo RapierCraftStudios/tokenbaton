@@ -569,8 +569,8 @@ The browser and phone tests start their test instance here and run the browser o
 which one, and is the only place to change it; every suite goes through `tests/on-runner` (`LOCAL=1` runs a suite's browser
 here instead). It mirrors the worktree to a directory of its own there and runs the command in a container of its own, at
 nice 19 and idle I/O, one job at a time, only with 40 GB free; nothing is installed on the host. The container has no
-network: the test instance's port comes in through an ssh tunnel. A new host needs `tests/on-runner --setup` once.
-The image there has Chromium's libraries, node and Python, but no tmux, WebKit or strace, so what needs those can't run yet.
+network: the test instance's port comes in through an ssh tunnel. A new host needs `tests/on-runner --setup` once: it builds
+the tests' image there, with Playwright, Chromium, WebKit, tmux and strace (`tests/runner.Dockerfile`).
 
 ## Caveats
 
