@@ -6782,7 +6782,7 @@ function tileTake(id) {
   TILES.delete(id);
   if (!byId(id)) return null;
   const sbk = $("pre.sbk", p);            // scrollback that moved on (shown elsewhere meanwhile, or cleared): fetched again whole
-  if (sbk && sbk._hs !== SB[id]?.hs) { sbk.textContent = ""; sbk._hs = undefined; if (SB[id]) SB[id].hs = 0; }
+  if (sbk && sbk._n !== SB[id]?.n) { sbk.textContent = ""; sbk._n = undefined; if (SB[id]) SB[id].hs = 0; }
   return p;
 }
 let gutRaf = 0;
@@ -7164,20 +7164,50 @@ function measure() {
   m.textContent = "M".repeat(50); document.body.appendChild(m); charW = m.getBoundingClientRect().width / 50 / 100; m.remove();
 }
 // tmux history above the live screen, in the same scroll, like a terminal
-const SB = {};                      // id -> {hs, busy}
-async function syncHistory(id, hs) {
-  const H = SB[id] ??= {hs: 0, busy: false};
+const SB = {};                      // id -> {hs, busy, n, tail, seen, at, t}
+// bin/panehost.py keeps SB_FULL lines: once full, its count stands still while lines still come and go. From then on the last
+// SB_TAIL lines are asked for whenever the screen changed, and joined to what the page holds where the two overlap.
+const SB_FULL = 5000, SB_TAIL = 1000, SB_EVERY = 2000;
+function sbJoin(tail, lines) {       // how many of lines the page already has, or -1: no overlap that is sure
+  for (let p = lines.length; p >= 20; p--) {
+    const k = Math.min(p, tail.length); if (k < 20) return -1;
+    let i = 1; while (i <= k && lines[p - i] === tail[tail.length - i]) i++;
+    if (i > k) return p;
+  }
+  return -1;
+}
+async function syncHistory(id, hs, text) {
+  const H = SB[id] ??= {hs: 0, busy: false, n: 0, tail: []};
   if (!Number.isInteger(H.hs)) H.hs = 0;   // never anything but a line count: unknown means fetch it whole
-  if (H.busy || H.hs === hs) return; H.busy = true;
+  if (H.busy) return;
+  const full = hs === SB_FULL && H.hs > 0;
+  if (H.hs === hs) {
+    if (!full || H.seen === text) return;
+    const wait = H.at + SB_EVERY - Date.now();
+    if (wait > 0) { H.t ??= setTimeout(() => { H.t = null; const s = screens[id]; if (s && SB[id] === H) syncHistory(id, s.hs, s.text); }, wait); return; }
+  }
+  H.busy = true; H.at = Date.now();
+  let done = false;
   try {
-    const j = await api(`/api/scrollback?id=${encodeURIComponent(id)}&have=${H.hs}`);
-    if (!Number.isInteger(j.hs)) throw new Error("no history size");   // a reply cut short (restart, dropped link): try again next update
-    const html = j.text ? ansi(j.text, -1, 0) : "";
+    const ask = async have => {
+      const j = await api(`/api/scrollback?id=${encodeURIComponent(id)}&have=${have}`);
+      if (!Number.isInteger(j.hs)) throw new Error("no history size");   // a reply cut short (restart, dropped link): try again next update
+      return j;
+    };
+    let j = await ask(full ? SB_FULL - SB_TAIL : H.hs), lines = j.text ? j.text.split("\n") : [];
+    if (full && !j.reset) {
+      const p = sbJoin(H.tail, lines);
+      if (p >= 0) lines = lines.slice(p);
+      else { j = await ask(0); lines = j.text ? j.text.split("\n") : []; }
+    }
+    const n = lines.length, html = n ? ansi(lines.join("\n"), -1, 0) : "";
+    let behind = false;
     $$(`.panel.tile[data-key="${CSS.escape(id)}"]`).forEach(p => {
       const pre = $("pre.sbk", p); if (!pre) return;
+      if (!j.reset && pre._n !== H.n) { pre.innerHTML = ""; behind = true; return; }   // it missed some: all of it again
+      const w = $(".scrwrap", p), up = w.dataset.follow === "0", below = w.scrollHeight - w.scrollTop;
       if (j.reset) pre.innerHTML = "";
       if (html) {
-        const n = (j.text.match(/\n/g) || []).length + 1;
         let c = pre.lastElementChild;
         if (!c || c._n + n > 400) { c = document.createElement("div"); c.className = "hc"; c._n = 0; pre.appendChild(c); }
         c.insertAdjacentHTML("beforeend", html); c._n += n;
@@ -7185,12 +7215,15 @@ async function syncHistory(id, hs) {
         let total = 0; for (const x of pre.children) total += x._n || 0;
         while (total > 20000 && pre.children.length > 1) { total -= pre.firstElementChild._n || 0; pre.firstElementChild.remove(); }
       }
-      pre._hs = j.hs;                      // what it holds: a kept tile (TILES) that missed some is refilled
-      const w = $(".scrwrap", p); if (w.dataset.follow !== "0") endOf(w);
+      pre._n = H.n + 1;                    // what it holds: a kept tile (TILES) that missed some is refilled
+      if (!up) endOf(w); else if (j.reset) w.scrollTop = w._top = Math.max(0, w.scrollHeight - below);
     });
-    H.hs = j.hs;
+    H.n++; H.tail = (j.reset ? lines : H.tail.concat(lines)).slice(-SB_TAIL);
+    H.hs = behind ? 0 : j.hs; H.seen = text; done = true;
   } catch (e) {}
   H.busy = false;
+  const s = screens[id];                   // the screen moved on during the fetch, and may now stay as it is
+  if (done && s && SB[id] === H && H.hs === SB_FULL && s.hs === SB_FULL) syncHistory(id, s.hs, s.text);
 }
 // a program that takes the mouse (Claude fullscreen, vim, less…) gets the wheel, as in a terminal over SSH
 const wheelQ = {};
@@ -7226,7 +7259,7 @@ function drawScreen(p, id, width, later) {     // width: the .scrwrap's clientWi
   else if (resizing) liveScale(wrap, Math.min(1, fs / (+pre.dataset.fs || fs)));   // mid-resize: keep the font, scale
   else if (pre.dataset.fs !== String(fs)) { liveScale(wrap, 1); wrap.style.fontSize = fs + "px"; pre.dataset.fs = String(fs); }
   if (!$("pre.sbk", p).childNodes.length && SB[id] && !SB[id].busy) SB[id].hs = 0;   // a fresh panel needs the whole history
-  syncHistory(id, scr.hs);
+  syncHistory(id, scr.hs, scr.text);
   // the cursor is always drawn; CSS shows it only while typing, so focusing or leaving a tile never redraws (a redraw would drop a selection being made)
   const L = ansiLines(scr.text, scr.cy, scr.cx), kids = pre.children;
   if (pre.dataset.h !== undefined) { pre.textContent = ""; delete pre.dataset.h; }
