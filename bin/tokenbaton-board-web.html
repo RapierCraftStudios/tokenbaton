@@ -1642,6 +1642,7 @@ const PHONE_MQ = matchMedia("(max-width:820px)"), phone = () => PHONE_MQ.matches
 const TAG = {ask: "needs you", idle: "your move", busy: "working", job: "waiting on job", gone: "closed"};
 // copilot tasks still open to a session, and a working session with no progress for a while
 const qh = s => (s.sendq?.length ? ` · ${s.sendq.length} to send` : "") + (s.queue ? ` · ${s.queue} queued` : "") + (s.pm ? ` · ${s.pm.n} from sessions` : "") + (s.hung ? ` · possibly hung ${s.hung.min}m` : "")
+  + (s.limit ? ` · ${s.limit}` : "")
   + (s.state === "job" && s.job ? ` · ${s.job.length > 90 ? s.job.slice(0, 89) + "…" : s.job}` : "")
   + (s.stuck ? ` · possibly stuck: ${s.stuck.length > 90 ? s.stuck.slice(0, 89) + "…" : s.stuck}` : "");
 const srvT = s => +String(s || "").split(":")[0] || 0;      // when a tmux server ("<start>:<pid>") started

@@ -34,6 +34,7 @@ _loader.exec_module(board)
 sys.path.append(HERE) if HERE not in sys.path else None
 import errlog                                 # warnings and errors, in a small file of their own
 import ownerchoice                            # a choice for the owner in a session's final message
+import limitstop                               # a conversation refused at its account's limit, from its transcript
 import paneid                                 # which tmux server a stored pane id belongs to
 import peermsg                                # messages between sessions (tokenbaton-msg)
 from secretmask import MARK, mask, mask_obj   # a key or code the owner pastes is masked in everything stored
@@ -1692,7 +1693,7 @@ def ser(s, info, meta):
         "auto": e.get("auto", False), "labeling": s.id in _labeling,
         "fullscreen": i.get("alt", False), "restart": RESTARTS.get(s.id, ""), "archived": bool(e.get("archived")),
         "queue": _queue_now.get(s.id, (0, 0))[0], "sendq": sendq_of(s.id), "hung": hung_info(s.id) if s.state == "busy" else None,
-        "job": getattr(s, "job", ""), "stuck": getattr(s, "stuck", ""),
+        "job": getattr(s, "job", ""), "stuck": getattr(s, "stuck", ""), **({"limit": _limit_say[s.id]} if _limit_say.get(s.id) else {}),
         **({"tbprompt": s.tb_prompt["question"], "tbwhy": s.tb_prompt["why"]} if getattr(s, "tb_prompt", None) else {}), "unarchive_req": e.get("unarchive_req") if e.get("archived") else None,
         **({"harness": s.harness, "model": getattr(s, "model", "")} if getattr(s, "harness", "claude") != "claude" else {}),
         **HUB.tile(s.id),
@@ -12044,8 +12045,40 @@ LIMIT_RETRY_S = float(os.environ.get("TOKENBATON_LIMIT_RETRY_S") or 60)   # a pa
 LIMIT_LOG_F = os.path.join(ACC, "baton-limit-switch.jsonl")                 # baton's moves and 'no room' findings
 SWITCH_LOG_F = os.path.join(ACC, "switches.jsonl")                         # every tokenbaton window's own switches
 _limit_seen, _limit_tried, _limit_notice = {}, {}, {}
+_limit_why = {}                    # pane -> why the last try didn't move it
+_limit_say = {}                    # pane -> what the page and the snapshot say of a session at its limit: what happens next, or why nothing does
 _limit_cpid = {}                   # pane -> the Claude seen on the dialog: a new one (just resumed, the old dialog still
                                    # on screen above it until it draws) gets its own grace period
+
+
+def limit_stopped(s):
+    """a session whose conversation ended at its account's limit without the dialog (Claude Code since 2.1.35x goes on by itself
+    at the reset, and says "busy" while its helper agents run): what limitstop.look found, as limit_prompt gives it, or None"""
+    n = (re.findall(r"\d+", getattr(s, "acct", "") or "") or [""])[0]
+    try:
+        with open(os.path.join(ACC, f"live.{n}")) as f:
+            v = [int(x) for x in f.read().split()]
+        if v[4] > time.time() - 600 and max(v[0], v[2]) < 90:
+            return None                            # nowhere near a limit: its transcript needn't be read
+    except (OSError, ValueError, IndexError):
+        pass
+    cpid, t0 = claude_proc(getattr(s, "ppid", "") or "")
+    path = transcript_path(session_id_for(s.id)) if cpid else None
+    r = limitstop.look(path, t0 - 1) if path and not is_harness_path(path) else None
+    return r and {"kind": r["kind"], "resets": time.strftime("%H:%M", time.localtime(r["resets"])) if r["resets"] else "", "via": r}
+
+
+def limit_say(lp, why=""):
+    """what a session at its limit says next to its name"""
+    at = "its login has ended" if lp["kind"] == "login" else f"at its {lp['kind']} limit" + (f" (resets {lp['resets']})" if lp["resets"] else "")
+    v = lp.get("via") or {}
+    if why == "no account has room":
+        return at + ": no other account has room; it moves as soon as one has"
+    if why:
+        return f"{at}: not moved, {why}"
+    if v.get("agents") and not v.get("go"):
+        return f"{at}: moves to another account when its {v['agents']} helper agent{'s have' if v['agents'] != 1 else ' has'} finished, in {max(1, round(v['left']))} s at most"
+    return at + ": moving to another account"
 
 
 def limit_prompt(lines):
@@ -12217,13 +12250,14 @@ LOGIN_NUDGE_MAX_S = 900                                                       # 
 _login_nudge = {}                  # pane -> {"sid", "cpid" (the Claude stopped), "t"}
 
 
-def login_nudge_add(pid, sid, cpid, now=None):
-    _login_nudge[pid] = {"sid": sid, "cpid": str(cpid), "t": now or time.time()}
+def login_nudge_add(pid, sid, cpid, now=None, text=""):
+    """text: what to say instead of 'continue' (its helper agents were stopped)"""
+    _login_nudge[pid] = {"sid": sid, "cpid": str(cpid), "t": now or time.time(), **({"text": text} if text else {})}
 
 
 def _last_assistant_error(path):
     """the error of the transcript's last assistant entry ('' when it had none)"""
-    for r in reversed(_jsonl_tail(path, 0)):
+    for r in reversed(list(limitstop._rows(path))):
         if r.get("type") == "assistant":
             return str(r.get("error") or "")
     return ""
@@ -12254,10 +12288,12 @@ def login_nudge_tick(ss, now=None):
             continue
         _login_nudge.pop(pid, None)
         tx = sorted(glob.glob(os.path.join(home, ".claude", "projects", "*", n["sid"] + ".jsonl")), key=os.path.getmtime)
-        if not tx or _last_assistant_error(tx[-1]) != "authentication_failed":
+        err = _last_assistant_error(tx[-1]) if tx else ""
+        if err not in ("authentication_failed", "rate_limit"):
             continue                               # it carried on already (the window said 'continue', or the owner)
-        sendq_add(pid, "continue", "its account's login ended; baton moved it to another account", s)
-        limit_log({"t": round(now), "pane": pid, "sid": n["sid"], "kind": "login", "nudge": True, "quiet": True,
+        login = err == "authentication_failed"
+        sendq_add(pid, n.get("text") or "continue", ("its account's login ended" if login else "its account reached its usage limit") + "; baton moved it to another account", s)
+        limit_log({"t": round(now), "pane": pid, "sid": n["sid"], "kind": "login" if login else "limit", "nudge": True, "quiet": True,
                    "how": "sent 'continue' after the move"})
 
 
@@ -12276,6 +12312,28 @@ def _limit_name(s):
     except Exception:                               # noqa: BLE001
         lab = ""
     return lab or s.title or s.id
+
+
+LIMIT_AGENTS_SAY = ("baton moved this conversation to another account because the last one reached its usage limit. Helper agents and "
+                    "background tasks that were still running were stopped. Check how far they got, let the agents that weren't done "
+                    "carry on from there (send each a message) or restart what is still needed, and continue.")
+
+
+def limit_enter(pid, auto_f, wait=12):
+    """a Windows window started on a tokenbaton that doesn't read the auto file asks "[Enter] continue …" instead of going on:
+    press it. One that does read it removes it. True when it was pressed"""
+    end = time.time() + wait
+    while time.time() < end and os.path.exists(auto_f):
+        tp = board.tb_prompt([l.rstrip() for l in board.tmux("capture-pane", "-p", "-t", pid).rstrip().split("\n")])
+        if tp and tp["why"] in ("exit", "ended") and not tp["typed"]:
+            time.sleep(0.5)                        # one that reads it removes it before it asks anything
+            if not os.path.exists(auto_f):
+                return False
+            os.unlink(auto_f)
+            board.tmux("send-keys", "-t", pid, "Enter")
+            return True
+        time.sleep(0.25)
+    return False
 
 
 def limit_move(s, lp, limited=(), now=None):
@@ -12314,25 +12372,32 @@ def limit_move(s, lp, limited=(), now=None):
         return rec
     # look again right before acting: the window's watcher may have moved it meanwhile
     s2 = find(s.id)
-    if not s2 or claude_proc(s2.ppid)[0] != cpid or not limit_prompt(list(s2.body) + (s2.foot or "").split("\n")):
+    still = s2 and claude_proc(s2.ppid)[0] == cpid and (limit_prompt(list(s2.body) + (s2.foot or "").split("\n"))
+                                                        or "via" in lp and (limit_stopped(s2) or {}).get("via", {}).get("go"))
+    if not still:
         return {**rec, "ok": False, "why": "no longer on the dialog", "quiet": True}
     rec["to"] = to
+    was = "agents" if (lp.get("via") or {}).get("agents") or crec.get("status") == "busy" else "waiting"
     if wpid:
         # what the window's watcher does: say why in its auto file, signal it, stop Claude; the window resumes the
         # conversation on its best account with 'continue' (its ranking is the one --pick just used)
+        auto_f = os.path.join(acc, f"go.{wpid}.auto")
         try:
-            with open(os.path.join(acc, f"go.{wpid}.auto"), "w") as f:
-                f.write(f"{cur} {'login' if lp['kind'] == 'login' else 100} waiting\n")
+            with open(auto_f, "w") as f:
+                f.write(f"{cur or 0} {'login' if lp['kind'] == 'login' else 100} {was}\n")
         except OSError as e:
             print("limit: can't write the window's auto file:", e, file=sys.stderr, flush=True)
         try:
             import signal
-            os.kill(int(wpid), signal.SIGUSR1)
+            os.kill(int(wpid), signal.SIGUSR2 if was == "agents" else signal.SIGUSR1)
         except OSError:
             pass
         limit_stop(cpid)
         rec.update(ok=True, how="tokenbaton window resumes it on the best account")
-        if lp["kind"] == "login" and sid:
+        if WIN and limit_enter(s.id, auto_f):
+            rec["how"] = "pressed Enter in its tokenbaton window, which resumes it on the best account"
+            login_nudge_add(s.id, sid, cpid, now, LIMIT_AGENTS_SAY if was == "agents" else "")
+        elif lp["kind"] == "login" and sid:
             login_nudge_add(s.id, sid, cpid, now)  # a window on older code resumes it without 'continue'
 
     else:
@@ -12378,7 +12443,7 @@ def limit_notice(stuck):
                       for pid, (s, lp) in stuck.items())
     st = limit_status_text()
     text = (f"**Usage limit: {len(stuck)} session{'s' if len(stuck) != 1 else ''} stopped, and no account has room.** "
-            f"{names}. baton left {'them' if len(stuck) != 1 else 'it'} on the limit dialog and moves "
+            f"{names}. baton left {'them' if len(stuck) != 1 else 'it'} where {'they are' if len(stuck) != 1 else 'it is'} and moves "
             f"{'them' if len(stuck) != 1 else 'it'} as soon as an account has room (a reset, or `tokenbaton login N` "
             f"for an account whose login ended)." + (f"\n```\n{st}\n```" if st else ""))
     limit_log({"t": round(time.time()), "notice": True, "panes": list(stuck), "why": "no account has room"})
@@ -12405,13 +12470,22 @@ def limit_tick(ss=None, now=None):
             continue                               # Claude Code's limit dialog and its resume (other harnesses: harness_limits;
                                                    # Claude already gone, its last frame on screen: tokenbaton's prompt, yours)
         lp = limit_prompt(list(getattr(s, "body", []) or []) + (getattr(s, "foot", "") or "").split("\n"))
+        if not lp:
+            try:
+                lp = limit_stopped(s)
+            except Exception as e:                  # noqa: BLE001  one session's transcript never stops the others
+                print("limit:", s.id, e, file=sys.stderr, flush=True)
         if lp:
             stuck[s.id] = (s, lp)
+            _limit_say[s.id] = limit_say(lp, _limit_why.get(s.id, ""))
     for pid in list(_limit_seen):
         if pid not in stuck:
             _limit_seen.pop(pid, None)
             _limit_tried.pop(pid, None)
             _limit_cpid.pop(pid, None)
+    for d_ in (_limit_say, _limit_why):
+        for pid in [x for x in d_ if x not in stuck]:
+            d_.pop(pid, None)
     login_nudge_tick(ss, now)                      # moved off an ended login by a window on older code: 'continue'
     out_tb = tb_limit_tick(ss, now)                # windows on older code, left on tokenbaton's prompt after a limit
     cx = codex_limit_tick(ss, now)                 # Codex sessions: their own signal (the rollout) and their own move
@@ -12437,12 +12511,17 @@ def limit_tick(ss=None, now=None):
         if _limit_cpid.get(pid) != cp:
             _limit_cpid[pid] = cp
             _limit_seen[pid] = now
+        if lp.get("via") and not lp["via"]["go"] and lp["via"]["agents"]:
+            _limit_seen[pid] = now                 # its helper agents have their time first (bin/limitstop.py), then the window its own
         t0 = _limit_seen[pid]
         if now - t0 < LIMIT_GRACE_S or now - _limit_tried.get(pid, 0) < LIMIT_RETRY_S:
             continue
         _limit_tried[pid] = now
         try:
             out.append(limit_move(s, lp, limited, now))
+            if not out[-1].get("quiet"):
+                _limit_why[pid] = "" if out[-1].get("ok") else out[-1].get("why", "")
+                _limit_say[pid] = limit_say(lp, _limit_why[pid])
         except Exception as e:                      # noqa: BLE001  one pane's failure never stops the others
             out.append({"pane": pid, "ok": False, "why": str(e)[:200]})
             print("limit:", pid, e, file=sys.stderr, flush=True)
@@ -12754,8 +12833,8 @@ def limit_section(now=None, hours=6):
     since = now - hours * 3600
     lines = []
     for pid, t0 in _limit_seen.items():
-        lines.append(f"- {pid} STOPPED on its usage-limit (or login-expired) dialog for {_ago(t0)}"
-                     + ("; no account has room (notice raised)" if _limit_notice.get("open") else "; baton is moving it"))
+        lines.append(f"- {pid} STOPPED at its usage limit (or on the login-expired dialog) for {_ago(t0)}: "
+                     + (_limit_say.get(pid) or ("no account has room (notice raised)" if _limit_notice.get("open") else "baton is moving it")))
     for r in _limit_log_rows(since):
         lines.append(r)
     if not lines:
@@ -23133,7 +23212,7 @@ def main():
         threading.Thread(target=monitor_loop, daemon=True).start()
     if not TEST_MODE:
         threading.Thread(target=login_loop, name="logins", daemon=True).start()  # logins ending or ended
-    if (not TEST_MODE or os.environ.get("TOKENBATON_TEST_LIMIT") == "1") and os.environ.get("TOKENBATON_LIMIT_MOVE", "0" if WIN else "1") != "0":   # tokenbaton_win.py moves its own window
+    if (not TEST_MODE or os.environ.get("TOKENBATON_TEST_LIMIT") == "1") and os.environ.get("TOKENBATON_LIMIT_MOVE", "1") != "0":
         threading.Thread(target=limit_loop, name="limit", daemon=True).start()   # sessions stopped on a usage limit
     threading.Thread(target=up_clean, daemon=True).start()
     if AUTOLABEL:
