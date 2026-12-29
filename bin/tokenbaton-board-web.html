@@ -8171,12 +8171,15 @@ function newSession(preset) {
     $("#lchips").innerHTML = [`<button data-chip="continue where the last session here left off: read the git log and open PRs first">↻ pick up where it left off</button>`,
       ...xs.map(c => `<button data-chip="/${esc(c.name)} " title="${esc(c.desc)}">/${esc(c.name)}</button>`)].join("");
   }
+  // a server started before this page knows nothing of "resume", and would start an empty session instead: it never gets one
+  const lookup = async id => { try { return await api("/api/conversation?id=" + encodeURIComponent(id)); }
+    catch (e) { return {error: e.message === "not found" ? "This board has to be restarted before it can reopen conversations" : e.message}; } };
   // a pasted conversation ID: what it is, where it goes, or why it can't be reopened, before Start
   async function reopen() {
     const id = $("#nre").value.trim(), st = $("#nrs"), b = $("#ngo");
     b.textContent = id ? "Reopen ↵" : "Start ↵"; st.className = "small"; st.textContent = "";
     if (!id) return side();
-    let j; try { j = await api("/api/conversation?id=" + encodeURIComponent(id)); } catch (e) { j = {error: e.message}; }
+    const j = await lookup(id);
     if (!st.isConnected || $("#nre").value.trim() !== id) return;
     if (j.error) { st.className = "small bad"; st.innerHTML = esc(j.error) + (j.show ? ` <button class="btn" data-show="${esc(j.show)}">Show it</button>` : ""); return; }
     st.innerHTML = `${j.first ? `<b>“${esc(j.first)}”</b> · ` : ""}last active ${esc(ageAgo(j.at))}`; $("#lpdir").textContent = j.dir;
@@ -8197,6 +8200,7 @@ function newSession(preset) {
   async function startResume() {
     const b = $("#ngo"); b.disabled = true; b.textContent = "starting…";
     try {
+      const c = await lookup($("#nre").value.trim()); if (c.error) throw Object.assign(new Error(c.error), {show: c.show});
       const body = {resume: $("#nre").value.trim(), prompt: $("#lpr").value, name: $("#nn").value, group: $("#ng").value, tags: $("#nt").value, tmux: $("#nx").value};
       if (HX.h === "claude" && HX.a.claude) body.account = HX.a.claude;
       const j = await api("/api/new", body);

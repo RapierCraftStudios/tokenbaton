@@ -24,6 +24,10 @@ try {
   check("…which shows that session", await until(`!$("#lpr") && W().slots.some(s => s.cur === ${Q(PANE)} || s.pin === ${Q(PANE)})`), await ev(`JSON.stringify(W().slots)`));
   await ev(`newSession(), 1`); await type(OPEN); await ev(`$("#ngo").click(), 1`);
   check("Reopen on an open one: refused, a tap shows it", await until(`$("#toast").classList.contains("act") && $("#toast").textContent.includes("tap to show it")`), await ev(`$("#toast").textContent`));
+  await ev(`(window.__api = api, api = async (p, b) => { if (b) window.__sent = p; throw new Error("not found"); }, closeOv(), newSession(), 1)`); await type(FOUND);
+  await ev(`$("#ngo").click(), 1`);
+  check("a board from before this: says it needs a restart, starts nothing", await until(`$("#toast").textContent.includes("has to be restarted")`) && !(await ev(`window.__sent || ""`)), await ev(`[$("#toast").textContent, window.__sent]`));
+  await ev(`(api = window.__api, closeOv(), 1)`);
   const card = {do: "new", dir: "~/x/app one", prompt: "", resume: FOUND, resumes: {first: "paint the boat", at: Date.now() / 1000 - 7230}};
   const txt = await ev(`(() => { const d = document.createElement("div"); d.innerHTML = cardHTML(${Q(card)}, -1, 0) + decCardMeta(${Q(card)}); return d.textContent; })()`);
   check("the card: Reopen conversation, which, its ID, where, on what", ["Reopen conversation", "“paint the boat”", FOUND, "in ~/x/app one", "last active 2h ago", "on an account with room", "sends nothing"].every(x => txt.includes(x)), txt);
