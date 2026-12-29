@@ -335,6 +335,23 @@ def refusal(sid, started):
     return err
 
 
+def resume_from(args):
+    """--resume-from FILE, as baton starts a window that reopens a conversation: the ID in that file as --resume's argument.
+    The file is used once."""
+    if "--resume-from" not in args[:2]:             # after an account number at most: later it is part of a prompt
+        return args
+    i = args.index("--resume-from")
+    try:
+        with open(args[i + 1], encoding="utf-8") as f:
+            sid = f.read(100).strip()
+        os.unlink(args[i + 1])
+    except (OSError, IndexError):
+        raise SystemExit("tokenbaton: nothing to reopen here any more; use tokenbaton --resume <conversation ID>")
+    if not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", sid):
+        raise SystemExit("tokenbaton: that is not a conversation ID")
+    return args[:i] + ["--resume", sid] + args[i + 2:]
+
+
 def claim_session(n, sid):
     """Record profile n's account as the conversation's owner, so Claude Code doesn't stop at "This session belongs
     to another account" (see claim_session in bin/tokenbaton)."""
@@ -544,6 +561,7 @@ class Window:
             delay = min(delay * 2 + random.randrange(30), WAIT_MAX)
 
     def run(self, args):
+        args = resume_from(args)
         if args and args[0].isdigit() and 1 <= int(args[0]) <= COUNT:
             self.profile = int(args.pop(0))
         else:

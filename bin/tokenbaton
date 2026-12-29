@@ -840,6 +840,18 @@ if ! logged_in "$profile" && best="$(ranked "$profile" | head -1)" && [[ -n "$be
   profile="$best"
 fi
 
+# --resume-from FILE, as baton starts a window that reopens a conversation: the ID in that file as --resume's argument.
+# The file is used once.
+if [[ "${1:-}" == --resume-from ]]; then
+  rid=""
+  read -r rid 2>/dev/null < "${2:-/dev/null}"
+  [[ -n "$rid" ]] || { echo "tokenbaton: nothing to reopen here any more; use tokenbaton --resume <conversation ID>" >&2; exit 1; }
+  rm -f -- "$2"
+  [[ "$rid" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo "tokenbaton: that is not a conversation ID" >&2; exit 1; }
+  shift 2
+  set -- --resume "$rid" "$@"
+fi
+
 # Start pinned to a fresh ID unless the caller already chose a session.
 case " $* " in
   *" -c "*|*" --continue "*|*" -r "*|*" --resume"*|*" --session-id"*)
