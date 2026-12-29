@@ -22,6 +22,10 @@ State comes from tokenbaton-hook (Claude Code hooks that claude-go passes with
                          this itself in tmux; TOKENBATON_BOARD=0 turns that off)
   board --count          the status bar's count: "⏳3", or "⏳3 !1" when 1 needs you
 """
+import os, sys
+if sys.platform == "win32":                  # stands in for tmux, /proc and the rest, before anything uses them
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import winhost
 import curses, functools, json, os, re, secrets, subprocess, sys, time, unicodedata
 import importlib.machinery, importlib.util
 _hl = importlib.machinery.SourceFileLoader("harness", os.path.join(os.path.dirname(os.path.realpath(__file__)), "tokenbaton-harness"))

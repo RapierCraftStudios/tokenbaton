@@ -7,6 +7,7 @@
 #   tokenbaton-hook <Stop|Notification|UserPromptSubmit|PreToolUse|PostToolUse|SessionEnd|PeerPrompt>
 [[ -n "${TMUX_PANE:-}" ]] || { cat >/dev/null; exit 0; }
 dir="${TOKENBATON_HOME:-$HOME/.tokenbaton}/panes"
+TMUX="${TMUX:-${BATON_TMUX:-}}"          # Windows: bin/panehost.py in place of tmux
 f="$dir/${TMUX_PANE#%}"
 in="$(cat)"
 # A turn started by another session's message may not push, merge, deploy or touch secrets: baton leaves a mark for the

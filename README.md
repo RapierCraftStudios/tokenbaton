@@ -46,9 +46,31 @@ differences:
 - `keepalive --install` and `prime --install` make a scheduled task instead of a systemd timer.
 - Windows can't ask Claude to stop politely, so a switch ends the process. As everywhere, that only happens when no
   turn is running; text typed but not sent is lost.
-- baton (the board and its tmux windows) and the Codex and pi harnesses aren't available; use WSL for those.
+- The Codex and pi harnesses aren't available; use WSL for those.
 
-Test: `py -3 tests/windows.py`.
+**baton on Windows** needs [Git for Windows](https://git-scm.com/download/win) (its bash is the panes' shell) and pywinpty
+(`py -3 -m pip install pywinpty`), no tmux and no WSL:
+
+```powershell
+tokenbaton board --projects "C:\Users\me\Projects"      # start it, print its address (this PC only)
+tokenbaton board app C:\path\to\baton.exe               # and its own desktop app (app/build.sh makes baton.exe)
+tokenbaton board move                                    # continue a conversation from another terminal in baton
+tokenbaton board stop                                    # its sessions keep running; --sessions ends them too
+```
+
+It shows the sessions started from it (＋ New), in their real Windows folders, and they survive a restart of the board. If you
+also have a board on another machine, `--name` and `--color` tell the two apart: the name sits by the logo, with a line in that
+colour along the top and a dot on the app's icon. `tokenbaton board app` leaves the app you already have alone. On any system,
+`TOKENBATON_BOARD_NAME` and `TOKENBATON_BOARD_COLOR` do the same for the page.
+
+- `bin/panehost.py` takes tmux's place: it holds the terminals (ConPTY) in a process of its own and answers the tmux commands
+  baton uses. `bin/winhost.py` stands in for `/proc`, signals and paths, so the board's own code is the same on both systems.
+- Not there: messages between sessions, owner pairing, the copilot's tools (it still talks; its sandbox is Linux's) and split
+  windows. A Claude started in another terminal isn't listed.
+- More settings go under `"env"` in `~/.tokenbaton/board.json`: `TOKENBATON_PRODACT: "0"` leaves production approvals to your
+  other board, `BATON_STT_AUTOFETCH: "1"` fetches every speech model (1.9 GB), not only the live one (230 MB); `"0"` none.
+
+Tests: `py -3 tests/windows.py`, `py -3 tests/winboard.py`.
 
 ## Set up accounts
 

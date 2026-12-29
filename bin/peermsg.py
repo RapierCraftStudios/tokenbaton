@@ -685,6 +685,9 @@ class Hub:
             os.unlink(self.sock_f)
         except OSError:
             pass
+        if not hasattr(socket, "SO_PEERCRED"):               # Windows: no socket there says which process calls
+            print("messages: sessions can't message each other on this system", flush=True)
+            return self.loop()
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(self.sock_f)
         os.chmod(self.sock_f, 0o600)

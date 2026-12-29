@@ -51,10 +51,16 @@ ACC = board.ACC
 TOKEN_F = os.path.join(ACC, "board-web.token")
 META_F = os.path.join(ACC, "board-web.json")
 LABEL_DIR = os.path.join(ACC, "labeler")
-TOKENBATON = os.path.join(HERE, "tokenbaton")
+WIN = sys.platform == "win32"                 # bin/winhost.py stands in for tmux and /proc there
+TOKENBATON = os.path.join(HERE, "win", "tokenbaton") if WIN else os.path.join(HERE, "tokenbaton")
 PROFILE = os.path.join(HERE, "tokenbaton-profile")
 AUTOLABEL = os.environ.get("TOKENBATON_BOARD_AUTOLABEL", "1") != "0"
 HOME = os.path.expanduser("~")
+PROJECTS_T = os.environ.get("TOKENBATON_PROJECTS") or "~/Projects"       # where projects live, as cards and messages write it
+PROJECTS = os.path.expanduser(PROJECTS_T)
+# what this board is called and its colour, for people with more than one (a PC and a server): shown in the page and its title
+MACHINE = {"name": os.environ.get("TOKENBATON_BOARD_NAME", "").strip()[:24],
+           "color": c if re.fullmatch(r"#[0-9a-fA-F]{6}", c := os.environ.get("TOKENBATON_BOARD_COLOR", "").strip()) else ""}
 KEYS_OK = {"Escape", "Enter", "Up", "Down", "Left", "Right", "Tab", "BTab",
            "1", "2", "3", "4", "5", "6", "7", "8", "9"}
 OPT_RE = re.compile(r"^\s*(?:❯\s*)?(\d)\.\s+(.+?)\s*$")
@@ -1385,7 +1391,7 @@ def _snap_part(ss, look=None):
     info, meta = panes_info(look and look["I"]), meta_load()["panes"]
     _panes_seen = (time.time(), info)
     autolabel_new(ss)
-    return {"sessions": [ser(s, info, meta) for s in ss], "clients": clients(look and look["C"]), "harnesses": harness_choices(),
+    return {"sessions": [ser(s, info, meta) for s in ss], "clients": clients(look and look["C"]), "harnesses": harness_choices(), "machine": MACHINE,
             "groups": sorted({e.get("group") for e in meta.values() if e.get("group")}),
             "tags": sorted({t for e in meta.values() for t in e.get("tags", [])}),
             "dirs": recent_dirs(info), "tmux": (" ".join(look["S"]) if look else board.tmux("list-sessions", "-F", "#{session_name}")).split()}
@@ -3908,7 +3914,9 @@ _proj_cache = [0, []]
 def projects():
     if time.time() - _proj_cache[0] < 30:
         return _proj_cache[1]
-    root, out = os.path.join(HOME, "Projects"), []
+    root, out = PROJECTS, []
+    if WIN and not os.path.isdir(root):             # no ~/Projects is usual there
+        return []
     live = {}
     for i in panes_info().values():
         live[i["cwd"]] = live.get(i["cwd"], 0) + 1
@@ -4031,6 +4039,9 @@ def tmux_ensure(target="0"):
     with "no tmux session '0'" until tmux was started by hand)"""
     if target != "0":
         return f"no tmux session {target!r}"
+    if WIN:                                         # its panes outlive this process, as tmux's do
+        import panehost
+        return panehost.ensure(board.TMUX_SOCKET or "default")
     try:
         r = subprocess.run([os.path.join(HERE, "tokenbaton-tmux"), "ensure", "-s", target],
                            capture_output=True, text=True, timeout=30)
@@ -4045,7 +4056,7 @@ def tmux_ensure(target="0"):
 
 
 def new_session(req):
-    d = os.path.realpath(os.path.expanduser(str(req.get("dir") or "~/Projects").strip()))
+    d = os.path.realpath(os.path.expanduser(str(req.get("dir") or PROJECTS_T).strip()))
     if not (d == HOME or d.startswith(HOME + os.sep)) or not os.path.isdir(d):
         raise ValueError(f"no such folder in your home: {d}")
     target = str(req.get("tmux") or "0")
@@ -4374,7 +4385,7 @@ def start_session(req, cop=None, t0=None):
 
 def _start_session(req, cop, t0, out, notes, res):
     if req.get("worktree") in (True, "true", 1, "1"):
-        d = os.path.realpath(os.path.expanduser(str(req.get("dir") or "~/Projects").strip()))
+        d = os.path.realpath(os.path.expanduser(str(req.get("dir") or PROJECTS_T).strip()))
         if not (d == HOME or d.startswith(HOME + os.sep)) or not os.path.isdir(d):
             raise ValueError(f"no such folder in your home: {d}")
         req["dir"], wt, br, base, note = make_worktree(d, req.get("name"), req.get("prompt"))
@@ -6190,7 +6201,7 @@ def card_cut_look(c, since):
                 return {"done": "sent"}
         return None
     if do == "new":
-        name, d = _new_key(c)[0], os.path.realpath(os.path.expanduser(str(c.get("dir") or "~/Projects").strip()))
+        name, d = _new_key(c)[0], os.path.realpath(os.path.expanduser(str(c.get("dir") or PROJECTS_T).strip()))
         if not name:
             raise ValueError(unsure)
         meta, maybe = meta_load()["panes"], ""
@@ -6601,7 +6612,7 @@ COP_HOME = os.path.realpath(os.environ.get("TOKENBATON_COPILOT_HOME") or
                             (os.path.join(ACC, "copilot-home") if TEST_MODE else os.path.join(HOME, ".copilot")))
 COP_GUARD = os.path.join(HERE, "tokenbaton-copilot-guard")
 COP_SANDBOX = os.path.join(HERE, "tokenbaton-copilot-sandbox")
-COP_TOOLS = os.environ.get("TOKENBATON_COPILOT_TOOLS", "1") != "0"
+COP_TOOLS = os.environ.get("TOKENBATON_COPILOT_TOOLS", "1") != "0" and not WIN      # its sandbox is Linux's: without it, no tools
 COP_TOOL_LOG = os.path.join(COP_DIR, "tool-log.jsonl")
 COP_GH_TOKEN_F = os.path.join(COP_DIR, "gh-token")      # a read-only fine-grained token, only in the copilot's env
 COP_MAX_CALLS = 12
@@ -6766,7 +6777,7 @@ def pcop_open(rule, name="", by="owner"):
 def projects_dir():
     """~/Projects (a test instance may point it at a folder of its own with TOKENBATON_TEST_PROJECTS)"""
     t = os.environ.get("TOKENBATON_TEST_PROJECTS", "") if TEST_MODE else ""
-    return t or os.path.join(HOME, "Projects")
+    return t or PROJECTS
 
 
 PCOP_WT_NAME = re.compile(r"(^wt$|^wt-|-wt$|-wt-|(^|-)worktrees$)", re.I)   # worktree folders by the owner's naming:
@@ -9013,7 +9024,7 @@ def cop_card(a, live):
         items = [a] if do == "spawn" or (do == "reassign" and not a.get("items")) else [i for i in (a.get("items") or []) if isinstance(i, dict)][:6]
         card.update(task=str(a.get("task", ""))[:12], text=str(a.get("text", ""))[:3000], report=str(a.get("report", ""))[:4000])
         if do in ("spawn", "spawn_many", "reassign"):
-            card["items"] = [{"task": str(i.get("task", ""))[:12], "dir": str(i.get("dir") or "~/Projects")[:200],
+            card["items"] = [{"task": str(i.get("task", ""))[:12], "dir": str(i.get("dir") or PROJECTS_T)[:200],
                               "prompt": str(i.get("prompt", ""))[:6000],
                               "name": str(i.get("name", ""))[:48], **new_extras(i)} for i in items]
             if do in ("spawn", "reassign"):
@@ -9075,7 +9086,7 @@ def cop_card(a, live):
                 card["invalid"] = f"{WATCH_MAX} watches are already active"
         return card
     if do == "new":
-        card.update(dir=str(a.get("dir") or "~/Projects"), prompt=str(a.get("prompt", "")),
+        card.update(dir=str(a.get("dir") or PROJECTS_T), prompt=str(a.get("prompt", "")),
                     **({"name": str(a["name"]).strip()[:48]} if str(a.get("name") or "").strip() else {}), **new_extras(a),
                     **({"again": True} if a.get("again") in (True, "true", 1, "1") else {}))
         why = new_block(a)
@@ -20284,7 +20295,7 @@ def goal_block(c, st, manual=False):
 
 def goal_spawn(g, item):
     """start one session for a goal"""
-    d = str(item.get("dir") or "~/Projects")
+    d = str(item.get("dir") or PROJECTS_T)
     hx, err = new_harness(item)
     if err:
         raise ValueError(err)
@@ -20908,7 +20919,7 @@ def worktrees(d, pane_cwds):
             except (OSError, IndexError, ValueError):
                 w["active"] = 0
             w["missing"] = not os.path.isdir(p)
-            w["internal"] = not p.startswith(os.path.join(HOME, "Projects"))
+            w["internal"] = not p.startswith(PROJECTS)
         lively = sorted([w for w in wts if not w["missing"]], key=lambda w: -w["active"])[:16]
         for w in lively:
             if time.time() - w["active"] < 7 * 86400 or w is wts[0]:
@@ -22431,6 +22442,7 @@ FRONT_HOSTS = set()
 class Srv(ThreadingHTTPServer):
     """a client that hangs up mid-reply (a page reload, a poll it gave up on) is normal: no traceback for it"""
     daemon_threads = True
+    allow_reuse_address = not WIN                # there it would let a second server take the same port
 
     def handle_error(self, request, client_address):
         if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
@@ -22484,9 +22496,12 @@ _stt_fetch_lock = threading.Lock()
 
 def stt_fetch_kick(force=False):
     """fetch what voice_missing() finds with tokenbaton-stt-fetch, in its own niced process, never blocking a request.
-    One at a time; again at most every 10 minutes unless forced (the page's Retry). BATON_STT_AUTOFETCH=0 turns it off."""
-    if os.environ.get("BATON_STT_AUTOFETCH", "1") == "0":
+    One at a time; again at most every 10 minutes unless forced (the page's Retry). BATON_STT_AUTOFETCH=0 turns it off,
+    =live fetches the live model and the runtime only (a tenth of it all)."""
+    want = os.environ.get("BATON_STT_AUTOFETCH", "1")
+    if want == "0":
         return False
+    live = want == "live"
     with _stt_fetch_lock:
         p = _stt_fetch["proc"]
         if p and p.poll() is None:
@@ -22494,12 +22509,13 @@ def stt_fetch_kick(force=False):
         if p:
             _stt_fetch["err"] = "" if p.returncode == 0 else f"the download stopped (exit {p.returncode}): see {STT_DIR}/fetch.log"
             _stt_fetch["proc"] = None
-        if not voice_missing() or (not force and time.time() - _stt_fetch["at"] < 600):
+        if not [p for p in voice_missing() if not (live and p.startswith("/stt/models/"))] or (not force and time.time() - _stt_fetch["at"] < 600):
             return False
         os.makedirs(STT_DIR, exist_ok=True)
         log = open(os.path.join(STT_DIR, "fetch.log"), "ab")
         _stt_fetch["at"] = time.time()
-        _stt_fetch["proc"] = subprocess.Popen(["nice", "-n19", "ionice", "-c3", os.path.join(HERE, "tokenbaton-stt-fetch")],
+        _stt_fetch["proc"] = subprocess.Popen(["nice", "-n19", "ionice", "-c3", os.path.join(HERE, "tokenbaton-stt-fetch"),
+                                               *(["--only", "live-en"] if live else [])],
                                               stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                               env={**os.environ, "BATON_STT_DIR": STT_DIR}, start_new_session=True)
         log.close()
@@ -22851,12 +22867,14 @@ HUB = peermsg.Hub(_Server())
 def main():
     args = sys.argv[1:]
     port = int(args[args.index("--port") + 1]) if "--port" in args else 7461
-    bind = args[args.index("--bind") + 1] if "--bind" in args else tailnet_ip()
+    bind = args[args.index("--bind") + 1] if "--bind" in args else "127.0.0.1" if WIN else tailnet_ip()
     if "--url" in args:
         print(f"http://{bind or tailnet_ip()}:{port}/?t={token()}")
         return
     if not bind or not (bind.startswith("100.") or bind in ("127.0.0.1", "::1")):
         sys.exit(f"refusing to serve on {bind!r}: give a tailnet (100.x) or loopback --bind")
+    if WIN and (why := tmux_ensure()):
+        sys.exit(f"baton: {why}")
     if TEST_MODE:
         mine = board.socket_path()
         real = subprocess.run(["tmux", "display-message", "-p", "#{socket_path}"], capture_output=True, text=True).stdout.strip()
@@ -22902,7 +22920,7 @@ def main():
     threading.Thread(target=watch_loop, daemon=True).start()
     if os.environ.get("TOKENBATON_TRACK_GH", "1") != "0":
         threading.Thread(target=track_gh_loop, name="tracker-gh", daemon=True).start()
-    if not TEST_MODE or GHT_FIX and os.environ.get("TOKENBATON_PRODACT") == "1":
+    if (os.environ.get("TOKENBATON_PRODACT") != "0" if not TEST_MODE else GHT_FIX and os.environ.get("TOKENBATON_PRODACT") == "1"):
         if TEST_MODE:
             prodact.EVERY = prodact.WAITING = prodact.SEEN = prodact.SLOW = prodact.STEP = 1
         threading.Thread(target=PRODACT.loop, args=(_scan_kick.set,), name="prodact", daemon=True).start()
@@ -22912,7 +22930,7 @@ def main():
         threading.Thread(target=monitor_loop, daemon=True).start()
     if not TEST_MODE:
         threading.Thread(target=login_loop, name="logins", daemon=True).start()  # logins ending or ended
-    if (not TEST_MODE or os.environ.get("TOKENBATON_TEST_LIMIT") == "1") and os.environ.get("TOKENBATON_LIMIT_MOVE", "1") != "0":
+    if (not TEST_MODE or os.environ.get("TOKENBATON_TEST_LIMIT") == "1") and os.environ.get("TOKENBATON_LIMIT_MOVE", "0" if WIN else "1") != "0":   # tokenbaton_win.py moves its own window
         threading.Thread(target=limit_loop, name="limit", daemon=True).start()   # sessions stopped on a usage limit
     threading.Thread(target=up_clean, daemon=True).start()
     if AUTOLABEL:

@@ -10,7 +10,7 @@ The launcher starts claude.exe itself, so it knows its pid and session record di
   tokenbaton exec [claude args...]      (tokenbaton-exec)
   tokenbaton install-shims [DIR]        (default ~/.local/bin)
 
-Not here: baton (board, tmux panes) and the codex/pi harnesses.
+baton is bin/board_win.py (tokenbaton board). Not here: the codex/pi harnesses.
 """
 import ctypes
 import datetime
@@ -501,9 +501,17 @@ class Window:
                 claim_session(n, a[9:])
         prepare(n)
         line = {"statusLine": {"type": "command", "command": statusline_cmd()}}
+        env = profile_env(n)
+        if os.environ.get("TMUX_PANE") and os.environ.get("TOKENBATON_BOARD", "1") != "0":
+            # in a baton pane (bin/panehost.py): tokenbaton-hook tells the board whether it works or waits for you
+            hook = "TOKENBATON_HOME='%s' '%s' " % tuple(p.replace("\\", "/") for p in (ACC, os.path.join(BIN, "tokenbaton-hook")))
+            line["hooks"] = {ev: [{"hooks": [{"type": "command", "command": hook + ev}]}] for ev in
+                             ("Stop", "Notification", "UserPromptSubmit", "PostToolUse", "SessionEnd")}
+            if os.environ.get("TOKENBATON_ALTSCREEN") != "1":     # the normal screen keeps real scrollback
+                env["CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"] = "1"
         console, stop, self.auto = Console(), threading.Event(), None
         self.launched = time.time()
-        proc = subprocess.Popen(claude_cmd() + ["--settings", json.dumps(line)] + args, env=profile_env(n))
+        proc = subprocess.Popen(claude_cmd() + ["--settings", json.dumps(line)] + args, env=env)
         t = threading.Thread(target=self.watch, args=(proc, stop), daemon=True)
         t.start()
         rc = wait_quietly(proc)
@@ -679,7 +687,7 @@ def cmd_timer(acc, cmd):
 def cmd_shims(args):
     d = os.path.abspath(args[0]) if args else os.path.join(HOME, ".local", "bin")
     os.makedirs(d, exist_ok=True)
-    for name, sub in (("tokenbaton", ""), ("tokenbaton-exec", " exec")):
+    for name, sub in (("tokenbaton", ""), ("tokenbaton-exec", " exec"), ("baton", " board")):
         path = os.path.join(d, name + ".cmd")
         with open(path, "w", encoding="utf-8", newline="\r\n") as f:
             f.write('@"%s" -X utf8 "%s"%s %%*\n' % (sys.executable, os.path.realpath(__file__), sub))
@@ -694,7 +702,10 @@ def main(args):
     if cmd == "--timer":            # its state folder is an argument, not ACC
         return cmd_timer(rest[0], rest[1])
     os.makedirs(ACC, exist_ok=True)
-    if cmd in ("codex", "pi", "board", "rewatch") or cmd.startswith(("codex:", "pi:")) or "--harness" in args[:2]:
+    if cmd == "board":
+        import board_win
+        return board_win.main(rest)
+    if cmd in ("codex", "pi", "rewatch") or cmd.startswith(("codex:", "pi:")) or "--harness" in args[:2]:
         say("tokenbaton: '%s' isn't available on native Windows; use WSL for it" % cmd)
         return 2
     if cmd in ("status", "keepalive", "prime", "login"):
