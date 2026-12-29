@@ -3,7 +3,7 @@
 //        [--legion [--host main-pc] [--electron 'C:\...\baton.exe']] [--budget-first 300] [--budget-final 400] [--max-wer 0.045]
 // A fresh browser profile whose fake microphone plays bin/voice/clips/jfk.wav (11 s, JFK), driven over DevTools:
 //   default    headless Chromium here, at nice 19 (a functional run; its numbers are this box's, not the owner's)
-//   --legion   the owner's setup: Windows Chrome on Legion (or, with --electron, the desktop app with its own APPDATA),
+//   --legion   the owner's setup: Windows Chrome on the Main PC (give --host main-pc; never Legion since 2026-12-29) (or, with --electron, the desktop app with its own APPDATA),
 //              at NORMAL priority so the numbers are what the owner gets; reached over ssh, CDP through ssh -L.
 //              give the test instance as http://100.105.62.23:<port> (treated as secure, as the app does).
 // Engines: "auto" = live (the GPU speech server on the same machine when it answers, bin/voice/gpu; else in-browser),
@@ -28,6 +28,7 @@ import {fileURLToPath} from "node:url";
 const base = process.argv[2];
 if (!base || /:(7461|7465)\b/.test(base) || !/:(746[2-46-9]|747[2-9]|748\d)\b/.test(base)) { console.error("give the test instance's address (:7462 / :7464), never the real baton"); process.exit(2); }
 const arg = (k, d) => process.argv.includes(k) ? process.argv[process.argv.indexOf(k) + 1] : d;
+if (process.argv.includes("--legion") && arg("--host", "legion") === "legion") { console.error("no jobs on Legion (owner, 2026-12-29): give --host main-pc"); process.exit(2); }
 const engines = arg("--engines", "auto,auto-cpu").split(",");
 const runs = +arg("--runs", "3");
 const LEGION = process.argv.includes("--legion"), electron = arg("--electron", "");

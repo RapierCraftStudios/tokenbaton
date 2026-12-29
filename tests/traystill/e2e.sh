@@ -2,15 +2,15 @@
 # The Decisions tray stays still while cards, questions and approvals come and go (page.mjs), at 1440 and 390 px, each on a test
 # instance of its own (units tokenbaton-board-test-still-*, from port 7560), seeded by tests/tray/seed.py, with a stand-in
 # copilot (tests/tray/fake-cop.py) and one production approval from the made-up GitHub (tests/prodact/hub.py). The browsers run
-# on Legion at nice 19 / idle I/O, two at a time; LOCAL=1 runs them here.
+# on the test runner at nice 19 / idle I/O, two at a time; LOCAL=1 runs them here.
 # RAW=<dir> keeps the raw traces there. ONLY="phone" picks one. MEASURE=1: numbers only.   tests/traystill/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
-export TOKENBATON_TEST_HOURS=1 TOKENBATON_BOARD_AUTOLABEL=0 TOKENBATON_COP_FAKE="$PWD/tests/tray/fake-cop.py" TOKENBATON_TRACK_GH=0 TOKENBATON_ASKS_LOOP=0 TOKENBATON_BOARD_UNTRUSTED=legion TOKENBATON_PRODACT=1
+export TOKENBATON_TEST_HOURS=1 TOKENBATON_BOARD_AUTOLABEL=0 TOKENBATON_COP_FAKE="$PWD/tests/tray/fake-cop.py" TOKENBATON_TRACK_GH=0 TOKENBATON_ASKS_LOOP=0 TOKENBATON_BOARD_UNTRUSTED="$(tests/on-runner --peer)" TOKENBATON_PRODACT=1
 O="$(mktemp -d "$HOME/.cache/traystill-XXXXXX")"
 trap 'rm -rf "$O"' EXIT
-[[ "${LOCAL:-0}" == 1 ]] || legion-run --sync-only || exit 1
+[[ "${LOCAL:-0}" == 1 ]] || tests/on-runner --sync-only || exit 1
 one() {        # desktop|phone, its port
   local k="$1" p url base tok cfg i n
   export TOKENBATON_TEST_UNIT="tokenbaton-board-test-still-$k" TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-still-$k"
@@ -28,7 +28,7 @@ one() {        # desktop|phone, its port
   for i in $(seq 1 60); do n="$(curl -s -H "Cookie: bt=$tok" "$base/api/sessions" | python3 -c 'import json,sys; j=json.load(sys.stdin); print(j["decisions"]["n"], (j.get("prod") or {}).get("n"))' 2>/dev/null)"; [[ "$n" == "8 1" ]] && break; sleep 1; done
   echo "   seeded: $n on $base"
   local r=(env CFG="$cfg" BATON_TEST_TOKEN="$tok" MEASURE="${MEASURE:-0}" nice -n19 ionice -c3 node tests/traystill/page.mjs "$base" "$k")
-  [[ "${LOCAL:-0}" == 1 ]] || r=(timeout 400 legion-run --no-sync "${r[@]}")
+  [[ "${LOCAL:-0}" == 1 ]] || r=(timeout 400 tests/on-runner --no-sync "${r[@]}")
   "${r[@]}"
 }
 rc=0 port=7560 runs=(${ONLY:-desktop phone})

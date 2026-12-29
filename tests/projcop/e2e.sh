@@ -2,7 +2,7 @@
 # Per-project copilots end to end, on a test instance of its own (unit tokenbaton-board-test-projcop, port 7463, tmux -L
 # baton-test-projcop, state in ~/.cache/tokenbaton-board-test-projcop): two idle stand-in sessions, "lanes" inside a
 # project folder and "other" outside it, and the stand-in copilot (tests/tray/fake-cop.py). The browser
-# (tests/projcop/page.mjs) runs on Legion at nice 19 (LOCAL=1: here at nice 19), desktop 1440 then phone 390.
+# (tests/projcop/page.mjs) runs on the test runner at nice 19 (LOCAL=1: here at nice 19), desktop 1440 then phone 390.
 # SHOT=<dir> keeps its screenshots.   tests/projcop/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -44,7 +44,7 @@ RULE="~${O#$HOME}/Proj"
 CFG="$(python3 -c 'import json,sys; print(json.dumps({"p": sys.argv[2:], "rule": sys.argv[1], "closed": sys.argv[1].rsplit("/", 1)[0] + "/Closed"}))' "$RULE" "${PANES[@]}")"
 echo "   page against $BASE (panes ${PANES[*]}, project $RULE)"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node "${PAGE:-tests/projcop/page.mjs}" "$BASE" > "$O/page.log" 2>&1; rc=$?
-else timeout 500 legion-run env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node "${PAGE:-tests/projcop/page.mjs}" "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
+else timeout 500 tests/on-runner env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node "${PAGE:-tests/projcop/page.mjs}" "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
 { grep -v '^SHOTB64:' "$O/page.log" || true; } | sed 's/^/   /'
 if [[ -n "${SHOT:-}" ]]; then mkdir -p "$SHOT"; python3 - "$O/page.log" "$SHOT" <<'PY'
 import base64, re, sys

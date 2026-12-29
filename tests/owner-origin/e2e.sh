@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # who counts as the owner (security fix 2026-12-20): a test instance of its own, a fake copilot that records its prompts,
-# a scratch owner keeper. Phase off: tests/owner-origin/e2e.py off, then the page on Legion (desktop and 390 px).
-# Phase on (pairing on, test keeper): e2e.py on, then the page's pairing on Legion. LOCAL=1: browser here at nice 19.
+# a scratch owner keeper. Phase off: tests/owner-origin/e2e.py off, then the page on the test runner (desktop and 390 px).
+# Phase on (pairing on, test keeper): e2e.py on, then the page's pairing on the test runner. LOCAL=1: browser here at nice 19.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$HERE/tests/port.sh"
@@ -30,7 +30,7 @@ start() {
 page() {   # $1 = off | on
   local log="$O/page-$1.log" r
   if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env BATON_TEST_TOKEN="$TOK" BATON_OWNER_A="${OWNER_A:-}" node tests/owner-origin/page.mjs "$1" "$BASE" > "$log" 2>&1; r=$?
-  else timeout 400 legion-run env BATON_TEST_TOKEN="$TOK" BATON_OWNER_A="${OWNER_A:-}" node tests/owner-origin/page.mjs "$1" "$BASE" > "$log" 2>&1; r=$?; fi
+  else timeout 400 tests/on-runner env BATON_TEST_TOKEN="$TOK" BATON_OWNER_A="${OWNER_A:-}" node tests/owner-origin/page.mjs "$1" "$BASE" > "$log" 2>&1; r=$?; fi
   { grep -av '^SHOTB64:' "$log" || true; } | sed 's/^/   /'
   while IFS=: read -r _ want key; do       # what the copilot was shown for each of the page's messages
     p="$(awk -v k="$key" 'BEGIN{RS="\n====================\n"} index($0, k) {last=$0} END{print last}' "$H/copilot/cop-prompts.log")"

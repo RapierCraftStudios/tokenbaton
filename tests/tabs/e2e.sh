@@ -2,7 +2,7 @@
 # where new sessions land, taking one out of a manual tab, and the tab bar with many tabs (desktop and phone), end to end, on a test instance of its own
 # (unit tokenbaton-board-test-tabs, port 7487, tmux -L baton-test-tabs, state in ~/.cache/tokenbaton-board-test-tabs).
 # Stand-in sessions (tests/panels/fake-session.py through tests/panels/ctl.py) work in a scratch folder under ~/.cache,
-# removed at the end. The browser runs on Legion (legion-run, nice 19 there); LOCAL=1 runs it here at nice 19.
+# removed at the end. The browser runs on the test runner (tests/on-runner, nice 19 there); LOCAL=1 runs it here at nice 19.
 #   tests/tabs/e2e.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -30,6 +30,6 @@ for T in e2e bar full; do
   [[ -n "${ONLY:-}" && "$ONLY" != "$T" ]] && continue
   echo "── tests/tabs/$T.mjs"
   if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 "${E[@]}" node "tests/tabs/$T.mjs" "$URL" "$@" || fails=1
-  else timeout 600 legion-run "${E[@]}" node "tests/tabs/$T.mjs" "$URL" "$@" || fails=1; fi
+  else timeout 600 tests/on-runner "${E[@]}" node "tests/tabs/$T.mjs" "$URL" "$@" || fails=1; fi
 done
 echo; [[ $fails == 0 ]] && echo "tabs e2e: all passed" || { echo "tabs e2e: failed"; exit 1; }

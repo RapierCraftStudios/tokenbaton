@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # /api/sessions stays inside its 200 ms budget while everything it must never wait on is busy, and a client that
 # takes its reply in slowly is counted as that client's, not baton's (2026-12-16: the live p95 read 3-173 s for half
-# an hour while load was 3; the request threads sat in sendall to the Legion desktop app, whose link drained ~50 kB/s).
+# an hour while load was 3; the request threads sat in sendall to the the test runner desktop app, whose link drained ~50 kB/s).
 # The real server (Srv + H) on a loopback port of its own, in this process; no tmux, no systemd, no network. Held busy
 # the whole time: a slow fake gh holding the tracker locks, a 4 s type_wait (page_send's typing), learner sweeps, and a
 # slow scan + build holding the sessions cache lock. Meanwhile 8 stalled readers at a time ask for an 8 MB reply and

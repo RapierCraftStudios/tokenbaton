@@ -7,6 +7,7 @@ extra.json in the report dir fills two sections: {"aria": html of the page-fix-o
 import json,os,sys,subprocess,collections,datetime as dt
 H=os.path.dirname(os.path.realpath(__file__))+'/'; O=os.path.join(os.path.expanduser(sys.argv[1]),''); FINAL='--final' in sys.argv; AFTER=sys.argv[sys.argv.index('--after')+1] if '--after' in sys.argv else 'soak-off'; os.makedirs(O+'evidence',exist_ok=True)
 def load(w):
+    sys.exit('the logs are on Legion, which is off limits (owner, 2026-12-29)')
     b=subprocess.run(['ssh','-o','LogLevel=ERROR','legion',f'type {w}'],capture_output=True).stdout.decode('utf8','replace')
     return [json.loads(l) for l in b.splitlines() if l.startswith('{')]
 def summ(E):

@@ -6,7 +6,7 @@
 // at iPad sizes, 390 px and desktop: no sideways overflow, first paint within budget, and with notch / home-bar insets
 // (DevTools' safe-area override, as in standalone mode) the header, sides and the big talk button keep clear of them;
 // over HTTPS getUserMedia works; over http the mic says why and names the HTTPS address.
-// Headless Chromium over the DevTools protocol, as tests/voice/e2e.mjs (run it on Legion: legion-run, nice 19).
+// Headless Chromium over the DevTools protocol, as tests/voice/e2e.mjs (run it on the test runner: tests/on-runner, nice 19).
 import {spawn} from "node:child_process";
 import {mkdtempSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";

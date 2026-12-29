@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The few things tests/panels/e2e.mjs needs done next to the test instance while its browser runs on Legion:
+"""The few things tests/panels/e2e.mjs needs done next to the test instance while its browser runs on the test runner:
    POST /seed (one more version of the concepts sketch), /fake {text, dir?} (a stand-in session; prints its pane id),
    /write {path, text} (rewrite a file in the scratch folder). Every request carries X-Ctl: <secret>.
    PT_HOME, PT_SOCK, PT_W, PT_CTL_SECRET from tests/panels/e2e.sh.   ctl.py <host> <port>"""

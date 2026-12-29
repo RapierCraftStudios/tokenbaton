@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # a decision's option pick end to end, on a test instance of its own (unit tokenbaton-board-test-pick, port 7477, tmux
 # -L baton-test-pick, state in ~/.cache/tokenbaton-board-test-pick): three open questions to a stand-in session that
-# records every line it is sent; the page (tests/decisions/pick-page.mjs, headless Chromium, on Legion unless LOCAL=1)
+# records every line it is sent; the page (tests/decisions/pick-page.mjs, headless Chromium, on the test runner unless LOCAL=1)
 # clicks the way the owner does. Checks here read the session's pane and the server's own files:
 # The server answers /api/copilot/question 2 s late (TOKENBATON_TEST_QDELAY), like a loaded live baton.
 #   q1 picked from its record (after a reload), triple-clicked: the picked option's card reaches the pane once; the
@@ -60,7 +60,7 @@ TOK="$(cat "$H/board-web.token")"
 if [[ "${LOCAL:-0}" == 1 ]]; then
   BATON_TEST_TOKEN="$TOK" nice -n19 node tests/decisions/pick-page.mjs "$BASE" "$T" > "$O/page.log" 2>&1 && rc=0 || rc=$?
 else
-  timeout 300 legion-run env BATON_TEST_TOKEN="$TOK" node tests/decisions/pick-page.mjs "$BASE" "$T" > "$O/page.log" 2>&1 && rc=0 || rc=$?
+  timeout 300 tests/on-runner env BATON_TEST_TOKEN="$TOK" node tests/decisions/pick-page.mjs "$BASE" "$T" > "$O/page.log" 2>&1 && rc=0 || rc=$?
 fi
 grep -v '^FB ' "$O/page.log" | sed 's/^/   /'
 ok '[[ $rc == 0 ]]' "page checks"

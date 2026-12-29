@@ -5,7 +5,7 @@
 # QUEUED on the tile at once, ✕ takes one back, a reload keeps them. Then the prompt is answered: every held send is
 # delivered exactly once, in order, the cancelled one never, and no key ever reached the prompt. Then a voice send to a
 # working session goes straight in. Last, a stand-in Codex: held while its turn runs (QUEUED, 'sends when its turn ends',
-# Send now), delivered within about 1 s of its end, held across its pane's process being replaced, and Send now. The browser (tests/sendq/page.mjs) runs on Legion (legion-run, nice 19 there);
+# Send now), delivered within about 1 s of its end, held across its pane's process being replaced, and Send now. The browser (tests/sendq/page.mjs) runs on the test runner (tests/on-runner, nice 19 there);
 # LOCAL=1 runs it here at nice 19. SHOT=<dir> keeps its screenshots there.   tests/sendq/page.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -41,7 +41,7 @@ print(s[0]["state"] + " " + str(len(s[0].get("sendq") or [])) if s else "none")'
 for i in $(seq 1 60); do [[ "$(state)" == ask* ]] && break; sleep 0.5; done
 page() {
   if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env SHOT="${SHOT:-}" node tests/sendq/page.mjs "$URL" "$PANE" "$1"
-  else timeout 300 legion-run env SHOT="${SHOT:-}" nice -n19 node tests/sendq/page.mjs "$URL" "$PANE" "$1"; fi
+  else timeout 300 tests/on-runner env SHOT="${SHOT:-}" nice -n19 node tests/sendq/page.mjs "$URL" "$PANE" "$1"; fi
 }
 fails=0
 ok() { if eval "$2"; then echo "PASS  $1"; else echo "FAIL  $1"; fails=$((fails+1)); fi; }
@@ -82,7 +82,7 @@ PY
 cstate() { PANE="$CPANE" state; }
 cpage() {
   if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env SHOT="${SHOT:-}" node tests/sendq/page.mjs "$URL" "$CPANE" "$1" "$2"
-  else timeout 300 legion-run env SHOT="${SHOT:-}" nice -n19 node tests/sendq/page.mjs "$URL" "$CPANE" "$1" "$2"; fi
+  else timeout 300 tests/on-runner env SHOT="${SHOT:-}" nice -n19 node tests/sendq/page.mjs "$URL" "$CPANE" "$1" "$2"; fi
 }
 submitted() { grep -qxF "SUBMIT $1" "$CXO" 2>/dev/null; }
 for i in $(seq 1 40); do [[ "$(cstate)" == idle* ]] && break; sleep 0.5; done

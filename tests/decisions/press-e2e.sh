@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # a press on a Decisions button counts even if the tray changes between press and release, on a test instance of its own
 # (unit tokenbaton-board-test-press-<size>): the stand-in copilot proposes sends to four stand-in sessions, the page
-# (tests/decisions/press-page.mjs, on Legion at nice 19) presses Approve with real mouse or touch events while the tray is
+# (tests/decisions/press-page.mjs, on the test runner at nice 19) presses Approve with real mouse or touch events while the tray is
 # redrawn under it. Each approved text must reach its session exactly once.
 # A session's notification that arrives with the press must not take it, nor lie on any of the tray's buttons.
 #   ONLY=desktop|phone tests/decisions/press-e2e.sh      (default: both, one after the other; SHOTS=<dir> keeps pictures)
@@ -28,7 +28,7 @@ for k in 1 2 3 4; do
 done
 python3 -c 'import json,sys; json.dump(sys.argv[2:], open(sys.argv[1], "w"))' "$H/test-own-panes.json" "${PANES[@]}"
 LIST="$(IFS=,; echo "${PANES[*]}")"
-timeout 280 legion-run env BATON_TEST_TOKEN="$TOK" node tests/decisions/press-page.mjs "$BASE" "$LIST" "$ONLY" > "$O/page.log" 2>&1; rc=$?
+timeout 280 tests/on-runner env BATON_TEST_TOKEN="$TOK" node tests/decisions/press-page.mjs "$BASE" "$LIST" "$ONLY" > "$O/page.log" 2>&1; rc=$?
 grep -v '^SHOTB64:' "$O/page.log" | sed 's/^/   /'
 [[ -z "${SHOTS:-}" ]] || python3 - "$O/page.log" "$SHOTS" <<'PY'
 import base64, collections, os, sys

@@ -104,10 +104,10 @@ check("the item stays and is marked while the owner is in the session", wait(lam
 
 # the page, at both widths at once, while the plain turn end waits out its minute
 nice = ["nice", "-n19", "ionice", "-c3"]
-run = nice if os.environ.get("LOCAL") == "1" else ["timeout", "300", "legion-run", *nice]
+run = nice if os.environ.get("LOCAL") == "1" else ["timeout", "300", "tests/on-runner", *nice]
 if run is not nice:
-    subprocess.run(["legion-run", "--sync-only"], cwd=REPO, capture_output=True, timeout=200)
-    run = ["timeout", "200", "legion-run", "--no-sync", *nice]
+    subprocess.run(["tests/on-runner", "--sync-only"], cwd=REPO, capture_output=True, timeout=200)
+    run = ["timeout", "200", "tests/on-runner", "--no-sync", *nice]
 pages = {W: subprocess.Popen([*run, "env", f"BATON_TEST_TOKEN={TOK}", "node", "tests/ownerchoice/page.mjs", base, str(W), P["a"]], cwd=REPO,
                              stdout=open(f"{out}/page-{W}", "w"), stderr=subprocess.STDOUT) for W in ((390, 1440) if os.environ.get("PAGE") != "0" else ())}       # PAGE=0: the server's part only
 w = wait(lambda: [c for c in calls() if "Merged as 9c1f2ab" in c[1].rpartition("BATON WAKE")[2]], 100)

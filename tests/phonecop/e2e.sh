@@ -5,7 +5,7 @@
 # tokenbaton-board-test-phonecop, port 7537), seeded by tests/tray/seed.py, tests/trackers-seed and seed-extra.py.
 # Then ux.mjs: one-thumb cards and options, the on-screen keyboard, the Decisions sheet, nothing sideways, 15 px text,
 # full-screen sketches and web tiles, and the first load on Slow 4G (ONLY=ux runs just that).
-# The browser runs on Legion via legion-run (LOCAL=1: here at nice 19).
+# The browser runs on the test runner (tests/on-runner) (LOCAL=1: here at nice 19).
 #   PHONECOP_INSTANCE=<name> for a second run beside another one
 #   MODE=before ROOT=<export of an older tree> SHOT=<dir> tests/phonecop/e2e.sh     screenshots only, checks skipped
 set -uo pipefail
@@ -17,8 +17,8 @@ I="${PHONECOP_INSTANCE:-phonecop$MODE}"
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="phonecop $$ in $(basename "$HERE")" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_COP_FAKE="$HERE/tests/tray/fake-cop.py" TOKENBATON_BOARD_AUTOLABEL=0
-# only this run's own browser gets in: a page left open on Legion since an earlier run would sign itself in (tailnet trust) and save its old tabs here
-export TOKENBATON_BOARD_UNTRUSTED=legion
+# only this run's own browser gets in: a page left open on the test runner since an earlier run would sign itself in (tailnet trust) and save its old tabs here
+export TOKENBATON_BOARD_UNTRUSTED="$("$HERE/tests/on-runner" --peer)"
 PORT="${PHONECOP_PORT:-7537}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
 O="$(mktemp -d "$HOME/.cache/phonecop-XXXXXX")"
@@ -32,7 +32,7 @@ for i in $(seq 1 30); do curl -sf -o /dev/null -H "Cookie: bt=$TOK" "$BASE/api/s
 if [[ "$MODE" != probe && " ${ONLY:-page ux} " == *" page "* ]]; then        # the chat-first layout with nothing in the tray, before seeding
   echo "   empty tray against $BASE ($MODE)"
   if [[ "${LOCAL:-0}" == 1 ]]; then (cd "$HERE" && nice -n19 ionice -c3 env STAGE=empty MODE="$MODE" BATON_TEST_TOKEN="$TOK" node tests/phonecop/page.mjs "$BASE") >> "$O/page.log" 2>&1 || EMPTY_RC=1
-  else (cd "$HERE" && timeout 400 legion-run env STAGE=empty MODE="$MODE" BATON_TEST_TOKEN="$TOK" node tests/phonecop/page.mjs "$BASE") >> "$O/page.log" 2>&1 || EMPTY_RC=1; fi
+  else (cd "$HERE" && timeout 400 tests/on-runner env STAGE=empty MODE="$MODE" BATON_TEST_TOKEN="$TOK" node tests/phonecop/page.mjs "$BASE") >> "$O/page.log" 2>&1 || EMPTY_RC=1; fi
 fi
 CFG="$(nice -n19 python3 "$HERE/tests/tray/seed.py" "$H" "$S" "$BASE" "$TOK" "$O" 8)" || { echo "seeding failed"; exit 1; }
 TOKENBATON_HOME="$H" nice -n19 python3 "$HERE/tests/trackers-seed" >/dev/null || { echo "tracker seeding failed"; exit 1; }
@@ -43,7 +43,7 @@ cd "$HERE"
 rc=${EMPTY_RC:-0}
 for pg in ${ONLY:-page ux}; do
   if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env MODE="$MODE" DBG="${DBG:-}" CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/phonecop/$pg.mjs "$BASE" >> "$O/page.log" 2>&1 || rc=1
-  else timeout 500 legion-run env MODE="$MODE" DBG="${DBG:-}" CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/phonecop/$pg.mjs "$BASE" >> "$O/page.log" 2>&1 || rc=1; fi
+  else timeout 500 tests/on-runner env MODE="$MODE" DBG="${DBG:-}" CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/phonecop/$pg.mjs "$BASE" >> "$O/page.log" 2>&1 || rc=1; fi
 done
 { grep -av '^SHOTB64:' "$O/page.log" || true; } | sed 's/^/   /'
 if [[ -n "${SHOT:-}" ]]; then mkdir -p "$SHOT"; python3 - "$O/page.log" "$SHOT" "$MODE" <<'PY'

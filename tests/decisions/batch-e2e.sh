@@ -2,7 +2,7 @@
 # approve all end to end, on a test instance of its own (unit tokenbaton-board-test-batch, port 7480, tmux -L
 # baton-test-batch, state in ~/.cache/tokenbaton-board-test-batch) that answers every POST 2 s late
 # (TOKENBATON_TEST_POST_DELAY), like a loaded live baton. Four stand-in sessions record every line they're sent and
-# when; the page (tests/decisions/batch-page.mjs, headless Chromium, on Legion unless LOCAL=1) clicks like the owner:
+# when; the page (tests/decisions/batch-page.mjs, headless Chromium, on the test runner unless LOCAL=1) clicks like the owner:
 #   round 1: 8 send cards (2 per session), one click: all approved within 100 ms, all sent within about 3 s
 #   round 2: a 30-minute-old reply (outdated), 6 cards over 3 sessions, Approve all double-clicked and called again:
 #            approved within 100 ms with no per-card confirm, done in under 3 s
@@ -33,7 +33,7 @@ TOK="$(cat "$H/board-web.token")"
 if [[ "${LOCAL:-0}" == 1 ]]; then
   BATON_TEST_TOKEN="$TOK" nice -n19 node tests/decisions/batch-page.mjs "$BASE" "$LIST" > "$O/page.log" 2>&1 && rc=0 || rc=$?
 else
-  timeout 300 legion-run env BATON_TEST_TOKEN="$TOK" node tests/decisions/batch-page.mjs "$BASE" "$LIST" > "$O/page.log" 2>&1 && rc=0 || rc=$?
+  timeout 300 tests/on-runner env BATON_TEST_TOKEN="$TOK" node tests/decisions/batch-page.mjs "$BASE" "$LIST" > "$O/page.log" 2>&1 && rc=0 || rc=$?
 fi
 grep -vE '^(CLICK|RESULT)' "$O/page.log" | sed 's/^/   /'
 ok '[[ $rc == 0 ]]' "page checks"
@@ -63,7 +63,7 @@ PY
 )
 echo "   logged approvals $na, copilot tasks $nt"
 ok '[[ $na == 14 && $nt == 14 ]]' "each card logged as approved once, with one task each"
-# when the text actually landed in the panes (the page's clicks are in epoch ms, from Legion's clock)
+# when the text actually landed in the panes (the page's clicks are in epoch ms, from the test runner's clock)
 python3 - "$O" <<'PY'
 import glob, sys
 o = sys.argv[1]

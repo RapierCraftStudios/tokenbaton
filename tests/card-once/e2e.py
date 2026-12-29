@@ -146,7 +146,7 @@ if item:
     if os.environ.get("LOCAL") == "1":
         p = subprocess.run(["nice", "-n19", *cmd], env=env, capture_output=True, text=True, timeout=240)
     else:
-        p = subprocess.run(["timeout", "300", "legion-run", "env", f"BATON_TEST_TOKEN={tok}", *cmd], capture_output=True, text=True, timeout=330)
+        p = subprocess.run(["timeout", "300", "tests/on-runner", "env", f"BATON_TEST_TOKEN={tok}", *cmd], capture_output=True, text=True, timeout=330)
     print("\n".join("   " + l for l in (p.stdout + p.stderr).strip().splitlines()[-12:]))
     ok(p.returncode == 0, "page checks")
     wait(lambda: launched(dirs["page"]) >= 1, 20)

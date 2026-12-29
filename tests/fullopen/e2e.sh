@@ -3,7 +3,7 @@
 # port 7496, tmux -L baton-test-full, state in ~/.cache/tokenbaton-board-test-full). One web tile per kind of target
 # (a ~/ report path, an absolute report path, a :7460 report URL, an http URL elsewhere); each button gets a real mouse
 # click and a new browser tab must open at the page itself. Then again as the desktop app (its user agent): reports open
-# from the report server, never at baton's own address (an app before 0.5.1 drops those). tests/fullopen/app.test.mjs: the app's side. The browser runs on Legion (legion-run, nice 19 there);
+# from the report server, never at baton's own address (an app before 0.5.1 drops those). tests/fullopen/app.test.mjs: the app's side. The browser runs on the test runner (tests/on-runner, nice 19 there);
 # LOCAL=1 runs it here at nice 19.   tests/fullopen/e2e.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -49,5 +49,5 @@ PY
 )"
 fails=0
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env TILES="$TILES" node tests/fullopen/e2e.mjs "$URL" || fails=1
-else timeout 300 legion-run env TILES="$TILES" node tests/fullopen/e2e.mjs "$URL" || fails=1; fi
+else timeout 300 tests/on-runner env TILES="$TILES" node tests/fullopen/e2e.mjs "$URL" || fails=1; fi
 echo; [[ $fails == 0 ]] && echo "fullopen e2e: all passed" || { echo "fullopen e2e: failed"; exit 1; }

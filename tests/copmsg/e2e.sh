@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Copilot-to-copilot messages end to end: main and two project copilots on the stand-in CLI message each other through
 # real wake turns, both ways; refusals reach the sender as FAILED. Its own server (loopback, port 7499), state folder
-# and tmux socket, all gone at the end; no browser, no systemd unit, no accounts. Best on Legion:
-#   legion-run tests/copmsg/e2e.sh        (here: nice -n19 tests/copmsg/e2e.sh)
+# and tmux socket, all gone at the end; no browser, no systemd unit, no accounts. Best on the test runner:
+#   tests/on-runner tests/copmsg/e2e.sh        (here: nice -n19 tests/copmsg/e2e.sh)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh

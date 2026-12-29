@@ -2,7 +2,7 @@
 # baton pop-out windows end to end, on a test instance of its own (unit tokenbaton-board-test-popout, port 7494,
 # tmux -L baton-test-popout, state in ~/.cache/tokenbaton-board-test-popout), seeded with 10 stand-in sessions
 # (tests/perf/seed.py) and the stand-in copilot. Then tests/popout/e2e.mjs drives headless Chromium (browser
-# fallback: window.open). The browser runs on Legion at nice 19 / idle I/O (legion-run); LOCAL=1 runs it here, niced.
+# fallback: window.open). The browser runs on the test runner at nice 19 / idle I/O (tests/on-runner); LOCAL=1 runs it here, niced.
 #   tests/popout/e2e.sh        POPOUT_PORT=7494 to move it
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -21,4 +21,4 @@ for i in $(seq 1 30); do curl -sf -o /dev/null -H "Cookie: bt=$(cat "$H/board-we
 IDS="$(python3 tests/perf/seed.py "$H" "$S" "$BASE" "$(cat "$H/board-web.token")" 10)"
 export POPOUT_IDS="$IDS"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 node "tests/popout/${POPOUT_SCRIPT:-e2e.mjs}" "$URL"
-else timeout 600 legion-run env POPOUT_IDS="$IDS" NOJOB="${NOJOB:-}" nice -n19 ionice -c3 node "tests/popout/${POPOUT_SCRIPT:-e2e.mjs}" "$URL"; fi
+else timeout 600 tests/on-runner env POPOUT_IDS="$IDS" NOJOB="${NOJOB:-}" nice -n19 ionice -c3 node "tests/popout/${POPOUT_SCRIPT:-e2e.mjs}" "$URL"; fi

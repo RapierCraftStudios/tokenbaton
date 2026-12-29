@@ -3,7 +3,7 @@
 # says it waits, the approval is kept, /exit goes in when the job is done, and a session that got a message meanwhile is
 # not ended. A test instance of its own (unit tokenbaton-board-test-exitwaits, port 7617, tmux -L baton-test-exitwaits)
 # with a stand-in copilot (tests/sessionflow/fake-cop.py) and stand-in sessions (tests/exit/fake-job.py) in clean clones.
-# The browser (tests/exit/waits.mjs) runs on Legion (legion-run, nice 19 there); LOCAL=1 runs it here.  tests/exit/waits.sh
+# The browser (tests/exit/waits.mjs) runs on the test runner (tests/on-runner, nice 19 there); LOCAL=1 runs it here.  tests/exit/waits.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
@@ -32,7 +32,7 @@ python3 -c 'import json,sys; json.dump(sys.argv[2:], open(sys.argv[1], "w"))' "$
 # the page prints JOBDONE <n> when session n's job is to end; its job file is removed here
 export BATON_TEST_TOKEN="$TOK" CFG="{\"p\":[\"${P[0]}\",\"${P[1]}\",\"${P[2]}\",\"${P[3]}\"]}"
 echo "   page against $BASE; sessions ${P[*]}"
-run() { if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 node tests/exit/waits.mjs "$BASE"; else timeout 300 legion-run env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/exit/waits.mjs "$BASE"; fi; }
+run() { if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 node tests/exit/waits.mjs "$BASE"; else timeout 300 tests/on-runner env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/exit/waits.mjs "$BASE"; fi; }
 run 2>&1 | while IFS= read -r l; do
   l="${l%$'\r'}"
   case "$l" in JOBDONE\ [1-4]) rm -f "$R/job${l#JOBDONE }" ;; *) printf '   %s\n' "$l" ;; esac

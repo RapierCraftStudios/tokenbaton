@@ -2,7 +2,7 @@
 # Copilot chat labels end to end, on a test instance of its own (unit tokenbaton-board-test-copcards, port 7462 or the next free, tmux -L
 # baton-test-copcards, state in ~/.cache/tokenbaton-board-test-copcards): two idle stand-in sessions, the stand-in copilot
 # (tests/tray/fake-cop.py) proposing two sends, a question and a memory note. The browser (tests/copcards/page.mjs) runs
-# on Legion at nice 19 (LOCAL=1: here at nice 19), desktop 1440 then phone 390. SHOT=<dir> keeps its screenshots.
+# on the test runner at nice 19 (LOCAL=1: here at nice 19), desktop 1440 then phone 390. SHOT=<dir> keeps its screenshots.
 #   tests/copcards/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -11,8 +11,8 @@ I=copcards
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="copcards e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_COP_FAKE="$PWD/tests/tray/fake-cop.py" TOKENBATON_BOARD_AUTOLABEL=0
-# only this run's own browser gets in: a page left open on Legion since an earlier run would sign itself in (tailnet trust) and save its old tabs here
-export TOKENBATON_BOARD_UNTRUSTED=legion
+# only this run's own browser gets in: a page left open on the test runner since an earlier run would sign itself in (tailnet trust) and save its old tabs here
+export TOKENBATON_BOARD_UNTRUSTED="$(tests/on-runner --peer)"
 PORT="${COPCARDS_PORT:-7462}" H="$TOKENBATON_TEST_HOME" S=baton-test-$I
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
 PORT="$(free_port "$PORT")"
@@ -42,7 +42,7 @@ done
 CFG="$(python3 -c 'import json,sys; print(json.dumps({"p": sys.argv[1:]}))' "${PANES[@]}")"
 echo "   page against $BASE (panes ${PANES[*]})"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/copcards/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?
-else timeout 500 legion-run env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/copcards/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
+else timeout 500 tests/on-runner env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/copcards/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
 { grep -av '^SHOTB64:' "$O/page.log" || true; } | sed 's/^/   /'
 if [[ -n "${SHOT:-}" ]]; then mkdir -p "$SHOT"; python3 - "$O/page.log" "$SHOT" <<'PY'
 import base64, re, sys

@@ -3,7 +3,7 @@
 # tokenbaton-board-test-newsess, tmux -L baton-test-newsess, state in ~/.cache/tokenbaton-board-test-newsess).
 # Codex is a stand-in: a `codex` on PATH (never run) and a login in a temp folder (TOKENBATON_CODEX_HOME1, a fake
 # token, no real account); Claude accounts 1 and 2 have meters. The instance runs here; the browser
-# (tests/newsession/page.mjs) on Legion at nice 19 (LOCAL=1: here at nice 19). tests/sessionflow/fake-launch.sh stands in for
+# (tests/newsession/page.mjs) on the test runner at nice 19 (LOCAL=1: here at nice 19). tests/sessionflow/fake-launch.sh stands in for
 # `tokenbaton`, recording the arguments baton typed. The browser part is tests/newsession/page.mjs.
 #   tests/newsession/e2e.sh
 set -uo pipefail
@@ -55,7 +55,7 @@ ok '[[ "$(jq -r .ok <<<"$R")" != true && "$(jq -r .error <<<"$R")" == *"codex:3 
 # the browser
 LOG="$O/page.log"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env DIR="$O/projects/app" BATON_TEST_TOKEN="$TOK" node tests/newsession/page.mjs "$BASE" > "$LOG" 2>&1; rc=$?
-else timeout 500 legion-run env DIR="$O/projects/app" BATON_TEST_TOKEN="$TOK" node tests/newsession/page.mjs "$BASE" > "$LOG" 2>&1; rc=$?; fi
+else timeout 500 tests/on-runner env DIR="$O/projects/app" BATON_TEST_TOKEN="$TOK" node tests/newsession/page.mjs "$BASE" > "$LOG" 2>&1; rc=$?; fi
 grep -E '^(PASS|FAIL)' "$LOG"; grep -vE '^(PASS|FAIL|START:|SHOTB64:)' "$LOG" | head -5
 ok '[[ $rc == 0 ]]' "page checks"
 P1="$(grep '^START:codex:' "$LOG" | cut -d: -f3)" P2="$(grep '^START:claude:' "$LOG" | cut -d: -f3)"

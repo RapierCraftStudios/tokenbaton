@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A tab's pages on a phone, and every page in Jump: unit checks, then the browser at 1440 and 390 px (page.mjs) on a test
 # instance of its own (unit tokenbaton-board-test-phonepages, port 7883, tmux -L baton-test-phonepages) with 22 stand-in
-# sessions; tests/panels/ctl.py starts the ones that announce pages. The browser runs on Legion at nice 19 / idle I/O;
+# sessions; tests/panels/ctl.py starts the ones that announce pages. The browser runs on the test runner at nice 19 / idle I/O;
 # LOCAL=1 runs it here.
 #   tests/phonepages/e2e.sh [shotdir]          BEFORE=<commit>: only the screenshots, of the page as of that commit
 set -uo pipefail
@@ -11,8 +11,8 @@ I=phonepages
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$I TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$I"
 export TOKENBATON_TEST_TMUX=baton-test-$I TOKENBATON_TEST_OWNER="phonepages e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_BOARD_AUTOLABEL=0 TOKENBATON_COP_FAKE="$PWD/tests/tray/fake-cop.py"      # no real copilot turn
-# only this run's own browser gets in: a page left open on Legion since an earlier run would sign itself in (tailnet trust) and save its old tabs here
-export TOKENBATON_BOARD_UNTRUSTED=legion
+# only this run's own browser gets in: a page left open on the test runner since an earlier run would sign itself in (tailnet trust) and save its old tabs here
+export TOKENBATON_BOARD_UNTRUSTED="$(tests/on-runner --peer)"
 PORT="${PHONEPAGES_PORT:-7883}" H="$TOKENBATON_TEST_HOME" BIN="$PWD/bin" MODE="" CTLPID=""
 [[ "$PORT" =~ ^(7461|7465|7471)$ ]] && { echo "never the real baton's port" >&2; exit 2; }
 O="$(mktemp -d "$HOME/.cache/phonepages-XXXXXX")"
@@ -37,7 +37,7 @@ nice -n19 python3 tests/perf/seed.py "$H" "$TOKENBATON_TEST_TMUX" "$BASE" "$TOK"
 CP="$(( 7900 + RANDOM % 90 ))" SECRET="$(head -c 18 /dev/urandom | base64 | tr -d '/+=')" HOST="$(sed -E 's#^https?://([^:/]+).*#\1#' <<< "$BASE")"
 PT_HOME="$H" PT_SOCK="$TOKENBATON_TEST_TMUX" PT_W="$O" PT_CTL_SECRET="$SECRET" nice -n19 python3 tests/panels/ctl.py "$HOST" "$CP" & CTLPID=$!
 R=(env BATON_TEST_TOKEN="$TOK" PT_W="$O" PT_CTL="http://$HOST:$CP" PT_CTL_SECRET="$SECRET" nice -n19 ionice -c3 node tests/phonepages/page.mjs "$BASE" $MODE)
-[[ "${LOCAL:-0}" == 1 ]] || R=(timeout 400 legion-run "${R[@]}")
+[[ "${LOCAL:-0}" == 1 ]] || R=(timeout 400 tests/on-runner "${R[@]}")
 "${R[@]}" > "$O/log" 2>&1; rc=$?
 grep -av '^SHOTB64:' "$O/log"
 if [[ -n "${1:-}" ]]; then

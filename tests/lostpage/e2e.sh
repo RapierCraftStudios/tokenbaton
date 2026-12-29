@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A page announced for a full tab waits there until it opens or is dismissed: unit checks, then the browser at 1440 and 390 px
 # (page.mjs) on a test instance of its own (unit tokenbaton-board-test-lostpage, port 7873, tmux -L baton-test-lostpage)
-# with 22 stand-in sessions; tests/panels/ctl.py starts the ones that announce pages. The browser runs on Legion at nice 19 /
+# with 22 stand-in sessions; tests/panels/ctl.py starts the ones that announce pages. The browser runs on the test runner at nice 19 /
 # idle I/O; LOCAL=1 runs it here.
 #   tests/lostpage/e2e.sh [shotdir]          BEFORE=<commit>: only the screenshots, of the page as of that commit
 set -uo pipefail
@@ -35,7 +35,7 @@ nice -n19 python3 tests/perf/seed.py "$H" "$TOKENBATON_TEST_TMUX" "$BASE" "$TOK"
 CP="$(( 7900 + RANDOM % 90 ))" SECRET="$(head -c 18 /dev/urandom | base64 | tr -d '/+=')" HOST="$(sed -E 's#^https?://([^:/]+).*#\1#' <<< "$BASE")"
 PT_HOME="$H" PT_SOCK="$TOKENBATON_TEST_TMUX" PT_W="$O" PT_CTL_SECRET="$SECRET" nice -n19 python3 tests/panels/ctl.py "$HOST" "$CP" & CTLPID=$!
 R=(env BATON_TEST_TOKEN="$TOK" PT_W="$O" PT_CTL="http://$HOST:$CP" PT_CTL_SECRET="$SECRET" nice -n19 ionice -c3 node tests/lostpage/page.mjs "$BASE" $MODE)
-[[ "${LOCAL:-0}" == 1 ]] || R=(timeout 400 legion-run "${R[@]}")
+[[ "${LOCAL:-0}" == 1 ]] || R=(timeout 400 tests/on-runner "${R[@]}")
 "${R[@]}" > "$O/log" 2>&1; rc=$?
 grep -av '^SHOTB64:' "$O/log"
 if [[ -n "${1:-}" ]]; then

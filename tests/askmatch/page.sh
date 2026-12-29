@@ -2,7 +2,7 @@
 # Own-words answers in a real browser: a free-text answer that names an option asks 'Run "<option>"?' in place (Run /
 # Just send my text / Edit), a dictated one with no match asks Send / Edit; both within 100 ms of Send, on a desktop and
 # at 390 px. A test instance of its own (unit tokenbaton-board-test-askmatch, port 7527, tmux -L baton-test-askmatch),
-# seeded by tests/askmatch/seed.py. The browser (tests/askmatch/page.mjs) runs on Legion (legion-run, nice 19 there);
+# seeded by tests/askmatch/seed.py. The browser (tests/askmatch/page.mjs) runs on the test runner (tests/on-runner, nice 19 there);
 # LOCAL=1 runs it here at nice 19.   tests/askmatch/page.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -26,7 +26,7 @@ CFG="$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])))' 
 echo "   page against $BASE"
 for i in $(seq 1 40); do n="$(curl -s -H "Cookie: bt=$TOK" "$BASE/api/sessions" | python3 -c 'import json,sys; print(json.load(sys.stdin)["decisions"]["n"])' 2>/dev/null)"; [[ "$n" == 12 ]] && break; sleep 0.5; done
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/askmatch/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?
-else timeout 400 legion-run env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/askmatch/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
+else timeout 400 tests/on-runner env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/askmatch/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
 { grep -v '^SHOTB64:' "$O/page.log" || true; } | sed 's/^/   /'
 # what the server did: the picked option's card typed into its session, nothing for "Just send my text", and the
 # cards an own-words answer left unrun superseded (free-text answer), never dismissed

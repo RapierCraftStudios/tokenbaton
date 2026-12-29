@@ -2,7 +2,7 @@
 # An unconfirmed held send holds up nothing, in a real browser (desktop and 390 px), on a test instance of its own (unit
 # tokenbaton-board-test-sendqstuck, port 7567, tmux -L baton-test-sendqstuck). The stand-in Claude shows a prompt (a send
 # is held), then takes no keys (tried twice, NOT SENT), then works again: new sends go straight in, Send now sends the
-# stuck one. The browser runs on Legion; LOCAL=1 runs it here at nice 19.   tests/sendq/stuck.sh
+# stuck one. The browser runs on the test runner; LOCAL=1 runs it here at nice 19.   tests/sendq/stuck.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
@@ -43,7 +43,7 @@ for i in $(seq 1 40); do [[ "$(state)" == *"never arrives:True" ]] && break; sle
 ok "its text never arrives: tried again, then marked, nothing submitted" '[[ "$(state)" == *"never arrives:True" ]] && ! grep -q SUBMIT "$OUT" 2>/dev/null'
 ctl idle; sleep 1
 R=(node tests/sendq/page.mjs "$URL" "$PANE" stuck "never arrives")
-if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 "${R[@]}"; else timeout 300 legion-run nice -n19 "${R[@]}"; fi || fails=$((fails+1))
+if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 "${R[@]}"; else timeout 300 tests/on-runner nice -n19 "${R[@]}"; fi || fails=$((fails+1))
 ok "each went in once: the new ones first, the stuck one by Send now" \
   '[[ "$(cat "$OUT")" == $'"'"'SUBMIT past the stuck one @1500\nSUBMIT past the stuck one @390\nSUBMIT never arrives'"'"' ]]'
 [[ $fails == 0 ]] || { echo "   state: $(state)"; sed 's/^/   /' "$OUT"; }

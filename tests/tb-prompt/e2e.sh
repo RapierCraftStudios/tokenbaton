@@ -7,7 +7,7 @@
 #  - while the stand-ins run, baton reads them as 'waiting on its own job' (the frame alone, as before)
 #  - their Claudes exit: both windows show the prompt; baton lists both as 'needs you' (not 'job'), options Enter / q,
 #    and the Decisions tray has an item for each
-#  - the page, in a real browser (tests/tb-prompt/page.mjs; on Legion at nice 19 via legion-run, LOCAL=1 here), lists
+#  - the page, in a real browser (tests/tb-prompt/page.mjs; on the test runner at nice 19 via tests/on-runner, LOCAL=1 here), lists
 #    both under "Needs you" in Waiting with Enter and q buttons; a click on window A's Enter resumes the same
 #    conversation on the next account (the real tokenbaton launches account 2 with --resume <its id>)
 #  - q from baton (/api/key) ends window B; a key other than Enter or q is refused
@@ -101,7 +101,7 @@ ok 'grep -q "Enter continues" "$R/esc.json" && cap ${P[1]} | grep -q "q to quit:
 # ── the page, in a real browser: Waiting lists both under Needs you; a click on A's Enter ──
 B=(env TB_PANES="${P[0]},${P[1]}" TB_CLICK="${P[0]}")
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 "${B[@]}" node tests/tb-prompt/page.mjs "$URL" || fails=$((fails+1))
-else timeout 600 legion-run "${B[@]}" nice -n19 ionice -c3 node tests/tb-prompt/page.mjs "$URL" || fails=$((fails+1)); fi
+else timeout 600 tests/on-runner "${B[@]}" nice -n19 ionice -c3 node tests/tb-prompt/page.mjs "$URL" || fails=$((fails+1)); fi
 ok 'waitfor "grep -q \"^2 .*--resume $SA\" $R/launches" 60' "Enter from the page resumes window A's conversation ($SA) on account 2"
 ok 'waitfor "[[ \$(field ${P[0]} state) == job ]]" 60' "baton reads the resumed Claude again"
 

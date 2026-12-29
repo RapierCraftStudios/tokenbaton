@@ -1,0 +1,3 @@
+#!/bin/sh
+# The browser inside the runner's container: Chromium's own sandbox can't start in one (the container is the sandbox).
+exec "$CHROME_BIN" --no-sandbox "$@"

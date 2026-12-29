@@ -2,7 +2,7 @@
 # A page tile (and the phone's page sheet) is never a white block while its page loads: at 390 px and 1440 px, in the
 # black and the light theme, every frame the browser draws is checked (page.mjs). Pages that answer late come from pages.py.
 # A test instance of its own (unit tokenbaton-board-test-whiteflash, port 7607); scratch reports under ~/.cache, removed
-# at the end. The browsers run on Legion, at idle priority (LOCAL=1: here at nice 19).
+# at the end. The browsers run on the test runner, at idle priority (LOCAL=1: here at nice 19).
 #   ROOT=<export of an older tree> tests/whiteflash/e2e.sh     the same checks against that tree's baton
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -28,11 +28,11 @@ KEY="$(TOKENBATON_HOME="$TOKENBATON_TEST_HOME" python3 -c '
 import importlib.machinery as m, importlib.util as u
 L = m.SourceFileLoader("bw", "bin/tokenbaton-board-web"); b = u.module_from_spec(u.spec_from_loader("bw", L)); L.exec_module(b); print(b.rkey())')"
 cd "$HERE"; rc=0
-[[ "${LOCAL:-0}" == 1 ]] || legion-run --sync-only
+[[ "${LOCAL:-0}" == 1 ]] || tests/on-runner --sync-only
 for w in 390 1440; do
   c=(nice -n19 ionice -c3 env W=$w BATON_TEST_TOKEN="$TOK" node tests/whiteflash/page.mjs "$BASE" "http://$HOST0:$PP" "/r/$KEY/shot/")
   echo "── $w px"
-  if [[ "${LOCAL:-0}" == 1 ]]; then "${c[@]}" || rc=1; else timeout 300 legion-run --no-sync "${c[@]}" || rc=1; fi
+  if [[ "${LOCAL:-0}" == 1 ]]; then "${c[@]}" || rc=1; else timeout 300 tests/on-runner --no-sync "${c[@]}" || rc=1; fi
 done
 [[ $rc == 0 ]] && echo "white flash: all passed" || echo "white flash: failed"
 exit $rc

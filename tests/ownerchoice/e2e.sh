@@ -2,7 +2,7 @@
 # A session ends its turn with a choice for the owner in plain text: its project copilot is woken at once, in quiet hours
 # too, and the Decisions tray shows the choice at 390 px and on desktop until the owner replies. A test instance of its own
 # (unit tokenbaton-board-test-choice, port 7527, tmux -L baton-test-choice) with stand-in sessions and a stand-in copilot;
-# the browser runs on Legion (legion-run, nice 19 and ionice idle; LOCAL=1: here).   tests/ownerchoice/e2e.sh [shotdir]
+# the browser runs on the test runner (tests/on-runner, nice 19 and ionice idle; LOCAL=1: here).   tests/ownerchoice/e2e.sh [shotdir]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh

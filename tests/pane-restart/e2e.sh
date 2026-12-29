@@ -3,7 +3,7 @@
 # tokenbaton-board-test-panerestart, tmux -L baton-test-panerestart). A stand-in session "old one" (%1) holds a ledger line,
 # a tracker and an unsent draft; the page prints READY-RESTART; the test tmux server is killed and a new one started, whose
 # stand-in session "new one" is %1 again. Everything of the old one must read as gone and nothing may reach the new one.
-# The browser runs on Legion at idle priority (LOCAL=1: here at nice 19). SHOT=<dir> keeps screenshots.   tests/pane-restart/e2e.sh
+# The browser runs on the test runner at idle priority (LOCAL=1: here at nice 19). SHOT=<dir> keeps screenshots.   tests/pane-restart/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
@@ -37,7 +37,7 @@ pid = sys.argv[1]
 m.track_apply("```baton-action\n" + json.dumps({"do": "track", "id": "k1", "title": "the old job", "status": "on track", "note": "running", "links": {"sessions": [pid]}}) + "\n```")
 m.askstore.capture(m.ASKS, "finish the old job", {"kind": "session", "pid": pid, "name": "old one"}, pid)
 PY
-if [[ "${LOCAL:-0}" == 1 ]]; then R=(nice -n19 ionice -c3); else R=(legion-run); fi
+if [[ "${LOCAL:-0}" == 1 ]]; then R=(nice -n19 ionice -c3); else R=(tests/on-runner); fi
 timeout 200 "${R[@]}" env OLD="$OLD" BATON_TEST_TOKEN="$TOK" node tests/pane-restart/page.mjs "$BASE" > "$O/page.log" 2>&1 & PG=$!
 for i in $(seq 1 240); do grep -q READY-RESTART "$O/page.log" && break; kill -0 $PG 2>/dev/null || break; sleep 0.5; done
 if grep -q READY-RESTART "$O/page.log"; then

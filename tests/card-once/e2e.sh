@@ -5,7 +5,7 @@
 #   API: one 'new' card asked to run at once by approve-all from two pages, the tray and a click: one session;
 #        one 'send' card sent 5 times at once: typed once; a later click returns the first result
 #   pages: two real browser pages click the tray's Approve on one 'new' card at the same moment: one session
-#          (tests/card-once/page.mjs, headless Chromium on Legion at nice 19, unless LOCAL=1)
+#          (tests/card-once/page.mjs, headless Chromium on the test runner at nice 19, unless LOCAL=1)
 #   auto vs click: a steer card from an automatic update runs by itself at its due time while two clicks race it:
 #                  typed once
 #   tests/card-once/e2e.sh

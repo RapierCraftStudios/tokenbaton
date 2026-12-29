@@ -5,7 +5,7 @@
 # Chromium, desktop and 390 px; tests/reconnect/e2e.mjs cuts a reply short, drops the network, and asks for a baton
 # restart (this script restarts the unit when it prints RESTART-NOW). Here: /api/scrollback with have missing,
 # undefined, garbage and valid all answer 200, and the instance's journal shows no traceback.
-# The browser runs on Legion at nice 19 (legion-run; LOCAL=1 runs it here, niced).
+# The browser runs on the test runner at nice 19 (tests/on-runner; LOCAL=1 runs it here, niced).
 #   tests/reconnect/e2e.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -42,7 +42,7 @@ for q in "" "&have=" "&have=undefined" "&have=NaN" "&have=12abc" "&have=0" "&hav
 done
 # the browser end
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 node tests/reconnect/e2e.mjs "$URL" "$PANE" >"$LOG" 2>&1 & BR=$!
-else timeout 400 legion-run nice -n19 node tests/reconnect/e2e.mjs "$URL" "$PANE" >"$LOG" 2>&1 & BR=$!; fi
+else timeout 400 tests/on-runner nice -n19 node tests/reconnect/e2e.mjs "$URL" "$PANE" >"$LOG" 2>&1 & BR=$!; fi
 seen=0
 while kill -0 "$BR" 2>/dev/null; do
   n="$(grep -c '^RESTART-NOW' "$LOG" || true)"

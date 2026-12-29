@@ -93,7 +93,7 @@ for w, h in ((int(width), 844 if width == "390" else 1000),):
     if os.environ.get("LOCAL") == "1":
         p = subprocess.run(["nice", "-n19", *cmd], env={**os.environ, "BATON_TEST_TOKEN": token()}, capture_output=True, text=True)
     else:
-        p = subprocess.run(["timeout", "300", "legion-run", "env", f"BATON_TEST_TOKEN={token()}", *cmd], capture_output=True, text=True)
+        p = subprocess.run(["timeout", "300", "tests/on-runner", "env", f"BATON_TEST_TOKEN={token()}", *cmd], capture_output=True, text=True)
     print("\n".join("   " + l for l in (p.stdout + p.stderr).strip().splitlines()[-12:]))
     ok(p.returncode == 0, "page checks")
     r = [json.loads(l) for l in call("/api/copilot/batch", {"cards": [{**back, "i": 0, "bid": "old-page", "tmux": "test", "card": back}]}).splitlines()]

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Page tiles filmed while they load, in Chromium and WebKit, at 390 and 1440 px, black theme (frames.mjs): a Markdown file and
-# an HTML page with dark colours of its own must never show white. Browsers on Legion at idle priority, one lane per engine.
+# an HTML page with dark colours of its own must never show white. Browsers on the test runner at idle priority, one lane per engine.
 #   OUT=<dir>              keep the frames there
 #   OLD=<export of an older tree>    film that tree's baton too ("old"), to compare; its flashes don't fail the run
 #   MOVES=<n>              swap two tiles n times (1)
@@ -27,17 +27,17 @@ import importlib.machinery as m, importlib.util as u
 L = m.SourceFileLoader("bw", "bin/tokenbaton-board-web"); b = u.module_from_spec(u.spec_from_loader("bw", L)); L.exec_module(b); print(b.rkey())')"
   echo "$1=$base,$tok,/r/$key/" > "$W/$1.target"; }
 P1="$(free_port 7627)"; P2="$(free_port "$((P1 + 10))")"
-(cd "$HERE"; legion-run --sync-only) & S=$!
+(cd "$HERE"; tests/on-runner --sync-only) & S=$!
 declare -A U; p=$P1; for n in "${NAMES[@]}"; do (up "$n" "$p") > "$W/$n.start" 2>&1 & U[$n]=$!; p=$P2; done
 for n in "${NAMES[@]}"; do wait ${U[$n]}; [[ -s "$W/$n.target" ]] || { echo "FAIL  $n could not start"; cat "$W/$n.start"; exit 1; }; done
 wait $S
 mapfile -t T < <(cat "$W"/*.target)
 cd "$HERE"; rc=0; declare -A E
 for e in chromium webkit; do
-  timeout 170 legion-run --no-sync nice -n19 ionice -c3 env OWN="${HTML:+1}" MOVES="${MOVES:-1}" node tests/whiteflash/frames.mjs $e "/tmp/whiteframes-$$/$e" "${T[@]}" > "$W/$e.log" 2>&1 & E[$e]=$!; done
+  timeout 170 tests/on-runner --no-sync nice -n19 ionice -c3 env OWN="${HTML:+1}" MOVES="${MOVES:-1}" node tests/whiteflash/frames.mjs $e "/tmp/whiteframes-$$/$e" "${T[@]}" > "$W/$e.log" 2>&1 & E[$e]=$!; done
 for e in chromium webkit; do wait ${E[$e]}; done
 for e in chromium webkit; do echo "── $e"; sort "$W/$e.log"; grep -qE '^PASS  new' "$W/$e.log" || rc=1; grep -qE '^FAIL  new' "$W/$e.log" && rc=1; done
-if [[ -n "${OUT:-}" ]]; then mkdir -p "$OUT"; ssh -o LogLevel=ERROR legion "wsl.exe -d forge-runner -u dev -- tar -C /tmp/whiteframes-$$ -cz ." 2>/dev/null | tar -xz -C "$OUT"; echo "frames: $OUT"; fi
-ssh -o LogLevel=ERROR legion "wsl.exe -d forge-runner -u dev -- rm -rf /tmp/whiteframes-$$" 2>/dev/null
+if [[ -n "${OUT:-}" ]]; then tests/on-runner --pull "/tmp/whiteframes-$$" "$OUT"; echo "frames: $OUT"; fi
+tests/on-runner --drop "/tmp/whiteframes-$$" 2>/dev/null
 [[ $rc == 0 ]] && echo "white frames: none" || echo "white frames: failed"
 exit $rc

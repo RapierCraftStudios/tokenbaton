@@ -4,22 +4,22 @@
 # report pages, a sketch and a recorded GitHub run. At the same time, on two more instances (shelfoff, shelfold), the same
 # steps in tabs without a shelf on this page and on that of the commit before the shelf (BASE, 6e0e754): the answers must be
 # the same (same.mjs).
-# The browser runs on Legion at nice 19 / idle I/O; LOCAL=1 runs it here.
+# The browser runs on the test runner at nice 19 / idle I/O; LOCAL=1 runs it here.
 #   tests/shelf/e2e.sh [shotdir]          BASE=none: without the comparison
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
 export TOKENBATON_TEST_OWNER="shelf e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1 TOKENBATON_BOARD_AUTOLABEL=0
 export TOKENBATON_TRACK_GH=0 TOKENBATON_GHT_EVERY=3 TOKENBATON_GHT_IDLE=20
-# only this run's own browser gets in: a page left open on Legion since an earlier run would sign itself in (tailnet trust) and save its old tabs here
-export TOKENBATON_BOARD_UNTRUSTED=legion
+# only this run's own browser gets in: a page left open on the test runner since an earlier run would sign itself in (tailnet trust) and save its old tabs here
+export TOKENBATON_BOARD_UNTRUSTED="$(tests/on-runner --peer)"
 BASE="${BASE:-6e0e754}" P="${SHELF_PORT:-7893}"
 O="$(mktemp -d "$HOME/.cache/shelf-XXXXXX")"
 trap 'rm -rf "$O"' EXIT
 nice -n19 node --test --test-reporter=dot tests/shelf/unit.mjs || { echo "FAIL unit checks"; exit 1; }
 nice -n19 python3 tests/ghtiles/make_fixtures.py "$O/fx" >/dev/null || exit 1
 export TOKENBATON_GHT_FIXTURES="$O/fx/running"
-[[ "${LOCAL:-0}" == 1 ]] || legion-run --sync-only || exit 1
+[[ "${LOCAL:-0}" == 1 ]] || tests/on-runner --sync-only || exit 1
 run() (        # run <name> <bin> <port> <before|off|on>: an instance of <bin>, seeded, and the browser on it; the log in $O/<name>
   export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$1 TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$1" TOKENBATON_TEST_TMUX=baton-test-$1
   port="$3" h="$TOKENBATON_TEST_HOME" w="$O/w-$1" ctl=""
@@ -40,7 +40,7 @@ run() (        # run <name> <bin> <port> <before|off|on>: an instance of <bin>, 
   cp="$((port + 1000))" secret="$(head -c 18 /dev/urandom | base64 | tr -d '/+=')" host="$(sed -E 's#^https?://([^:/]+).*#\1#' <<< "$base")"
   PT_HOME="$h" PT_SOCK="$TOKENBATON_TEST_TMUX" PT_W="$w" PT_CTL_SECRET="$secret" nice -n19 python3 tests/panels/ctl.py "$host" "$cp" & ctl=$!
   r=(env BATON_TEST_TOKEN="$tok" PT_W="$w" PT_CTL="http://$host:$cp" PT_CTL_SECRET="$secret" nice -n19 ionice -c3 node tests/shelf/page.mjs "$base" "$4")
-  [[ "${LOCAL:-0}" == 1 ]] || r=(timeout 420 legion-run --no-sync "${r[@]}")
+  [[ "${LOCAL:-0}" == 1 ]] || r=(timeout 420 tests/on-runner --no-sync "${r[@]}")
   "${r[@]}"
 ) > "$O/$1" 2>&1
 rc=0 old=""

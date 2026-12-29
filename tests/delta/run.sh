@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs ON the browser's machine (Legion): a test baton of its own (127.0.0.1:7462, tmux -L baton-test-delta, state in a temp
+# Runs ON the test runner: a test baton of its own (127.0.0.1:7462, tmux -L baton-test-delta, state in a temp
 # dir) seeded to the real one's size, then the given browser script; a RESTART line it prints restarts the instance.
 #   tests/delta/run.sh <script.mjs> [args]        BIN=<another checkout's bin> PORT=7462
 set -euo pipefail

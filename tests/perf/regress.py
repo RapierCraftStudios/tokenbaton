@@ -15,7 +15,7 @@ REF_MS = 41.0
 N, HZ = 30, os.sysconf("SC_CLK_TCK")
 WARM_S, SOAK_S = 20, 40
 
-# name: (limit, "max" or "min", unit)    # measured on Legion, 2026-12-22 (main at 12a7c4b, runs alone and three at a time)
+# name: (limit, "max" or "min", unit)    # measured on the test runner, 2026-12-22 (main at 12a7c4b, runs alone and three at a time)
 BUDGET = {
     "scan CPU": (110, "max", "ms a scan with the reply made from it, tmux's share included"),        # 75-77 (163-165 before panes were kept between scans)
     "server CPU, one idle page": (42, "max", "% of a core"),                                         # 19-30
@@ -120,7 +120,7 @@ def rss(pid):
 
 
 # A scan and the reply made from it, in a process of its own: CPU of the process, the tmux clients it starts and the tmux server.
-# Next to each scan runs a fixed piece of work, and the scan is given in what that costs on a quiet Legion (REF_MS): the same
+# Next to each scan runs a fixed piece of work, and the scan is given in what that costs on a quiet the test runner (REF_MS): the same
 # scan takes a fifth more CPU time when the machine's other threads are busy
 SCAN = """
 import importlib.machinery, importlib.util, json, os, subprocess, sys, time
