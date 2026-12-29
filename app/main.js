@@ -1,13 +1,15 @@
 // baton desktop: the tokenbaton console in its own window, so terminal keys (Ctrl+W, Ctrl+T, Ctrl+N, Ctrl+R…)
 // go to your sessions instead of closing or reloading a browser tab.
-const {app, BrowserWindow, Menu, shell, session, Notification} = require("electron");
+const {app, BrowserWindow, Menu, nativeImage, shell, session, Notification} = require("electron");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const os = require("os");
 const {spawn} = require("child_process");
 
-app.setPath("userData", path.join(app.getPath("appData"), "baton"));   // stays %APPDATA%\baton whatever the display name
+// --instance=NAME: a second baton next to the first, for another machine's board: its own settings, window and taskbar button
+const INST = ((process.argv.find(a => a.startsWith("--instance=")) || "").slice(11).toLowerCase().match(/^[a-z0-9-]{1,32}$/) || [""])[0];
+app.setPath("userData", path.join(app.getPath("appData"), INST ? "baton-" + INST : "baton"));   // stays %APPDATA%\baton whatever the display name
 const CONF = path.join(app.getPath("userData"), "config.json");
 const STATE = path.join(app.getPath("userData"), "window.json");
 const read = (f, d) => { try { return Object.assign(d, JSON.parse(fs.readFileSync(f, "utf8"))); } catch (e) { return d; } };
@@ -24,7 +26,9 @@ app.commandLine.appendSwitch("unsafely-treat-insecure-origin-as-secure", httpOri
 // the *.ts.net name resolves to baton's tailnet IP here even where MagicDNS doesn't (the certificate needs the name)
 if (conf.httpsUrl && /\.ts\.net$/.test(new URL(conf.httpsUrl).hostname) && /^100\./.test(new URL(httpUrl).hostname))
   app.commandLine.appendSwitch("host-resolver-rules", `MAP ${new URL(conf.httpsUrl).hostname} ${new URL(httpUrl).hostname}`);
-app.setAppUserModelId("io.tokenbaton.baton");
+const APP_ID = "io.tokenbaton.baton" + (INST ? "." + INST : "");
+app.setAppUserModelId(APP_ID);
+const NAME = (typeof conf.name === "string" && conf.name.slice(0, 24)) || "", LOCAL = /^(localhost|127\.0\.0\.1)$/.test(new URL(start).hostname);
 
 if (!app.requestSingleInstanceLock()) app.quit();
 let win, quitting = false;
@@ -33,7 +37,30 @@ app.on("second-instance", () => focusWin(win));
 app.on("before-quit", () => { quitting = true; });
 
 const WEBPREFS = {spellcheck: false, contextIsolation: true, sandbox: true};
-const ICON = path.join(__dirname, "icon.png");
+const ICON_F = path.join(__dirname, "icon.png");
+// the icon, with a dot in this instance's colour ("color": "#rrggbb" in config.json), so two batons differ in the taskbar
+function dotIcon(color) {
+  const img = nativeImage.createFromPath(ICON_F), {width: w, height: h} = img.getSize(), px = img.toBitmap();
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16)), R = w * 0.25, cx = w - R - 1, cy = h - R - 1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const d = Math.hypot(x - cx, y - cy), i = (y * w + x) * 4;
+    if (d <= R) { const c = d > R * 0.8 ? [10, 10, 10] : [b, g, r]; px[i] = c[0]; px[i + 1] = c[1]; px[i + 2] = c[2]; px[i + 3] = 255; }
+  }
+  return nativeImage.createFromBitmap(px, {width: w, height: h});
+}
+const COLOR = /^#[0-9a-f]{6}$/i.test(conf.color || "") ? conf.color : "";
+const ICON = COLOR ? dotIcon(COLOR) : ICON_F;
+const ICO = path.join(app.getPath("userData"), "icon.ico");      // the same picture for shortcuts and the pinned button
+if (COLOR && process.platform === "win32") try {
+  const png = ICON.resize({width: 256, height: 256}).toPNG(), h = Buffer.alloc(22);
+  h.writeUInt16LE(1, 2); h.writeUInt16LE(1, 4); h.writeUInt16LE(1, 10); h.writeUInt16LE(32, 12); h.writeUInt32LE(png.length, 14); h.writeUInt32LE(22, 18);
+  fs.writeFileSync(ICO, Buffer.concat([h, png]));
+} catch (e) {}
+// a board on this computer ("start": the command and its arguments in config.json): started with the app; does nothing when it runs
+function startBoard() {
+  if (!LOCAL || !Array.isArray(conf.start) || !conf.start.length || !conf.start.every(a => typeof a === "string")) return;
+  spawn(conf.start[0], conf.start.slice(1), {detached: true, stdio: "ignore", windowsHide: true}).on("error", () => {}).unref();
+}
 const ours = url => { try { return [origin, httpOrigin].includes(new URL(url).origin); } catch (e) { return false; } };
 const outside = url => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); };   // web links only: never file:, ms-…: or other handlers
 // a report page (baton's /r/<key>/…: a web tile's "open full size") is a page to read, not part of baton: your browser
@@ -172,9 +199,9 @@ function wire(w, home) {
     if (!main || code === -3) return;
     if (conf.httpsUrl && url.startsWith(origin) && origin !== httpOrigin) { w.loadURL(home.replace(origin, httpOrigin)); return; }   // HTTPS not reachable: plain address
     w.loadURL("data:text/html," + encodeURIComponent(`<body style="background:#0a0a0a;color:#ddd;font:14px ui-monospace,monospace;padding:2em">
-      <h3>baton can't reach ${origin}</h3><p>${desc}. Is Tailscale up on this computer? Retrying every 5 seconds…</p>
+      <h3>${LOCAL ? "Starting this computer's board…" : `baton can't reach ${origin}`}</h3><p>${LOCAL ? "If this stays, run: tokenbaton board" : `${desc}. Is Tailscale up on this computer?`} Retrying every ${LOCAL ? "second" : "5 seconds"}…</p>
       <p style="color:#777">The address lives in ${CONF.replace(/\\/g, "/")}</p>
-      <script>setTimeout(() => location.replace(${JSON.stringify(home)}), 5000)</script>`));
+      <script>setTimeout(() => location.replace(${JSON.stringify(home)}), ${LOCAL ? 1000 : 5000})</script>`));
   });
 }
 
@@ -182,10 +209,12 @@ function create() {
   const st = read(STATE, {width: 1500, height: 920});
   win = new BrowserWindow({
     x: st.x, y: st.y, width: st.width, height: st.height, minWidth: 600, minHeight: 400,
-    backgroundColor: "#0a0a0a", title: "RapierCraft TokenBaton", autoHideMenuBar: true,
+    backgroundColor: "#0a0a0a", title: NAME ? NAME + " · TokenBaton" : "RapierCraft TokenBaton", autoHideMenuBar: true,
     icon: ICON, webPreferences: WEBPREFS,
   });
   if (st.max) win.maximize();
+  if (INST && process.platform === "win32")        // pinned to the taskbar, it starts as this instance again
+    win.setAppDetails({appId: APP_ID, relaunchCommand: `"${process.execPath}" --instance=${INST}`, relaunchDisplayName: `TokenBaton ${NAME || INST}`, ...(COLOR ? {appIconPath: ICO, appIconIndex: 0} : {})});
   wire(win, start);
   win.loadURL(start);
   const save = () => { if (!win.isMinimized()) fs.writeFileSync(STATE, JSON.stringify({...(win.isMaximized() ? read(STATE, {}) : win.getBounds()), max: win.isMaximized()})); };
@@ -251,7 +280,7 @@ async function fullUpdate(b) {     // a new Electron runtime: fetch the whole ap
     "@echo off", `:wait`, `tasklist /FI "PID eq ${process.pid}" | find "${process.pid}" >nul && (timeout /t 1 >nul & goto wait)`,
     `powershell -NoProfile -Command "Expand-Archive -Force '${zip}' '${tmp}\\x'"`,
     `robocopy "${tmp}\\x\\baton-win32-x64" "${inst}" /E /NFL /NDL /NJH /NJS /NP >nul`,
-    `start "" "${process.execPath}"`, `rmdir /s /q "${tmp}\\x"`, ""].join("\r\n"));
+    `start "" "${process.execPath}"${INST ? " --instance=" + INST : ""}`, `rmdir /s /q "${tmp}\\x"`, ""].join("\r\n"));
   spawn("cmd.exe", ["/c", cmd], {detached: true, stdio: "ignore", windowsHide: true}).unref();
   app.exit(0);
 }
@@ -266,6 +295,7 @@ app.whenReady().then(() => {
   });
   session.defaultSession.setPermissionCheckHandler((wc, perm, org, d) =>
     perm === "media" ? fromBaton(org) && (!d.mediaType || d.mediaType === "audio") : ["notifications", "clipboard-read", "clipboard-sanitized-write"].includes(perm));
+  startBoard();
   create();
   setTimeout(checkUpdate, 10 * 1000);
   setInterval(checkUpdate, 15 * 60 * 1000);
