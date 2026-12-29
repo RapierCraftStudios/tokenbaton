@@ -56,8 +56,10 @@ SINCE_F="$ACC/go.$WPID.since"       # mtime marker for resolve_session's search 
 WATCHER_F="$ACC/go.$WPID.watcher"   # pid of the window's current watcher (a fork-free one; see watch)
 T0=${EPOCHSECONDS:-$(date +%s)}               # no transcript this window wrote can be older than this
 TASKS_MSG="tokenbaton moved this conversation to another account because the last one \
-reached its usage limit or its login ended. Background tasks that were still running were stopped. \
-Check how far they got, restart the ones still needed, and continue."
+reached its usage limit or its login ended. Background tasks and helper agents that were still running were stopped. \
+Check how far they got, let the agents that weren't done carry on from there (send each a message) or restart what is \
+still needed, and continue."
+LIMITSTOP="$(dirname "$(readlink -f "$0")")/limitstop.py"
 mkdir -p "$ACC"
 
 # Account management subcommands (no Claude window): see tokenbaton-ctl.
@@ -631,10 +633,24 @@ tx_check() {
 maybe_switch() {
   local p="" u sid="" login=""
   (( SWITCH_AT > 0 )) && [[ -n "$child" && ! -e "$AUTO" ]] || return 0
-  [[ "$status" == waiting || "$status" == idle || "$status" == shell ]] || return 0
+  [[ "$status" == waiting || "$status" == idle || "$status" == shell || "$status" == busy ]] || return 0
   read -r sid 2>/dev/null < "$TRACK"; sid="${sid:-$last_sid}"
   p="$child_profile"; [[ -n "$p" ]] || read -r p 2>/dev/null < "$CUR"
   [[ "$p" =~ ^[0-9]+$ ]] || return 0
+  if [[ "$status" == busy ]]; then
+    # A running turn is never ended. But Claude Code also says "busy" while only its helper agents run: a conversation
+    # refused at the limit then moves by the rule in bin/limitstop.py. Asked only while the account is at the threshold,
+    # so a turn elsewhere forks nothing.
+    usage_v "$p"; [[ -n "$USAGE" ]] && (( USAGE >= SWITCH_AT )) && [[ -n "$sid" ]] && tx_check "$sid" || return 0
+    [[ "$(python3 -I "$LIMITSTOP" "$tx_path" "${started:-0}" 2>/dev/null)" == go ]] || return 0
+    next_profile "$p" > /dev/null || return 0
+    local c="$child"; snapshot
+    [[ "$child" == "$c" && "$status" == busy && "$(python3 -I "$LIMITSTOP" "$tx_path" "${started:-0}" 2>/dev/null)" == go ]] || return 0
+    put "$AUTO" "$p 100 agents" || echo "tokenbaton: could not write $AUTO; signalling instead" >&2
+    kill -USR2 "$WPID"
+    stop_tree "$child"
+    return 0
+  fi
   # Login refused ("Login expired · Select login method", a 401) by this Claude, since it started: the account is
   # logged out until `tokenbaton login N`. Never answered on screen: the conversation moves like a full account's.
   # Only a refusal written after this Claude started: a conversation just moved here still ends with the old one until
@@ -962,7 +978,7 @@ while true; do
     "$([[ "$u" == login ]] && echo ',"why":"login"')" >> "$ACC/switches.jsonl" 2>/dev/null
   profile="$next"
   [[ -n "$session" ]] && known="$session"
-  if [[ -n "$session" && "$was" == shell ]]; then
+  if [[ -n "$session" && ( "$was" == shell || "$was" == agents ) ]]; then
     launch "$profile" --resume "$session" "$TASKS_MSG"
   elif [[ -n "$session" && -n "$auto" ]] && hit_limit "$session"; then
     launch "$profile" --resume "$session" "continue"

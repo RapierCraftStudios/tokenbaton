@@ -31,6 +31,9 @@ import time
 import uuid
 
 BIN = os.path.dirname(os.path.realpath(__file__))
+if BIN not in sys.path:
+    sys.path.insert(0, BIN)
+import limitstop
 
 
 def _load_ctl():
@@ -62,8 +65,9 @@ CHECK = env_int("TOKENBATON_CHECK_EVERY", 5)
 TICK = env_int("TOKENBATON_WATCH_EVERY", 2)
 POLL, POLL_LOW = 60, 180
 TASKS_MSG = ("tokenbaton moved this conversation to another account because the last one reached its usage limit "
-             "or its login ended. Background tasks that were still running were stopped. Check how far they got, "
-             "restart the ones still needed, and continue.")
+             "or its login ended. Background tasks and helper agents that were still running were stopped. Check how far "
+             "they got, let the agents that weren't done carry on from there (send each a message) or restart what is "
+             "still needed, and continue.")
 
 # What every profile shares with ~/.claude (as tokenbaton-profile).
 SHARED = ("projects", "file-history", "history.jsonl", "settings.json", "CLAUDE.md", "commands", "agents",
@@ -473,6 +477,8 @@ class Window:
     def reason(self, status):
         """Why this conversation should move now: a usage percent, "login", or None."""
         n = self.profile
+        if status == "busy":        # its turn is over (stopped() says so) and was refused, whatever the usage figures say
+            return 100
         why = refusal(self.sid, self.started)
         if why == "authentication_failed":
             ctl.put(os.path.join(ACC, "login-dead.%d" % n), "%d\n" % time.time())
@@ -487,21 +493,31 @@ class Window:
             return u
         return 100 if why == "rate_limit" else None
 
+    def stopped(self):
+        """Claude says "busy", but only its helper agents still run: the conversation was refused at the limit, and
+        those agents have had their time (the rule is in bin/limitstop.py)."""
+        s = limitstop.look(transcript(self.sid), self.started / 1000)
+        return bool(s and s["go"])
+
     def watch(self, proc, stop):
         check = 0
         while not stop.wait(TICK):
             try:
                 status = self.record(proc).get("status")
-                if SWITCH_AT <= 0 or status not in ("idle", "shell", "waiting") or time.time() < check:
+                if SWITCH_AT <= 0 or status not in ("idle", "shell", "waiting", "busy") or time.time() < check:
                     continue
                 check = time.time() + CHECK
+                if status == "busy" and not self.stopped():
+                    continue
                 sid, why = self.sid, self.reason(status)
                 if why is None or not ranked((self.profile,)):
                     continue
                 # those checks can take seconds: don't end a turn that began meanwhile
                 if self.record(proc).get("status") != status or self.sid != sid or stop.is_set():
                     continue
-                self.auto = (why, status)
+                if status == "busy" and not self.stopped():
+                    continue
+                self.auto = (why, "agents" if status == "busy" else status)
                 end_tree(proc)
                 return
             except Exception as e:      # a watcher that dies would turn auto-switch off without a word
@@ -527,6 +543,7 @@ class Window:
             if os.environ.get("TOKENBATON_ALTSCREEN") != "1":     # the normal screen keeps real scrollback
                 env["CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"] = "1"
         console, stop, self.auto = Console(), threading.Event(), None
+        auto_file(take=True)        # one left by a window that had this pid
         self.launched = time.time()
         proc = subprocess.Popen(claude_cmd() + ["--settings", json.dumps(line)] + args, env=env)
         t = threading.Thread(target=self.watch, args=(proc, stop), daemon=True)
@@ -534,6 +551,7 @@ class Window:
         rc = wait_quietly(proc)
         stop.set()
         t.join(30)
+        self.auto = self.auto or auto_file(take=True)
         if self.auto:
             try:                    # an ended Claude can't remove its own record
                 os.unlink(os.path.join(BASE, "sessions", "%d.json" % proc.pid))
@@ -623,11 +641,25 @@ class Window:
                 continue
             self.sid = sid
             args = ["--resume", sid]
-            if auto and status == "shell":
+            if auto and status in ("shell", "agents"):
                 args.append(TASKS_MSG)
             elif auto and last_reply(transcript(sid)).get("error") in ("rate_limit", "authentication_failed"):
                 args.append("continue")
             self.launch(args)
+
+
+def auto_file(take=False):
+    """baton ended this window's Claude to move it (limit_move in bin/tokenbaton-board-web), and left why in
+    go.<this pid>.auto: "<account> <percent or login> <status>", as in bin/tokenbaton. (usage or "login", status) or None"""
+    path = os.path.join(ACC, "go.%d.auto" % os.getpid())
+    try:
+        with open(path, encoding="utf-8") as f:
+            _, why, status = f.read().split()
+        if take:
+            os.unlink(path)
+        return ("login" if why == "login" else int(why)), status
+    except (OSError, ValueError):
+        return None
 
 
 def end_tree(proc):
