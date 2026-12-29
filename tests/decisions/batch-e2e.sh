@@ -8,7 +8,7 @@
 #   every session receives each of its cards exactly once, in the order they were written
 # All of it runs on the test runner (LOCAL=1: here), baton beside the browser: the times are baton's, not the internet's.
 # With the browser alone there, 200 to 1500 ms of each batch were the way between the two machines (2026-12-29), while
-# baton took 2456 to 2525 ms every time, so "under 3 s" failed or passed by the network.
+# baton took 2449 to 2525 ms every time, so "under 3 s" failed or passed by the network.
 # The instance and its tmux server are removed at the end.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
