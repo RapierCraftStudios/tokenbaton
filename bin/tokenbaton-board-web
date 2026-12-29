@@ -12063,7 +12063,13 @@ def limit_stopped(s):
     except (OSError, ValueError, IndexError):
         pass
     cpid, t0 = claude_proc(getattr(s, "ppid", "") or "")
-    path = transcript_path(session_id_for(s.id)) if cpid else None
+    if not cpid:
+        return None
+    try:                                           # its own record: no tmux call, for every session every few seconds
+        with open(os.path.expanduser(f"~/.claude/sessions/{cpid}.json")) as f:
+            path = transcript_path(json.load(f).get("sessionId"))
+    except (OSError, ValueError, AttributeError):
+        return None
     r = limitstop.look(path, t0 - 1) if path and not is_harness_path(path) else None
     return r and {"kind": r["kind"], "resets": time.strftime("%H:%M", time.localtime(r["resets"])) if r["resets"] else "", "via": r}
 
