@@ -131,7 +131,7 @@ def call(args, ttl, timeout=40, cwd=None, prefix=("nice", "-n10")):
     if got:
         return got
     with open(os.path.join(d, "lock-" + key), "a") as lk:
-        os.utime(lk.fileno())
+        os.utime(lk.fileno() if os.utime in os.supports_fd else lk.name)     # Windows takes only a path
         fcntl.flock(lk, fcntl.LOCK_EX)
         e, now = _read(f), time.time()
         got = _answer(e, ttl, now, asked)
