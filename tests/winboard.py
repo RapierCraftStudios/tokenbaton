@@ -1,7 +1,7 @@
 """baton on native Windows: the terminal emulator, the process reader, the pane host, the stand-ins for tmux and /proc, and
 the board itself with a stand-in for Claude Code. A throwaway home and port: no network, no account, nothing in the real
-~/.claude or ~/.tokenbaton.   py -3 tests/winboard.py   (needs Git for Windows and pywinpty)"""
-import json, os, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.request
+~/.claude or ~/.tokenbaton.   py -3 tests/winboard.py [vt keys proc panes move board resume]   (needs Git for Windows and pywinpty)"""
+import json, os, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -235,6 +235,8 @@ for line in sys.stdin:
 def stand_in():
     """a program whose process is called claude, as the real one's is: this Python under that name"""
     d, base = os.path.join(TMP, "claude"), sys.base_prefix
+    if os.path.exists(os.path.join(d, "start")):
+        return os.path.join(d, "start").replace("\\", "/")
     os.makedirs(d)
     for x in os.listdir(base):
         if x.lower().endswith(".dll"):
@@ -245,6 +247,146 @@ def stand_in():
     with open(os.path.join(d, "start"), "w", newline="\n") as f:
         f.write(f"#!/usr/bin/env bash\nd=\"$(cygpath -m \"$(dirname \"$0\")\")\"\nPYTHONHOME='{base}' exec \"$d/claude.exe\" \"$d/fake.py\"\n")
     return os.path.join(d, "start").replace("\\", "/")
+
+
+class Board:
+    """a board of its own: a throwaway home, port and pane host"""
+    def __init__(self, name, **env):
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]; s.close()
+        self.home, self.sock, self.log = os.path.join(TMP, name), name, os.path.join(TMP, name + ".log")
+        os.makedirs(self.home, exist_ok=True)
+        self.env = {**os.environ, "TOKENBATON_HOME": self.home, "TOKENBATON_BOARD_TEST": "1", "TOKENBATON_TMUX_SOCKET": name,
+                    "TOKENBATON_BOARD_AUTOLABEL": "0", "TOKENBATON_TRACK_GH": "0", "TOKENBATON_ASKS_LOOP": "0", "BATON_STT_AUTOFETCH": "0", **env}
+
+    def start(self):
+        with open(self.log, "a", encoding="utf-8") as f:
+            self.p = subprocess.Popen([sys.executable, "-X", "utf8", os.path.join(BIN, "tokenbaton-board-web"), "--port", str(self.port)],
+                                      env=self.env, stdout=f, stderr=f)
+        return until(self.up, 40)
+
+    def said(self):
+        with open(self.log, encoding="utf-8") as f:
+            return f.read()
+
+    def token(self):
+        with open(os.path.join(self.home, "board-web.token")) as f:
+            return f.read().strip()
+
+    def api(self, path, body=None):
+        r = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", None if body is None else json.dumps(body).encode(),
+                                   {"Cookie": "bt=" + self.token(), "X-Board": "1", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(r, timeout=30) as x:
+                b = x.read().decode()
+                return json.loads(b) if not path.endswith("/batch") else [json.loads(l) for l in b.splitlines() if l.strip()]
+        except urllib.error.HTTPError as e:
+            return json.load(e)
+
+    def up(self):
+        try:
+            return self.api("/api/accounts")
+        except OSError:
+            return None
+
+    def end(self):
+        self.p.terminate()
+        subprocess.run([sys.executable, os.path.join(BIN, "panehost.py"), "-L", self.sock, "kill-server"], env=self.env, capture_output=True)
+
+
+# Claude Code as the real launcher starts it: a session record (with no "tmux", as on Windows), its arguments kept, and a screen
+CLAUDE = r'''
+import json, os, subprocess, sys, time
+here, a = os.path.dirname(os.path.abspath(__file__)), sys.argv[1:]
+if os.path.basename(sys.executable) != "claude.exe":
+    sys.exit(subprocess.call([here + "/claude.exe", os.path.abspath(__file__), *a], env={**os.environ, "PYTHONHOME": sys.base_prefix}))
+sys.stdout.reconfigure(encoding="utf-8")
+cfg, i = os.environ["CLAUDE_CONFIG_DIR"], a.index("--resume" if "--resume" in a else "--session-id")
+with open(os.environ["USERPROFILE"] + "/calls", "a", encoding="utf-8") as f:
+    f.write(json.dumps({"n": cfg[-1], "args": a[i:], "cwd": os.getcwd(), "pane": os.environ.get("TMUX_PANE")}) + "\n")
+with open(cfg + f"/sessions/{os.getpid()}.json", "w") as f:
+    json.dump({"pid": os.getpid(), "sessionId": a[i + 1], "startedAt": int(time.time() * 1000), "kind": "interactive", "status": "idle"}, f)
+print("\x1b[2J\x1b[H● hello from the stand-in\n\n" + "─" * 40 + "\n❯ \n" + "─" * 40 + "\n  ? for shortcuts", flush=True)
+time.sleep(300)
+'''
+
+
+def test_resume():
+    """a saved conversation reopened by its ID: the board, the pane and the real launcher, with stand-in accounts and Claude"""
+    home, d = os.path.join(TMP, "resume home"), os.path.join(TMP, "resume home", "Projects", "app one")
+    sid = lambda n: f"{n:08d}-aaaa-4000-8000-00000000000a"
+    pj = os.path.join(home, ".claude", "projects", "".join(c if c.isalnum() else "-" for c in d))
+    exe = os.path.dirname(stand_in())
+    fake, sh, now = os.path.join(exe, "claude.py"), os.path.join(exe, "launch"), int(time.time())
+    for x in (d, pj):
+        os.makedirs(x)
+    with open(fake, "w", encoding="utf-8") as f:
+        f.write(CLAUDE)
+    with open(sh, "w", newline="\n") as f:                        # a pane doesn't inherit the board's settings: given here
+        f.write(f"#!/usr/bin/env bash\nexport TOKENBATON_CLAUDE='{fake}' TOKENBATON_PROFILES=2 TOKENBATON_USAGE_URL=http://127.0.0.1:9/\n"
+                f"exec '{BIN.replace(chr(92), '/')}/win/tokenbaton' \"$@\"\n")
+    for n, text in ((1, "paint the boat"), (2, "sweep the deck")):
+        with open(os.path.join(pj, sid(n) + ".jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "session-owner", "accountUuid": "u1", "sessionId": sid(n)}, separators=(",", ":")) + "\n"
+                    + json.dumps({"type": "user", "cwd": d, "message": {"content": text}}) + "\n")
+    b = Board("t3", USERPROFILE=home, HOME=home, TOKENBATON_TEST_LAUNCH=sh.replace("\\", "/"), TOKENBATON_PROFILES="2",
+              TOKENBATON_USAGE_URL="http://127.0.0.1:9/")
+    for n, used in ((1, 100), (2, 10)):                           # the account it is from is at its limit
+        c = os.path.join(home, f".claude-{n}")
+        os.makedirs(c)
+        for f, x in (("/.credentials.json", {"claudeAiOauth": {"accessToken": "x", "refreshToken": "r"}}),
+                     ("/.claude.json", {"oauthAccount": {"accountUuid": f"u{n}"}})):
+            with open(c + f, "w") as h:
+                json.dump(x, h)
+        for f, x in (("live", f"{used} {now + 3600} 10 {now + 180000} {now}"), ("used", f"{used} {now}")):
+            with open(os.path.join(b.home, f"{f}.{n}"), "w") as h:
+                h.write(x)
+        with open(os.path.join(b.home, f"used.{n}.retry"), "w") as h:
+            h.write(f"{now + 900}\n0\n")
+
+    def calls():
+        try:
+            with open(os.path.join(home, "calls"), encoding="utf-8") as f:
+                return [json.loads(x) for x in f]
+        except OSError:
+            return []
+    panes = lambda: len(b.api("/api/sessions")["sessions"])
+    try:
+        ok("the board starts", b.start(), b.said()[-700:] if os.path.exists(b.log) else "")
+        eq("looked up first", {k: v for k, v in b.api("/api/conversation?id=" + sid(1)).items() if k != "at"},
+           {"id": sid(1), "dir": "~/Projects/app one", "first": "paint the boat"})
+        ok("unknown: said, nothing starts", "no saved Claude Code conversation" in b.api("/api/new", {"resume": sid(9)}).get("error", ""))
+        ok("malformed: said, nothing starts", "is not a conversation ID" in b.api("/api/new", {"resume": sid(1) + "'; touch x"}).get("error", ""))
+        r = b.api("/api/new", {"resume": sid(1), "prompt": "say \"hi\" & it's $HOME"})
+        ok("reopened", r.get("ok") and sid(1) in r["done"], r)
+        ok("Claude has it", until(calls, 20), b.said()[-700:])
+        c = (calls() or [{}])[0]
+        eq("the ID as an argument of its own, the prompt whole", c.get("args"), ["--resume", sid(1), "say \"hi\" & it's $HOME"])
+        eq("on the account with room, in its folder, in that window", (c.get("n"), os.path.normcase(c.get("cwd", "")), c.get("pane")), ("2", os.path.normcase(d), r.get("id")))
+        with open(os.path.join(pj, sid(1) + ".jsonl"), encoding="utf-8") as f:
+            eq("handed over to that account", [json.loads(l)["accountUuid"] for l in f if "session-owner" in l][-1], "u2")
+        ok("listed", until(lambda: panes() == 1, 15), b.api("/api/sessions")["sessions"])
+        again = b.api("/api/new", {"resume": sid(1)})
+        ok("open already: refused, naming its window", "already open in" in again.get("error", "") and again.get("show") == r["id"], again)
+        card = {"i": 0, "do": "new", "dir": "~/Projects/app one", "resume": sid(1), "prompt": "", "cop": {"why": "", "user": ""}}
+        out = b.api("/api/copilot/batch", {"cards": [card]})
+        ok("an approved card for it too", out and "already open in" in out[0].get("error", "") and out[0].get("show") == r["id"], out)
+        chrome = next((p for p in (os.path.join(os.environ.get(v, ""), *x) for v in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")
+                                   for x in (("Google", "Chrome", "Application", "chrome.exe"), ("Microsoft", "Edge", "Application", "msedge.exe")))
+                       if os.path.isfile(p)), None)
+        if chrome and shutil.which("node"):
+            g = subprocess.run(["node", os.path.join(REPO, "tests", "resume", "page.mjs"), f"http://127.0.0.1:{b.port}"], capture_output=True,
+                               text=True, encoding="utf-8", timeout=100, env={**os.environ, "HOME": TMP, "CHROME": chrome, "BATON_TEST_TOKEN": b.token(),
+                                                                              "FOUND": sid(2), "OPEN": sid(1), "PANE": r["id"]})
+            ok("the page", g.returncode == 0 and g.stdout.count("PASS") > 8, [l for l in g.stdout.splitlines() if "PASS" not in l] + [g.stderr[-600:]])
+        else:
+            print("not run: the page (no Chrome or Edge, or no node)")
+        out = b.api("/api/copilot/batch", {"cards": [{**card, "resume": sid(2)}]})
+        ok("a card reopens one with no prompt", out and "reopened conversation " + sid(2) in out[0].get("done", ""), out)
+        ok("…with nothing sent", until(lambda: len(calls()) == 2, 20) and calls()[1]["args"] == ["--resume", sid(2)], calls())
+        ok("no errors in its log", "Traceback" not in b.said(), b.said()[-900:])
+        ok("no window but the two", len(calls()) == 2 and until(lambda: panes() == 2, 10))
+    finally:
+        b.end()
 
 
 def test_board():
@@ -314,7 +456,9 @@ if __name__ == "__main__":
         sys.exit("Windows only")
     sys.stdout.reconfigure(encoding="utf-8")
     t0 = time.time()
-    tests = [test_vt, test_keys, test_proc, test_panes, test_move, test_board]
+    stand_in()                                                        # two of them use it
+    tests = [test_vt, test_keys, test_proc, test_panes, test_move, test_board, test_resume]
+    tests = [t for t in tests if not sys.argv[1:] or t.__name__[5:] in sys.argv[1:]]
     try:
         with ThreadPoolExecutor(len(tests)) as ex:                   # they share nothing
             for t, f in [(t, ex.submit(t)) for t in tests]:
