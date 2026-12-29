@@ -451,14 +451,14 @@ def json_ro(path, default):
 
 def meta_load():
     try:
-        return json.load(open(META_F))
+        return json.load(open(META_F, encoding="utf-8"))
     except (OSError, ValueError):
         return {"panes": {}}
 
 
 def meta_save(m):
     tmp = META_F + ".tmp"
-    with open(tmp, "w") as f:
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(mask_obj(m), f, ensure_ascii=False, indent=1)
     os.replace(tmp, META_F)
 
@@ -530,7 +530,7 @@ def meta_server_check():
             m = meta_load()
             if m.get("server") != srv:
                 if m.get("server"):
-                    with open(re.sub(r"\.json$", "", META_F) + ".prev.json", "w") as f:
+                    with open(re.sub(r"\.json$", "", META_F) + ".prev.json", "w", encoding="utf-8") as f:
                         json.dump(m, f, ensure_ascii=False, indent=1)
                     print(f"tmux: a new server ({srv}, was {m['server']}): {len(m['panes'])} names, groups and flags of its panes dropped", flush=True)
                     m["panes"] = {}
@@ -825,7 +825,7 @@ def srv_wake(srv, lost, held, now, everyone, unsure=(), moved=()):
 
 def prev_panes():
     try:
-        return json.load(open(re.sub(r"\.json$", "", META_F) + ".prev.json"))["panes"]
+        return json.load(open(re.sub(r"\.json$", "", META_F) + ".prev.json", encoding="utf-8"))["panes"]
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
@@ -19369,7 +19369,7 @@ def flow_homes(tops, out, info):
     it is personal}. The topic is its tracker's, else the one the message it came from was filed in. Two topics: neither, never
     a guess. out: the copilots whose topics are personal; info: flow_info's"""
     norm = lambda s: re.sub(r"\s+", " ", s or "").strip()[:3000]
-    ls = {x["id"]: x for x in ASKS.load()["lines"]}
+    ls = {x["id"]: x for x in ASKS.view()["lines"]}
     held, said, own = {k["ask"]: k["id"] for k in trackers()["trackers"] if k.get("ask")}, {}, {}
     for r in TOPICS.rows("SELECT t, topic, text FROM msgs WHERE kind = 'you' AND topic <> '' ORDER BY id"):
         said.setdefault(norm(r["text"]), []).append((r["t"], TOPICS.root(r["topic"], tops)))
@@ -19421,7 +19421,7 @@ def flow_build(now=None):
         title, cop = (own["title"], cops.get(r, "")) if own else (rec.get("title", ""), rec.get("cop", ""))
         rs.append({"id": r, "title": rec.get("name") or title or r, "cop": cop, "rec": {**rec, "own": rec.get("own") or cop in out}, "trk": trk,
                    "qs": qs.get(r, []), "said": said.get(r, [])})
-    ls, saw = {x["id"]: x for x in ASKS.load()["lines"]}, TOPICS.pref("ask_seen") or {}
+    ls, saw = {x["id"]: x for x in ASKS.view()["lines"]}, TOPICS.pref("ask_seen") or {}
     names = {pid: e.get("label") for pid, e in meta_load()["panes"].items() if e.get("label")}
     reqs = [{**q, "who": _asks_hname(ls[i].get("holder"), names, ls[i].get("hname")), "seen": saw.get(i) or 0} for i, q in flow_homes(tops, out, flow_info(tops)).items()]
     v = topicflow.build(rs, ls, t, TOPICS.pref("flow_t") or 0, absent, reqs)
@@ -19461,7 +19461,7 @@ def flow_said_find(q):
     info = flow_info(tops)
     st, tasks, homes = {x["id"]: x for x in fl["topics"]}, {x["ask"]: x for x in fl["tasks"]}, flow_homes(tops, out, info)
     title = lambda i: (tops.get(i) or {}).get("name") or info(i)[0]
-    ls, rows, seen = {x["id"]: x for x in ASKS.load()["lines"]}, [], set()
+    ls, rows, seen = {x["id"]: x for x in ASKS.view()["lines"]}, [], set()
 
     def end(x, n=0):                               # where a merged line's work went on
         to = ls.get((x.get("into") or [""])[0]) if x["state"] == "merged" and n < 5 else None
@@ -19739,7 +19739,7 @@ def topics_section(only, seen, nxt):
 def trackers_public():
     """the strip: each tracker as a view over its ledger line (status, holder and proof come from the line; a tracker
     called done whose line has no checked proof yet shows 'waiting · needs proof', never done)"""
-    lines = {x["id"]: x for x in ASKS.load()["lines"]}
+    lines = {x["id"]: x for x in ASKS.view()["lines"]}
     names = None
     out = []
     for k in json_ro(TRACK_F, {"trackers": []})["trackers"]:
@@ -19771,6 +19771,7 @@ def trackers_public():
 # baton checks (PR merged, run green, commit on the default branch, issue filed, page 200); a waiting line wakes itself
 # when its condition is met and pings its holder. Trackers are bound to lines: the strip's status, holder and proof come
 # from the line. One background thread does every check; /api/sessions reads the file cached by mtime. ──
+# A ledger file that can't be read is never written over (askstore.LedgerError); what is only shown keeps the last data (view).
 import urllib.error, urllib.request
 _asl = importlib.machinery.SourceFileLoader("askstore", os.path.join(HERE, "tokenbaton-asks"))
 askstore = importlib.util.module_from_spec(importlib.util.spec_from_loader("askstore", _asl))
@@ -20156,7 +20157,7 @@ def _asks_hname(h, names, was=""):
 def asks_public(now=None):
     """the page's list: open lines and lines closed within a day (capped), each with its holder's name"""
     now = now or time.time()
-    d = ASKS.load()
+    d = ASKS.view()
     names = {pid: e.get("label") for pid, e in meta_load()["panes"].items() if e.get("label")}
     ck = (id(d), int(now // 60), hash(tuple(sorted(names.items()))))
     if _asks_pub["k"] == ck:                       # the builder asks every 2 s: the same file and names, the same list
@@ -20222,7 +20223,10 @@ def asks_section(ctx=None, val=None, mine=(), seen=None, nxt=None, now=None):
 
 def asks_read(ref):
     """{"ask": ...} read: "aN", ["aN", ...] or "open" → those lines in full with their recent history"""
-    d = ASKS.load()
+    try:
+        d = ASKS.load()
+    except askstore.LedgerError as ex:             # said to the copilot; its turn goes on
+        return f"couldn't read it: {ex}"
     ids = ref if isinstance(ref, list) else [ref]
     if ids == ["open"]:
         xs = [x for x in d["lines"] if x["state"] in askstore.OPEN]

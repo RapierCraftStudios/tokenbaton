@@ -154,7 +154,7 @@ def targets(root):
 
 @contextlib.contextmanager
 def ledger_lock(path, apply):
-    if not (apply and os.path.basename(path).startswith("asks.json")):
+    if not (apply and os.path.basename(path).startswith(("asks.json", "asks.prev.json"))):
         yield
         return
     with open(os.path.join(os.path.dirname(path), "asks.json.lock"), "a") as lk:
@@ -243,7 +243,7 @@ def rehash_all(roots, apply, masked=()):
 
 def ledger_lines(root):
     try:
-        with open(os.path.join(root, "copilot", "asks.json")) as f:
+        with open(os.path.join(root, "copilot", "asks.json"), encoding="utf-8") as f:
             return [x["id"] for x in json.load(f)["lines"] if secretmask.mask_obj(x) != x]
     except (OSError, ValueError, KeyError):
         return []

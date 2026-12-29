@@ -18,8 +18,9 @@
   tokenbaton-asks new TEXT [--take]         file a work line yourself (marked as filed by this session, not the owner)
 
 The session is $TMUX_PANE (override with --as %N). A line is never deleted: split, merged and "not an ask" lines stay,
-saying where they went. Storage: $TOKENBATON_HOME/copilot/asks.json (written under an flock, atomically) plus
-asks.jsonl (every change, append-only). The file records the tmux server its session ids belong to: under another one
+saying where they went. Storage: $TOKENBATON_HOME/copilot/asks.json (UTF-8, written under an flock, atomically;
+asks.prev.json is the file before its last change) plus asks.jsonl (every change, append-only). A missing file is an empty
+ledger; one that can't be read or parsed is an error, and is never written over. The file records the tmux server its session ids belong to: under another one
 (tmux restarted, and numbers its panes from %0 again) they are all marked gone first (paneid.py), and a line whose holder
 is gone goes back to its copilot, never to the new session with the same number. baton (bin/tokenbaton-board-web) imports this module; the rules live here.
 """
@@ -304,45 +305,103 @@ def retire(d, srv, names=None, prev=""):
     return n
 
 
+class LedgerError(ValueError):
+    """the ledger file is there but can't be used: nothing may be written over it"""
+
+
+def _busy(fn):
+    """fn(), tried again for up to 2 s while Windows refuses because another process has the file open just now"""
+    for i in range(40):
+        try:
+            return fn()
+        except PermissionError:
+            if sys.platform != "win32" or i == 39:
+                raise
+            time.sleep(0.05)
+
+
 class Ledger:
     server = staticmethod(lambda: "")              # the tmux server running now (paneid.server); "" : can't tell, no check
     names = staticmethod(lambda srv: ({}, ""))     # ({pane id: name} under the server before srv, that server)
 
     def __init__(self, path):
         self.path = path
-        self.log = re.sub(r"\.json$", "", path) + ".jsonl"
+        base = re.sub(r"\.json$", "", path)
+        self.log, self.prev = base + ".jsonl", base + ".prev.json"
         self._cache = (None, None)               # (mtime_ns, data)
+        self._good, self._said = {"seq": 0, "lines": [], "seen": 0}, ""      # view(): the last data read, the last error said
+
+    def _file(self):
+        """(the file's bytes, its data); (None, an empty ledger) only when there is no file. Anything else that isn't a
+        ledger raises LedgerError: on 2026-12-29 one read in the wrong encoding counted as empty and was saved over"""
+        def get():
+            with open(self.path, "rb") as f:
+                return f.read()
+        try:
+            raw = _busy(get)
+        except FileNotFoundError:
+            return None, {"seq": 0, "lines": [], "seen": 0}
+        except OSError as ex:
+            raise self._bad(ex) from ex
+        try:
+            d = json.loads(raw.decode("utf-8-sig"))         # UTF-8 whatever the locale says; a BOM an editor added is fine
+        except (ValueError, RecursionError) as ex:
+            raise self._bad(ex) from ex
+        if not isinstance(d, dict) or not isinstance(d.get("lines"), list) or not all(isinstance(x, dict) for x in d["lines"]):
+            raise self._bad("it holds no list of lines")
+        return raw, d
+
+    def _bad(self, why):
+        return LedgerError(f"the ledger {self.path} is there but can't be read ({why}). It was left as it is"
+                           + (f"; the copy before its last change is {self.prev}" if os.path.exists(self.prev) else ""))
 
     def _read(self):
         try:
-            st = os.stat(self.path)
+            m = os.stat(self.path).st_mtime_ns
         except OSError:
-            return {"seq": 0, "lines": [], "seen": 0}
-        if self._cache[0] == st.st_mtime_ns:
-            return self._cache[1]
-        try:
-            with open(self.path) as f:
-                d = json.load(f)
-        except (OSError, ValueError):
-            d = {"seq": 0, "lines": [], "seen": 0}
-        self._cache = (st.st_mtime_ns, d)
-        return d
+            m = None                               # missing, or _file says why not
+        if m is None or self._cache[0] != m:
+            self._cache = (m, self._file()[1])
+        return self._cache[1]
 
     def load(self):
-        """the current data (cached by mtime: treat it as read-only)"""
+        """the current data (cached by mtime: treat it as read-only). LedgerError when the file can't be read"""
         return self._read()
 
+    def view(self):
+        """load() for what is only shown: while the file can't be read, the data last read (said once on stderr)"""
+        try:
+            self._good, self._said = self.load(), ""
+        except LedgerError as ex:
+            if str(ex) != self._said:
+                self._said = str(ex)
+                print("asks:", ex, file=sys.stderr, flush=True)
+        return self._good
+
+    def _put(self, path, data):
+        """data becomes the file at path in one step"""
+        tmp = f"{path}.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            _busy(lambda: os.replace(tmp, path))
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
     def mut(self, fn, ev=None):
-        """fn(d) under an flock across processes; written atomically; ev (or what fn returns under "ev") logged"""
+        """fn(d) under an flock across processes; written atomically, the file as it was kept as .prev.json; ev (or what fn
+        returns under "ev") logged. LedgerError, and nothing written, when the file is there but can't be read"""
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         with open(self.path + ".lock", "a") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
             try:
-                try:
-                    with open(self.path) as f:
-                        d = json.load(f)
-                except (OSError, ValueError):
-                    d = {"seq": 0, "lines": [], "seen": 0}
+                raw, d = self._file()
                 evs = []
                 srv = self.server()                # asked under the lock, so an older answer never overrules a newer one
                 if srv and srv != d.get("srv"):
@@ -352,12 +411,12 @@ class Ledger:
                 now = time.time()
                 keep = [x for x in d["lines"] if x["state"] in OPEN or now - x.get("upd", now) < KEEP_DONE]
                 d["lines"] = keep[-600:]
-                tmp = f"{self.path}.{os.getpid()}.tmp"
-                with open(tmp, "w") as f:
-                    json.dump(d, f, ensure_ascii=False, indent=0)
-                os.replace(tmp, self.path)
+                data = json.dumps(d, ensure_ascii=False, indent=0).encode("utf-8")
+                if raw is not None and raw != data:
+                    self._put(self.prev, raw)
+                self._put(self.path, data)
                 if evs:
-                    with open(self.log, "a") as f:
+                    with open(self.log, "a", encoding="utf-8") as f:
                         for e in evs:
                             f.write(json.dumps({"t": now, **e}, ensure_ascii=False) + "\n")
                 self._cache = (None, None)
@@ -914,7 +973,7 @@ def prev_names(home, srv):
     when the server changed"""
     for f in ("board-web.json", "board-web.prev.json"):
         try:
-            with open(os.path.join(home, f)) as fh:
+            with open(os.path.join(home, f), encoding="utf-8") as fh:
                 d = json.load(fh)
             if d.get("server") and d["server"] != srv:
                 return {p: e.get("label") or "" for p, e in d["panes"].items()}, d["server"]
@@ -1009,10 +1068,12 @@ def main(argv):
         print(f"{r['id']}: {show_state(x['state'])}" + (f" · proof {r['proof']}" if r.get("proof") else "")
               + (" (proof is being checked; the line closes once it holds)" if cmd == "done" else ""))
         return 0
-    except ValueError as ex:
+    except (ValueError, OSError) as ex:
         print(f"tokenbaton-asks: {ex}", file=sys.stderr)
         return 1
 
 
 if __name__ == "__main__":
+    for _f in (sys.stdout, sys.stderr):             # a console that can't show a character gets "?", not an error
+        _f.reconfigure(errors="replace")
     sys.exit(main(sys.argv[1:]))
