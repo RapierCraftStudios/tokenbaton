@@ -573,6 +573,7 @@ table.stbl tr.click:hover td{background:var(--text);color:var(--ink)}
 .ls3{margin-top:12px;color:var(--dim)} .ls3 div{color:var(--text2);margin-top:3px}
 .tag{font-size:10px;border:1px solid var(--line2);padding:0 4px;color:var(--dim)}
 .lp{border-top:1px solid var(--line2);padding:10px 14px}
+#nre{width:100%;margin-bottom:5px;font-size:12px} #nrs{margin-bottom:5px;overflow-wrap:anywhere} #nrs:empty{display:none} #nrs.bad{color:var(--ask)} .cresume code{font-size:11px;overflow-wrap:anywhere}
 .lpl{display:flex;justify-content:space-between;margin-bottom:5px;font-size:12px;color:var(--hl)}
 .lhar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px} .lhar button{border:1px solid var(--line2);padding:3px 8px;font-size:11.5px;color:var(--text2)}
 .lhar button.on{background:var(--text);color:var(--ink)} .lhar button.full{opacity:.55} .lhar .lsep{width:10px}
@@ -3756,12 +3757,15 @@ function cardOutdated(mi) {
   return "";
 }
 // a new-session card's harness, account and model, as it will start (Claude Code shows only a chosen account)
+// a card that reopens a saved conversation: which one, by what was asked first there, its ID, where it goes and how old it is
+const resumeHTML = c => c.do !== "new" || !c.resume ? "" : `<div class="cline cresume">reopens the conversation ${c.resumes?.first ? `<b>“${esc(c.resumes.first)}”</b> ` : ""}<code>${esc(c.resume)}</code>${c.invalid ? "" : `<div class="small">in ${esc(c.dir)}${c.resumes?.at ? " · last active " + esc(ageAgo(c.resumes.at)) : ""} · on ${c.account ? "account " + esc(c.account) : "an account with room"}${String(c.prompt || "").trim() ? "" : " · sends nothing"}</div>`}</div>`;
+const doLabel = c => c?.do === "new" && c.resume ? "Reopen conversation" : DO_LABEL[c?.do] || c?.do || "";
 const newHx = c => { const h = c.harness && c.harness !== "claude" ? ((D.harnesses || []).find(x => x.name === c.harness)?.label || c.harness) : "";
   return h ? "<b>" + esc(h) + "</b>" + (c.account ? " on " + esc(c.account) : "") + (c.model ? " · model " + esc(c.model) : "") : c.account ? "Claude Code on account " + esc(c.account) : ""; };
 function cardFold(c, mi, ci, s) {         // a spent card as one line (done, auto-run, dismissed, couldn't run, undone)
   const who = c.do === "new" ? c.dir : c.do === "tab" || c.do === "layout" || c.do === "watch" ? "" : s ? nm(s) : c.goal && !c.to ? goalName(c.goal) : c.to || "";
   const st = c.invalid ? "couldn't run: " + c.invalid : c.auto === "undone" ? "undone" : c.dismissed ? (c.superseded ? "superseded (" + c.superseded + ")" : "dismissed") : (c.done || "done") + (c.auto === "done" || c.aauto === "ran" ? " · automatically" : "");
-  return `<div class="card spent fold${c.invalid ? " bad" : ""} k-${c.do}" data-card="${mi}:${ci}" data-fold="${mi}:${ci}" title="Show the card">${c.invalid || c.dismissed || c.auto === "undone" ? CI.x : CI.check}<span class="cfl"><b>${DO_LABEL[c.do] || c.do}</b>${who ? ` · ${esc(who)}` : ""} · ${esc(named(st))}</span></div>`;
+  return `<div class="card spent fold${c.invalid ? " bad" : ""} k-${c.do}" data-card="${mi}:${ci}" data-fold="${mi}:${ci}" title="Show the card">${c.invalid || c.dismissed || c.auto === "undone" ? CI.x : CI.check}<span class="cfl"><b>${doLabel(c)}</b>${who ? ` · ${esc(who)}` : ""} · ${esc(named(st))}</span></div>`;
 }
 function cardHTML(c, mi, ci, opt) {      // opt: a question's option card: no buttons of its own, it runs with the pick
   const spent = c.done || c.dismissed || c.invalid || c.auto === "undone";
@@ -3770,7 +3774,7 @@ function cardHTML(c, mi, ci, opt) {      // opt: a question's option card: no bu
   const od = !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" ? cardOutdated(mi) : "";
   const left = (c.do === "send" || c.do === "draft") && s && s.draft && !c.done ? `<div class="cwarn">its input box has “${esc(s.draft.slice(0, 80))}”: this replaces it</div>` : "";
   const body = left + (c.do === "goal" || GOAL_DO.has(c.do) ? `<div class="gbody">${goalBody(c, s)}</div>` : c.do === "send" || c.do === "draft" ? `<textarea class="cbody" rows="${Math.min(8, 1 + (c.text.match(/\n/g) || []).length + Math.ceil(c.text.length / 60))}">${esc(c.text)}</textarea>`
-    : c.do === "new" ? `<textarea class="cbody" rows="3">${esc(c.prompt)}</textarea>${[newHx(c), c.name && "name " + esc(c.name), c.group && "group " + esc(c.group), c.worktree && "new worktree off origin/main", c.track && tkName(c.track)].filter(Boolean).join(" · ").replace(/^(.+)$/, '<div class="cline small">$1</div>')}`
+    : c.do === "new" ? `${resumeHTML(c)}<textarea class="cbody" rows="${c.resume ? 1 : 3}"${c.resume ? ` placeholder="Prompt (optional)"` : ""}>${esc(c.prompt)}</textarea>${[newHx(c), c.name && "name " + esc(c.name), c.group && "group " + esc(c.group), c.worktree && "new worktree off origin/main", c.track && tkName(c.track)].filter(Boolean).join(" · ").replace(/^(.+)$/, '<div class="cline small">$1</div>')}`
     : c.do === "exit" ? `<div class="cline">sends /exit once it is idle, its own changes committed and its own commits pushed</div>${s && s.cwd ? `<div class="cline small">${esc(s.cwd)}${s.branch ? " · " + esc(s.branch) : ""}</div>` : ""}`
     : c.do === "copilot" ? `<div class="cline">to ${esc(c.copilot || "")}: ${esc(c.text)}</div>`
     : c.do === "watch" ? `<div class="cline">${esc(c.shown || [c.kind, c.target, c.until].filter(Boolean).join(" "))}</div>`
@@ -3793,7 +3797,7 @@ function cardHTML(c, mi, ci, opt) {      // opt: a question's option card: no bu
   const hl = !opt && !c.done && !c.dismissed && !c.invalid && c.auto !== "queued" && copSel === `${mi}:${ci}`;
   const whyNot = (!opt && c.wake && c.why_not && !c.done && !c.dismissed && c.auto !== "queued" ? `<div class="cauto">not automatic: ${esc(named(c.why_not))}</div>` : "") + (opt ? "" : aaLine(c));
   const at = !opt && !spent && COP.items?.[mi]?.at, fold = !opt && spent && mi >= 0 ? ` data-fold="${mi}:${ci}" title="Fold it"` : "";
-  return `<div class="card ${spent ? "spent" : ""} ${hl ? "hl" : ""} k-${c.do}" data-card="${mi}:${ci}"${hl ? ` title="Enter approve · Esc dismiss · ↑↓"` : ""}><div class="ch"${fold}><b>${DO_LABEL[c.do] || c.do}</b><span>${who}</span>${c.goal && c.to ? `<span class="gtag">${esc(goalName(c.goal))}</span>` : ""}${at ? `<span class="cage">${esc(age(at))}</span>` : ""}</div>${body}
+  return `<div class="card ${spent ? "spent" : ""} ${hl ? "hl" : ""} k-${c.do}" data-card="${mi}:${ci}"${hl ? ` title="Enter approve · Esc dismiss · ↑↓"` : ""}><div class="ch"${fold}><b>${doLabel(c)}</b><span>${who}</span>${c.goal && c.to ? `<span class="gtag">${esc(goalName(c.goal))}</span>` : ""}${at ? `<span class="cage">${esc(age(at))}</span>` : ""}</div>${body}
     ${c.why ? `<div class="cwhy">${esc(named(c.why))}</div>` : ""}${whyNot}<div class="cacts">${st}</div></div>`;
 }
 function copCtx() {
@@ -3976,6 +3980,7 @@ function labTarget(c) {
   const s = c.to ? byId(c.to) : null;
   if (s) return nm(s);
   if (c.do === "key") return c.to || "";
+  if (c.do === "new" && c.resume) return c.name || c.resumes?.first?.slice(0, 40) || c.resume.slice(0, 8);
   if (c.do === "new") return c.name || String(c.dir || "").split("/").filter(Boolean).pop() || "";
   if (c.do === "tab") return [c.op, c.name || c.tab].filter(Boolean).join(" ");
   if (c.do === "open") return c.title || c.target || "";
@@ -4017,7 +4022,8 @@ function labInfo(c, mi, it, S) {  // {head, st, cls, due}: cls open (waits on yo
     return closed ? {head, st: "closed", cls: "done"} : {head, st: "open", cls: "open"};
   }
   const t = c.do === "key" ? (c.to && byId(c.to) ? nm(byId(c.to)) : c.to || "") : labTarget(c);
-  const head = (LAB_VERB[c.do] || c.do) + (c.do === "key" ? " " + c.key : "") + (t ? " → " + named(t) : "");
+  const head = (c.do === "new" && c.resume ? "reopen" : LAB_VERB[c.do] || c.do) + (c.do === "key" ? " " + c.key : "") + (t ? " → " + named(t) : "");
+  if (c.invalid && c.show && byId(c.show)) return {head, st: "already open: show it", more: named(c.invalid), cls: "done bad"};
   if (c.invalid) return {head, st: "couldn't run", more: "couldn't run: " + named(c.invalid), cls: "done bad"};
   const sx = c.item && typeof DS !== "undefined" ? (DS.want.add(c.item), DS.refs.get(c.item)) : null;   // the decision store's word on this version
   if (c.do === "exit") exitSettle(c, sx, S);
@@ -4110,6 +4116,7 @@ function labItem(mi, ci) {
 }
 function labGo(k) {
   const [mi, ci] = k.split(":").map(Number), it = COP.items?.[mi], c = it?.acts?.[ci]; if (!c) return;
+  if (c.show && (c.invalid || c.stale) && byId(c.show)) return openAs(c.show);       // the conversation is open already: there it is
   const x = labItem(mi, ci);
   if (!x || x.retired) { const L = labInfo(c, mi, it, labS()); toast(`${L.head}: ${L.due ? "about to run" : L.st}. Nothing waits on you here`); return; }
   DEC.from = k; DEC.hl = {id: x.id, until: Date.now() + 1600}; DEC.rest ||= decRest(x);
@@ -4383,7 +4390,7 @@ async function copApproveAll(mi, allBtn) {
     if (c.do === "key" && s.state !== "ask") { c.invalid = "it isn't waiting on that prompt any more"; continue; }
     c.moved = s && (s.state !== c.state || (c.since && s.since && s.since !== c.since)) ? ` (it had changed: was ${TAG[c.state] || c.state}, now ${TAG[s.state] || s.state})` : "";
     c.stale = ""; c.done = "approved · queued"; c.user = ask; c.bid = c.bid || Math.random().toString(36).slice(2) + Date.now().toString(36);
-    batch.push({card: Object.assign({}, c, {done: ""}), moved: c.moved || "", ...(c.wake ? {wake: c.wake, wi: c.wi} : {}), i: ci, bid: c.bid, do: c.do, to: c.to || "", text: c.text, key: c.key, label: c.label, group: c.group, dir: c.dir, prompt: c.prompt, name: c.name, track: c.track, worktree: c.worktree, harness: c.harness, account: c.account, model: c.model, again: c.again, tmux: D.tmux?.[0] || "", cop: {why: c.why || "", user: ask}});
+    batch.push({card: Object.assign({}, c, {done: ""}), moved: c.moved || "", ...(c.wake ? {wake: c.wake, wi: c.wi} : {}), i: ci, bid: c.bid, do: c.do, to: c.to || "", text: c.text, key: c.key, label: c.label, group: c.group, dir: c.dir, prompt: c.prompt, name: c.name, track: c.track, worktree: c.worktree, harness: c.harness, account: c.account, model: c.model, again: c.again, resume: c.resume, tmux: D.tmux?.[0] || "", cop: {why: c.why || "", user: ask}});
     if (el) { el.classList.add("spent"); const a = el.querySelector(".cacts"); if (a) a.innerHTML = `<span class="cst ok">✓ approved · queued</span>`; }
   }
   const bar = allBtn?.closest(".cacts"); if (bar) bar.style.display = "none";
@@ -4396,11 +4403,11 @@ async function copApproveAll(mi, allBtn) {
   let redrawT = 0; const redraw = () => { if (!redrawT) redrawT = setTimeout(() => { redrawT = 0; copDraw(); }, 30); };
   const got = new Set();
   // refused, or no answer: it waits on you again, so the tray shows and counts it now (not when its click's mark runs out)
-  const bad = (ci, why) => { const c = acts[ci]; c.done = ""; c.stale = why; decFail({id: `l:${mi}:${ci}`, what: c.why || c.text || c.prompt || `${LAB_VERB[c.do] || c.do} ${labTarget(c)}`}, why); };
+  const bad = (ci, why, show) => { const c = acts[ci]; c.done = ""; c.stale = why; c.show = show || ""; decFail({id: `l:${mi}:${ci}`, what: c.why || c.text || c.prompt || `${LAB_VERB[c.do] || c.do} ${labTarget(c)}`}, why, show); };
   const take = r => {
     const c = acts[r.i]; if (!c || got.has(r.i)) return; got.add(r.i);
     if (r.dup) { if (c.done === "approved · queued") c.done = r.done ? r.done + " (already run)" : "already approved"; redraw(); return; }   // an earlier request ran it
-    if (r.error) bad(r.i, r.error);
+    if (r.error) bad(r.i, r.error, r.show);
     else {
       c.done = r.done + (r.waits ? "" : c.moved || ""); if (r.waits) c.wt = r.wt;
       if (c.do === "draft") draftDrop(c.to);
@@ -4473,7 +4480,7 @@ async function copApprove(mi, ci, btn, pick) {
       c.done = "typed into its input box, not sent";
     }
     else if (c.do === "archive" || c.do === "unarchive") { await archive(c.to, c.do === "archive"); c.done = c.do === "archive" ? "archived" : "unarchived"; }
-    else if (c.do === "new") { const j = await api("/api/new", Object.assign({dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}, c.name ? {name: c.name} : {}, c.group ? {group: c.group} : {}, c.track ? {track: c.track} : {}, c.worktree ? {worktree: true} : {}, c.harness ? {harness: c.harness} : {}, c.account ? {account: c.account} : {}, c.model ? {model: c.model} : {}, c.again ? {again: true} : {}, K)); if (j.id) pendingNew.push(c.newid = j.id); setTimeout(poll, 600); c.done = (j.done || "started") + dupNote(j); }
+    else if (c.do === "new") { const j = await api("/api/new", Object.assign({dir: c.dir, prompt: c.prompt, tmux: D.tmux[0], cop}, c.name ? {name: c.name} : {}, c.group ? {group: c.group} : {}, c.track ? {track: c.track} : {}, c.worktree ? {worktree: true} : {}, c.harness ? {harness: c.harness} : {}, c.account ? {account: c.account} : {}, c.model ? {model: c.model} : {}, c.again ? {again: true} : {}, c.resume ? {resume: c.resume} : {}, K)); if (j.id) pendingNew.push(c.newid = j.id); setTimeout(poll, 600); c.done = (j.done || "started") + dupNote(j); }
     else if (c.do === "exit") { const j = await api("/api/exit", Object.assign({id: c.to}, K)); c.done = (j.done || "sent /exit") + dupNote(j); if (j.waits) c.wt = j.wt; }
     else if (c.do === "open" && c.kind) {
       if (ws.mode !== "term") setMode("term");
@@ -4525,7 +4532,7 @@ async function copApprove(mi, ci, btn, pick) {
   } catch (e) {
     if (soon && c.done === soon) c.done = "";
     if (e.moot) { c.done = `done (${e.message})`; toast(e.message + ": nothing to do"); copLogCard("approve", c); }   // its tab is closed: the card is settled, it must not come back
-    else { c.stale = e.message; btn.disabled = false; }
+    else { c.stale = e.message; btn.disabled = false; if (c.show = e.show || "") toastShow(e.message, e.show); }
   }
   copDraw(); setTimeout(poll, 400);
 }
@@ -4544,7 +4551,7 @@ function decItems() {
 // two 'new' cards are one only when they start the same session the same way (two prompt-less cards for one folder
 // on different harnesses are two cards: approving one must not mark the other done)
 const decSame = (c, a) => c.wake ? a.wake === c.wake && a.wi === c.wi : a.do === c.do && (a.to || "") === (c.to || "") && (a.why || "") === (c.why || "") && (a.text || a.prompt || "") === (c.text || c.prompt || "")
-  && (a.do !== "new" || ["dir", "name", "harness", "account", "model"].every(k => String(a[k] || "") === String(c[k] || "")));
+  && (a.do !== "new" || ["dir", "name", "harness", "account", "model", "resume"].every(k => String(a[k] || "") === String(c[k] || "")));
 // answered, approved or dismissed in the chat on this page: it leaves the queue at once, not at the next poll
 function decChatDone(x) {
   const I = COP.items; if (!I || (x.kind !== "approval" && x.kind !== "question")) return false;
@@ -4567,7 +4574,7 @@ function decNext(L = decLive()) {
   if (x.kind === "session") return `${named(x.src || x.to)}: ${x.about ? String(x.about).split("\n")[0] : decAsk(x).replace(/^Run /, "run ")}`;
   if (x.kind === "question") return named(x.title);
   if (x.kind === "choice") return `${named(x.src || x.to)}: ${named(x.title)}`;
-  return `${(DO_LABEL[x.card?.do] || "").toLowerCase()} ${named(x.target || "")}: ${named(x.what || "")}`.trim();
+  return `${doLabel(x.card).toLowerCase()} ${named(x.target || "")}: ${named(x.what || "")}`.trim();
 }
 // production approvals (bin/prodact.py): only GitHub makes them, so they are never tray items: nothing here can answer or
 // approve one, and only one that can't be approved can be dismissed. Their code comes when the list is on screen
@@ -4589,6 +4596,7 @@ function decHeld(id, e) {                       // true: drop this tray action a
 // what the chat's card showed besides its text (the tray is the card's only place since the chat labels): a new
 // session's name, group, worktree and tracker; when an exit card sends /exit, and the session's folder
 function decCardMeta(c) {
+  if (c.do === "new" && c.resume) return `<div class="decc decmeta">${resumeHTML(c)}</div>`;
   if (c.do === "new") { const m = [newHx(c), c.name && "name " + esc(c.name), c.group && "group " + esc(c.group), c.worktree && "new worktree off origin/main", c.track && tkName(c.track)].filter(Boolean);   // tkName escapes
     return m.length ? `<div class="decc decmeta">${m.join(" · ")}</div>` : ""; }
   if (c.do === "exit") { const s = c.to ? byId(c.to) : null;
@@ -4599,7 +4607,7 @@ function decItemHTML(x, snoozed) {
   if (x.local) return decLocalHTML(x);
   const src = x.src === "copilot" ? "copilot" : named(x.src || ""), z = x.kind;
   const mk = (x.upd ? ` · <span class="decupd" title="${esc(x.diff || "the copilot revised it")}">${x.replaces ? "replaces " + esc(x.replaces) : "updated " + esc(ghm(x.upd))}</span>` : "") + (x.edited ? ` · <span class="decedit" title="${esc(x.edited.diff || "")}">edited by you</span>` : "");
-  const kind = z === "approval" ? DO_LABEL[x.card?.do] || x.card?.do || "Approve" : z === "question" ? "Decision" : z === "choice" ? "Choice · " + named(x.src || x.to) : "Prompt" + (x.src ? " · " + named(x.src) : "");
+  const kind = z === "approval" ? doLabel(x.card) || "Approve" : z === "question" ? "Decision" : z === "choice" ? "Choice · " + named(x.src || x.to) : "Prompt" + (x.src ? " · " + named(x.src) : "");
   const tgt = z === "approval" ? named(x.target || x.card?.dir || "") : z === "session" ? named(x.src || "") : "";
   const ttl = z === "approval" ? tgt || named(x.title) : z === "session" ? decAsk(x) : named(x.title);
   const ptag = x.pcop ? `<span class="decproj" title="From the ${esc(copName(x.pcop))} copilot${x.proj ? " · " + esc(x.proj) : ""}">${esc(copName(x.pcop))}</span>` : "";
@@ -4746,7 +4754,7 @@ function decDraw() {
   notesPlace();
 }
 const decReady = async () => { if (!COP.items) await copLoad(); };
-function decFail(x, why) { DEC.gone.delete(x.id); DEC.v++; toast(`${decTr(named(x.what || x.title), 50)}: ${why}`, true); decDraw(); }
+function decFail(x, why, show) { DEC.gone.delete(x.id); DEC.v++; const m = `${decTr(named(x.what || x.title), 50)}: ${why}`; show ? toastShow(m, show) : toast(m, true); decDraw(); }
 // the chat's own copy of an approval's card, if this page has it: by wake id, else the same card, else the turn nearest in time
 function decFindCard(x) {
   const c = x.card || {}, same = a => c.wake ? a.wake === c.wake && a.wi === c.wi : a.do === c.do && (a.to || "") === (c.to || "") && (a.why || "") === (c.why || "") && (a.text || a.prompt || "") === (c.text || c.prompt || "");
@@ -4783,7 +4791,7 @@ async function decApproveBatch(its) {         // one /api/copilot/batch request 
     if (c.do === "key" && s.state !== "ask") { decFail(x, "it isn't waiting on that prompt any more"); continue; }
     const moved = s && (s.state !== c.state || (c.since && s.since && s.since !== c.since)) ? ` (it had changed: was ${TAG[c.state] || c.state}, now ${TAG[s.state] || s.state})` : "";
     c.bid = c.bid || Math.random().toString(36).slice(2) + Date.now().toString(36);
-    batch.push({card: Object.assign({}, c), moved, ...(c.wake ? {wake: c.wake, wi: c.wi} : {}), i: batch.length, bid: c.bid, do: c.do, to: c.to || "", text: c.text, key: c.key, label: c.label, group: c.group, dir: c.dir, prompt: c.prompt, name: c.name, track: c.track, worktree: c.worktree, harness: c.harness, account: c.account, model: c.model, again: c.again, tmux, cop: {why: c.why || "", user: ""}});
+    batch.push({card: Object.assign({}, c), moved, ...(c.wake ? {wake: c.wake, wi: c.wi} : {}), i: batch.length, bid: c.bid, do: c.do, to: c.to || "", text: c.text, key: c.key, label: c.label, group: c.group, dir: c.dir, prompt: c.prompt, name: c.name, track: c.track, worktree: c.worktree, harness: c.harness, account: c.account, model: c.model, again: c.again, resume: c.resume, tmux, cop: {why: c.why || "", user: ""}});
     idx.push(x);
   }
   if (!batch.length) return;
@@ -4791,7 +4799,7 @@ async function decApproveBatch(its) {         // one /api/copilot/batch request 
   const take = r => {
     const x = idx[r.i]; if (!x || got.has(r.i)) return; got.add(r.i);
     const l = COP.items && decFindCard(x), a = l?.c;
-    if (r.error) { if (a && !a.done) { a.stale = r.error; COP.v++; } decFail(x, r.error); return; }     // the reply's label says why
+    if (r.error) { if (a && !a.done) { a.stale = r.error; a.show = r.show || ""; COP.v++; } decFail(x, r.error, r.show); return; }     // the reply's label says why
     if (a && !a.done) { a.done = r.dup ? (r.done ? r.done + " (already run)" : "already approved") : r.done + (r.waits ? "" : batch[r.i].moved || ""); if (r.waits) a.wt = r.wt; copRedraw(l.mi); }
     if (r.waits) { const y = decD().items.find(y => y.id === x.id); if (y) { y.waiting = r.done; delete y.waits; } DEC.gone.delete(x.id); DEC.v++; decDraw(); }   // it stays in the tray, saying what it waits for
     const c = x.card;
@@ -4876,7 +4884,7 @@ async function decOp(x, op, until) {
 async function decSave(x, row) {
   const E = DEC.ed[x.id] || {}, body = {op: "edit", id: x.id};
   if (x.kind === "question") { body.options = (x.options || []).map((o, i) => String(E["o" + i] ?? o).trim()); if (body.options.some(o => !o)) return toast("an option can't be empty", true); }
-  else { const f = x.card?.do === "new" ? "prompt" : "text"; body[f] = E[f] ?? x.card?.[f] ?? ""; if (!String(body[f]).trim()) return toast("it can't be empty", true); }
+  else { const f = x.card?.do === "new" ? "prompt" : "text"; body[f] = E[f] ?? x.card?.[f] ?? ""; if (!String(body[f]).trim() && !x.card?.resume) return toast("it can't be empty", true); }
   row.querySelectorAll("button,input,textarea").forEach(b => { b.disabled = true; });
   try { const j = await api("/api/decisions", body); if (j.decisions) D.decisions = j.decisions; DEC.edit.delete(x.id); delete DEC.ed[x.id]; }
   catch (e) { toast(e.message, true); }
@@ -5593,7 +5601,7 @@ async function api(path, body) {
       body: JSON.stringify(body)} : {cache: "no-store", signal: ac.signal});
     if (r.status === 403 && !body) { location.reload(); throw new Error("locked"); }
     let j = {}; try { j = await r.json(); } catch (e) {}
-    if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
+    if (!r.ok) throw Object.assign(new Error(j.error || "HTTP " + r.status), {show: j.show || ""});
     return j;
   } finally { if (to) clearTimeout(to); }
 }
@@ -5854,6 +5862,7 @@ function dur(sec) {
   if (m < 1440) return Math.floor(m / 60) + "h" + (m % 60 ? " " + (m % 60) + "m" : "");
   return Math.floor(m / 1440) + "d " + Math.floor(m % 1440 / 60) + "h";
 }
+const ageAgo = t => { const a = age(t); return a === "now" ? "just now" : a + " ago"; };
 const age = t => t ? (now - t < 60 ? "now" : dur(now - t)) : "";
 const waiting = () => D.sessions.filter(s => s.state === "ask" || s.state === "idle");   // not busy, not waiting on its own job
 const unarchReqs = () => (D.archived || []).filter(s => s.unarchive_req);                  // archived, asking to come back
@@ -7827,6 +7836,10 @@ function toast(msg, err, ms) {
   const t = $("#toast"); t.textContent = msg; t.className = "toast" + (err ? " err" : ""); t.onclick = null;
   clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.add("hidden"), ms || 2400);
 }
+function toastShow(msg, id) {           // something is open already in session id: a tap on the message shows it there
+  toast(msg + " · tap to show it", true, 9000);
+  const t = $("#toast"); t.classList.add("act"); t.onclick = () => { t.classList.add("hidden"); openAs(id); };
+}
 function focusSlot(i) { if (wlOn() || i < 0 || i >= nslots()) return; W().focus = i; saveWs(); render(); focusInput(i); }
 function setMode(m, soon) {          // soon (a click or key): the button lights up in this frame, the view comes in the next
   if (POP && !(m === "term" || (m === "inbox" && POP.tab))) return;   // a pop-out shows its one item (a session: as terminal or chat)
@@ -8046,7 +8059,7 @@ const dl = (id, xs) => `<datalist id="${id}">${xs.map(x => `<option value="${esc
 function palette() {
   let sel = 0; const pages = pagesAll();
   overlay(`<div class="pal"><input id="pq" placeholder="Jump or command…" autocomplete="off" autofocus><div class="res" id="pres"></div></div>`, "");
-  const cmds = [["＋ New session", () => newSession()], ["Terminals", () => setMode("term")], ["Waiting for you", () => setMode("inbox")], ["Overview", () => setMode("overview")],
+  const cmds = [["＋ New session", () => newSession()], ["Reopen a conversation by its ID…", () => { newSession(); $("#nre").focus(); }], ["Terminals", () => setMode("term")], ["Waiting for you", () => setMode("inbox")], ["Overview", () => setMode("overview")],
     ["Notifications", () => drawer()], ["New tab…", () => tabMenu()], ...ws.tabs.map(t => ["Tab: " + t.name, () => { setMode("term"); switchTab(t.id); }]), ["Layout: auto-tile", () => setLayout("auto")], ["Close the focused tile", () => untile(W().focus)], ...Object.keys(LAYOUTS).map(k => [`Layout ${k.replace("x", "×")}`, () => setLayout(k)]),
     ["Toggle the session list", () => toggleRail()], ["Theme…", () => themePicker()], ["Copilot", () => copToggle(true)], ["Decisions: open as a tile", () => ptOpen("decisions", "tray")], ["Voice dictation…", () => voiceLoad().then(v => v.openDrawer())], ["Work: repos, worktrees, PRs", () => setMode("work")], ["Archived sessions", () => { railView = "arch"; if (!ws.rail) toggleRail(); renderRail(); }], ["Tiles: equal sizes", () => equalize()], ["Tiles: re-tile automatically", () => retile()], ...THEMES.map(([k, n]) => ["Theme: " + n, () => setTheme(k)]),
     ["Restart every waiting fullscreen session with full scrollback", () => { const ids = D.sessions.filter(s => s.fullscreen && s.state !== "busy").map(s => s.id); ids.length ? restart(ids) : toast("No waiting session runs fullscreen"); }], ["Unpin every panel", () => { W().slots.forEach(sl => sl.pin = null); render(true); }]];
@@ -8084,6 +8097,8 @@ function newSession(preset) {
     <div class="lbody"><div class="llist" id="llist"><div class="small" style="padding:10px">loading projects…</div></div>
       <div class="lside" id="lside"></div></div>
     <div class="lp"><div class="lpl"><span id="lpdir">~/Projects</span></div>
+      <input id="nre" placeholder="Or reopen a saved conversation: paste its ID" title="A Claude Code conversation ID, e.g. 01234567-89ab-cdef-0123-456789abcdef. It opens in its own folder, on an account with room" aria-label="Conversation ID to reopen" autocomplete="off" spellcheck="false">
+      <div class="small" id="nrs" role="status"></div>
       <div class="cmp"><textarea id="lpr" rows="3" placeholder="Prompt (optional)" title="/ for commands · ↵ start · ⇧↵ new line"></textarea></div>
       <div class="lhar" id="lhar"></div>
       <div class="lchips" id="lchips"></div>
@@ -8102,6 +8117,7 @@ function newSession(preset) {
       if (b.dataset.har) { HX.h = b.dataset.har; try { localStorage.newHarness = HX.h; } catch (x) {} drawH(); side(); }
       if (b.dataset.acc !== undefined) { HX.a[HX.h] = b.dataset.acc; try { localStorage["newAcct:" + HX.h] = b.dataset.acc; } catch (x) {} drawH(); }
       if (b.id === "ngo") start();
+      if (b.dataset.show) { closeOv(); openAs(b.dataset.show); }
     });
   const L = {sel: 0, list: [], detail: {}};
   const pick = () => L.list[L.sel];
@@ -8136,6 +8152,7 @@ function newSession(preset) {
     side();
   }
   async function side() {
+    if ($("#nre").value.trim()) return;                // a conversation has its own folder (reopen)
     const p = pick(); const dir = p ? p.dir : ($("#lq").value.trim() || "~/Projects");
     $("#lpdir").textContent = dir; cmdsFor("dir=" + encodeURIComponent(dir) + hq()).then(chips);
     if (!p) { $("#lside").innerHTML = ""; return; }
@@ -8153,7 +8170,18 @@ function newSession(preset) {
     $("#lchips").innerHTML = [`<button data-chip="continue where the last session here left off: read the git log and open PRs first">↻ pick up where it left off</button>`,
       ...xs.map(c => `<button data-chip="/${esc(c.name)} " title="${esc(c.desc)}">/${esc(c.name)}</button>`)].join("");
   }
+  // a pasted conversation ID: what it is, where it goes, or why it can't be reopened, before Start
+  async function reopen() {
+    const id = $("#nre").value.trim(), st = $("#nrs"), b = $("#ngo");
+    b.textContent = id ? "Reopen ↵" : "Start ↵"; st.className = "small"; st.textContent = "";
+    if (!id) return side();
+    let j; try { j = await api("/api/conversation?id=" + encodeURIComponent(id)); } catch (e) { j = {error: e.message}; }
+    if (!st.isConnected || $("#nre").value.trim() !== id) return;
+    if (j.error) { st.className = "small bad"; st.innerHTML = esc(j.error) + (j.show ? ` <button class="btn" data-show="${esc(j.show)}">Show it</button>` : ""); return; }
+    st.innerHTML = `${j.first ? `<b>“${esc(j.first)}”</b> · ` : ""}last active ${esc(ageAgo(j.at))}`; $("#lpdir").textContent = j.dir;
+  }
   async function start() {
+    if ($("#nre").value.trim()) return startResume();
     const b = $("#ngo"), p = pick(), dir = p ? p.dir : ($("#lq").value.trim() || "~/Projects");
     b.disabled = true; b.textContent = "starting…";
     try {
@@ -8165,6 +8193,20 @@ function newSession(preset) {
       closeOv(); toast("Started in " + dir.replace(/^~\/Projects\//, "")); pendingNew.push(j.id); if (ws.mode !== "term") setMode("term"); setTimeout(poll, 600); setTimeout(poll, 2200);
     } catch (err) { toast(err.message, true); b.disabled = false; b.textContent = "Start ↵"; }
   }
+  async function startResume() {
+    const b = $("#ngo"); b.disabled = true; b.textContent = "starting…";
+    try {
+      const body = {resume: $("#nre").value.trim(), prompt: $("#lpr").value, name: $("#nn").value, group: $("#ng").value, tags: $("#nt").value, tmux: $("#nx").value};
+      if (HX.h === "claude" && HX.a.claude) body.account = HX.a.claude;
+      const j = await api("/api/new", body);
+      closeOv(); toast("Reopened in " + j.dir); pendingNew.push(j.id); if (ws.mode !== "term") setMode("term"); setTimeout(poll, 600); setTimeout(poll, 2200);
+    } catch (err) {
+      if (err.show) { closeOv(); return toastShow(err.message, err.show); }
+      toast(err.message, true, 6000); b.disabled = false; b.textContent = "Reopen ↵";
+    }
+  }
+  $("#nre").addEventListener("input", reopen);
+  $("#nre").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); start(); } });
   $("#lq").addEventListener("input", () => { L.sel = 0; drawL(); });
   $("#lq").addEventListener("keydown", e => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); L.sel = Math.max(0, Math.min(L.list.length - 1, L.sel + (e.key === "ArrowDown" ? 1 : -1))); drawL(); }
