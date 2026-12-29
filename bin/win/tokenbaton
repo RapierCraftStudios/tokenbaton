@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# What baton types into a pane on Windows: the native launcher, started from Git Bash. Without these two, Git Bash would
+# rewrite a prompt that starts with "/" ("/work-on 12") into a Windows path.
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+exec "${BATON_PYTHON:-python}" -X utf8 "$(cygpath -m "$(dirname "$(readlink -f "$0")")/../tokenbaton_win.py")" "$@"
