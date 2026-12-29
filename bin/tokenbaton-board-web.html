@@ -8067,6 +8067,7 @@ function palette() {
 // new session: pick a project (fuzzy, ranked by what you're working on), write the prompt (with / completion), go
 let PROJ = null;
 function newSession(preset) {
+  if (typeof preset !== "string") preset = "";       // the New button hands over its click
   overlay(`<div class="launch">
     <div class="lh" title="claude-go in a new tmux window · opens as a tile · tokenbaton picks the account"><b>new session</b></div>
     <div class="lq"><span>project ›</span><input id="lq" placeholder="Search projects" title="↑↓ pick project · Tab to prompt · Esc cancel" autocomplete="off" spellcheck="false" autofocus></div>
