@@ -4,7 +4,7 @@
 #   $TOKENBATON_HOME/panes/<pane number>: <state> <since epoch> <session id> <tmux socket>
 # States: busy (working), idle (finished its turn: your move), ask (waiting on
 # a permission prompt or a question).
-#   tokenbaton-hook <Stop|Notification|UserPromptSubmit|PreToolUse|PostToolUse|SessionEnd|PeerPrompt>
+#   tokenbaton-hook <Stop|Notification|UserPromptSubmit|PreToolUse|PostToolUse|SessionEnd|PeerPrompt|PeerNote>
 [[ -n "${TMUX_PANE:-}" ]] || { cat >/dev/null; exit 0; }
 dir="${TOKENBATON_HOME:-$HOME/.tokenbaton}/panes"
 TMUX="${TMUX:-${BATON_TMUX:-}}"          # Windows: bin/panehost.py in place of tmux
@@ -14,11 +14,16 @@ in="$(cat)"
 # pane (named with the tmux server's pid), and only then tokenbaton-peergate judges each call. It failing refuses (2).
 IFS=, read -r _ srv _ <<< "${TMUX:-}"
 mark="${dir%/panes}/peer-turn/${TMUX_PANE#%}.${srv:-0}"
+# A message that waits for this session while it works: baton's note about it goes out with a tool's result, once (bin/peermsg.py)
+note="${dir%/panes}/peer-note/${TMUX_PANE#%}.${srv:-0}"
+tell() { if [[ -e "$note" && "$in" != *'"agent_id"'* ]] && mv "$note" "$note.$$" 2>/dev/null; then cat "$note.$$"; rm -f "$note.$$"; fi; }
 gate() { [[ ! -e "$mark" ]] || printf '%s' "$in" | TOKENBATON_HOME="${dir%/panes}" python3 -I "$(dirname "$(readlink -f "$0")")/tokenbaton-peergate" "$1"; }
 case "$1" in
   PreToolUse) gate pre || { echo "baton couldn't check this call, and another session's message started this turn" >&2; exit 2; }; exit 0 ;;
   PeerPrompt) gate prompt; exit 0 ;;           # Codex: its pane state is read from its own files
+  PeerNote) tell; exit 0 ;;                    # Codex, after a tool
   UserPromptSubmit) gate prompt ;;
+  PostToolUse) tell ;;
 esac
 case "$1" in
   Stop) st=idle ;;

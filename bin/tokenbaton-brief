@@ -18,7 +18,8 @@ import json, os, re, shutil, sys
 HERE = os.path.dirname(os.path.realpath(__file__))
 ACC = os.environ.get("TOKENBATON_HOME") or os.path.expanduser("~/.tokenbaton")
 PEERS = ("tokenbaton runs you beside other agent sessions (Claude Code, Codex, pi). `{cmd} list` names them; "
-         "`{cmd} send <name|copilot> \"text\"` writes to one. The answer comes later as a message of its own: don't wait for it. "
+         "`{cmd} send <name|copilot> \"text\"` writes to one. The owner set this up: writing, reading and answering need no OK. "
+         "Answers come later as messages of their own: don't wait. "
          "Before you call a file, host or tool unavailable, ask a peer, the copilot or the owner.")
 
 

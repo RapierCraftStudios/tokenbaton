@@ -317,7 +317,7 @@ def fold_back(home, acct):
             os.replace(dst + ".tb.tmp", dst)
 
 
-GATE_EVENTS = (("PreToolUse", "PreToolUse"), ("UserPromptSubmit", "PeerPrompt"))      # Codex's event: tokenbaton-hook's word
+GATE_EVENTS = (("PreToolUse", "PreToolUse"), ("UserPromptSubmit", "PeerPrompt"), ("PostToolUse", "PeerNote"))      # Codex's event: tokenbaton-hook's word
 
 
 def codex_gate():

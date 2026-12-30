@@ -112,6 +112,17 @@ for ev in ("UserPromptSubmit", "PeerPrompt"):
     check(f"{ev}: anything without the delivery's token lifts it", not os.path.exists(mark))
 hook("PeerPrompt", {"prompt": "x"})
 check("PeerPrompt writes no pane state (Codex has its own)", not os.path.exists(os.path.join(T, "panes", "6")) or open(os.path.join(T, "panes", "6")).read().startswith("busy"))
+# "a message waits" (bin/peermsg.py note): out with a tool's result, once, and only to the conversation itself
+note, said = os.path.join(T, "peer-note", "6.4242"), json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "a message waits"}})
+os.makedirs(os.path.dirname(note))
+for ev in ("PostToolUse", "PeerNote"):
+    open(note, "w").write(said)
+    check(f"{ev}: a subagent's tool, another pane and another tmux server don't get the note", not hook(ev, {"tool_name": "Bash", "agent_id": "a1"}).stdout
+          and not hook(ev, {"tool_name": "Bash"}, pane="%7").stdout and not hook(ev, {"tool_name": "Bash"}, srv="999").stdout and os.path.exists(note))
+    r = hook(ev, {"tool_name": "Bash"})
+    check(f"{ev}: the session's next tool result carries it", r.returncode == 0 and r.stdout == said, r)
+    check(f"{ev}: …once, and nothing is left", not hook(ev, {"tool_name": "Bash"}).stdout and os.listdir(os.path.dirname(note)) == [])
+check("…and it sets no mark: baton wrote it, not a peer", not os.path.exists(mark))
 check("refusals are logged without the command", all(set(json.loads(l)) == {"t", "pane", "tool", "why"} for l in open(os.path.join(T, "peer-turn", "refused.jsonl"))))
 shutil.rmtree(T)
 print("all passed" if not fails else f"{fails} failed")

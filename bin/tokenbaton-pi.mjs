@@ -12,7 +12,7 @@
 //    set at each run, so a resumed session has it too. Not --append-system-prompt: that hides the user's APPEND_SYSTEM.md.
 // Nothing is sent anywhere; the state file holds no prompt text beyond the question asked.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,17 @@ const PEERGATE = fileURLToPath(new URL("./tokenbaton-peergate", import.meta.url)
 export function peerMark(env) {
   const pane = (env.TMUX_PANE || "").match(/^%(\d+)$/), srv = (env.TMUX || "").split(",")[1];
   return pane && /^\d+$/.test(srv || "") ? join(env.TOKENBATON_HOME || join(homedir(), ".tokenbaton"), "peer-turn", `${pane[1]}.${srv}`) : "";
+}
+
+// baton's note that a message waits, once (bin/peermsg.py note): it goes out with a tool's result
+export function peerNote(env) {
+  const f = peerMark(env).replace(/peer-turn(?=\/[^/]+$)/, "peer-note");
+  if (!f || !existsSync(f)) return "";
+  const mine = `${f}.${process.pid}`;
+  try {
+    renameSync(f, mine);
+    return String(JSON.parse(readFileSync(mine, "utf8")).hookSpecificOutput.additionalContext || "");
+  } catch { return ""; } finally { rmSync(mine, { force: true }); }
 }
 
 const YES = "Yes, run it";
@@ -156,6 +167,10 @@ export default function (pi) {
   }
 
   pi.on("tool_call", async (event, ctx) => gate(event.toolName, event.input, ctx));
+  pi.on("tool_result", async event => {
+    const text = peerNote(process.env);
+    return text ? { content: [...(event.content || []), { type: "text", text }] } : undefined;
+  });
 
   if (process.env.TOKENBATON_PI_SELFTEST === "1") {   // tests only: ask as the gate would, without a model call
     pi.registerCommand("tokenbaton-selftest", {

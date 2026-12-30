@@ -551,6 +551,11 @@ A session writes to another, whichever of Claude Code, Codex and pi each runs, w
   hands the same `%id` to another session, a waiting message follows the conversation to its new pane or goes back.
 - **Delivery**: only to an idle session with an empty input box, 20 s after you last touched it, after your own held sends. It
   never clears the box. A copilot gets it as a wake event. Undelivered after 12 h, it goes back with one notice.
+- **While it can't go in**: a session that is working is told once, with its next tool result, that a message waits and from whom;
+  one that waits on its own background job is told at its prompt after 10 s. That note is baton's own words, never the peer's, so it
+  puts no limits on the turn. The session reads the message with `inbox` (its turn is then a peer's turn, below), or leaves it for
+  when it is idle. The sender is told what its reader is doing. A Codex or pi session started before baton had this gets no note
+  while it works until it is restarted; its messages wait for the end of the turn as before.
 - **A turn a peer started** can't push, merge, deploy or touch secrets: a pre-command hook (`bin/tokenbaton-peergate`) refuses the
   commands it knows, in bypass mode too, until you write there. A session
   started before this, or outside baton, takes no messages, busy or idle: its sender is told to ask you, and Restart in its tile's
@@ -564,7 +569,8 @@ A session writes to another, whichever of Claude Code, Codex and pi each runs, w
 
 Every session runs as your Unix user, so one that sets out to cheat can type into another's pane with tmux itself: this stops
 mistakes and careless agents, not a hostile one. Tests: `tests/peer-messages.py`, `tests/peergate.py`, `tests/msgs/e2e.sh` (the view, on
-the test runner), and with the real programs `tests/peer-messages-live.py` and `tests/peergate-live.py`.
+the test runner), and with the real programs `tests/peer-messages-live.py` and `tests/peergate-live.py`; `tests/peer-messages-measure.py` times
+delivery with the real programs: idle, busy, waiting on a job, text in the box, and next to Claude Code's own `SendMessage`.
 
 ## What a session is told at its start
 
