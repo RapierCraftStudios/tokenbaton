@@ -4144,7 +4144,39 @@ def new_session(req, made=False):
     meta_server_check()                             # a new tmux server: what its pane ids meant before goes first
     meta_update(pid, label=name or None, auto=False if name else None,
                 group=str(req.get("group") or "").strip()[:24] or None, tags=tags or None)
+    why = ended_at_once(pid, hn)
+    if why is not None:
+        board.tmux("kill-window", "-t", pid)
+        raise ValueError(f"{harness.get(hn).label} ended at once{': ' + why if why else ', without a word'}")
     return pid
+
+
+START_WAIT = 12                        # s a new window gets until its program must be there; a slow one is believed
+
+
+def ended_at_once(pid, hn):
+    """what the window says when the program typed into it has ended already; None: it runs (or is still on its way). Without
+    this a card said "started" although the program had refused to start"""
+    root = board.tmux("display-message", "-p", "-t", pid, "#{pane_pid}").strip()
+    if not root.isdigit():
+        return None
+    t0, began, bare, agent = time.time(), False, 0, 0
+    while time.time() - t0 < START_WAIT:
+        now = time.time()
+        if harness.find_proc(root, only=hn)[0]:
+            agent, bare = agent or now, 0
+            if now - agent > 1.5:                   # a bad option or setting ends it within its first moments
+                return None
+        elif pane_bare(pid):
+            bare = bare or now
+            if now - bare > (0.6 if began or agent else 4):
+                txt = [l.rstrip() for l in board.tmux("capture-pane", "-p", "-J", "-t", pid).splitlines() if l.strip()]
+                said = [l for l in txt if not re.search(r"[$#] ?$|^MINGW|[$#] .*tokenbaton|^\s*(~|/[a-z])(/\S*)?$", l)][-3:]
+                return mask(" / ".join(s.strip() for s in said))[-300:]
+        else:
+            began, bare, agent = True, 0, 0
+        time.sleep(0.15)
+    return None
 
 
 _pool_of = {}                          # account id -> (pool, when looked)

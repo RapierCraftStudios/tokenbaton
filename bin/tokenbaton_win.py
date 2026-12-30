@@ -10,7 +10,7 @@ The launcher starts claude.exe itself, so it knows its pid and session record di
   tokenbaton exec [claude args...]      (tokenbaton-exec)
   tokenbaton install-shims [DIR]        (default ~/.local/bin)
 
-baton is bin/board_win.py (tokenbaton board). Not here: the codex/pi harnesses.
+baton is bin/board_win.py (tokenbaton board). Codex runs here too (cmd_codex). Not here: the pi harness.
 """
 import ctypes
 import datetime
@@ -724,6 +724,72 @@ def cmd_exec(args):
     return wait_quietly(subprocess.Popen(claude_cmd() + args, env=env))
 
 
+def load_bin(name):
+    """one of the programs in bin/ as a module"""
+    l = importlib.machinery.SourceFileLoader(name.replace("-", "_"), os.path.join(os.path.dirname(os.path.realpath(__file__)), name))
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l))
+    l.exec_module(m)
+    return m
+
+
+def codex_exe():
+    """Codex's own program. npm puts a .cmd in front of it: cmd.exe would cut a prompt at its first line break, and the
+    process has to be called codex for baton to know it"""
+    p = shutil.which(os.environ.get("TOKENBATON_CODEX_BIN") or "codex")
+    if not p or p.lower().endswith(".exe"):
+        return p
+    pkg = os.path.join(os.path.dirname(os.path.realpath(p)), "node_modules", "@openai", "codex")
+    for pat in ("node_modules/@openai/codex-win32-*/vendor/*/bin/codex.exe", "node_modules/@openai/codex-win32-*/vendor/*/codex/codex.exe",
+                "vendor/*/bin/codex.exe", "vendor/*/codex/codex.exe"):
+        for f in sorted(glob.glob(os.path.join(glob.escape(pkg), pat))):
+            return f
+    return None
+
+
+def cmd_codex(which, rest):
+    """tokenbaton codex[:N] [--model M] [--resume ID] [prompt...]: Codex in this terminal, on that account or the best one
+    with room, in its bypass mode, as bin/tokenbaton-agent does elsewhere. Two things differ on Windows. It runs on the
+    account's own home, not on one of links: SQLite would keep its journal beside the link, and a second Codex could then
+    damage the shared databases. And it gets no hook or brief of baton's: they are about messages between sessions, which
+    don't exist here."""
+    agent = load_bin("tokenbaton-agent")
+    H, words, model, resume, i = agent.H, [], None, None, 0
+    while i < len(rest):
+        if rest[i] in ("--model", "-m") and i + 1 < len(rest):
+            model = rest[i + 1]; i += 2
+        elif rest[i] in ("--resume", "-r") and i + 1 < len(rest):
+            resume = rest[i + 1]; i += 2
+        else:
+            words.append(rest[i]); i += 1
+    exe = codex_exe()
+    if not exe:
+        say("tokenbaton: Codex is not installed here (npm install -g @openai/codex)")
+        return 127
+    if ":" in which:
+        acct = H.account(which)
+    else:
+        best = H.ranked("codex")
+        acct = best[0] if best else H.account("codex:1")
+        if not best and acct and acct.logged_in:
+            say("tokenbaton: no Codex account has room; starting on codex:1")
+    if not acct or not acct.logged_in:
+        say("tokenbaton: %s is not logged in: run  codex login" % (acct.id if acct else which))
+        return 1
+    say("tokenbaton: %s, bypass mode: no approvals, no sandbox" % acct.id)
+    prompt = " ".join(words).strip()
+    argv = [exe, *(["resume", resume] if resume else []), *agent.CODEX_FLAGS, *(["-m", model] if model else []), *([prompt] if prompt else [])]
+    if len(subprocess.list2cmdline(argv)) > 32000:
+        say("tokenbaton: the prompt is too long for a Windows command line (about 32,000 characters at most)")
+        return 1
+    env, pkg = dict(os.environ, CODEX_HOME=acct.home), exe.replace("\\", "/").split("/node_modules/@openai/codex/")[0]
+    if pkg != exe.replace("\\", "/"):                                     # what npm's starter tells it
+        env.update(CODEX_MANAGED_BY_NPM="1", CODEX_MANAGED_PACKAGE_ROOT=os.path.join(pkg, "node_modules", "@openai", "codex"))
+        tools = os.path.join(os.path.dirname(os.path.dirname(exe)), "codex-path")
+        if os.path.isdir(tools):
+            env["PATH"] = tools + os.pathsep + env.get("PATH", "")
+    return wait_quietly(subprocess.Popen(argv, env=env))
+
+
 def cmd_timer(acc, cmd):
     """What the scheduled task runs, under pythonw: the command with no window, its output in the log."""
     with open(os.path.join(acc, "timer.json"), encoding="utf-8") as f:
@@ -755,7 +821,9 @@ def main(args):
     if cmd == "board":
         import board_win
         return board_win.main(rest)
-    if cmd in ("codex", "pi", "rewatch") or cmd.startswith(("codex:", "pi:")) or "--harness" in args[:2]:
+    if cmd == "codex" or cmd.startswith("codex:"):
+        return cmd_codex(cmd, rest)
+    if cmd in ("pi", "rewatch") or cmd.startswith("pi:") or "--harness" in args[:2]:
         say("tokenbaton: '%s' isn't available on native Windows; use WSL for it" % cmd)
         return 2
     if cmd in ("status", "keepalive", "prime", "login"):

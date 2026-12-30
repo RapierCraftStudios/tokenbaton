@@ -46,7 +46,7 @@ differences:
 - `keepalive --install` and `prime --install` make a scheduled task instead of a systemd timer.
 - Windows can't ask Claude to stop politely, so a switch ends the process. As everywhere, that only happens when no
   turn is running; text typed but not sent is lost.
-- The Codex and pi harnesses aren't available; use WSL for those.
+- Codex runs (`tokenbaton codex`, and from baton), always on the account's own `~/.codex`; pi doesn't, use WSL for it.
 
 **baton on Windows** needs [Git for Windows](https://git-scm.com/download/win) (its bash is the panes' shell) and pywinpty
 (`py -3 -m pip install pywinpty`), no tmux and no WSL:

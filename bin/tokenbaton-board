@@ -569,6 +569,29 @@ def agent_of(ppid, _cache={}):
     return hit
 
 
+def codex_rollout_of(cpid, home, last=None):
+    """Windows: the rollout this codex has open. Only files written since it started can be it, newest first; one it was started
+    to resume lies under its older day"""
+    import glob, winproc
+    since, base = winproc.created(cpid) - 5, os.path.join(glob.escape(home), "sessions")
+    days = {time.strftime("%Y/%m/%d", time.localtime(t)) for t in (since, since - 86400, time.time(), time.time() + 86400)}
+    fs = [f for d in days for f in glob.glob(f"{base}/{d}/rollout-*.jsonl")]
+    a = winproc.argv(cpid)
+    if "resume" in a[1:2]:
+        fs += glob.glob(f"{base}/*/*/*/rollout-*-{glob.escape(a[2])}.jsonl") if len(a) > 2 else []
+    if last and os.path.exists(last):
+        fs.append(last)
+    def when(f):
+        try:
+            return os.path.getmtime(f)
+        except OSError:
+            return 0
+    for f in sorted({f.replace("\\", "/") for f in fs}, key=when, reverse=True)[:40]:
+        if when(f) >= since and cpid in winproc.holders(f):
+            return f
+    return last
+
+
 def codex_proc_info(cpid, now=None):
     """{"path": the rollout this codex has open, "home": its CODEX_HOME}: the fds are looked at again every 10 s (a
        /new or /resume inside Codex switches rollouts)"""
@@ -577,6 +600,11 @@ def codex_proc_info(cpid, now=None):
     if c and now - c["t"] < 10:
         return c
     path, home = (c or {}).get("path"), (c or {}).get("home")
+    if sys.platform == "win32":                # no /proc/<pid>/fd to look into: asked the other way round, who holds the file
+        import winproc
+        home = home or winproc.environ(int(cpid)).get("CODEX_HOME") or os.path.expanduser("~/.codex")
+        home = home.replace("\\", "/")
+        path = codex_rollout_of(int(cpid), home, path)
     try:
         best = None
         for fd in os.listdir(f"/proc/{cpid}/fd"):

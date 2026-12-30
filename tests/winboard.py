@@ -737,13 +737,59 @@ def test_board():
         subprocess.run([sys.executable, os.path.join(BIN, "panehost.py"), "-L", "t2", "kill-server"], env=env, capture_output=True)
 
 
+CODEX = r'''using System; using System.IO; using System.Text; using System.Threading;
+class P { static int Main(string[] a) { var home = Environment.GetEnvironmentVariable("CODEX_HOME"); Console.OutputEncoding = new UTF8Encoding(false);
+  if (Array.IndexOf(a, "-m") >= 0) { Console.WriteLine("error: model 'nope' is not supported here"); return 1; }
+  var o = Environment.GetEnvironmentVariable("FAKE_CODEX_OUT"); File.WriteAllText(o, a[a.Length - 1], new UTF8Encoding(false)); File.WriteAllText(o + ".home", home);
+  var d = Path.Combine(home, "sessions", DateTime.Now.ToString("yyyy"), DateTime.Now.ToString("MM"), DateTime.Now.ToString("dd")); Directory.CreateDirectory(d);
+  using (var f = new StreamWriter(new FileStream(Path.Combine(d, "rollout-x-00000003-aaaa-7000-8000-00000000000c.jsonl"), FileMode.Create, FileAccess.Write, FileShare.ReadWrite))) { f.WriteLine("{\"type\":\"session_meta\",\"payload\":{\"id\":\"00000003-aaaa-7000-8000-00000000000c\"}}"); f.Flush(); Console.WriteLine("  >_ OpenAI Codex"); Thread.Sleep(300000); } return 0; } }'''
+
+
+def test_codex():
+    """Codex from the board: the whole prompt arrives, the board knows its conversation, and a program that ends at once is said to
+    have ended, with its own words, instead of "started" """
+    home, d = os.path.join(TMP, "codex home"), os.path.join(TMP, "codex home", "Projects", "app"); os.makedirs(d); ch = os.path.join(home, ".codex"); os.makedirs(ch)
+    with open(os.path.join(ch, "auth.json"), "w") as f:            # a login only by its shape
+        json.dump({"tokens": {"account_id": "test", "refresh_token": "none", "access_token": "none", "id_token": ""}}, f)
+    csc = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    if not os.path.isfile(csc):
+        return print("not run: codex (no C# compiler for the stand-in)")
+    x = os.path.join(TMP, "codex exe"); os.makedirs(x)
+    with open(os.path.join(x, "c.cs"), "w", encoding="utf-8") as f:
+        f.write(CODEX)
+    c = subprocess.run([csc, "/nologo", "/out:" + os.path.join(x, "codex.exe"), os.path.join(x, "c.cs")], capture_output=True, text=True)
+    ok("the stand-in", c.returncode == 0, c.stdout)
+    out = os.path.join(TMP, "codex-args.json")
+    b = Board("t6", USERPROFILE=home, HOME=home, TOKENBATON_TEST_LAUNCH="", PATH=x + os.pathsep + os.environ["PATH"], FAKE_CODEX_OUT=out)
+    p = "first line, \"double\" and 'single'\n\n- $HOME `x` 100 %\nlast: äöü"
+    try:
+        ok("board for Codex", b.start(), b.said()[-500:])
+        r = b.api("/api/new", {"dir": d, "name": "codex one", "harness": "codex", "prompt": p})
+        ok("Codex starts", r.get("ok") and r.get("harness") == "codex", r)
+        with open(out, encoding="utf-8", newline="") as f, open(out + ".home") as g:
+            got, at = f.read(), g.read()
+        eq("its prompt, every line of it", got, p)
+        ok("on the account's own home, not on links", os.path.normcase(os.path.normpath(at)) == os.path.normcase(ch), at)
+        ok("it is in the list", until(lambda: [s for s in b.api("/api/sessions")["sessions"] if s["id"] == r["id"] and s["harness"] == "codex"], 15), b.api("/api/sessions"))
+        t0 = time.time(); q = b.api("/api/new", {"dir": d, "name": "codex two", "harness": "codex", "model": "nope", "prompt": "x"})
+        ok("one that ends at once isn't called started, and says why", not q.get("ok") and "ended at once" in str(q.get("error")) and "'nope' is not supported" in str(q.get("error")), q)
+        ok("…soon", time.time() - t0 < 12, time.time() - t0)
+        ok("…and leaves no empty window", len(b.api("/api/sessions")["sessions"]) == 1 and not b.screen("%2"), b.screen("%2"))
+        code = f"import importlib.machinery as m, importlib.util as u, sys; sys.path.insert(0, r'{BIN}'); l = m.SourceFileLoader('b', r'{os.path.join(BIN, 'tokenbaton-board')}'); b = u.module_from_spec(u.spec_from_loader('b', l)); l.exec_module(b); import winproc; c = [p for p in winproc.snapshot(True)[0] if winproc.name(p) == 'codex' and winproc.environ(p).get('FAKE_CODEX_OUT') == r'{out}']; print(b.codex_proc_info(str(c[0]))['path'])"
+        got = subprocess.run([sys.executable, "-X", "utf8", "-c", code], capture_output=True, text=True, encoding="utf-8")
+        ok("its conversation is known", "00000003-aaaa-7000-8000-00000000000c.jsonl" in got.stdout, got.stdout + got.stderr[-400:])
+        ok("no errors in the board's log", "Traceback" not in b.said(), b.said()[-700:])
+    finally:
+        b.end()
+
+
 if __name__ == "__main__":
     if sys.platform != "win32":
         sys.exit("Windows only")
     sys.stdout.reconfigure(encoding="utf-8")
     t0 = time.time()
     stand_in()                                                        # two of them use it
-    tests = [test_vt, test_keys, test_proc, test_stop, test_panes, test_move, test_board, test_resume, test_limit, test_exit]
+    tests = [test_vt, test_keys, test_proc, test_stop, test_panes, test_move, test_board, test_resume, test_limit, test_exit, test_codex]
     tests = [t for t in tests if not sys.argv[1:] or t.__name__[5:] in sys.argv[1:]]
     try:
         with ThreadPoolExecutor(len(tests)) as ex:                   # they share nothing

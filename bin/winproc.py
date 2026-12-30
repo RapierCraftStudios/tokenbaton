@@ -230,5 +230,35 @@ def cwd(pid):
     return s.rstrip("\\") + ("\\" if len(s) == 3 else "") if s else ""
 
 
+class _UNIQUE(ctypes.Structure):
+    _fields_ = [("pid", w.DWORD), ("start", w.FILETIME)]
+
+
+class _RMINFO(ctypes.Structure):
+    _fields_ = [("p", _UNIQUE), ("app", w.WCHAR * 256), ("service", w.WCHAR * 64), ("type", ctypes.c_int), ("status", w.ULONG),
+                ("session", w.DWORD), ("restartable", w.BOOL)]
+
+
+def holders(path):
+    """the processes that have this file open, as Windows' Restart Manager knows them; empty when it can't say"""
+    try:
+        rm = ctypes.WinDLL("rstrtmgr")
+        ses, key = w.DWORD(), ctypes.create_unicode_buffer(33)
+        if rm.RmStartSession(ctypes.byref(ses), 0, key):
+            return set()
+        try:
+            f = (w.LPCWSTR * 1)(path.replace("/", "\\"))
+            if rm.RmRegisterResources(ses, 1, f, 0, None, 0, None):
+                return set()
+            need, n, why, arr = w.UINT(), w.UINT(16), w.DWORD(), (_RMINFO * 16)()
+            if rm.RmGetList(ses, ctypes.byref(need), ctypes.byref(n), arr, ctypes.byref(why)):
+                return set()
+            return {arr[i].p.pid for i in range(n.value)}
+        finally:
+            rm.RmEndSession(ses)
+    except OSError:
+        return set()
+
+
 def boot():
     return time.time() - k32.GetTickCount64() / 1000
