@@ -774,7 +774,8 @@ def test_codex():
         t0 = time.time(); q = b.api("/api/new", {"dir": d, "name": "codex two", "harness": "codex", "model": "nope", "prompt": "x"})
         ok("one that ends at once isn't called started, and says why", not q.get("ok") and "ended at once" in str(q.get("error")) and "'nope' is not supported" in str(q.get("error")), q)
         ok("…soon", time.time() - t0 < 12, time.time() - t0)
-        ok("…and leaves no empty window", len(b.api("/api/sessions")["sessions"]) == 1 and not b.screen("%2"), b.screen("%2"))
+        ok("…and leaves no empty window", not b.screen("%2"), b.screen("%2"))
+        ok("…nor a session in the list, from the next scan on", until(lambda: [s["id"] for s in b.api("/api/sessions")["sessions"]] == [r["id"]], 5), [(s["id"], s["state"]) for s in b.api("/api/sessions")["sessions"]])
         code = f"import importlib.machinery as m, importlib.util as u, sys; sys.path.insert(0, r'{BIN}'); l = m.SourceFileLoader('b', r'{os.path.join(BIN, 'tokenbaton-board')}'); b = u.module_from_spec(u.spec_from_loader('b', l)); l.exec_module(b); import winproc; c = [p for p in winproc.snapshot(True)[0] if winproc.name(p) == 'codex' and winproc.environ(p).get('FAKE_CODEX_OUT') == r'{out}']; print(b.codex_proc_info(str(c[0]))['path'])"
         got = subprocess.run([sys.executable, "-X", "utf8", "-c", code], capture_output=True, text=True, encoding="utf-8")
         ok("its conversation is known", "00000003-aaaa-7000-8000-00000000000c.jsonl" in got.stdout, got.stdout + got.stderr[-400:])
