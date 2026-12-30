@@ -2,6 +2,7 @@
 """Two test batons on this machine, one the hub and one the linked machine (tests/machines/e2e.sh starts them).
    e2e.py link    tokenbaton join, the code, the link, see and type, prompts, scrollback, who may (session, copilot card, other device)
    e2e.py echo    how long a typed key takes to show, through the hub and on the machine's own baton
+   e2e.py logins  a login that ends soon on the machine: the hub warns, with its name
    e2e.py off     the machine's baton is stopped: offline, a held reply, one taken back    e2e.py back   it is up again
    e2e.py leave   only see, then tokenbaton leave
 Environment: HUB, HUB_HOME, FAR, FAR_HOME, FAR_TMUX, FAR_PANE, CTL and OUT (the stand-in Claude's), PEER, TOKENBATON_OWNER_SOCK"""
@@ -204,6 +205,28 @@ def echo():
     check("typing through the hub feels direct", b[len(b) // 2] < 250 and b[-1] < 1500, b)
 
 
+def profile(ends_in):
+    d = os.path.join(E["FAR_LOGINS"], ".claude-2")
+    os.makedirs(d, exist_ok=True)
+    now = time.time()
+    with open(os.path.join(d, ".claude.json"), "w") as f:
+        json.dump({"oauthAccount": {"emailAddress": "test@example.com"}}, f)
+    with open(os.path.join(d, ".credentials.json"), "w") as f:
+        json.dump({"claudeAiOauth": {"accessToken": "SECRET-A", "refreshToken": "SECRET-R", "refreshTokenExpiresAt": int((now + ends_in) * 1000)}}, f)
+
+
+def notices():
+    return [w["text"] for w in req("/api/copilot/auto")[1].get("wakes", []) if w.get("notice") and "login" in w.get("text", "")]
+
+
+def logins():
+    t = until(notices, 20)
+    check("a login that ends soon on the machine: the hub warns once, with the machine's name", len(t) == 1 and "account 2 on desk (test@example.com): login ends in 1d" in t[0]
+          and "extends it on desk" in t[0], t)
+    said = "".join(open(os.path.join(p, f), errors="replace").read() for p, _, fs in os.walk(E["HUB_HOME"]) for f in fs if f.endswith((".json", ".jsonl", ".log")))
+    check("...and nothing of the login itself is on the hub", "SECRET-" not in said and "account 2 on desk" in said)
+
+
 def off():
     i = json.load(open(STATE))["id"]
     x = until(lambda: (lambda s: s and s["state"] == "off" and s)(ses()), 45)
@@ -229,6 +252,8 @@ def back():
     check("the held reply arrives", until(lambda: "SUBMIT for later" in out(), 30), out())
     time.sleep(3)
     check("...once, and the cancelled one never", out().count("SUBMIT for later") == 1 and "SUBMIT not this" not in out(), out())
+    f = os.path.join(E["HUB_HOME"], "baton-login-warned.json")
+    check("signed in again there: the hub's warning is over, with no new notice", until(lambda: json.load(open(f)) == {}, 20) and len(notices()) == 1, (open(f).read(), notices()))
     check("nothing stays held", until(lambda: ses()["sendq"] == []), ses())
 
 
@@ -252,5 +277,5 @@ def leave():
     check("its session leaves the hub", until(lambda: ses() is None and not req("/api/sessions")[1].get("machines"), 25), req("/api/machines"))
 
 
-{"link": link, "echo": echo, "off": off, "back": back, "leave": leave}[sys.argv[1]]()
+{"link": link, "echo": echo, "logins": logins, "renew": lambda: profile(30 * 86400), "soon": lambda: profile(40 * 3600), "off": off, "back": back, "leave": leave}[sys.argv[1]]()
 sys.exit(1 if fails else 0)

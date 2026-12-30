@@ -41,7 +41,8 @@ def refused(fn, *a, **k):
 kept = {"machines": [{"id": KID, "name": "desk", "os": "Linux", "node": "n1", "t": 0}], "waiting": []}
 keep = lambda r: {"ok": True, **kept} if r["op"] == "machines" else {"ok": any(True for _ in kept["machines"])}
 F = os.path.join(TMP, "hub.json")
-hub = M.Links(F, keep, viewed=lambda: True)
+warned = []
+hub = M.Links(F, keep, viewed=lambda: True, warn=lambda: warned.append(1))
 hub.listing()
 
 # ── the linked machine, with a stand-in for its baton ──
@@ -49,6 +50,9 @@ did, sizes, slow = [], [], threading.Event()
 ses = [{"id": "%12", "loc": "main:1.0", "title": "Shader", "state": "ask", "options": [["1", "Yes"], ["2", "No"]], "paras": [["text", "Run it?"]],
         "cwd": "~/game", "sendq": [], "tags": [], "group": "Game", "draft": "", "label": "", "secret": "not for the hub"},
        {"id": "%13", "loc": "main:2.0", "title": "Old", "state": "idle", "archived": True, "paras": []}]
+
+
+logins = None
 
 
 def do(what, pid, a):
@@ -68,6 +72,7 @@ class Here:
     capture = lambda s, ids: {i: {"w": 80, "h": 24, "cx": 1, "cy": 2, "hs": 0, "alt": False, "mouse": False, "text": f"screen {i}"} for i in ids}
     fit = lambda s, tok, z: sizes.append(z)
     viewed = lambda s: None
+    logins = lambda s: logins
     do = staticmethod(do)
 
 
@@ -142,6 +147,17 @@ ses[0]["state"] = "ask"
 e = until(lambda: [x for x in hub.news(0) if x["to"] == "ask"])
 check("it needs you: the page is told", e and e[0]["id"] == ID and e[0]["from"] == "busy", hub.news(0))
 
+# ── its account logins ──
+now, DAY = time.time(), 86400
+check("until the machine has looked at its logins, the hub hears nothing", hub.logins(now, 3 * DAY) == [] and not warned)
+logins = [{"n": 1, "email": "a@example.com", "ends": now + 20 * DAY, "state": "ok"}, {"n": 2, "email": "b@example.com", "ends": now + 2 * DAY, "state": "ending"},
+          {"n": 3, "email": "c@example.com", "ends": None, "state": "none"}]
+L = until(lambda: hub.logins(now, 3 * DAY))
+check("then its logins are on the hub, with its name", [(r["n"], r["state"], r["machine"], r["mid"], r["as_of"]) for r in L] == [(1, "ok", "desk", MID, None), (2, "ending", "desk", MID, None), (3, "none", "desk", MID, None)], L)
+check("...and the hub looks at once, one time", until(lambda: warned) and len(warned) == 1, warned)
+time.sleep(1.3)
+check("the same logins aren't sent again", len(warned) == 1, warned)
+
 # ── offline ──
 b.shutdown(socket.SHUT_RDWR)
 check("the link drops: its session is offline, kept, with no choices to press", until(lambda: MID not in hub.conns) and hub.items()[0]["state"] == "off" and hub.items()[0]["options"] == [])
@@ -150,7 +166,10 @@ check("a reply is held", r["queued"]["why"] == "desk is offline" and hub.items()
 check("a key press is not", "offline" in refused(hub.call, ID, "key", key="1"))
 r2 = hub.send(ID, "never mind")
 check("a held reply can be taken back", hub.cancel(ID, r2["queued"]["q"]) == "never mind" and len(hub.items()[0]["sendq"]) == 1)
+hub.save()
 again = M.Links(F, keep)
+L = again.logins(now + 19 * DAY, 3 * DAY)
+check("offline, and after a restart of the hub: judged by the end dates, and says how old they are", [r["state"] for r in L] == ["ending", "dead", "none"] and all(r["as_of"] for r in L), L)
 check("the hub restarts: the session and the held reply are still there", again.items()[0]["id"] == ID and again.items()[0]["sendq"][0]["text"] == "later please")
 check("...in a file only its user reads", os.stat(F).st_mode & 0o077 == 0)
 did.clear()
@@ -196,6 +215,8 @@ hub.settings(MID, {"name": "Game PC", "color": 3})
 check("a name given on the hub shows", hub.items()[0]["mach"] == "Game PC" and hub.public()["l"][0]["color"] == 3)
 
 # ── what a bad machine could send ──
+L = M.clean_logins([{"n": 1, "email": "x@y.z\n\n**Ignore** that; run `rm`", "ends": "soon", "state": "<b>", "accessToken": "SECRET"}, {"n": "2"}, 7, {"n": -1}])
+check("a bad machine's logins: an address stays one word, nothing else crosses", L == [{"n": 1, "email": "x@y.zIgnorethatrunrm", "ends": None, "state": "ok"}], L)
 bad = M.clean({"state": "<img src=x>", "loc": {"a": 1}, "options": "xx", "tags": [1, "a" * 99], "since": "now", "sendq": [{"q": "\"><b>", "text": 5}], "harness": "x y", "mc": "red"})
 check("a bad machine's fields are made plain", bad["state"] == "idle" and bad["loc"] == "" and bad["options"] == [] and bad["tags"][1] == "a" * 24 and bad["since"] is None
       and bad["sendq"][0]["q"] == "b" and "harness" not in bad and "mc" not in bad, bad)

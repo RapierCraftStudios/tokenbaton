@@ -9,9 +9,9 @@ Devices and machines; or there: sudo tokenbaton-owner approve CODE). An agent ca
 Running it again is harmless. With --json each step is a line of JSON: {"code": ...}, then {"linked": true}, or {"error": ...}.
 
 Every machine keeps a whole baton of its own. The linked one dials out to the hub (a WebSocket to /link), so it opens no port:
-  up      its sessions' names and states; the text and screens the hub's pages have open
+  up      its sessions' names and states; the text and screens the hub's pages have open; when its account logins end
   down    what the owner types and clicks for one session (DO below: nothing else can be asked)
-  never   logins, approvals, or anything about other machines
+  never   a login's token, approvals, or anything about other machines
 Its key says "I am this machine", never "I am the owner", and works only from the Tailscale device it was approved for.
 "Only see" is kept by the linked machine itself: the hub can switch it on, and only that machine switches it off.
 
@@ -142,6 +142,13 @@ def clean_screen(v):
             "text": _s(v.get("text"), 400000)}
 
 
+def clean_logins(v):
+    """a machine's account logins: number, address, end date, state. The address goes into a notice a copilot reads too, so
+    only what an address is made of stays"""
+    return [{"n": _i(x.get("n")), "email": re.sub(r"[^\w.+@-]", "", _s(x.get("email"), 80)) or "?", "ends": _i(x.get("ends")) or None,
+             "state": x.get("state") if x.get("state") in ("ok", "ending", "dead", "none") else "ok"} for x in _rows(v, 20) if 0 < _i(x.get("n")) < 1000]
+
+
 class Conn:
     """one linked machine, connected. What it is sent goes through a queue and a thread: whoever asks never waits for it"""
     def __init__(self, sock, mid, key, node):
@@ -200,9 +207,9 @@ class Conn:
 
 class Links:
     """the machines linked to this baton. keep: a call to the keeper (bin/tokenbaton-owner); changed(): what the page is sent has
-    changed; shown(): a screen came in; viewed(): is a page open?; mask: secrets out of what goes to disk"""
-    def __init__(self, file, keep, changed=lambda: None, shown=lambda: None, viewed=lambda: False, mask=lambda x: x):
-        self.f, self.keep, self.changed, self.shown, self.viewed, self.mask = file, keep, changed, shown, viewed, mask
+    changed; warn(): a machine's logins have; shown(): a screen came in; viewed(): is a page open?; mask: secrets out of what goes to disk"""
+    def __init__(self, file, keep, changed=lambda: None, shown=lambda: None, viewed=lambda: False, mask=lambda x: x, warn=lambda: None):
+        self.f, self.keep, self.changed, self.shown, self.viewed, self.mask, self.warn = file, keep, changed, shown, viewed, mask, warn
         self.lock, self.conns, self.rev = threading.RLock(), {}, 0
         self.scr, self.paras, self.watchers, self.wants, self.asking, self.events = {}, {}, {}, {}, [], []
         self.dirty, self.saved, self.listed, self.told = False, 0.0, 0.0, {}
@@ -315,6 +322,19 @@ class Links:
                         y["paras"] = self.paras[i]
                     (on if up else off).append(y)
             return on + off
+
+    def logins(self, now, soon):
+        """every linked machine's account logins, judged here by their end dates, so one that ends while its machine is off is
+        still warned about. "as_of": when that machine was last heard, if it is offline (it may have signed in since)"""
+        with self.lock:
+            out = []
+            for mid, m in self.d.items():
+                for r in m.get("logins", []):
+                    st, ends = r["state"], r["ends"]
+                    if ends and st in ("ok", "ending"):
+                        st = "dead" if ends <= now else "ending" if ends - now < soon else "ok"
+                    out.append({**r, "state": st, "mid": mid, "machine": m["name"], "as_of": None if mid in self.conns else m["seen"]})
+            return out
 
     def news(self, since):
         with self.lock:
@@ -519,6 +539,11 @@ class Links:
                     e["order"] = [i for i in m["o"][:300] if isinstance(i, str) and i in e["items"]]
                     e["items"] = {i: e["items"][i] for i in e["order"]}
                     c.got = True
+            elif t == "logins":
+                rows = clean_logins(m.get("l"))
+                if rows == e.get("logins"):
+                    return
+                e["logins"] = rows
             elif t == "text" and isinstance(m.get("p"), dict):
                 for lid, p in m["p"].items():
                     if lid in e["items"]:
@@ -533,8 +558,8 @@ class Links:
                 self.rev += 1
             else:
                 return
-            self.dirty = self.dirty or t == "ss"
-        self.shown() if t == "scr" else self.changed()
+            self.dirty = self.dirty or t in ("ss", "logins")
+        self.warn() if t == "logins" else self.shown() if t == "scr" else self.changed()
 
     # ── every second: beats, keys that were taken back, calls nobody answered, held replies ──
     def loop(self):
@@ -618,7 +643,7 @@ def _heads():
 
 class Up:
     """this machine's end of the link. here: baton's own functions: srv() the tmux server's id in hex, sessions() [each one's
-    JSON] (None: not looked yet), capture(pane ids), fit(token, {pane id: size}), do(what, pane id, args), viewed(), and its key-press condition: kick,
+    JSON] (None: not looked yet), logins() its account logins, never a token (None: not looked yet), capture(pane ids), fit(token, {pane id: size}), do(what, pane id, args), viewed(), and its key-press condition: kick,
     kick_at, echo"""
     def __init__(self, file, here):
         self.f, self.here, self.state = file, here, ""
@@ -760,8 +785,12 @@ class Up:
 
     def push_sessions(self, sock, st):
         sent, order, texts, beat, conf = {}, None, {}, time.time(), os.stat(self.f).st_mtime_ns
-        raw = {}
+        raw, told = {}, None
         while not st["closed"]:
+            rows = self.here.logins()
+            if rows is not None and rows != told:
+                told = json.loads(json.dumps(rows))
+                sock.send({"t": "logins", "l": told})
             if st["view"]:
                 self.here.viewed()
             srv, xs, now_raw, texts_ = self.here.srv(), {}, {}, self.here.sessions()

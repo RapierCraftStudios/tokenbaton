@@ -479,6 +479,9 @@ Both machines need this version of baton, with its board running.
   aren't in the hub's own list, so limit moves, labels and closing stay with its own baton. Starting, naming, restarting and
   closing sessions there, files, and messages between machines are done there for now.
 - **Only see** is kept by the linked machine: the hub can switch it on; only `tokenbaton join --see-and-type` there undoes it.
+- **Its account logins** are watched too: when one has under 72 hours left, or has ended, the hub gives the same notice as for
+  its own, with that machine's name. Only the account's number, address and end date cross, never a token. A login that ends
+  while its machine is off is still warned about. Sign in there: `tokenbaton login N` on that machine.
 - Offline (noticed within about 30 seconds), its sessions stay, dimmed and not counted. A reply is held for 12 hours, can be
   taken back, and goes only once its session is idle with an empty box. Key presses are never held.
 

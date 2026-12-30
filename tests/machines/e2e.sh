@@ -10,10 +10,11 @@ O="$(mktemp -d "$HOME/.cache/machines-e2e-XXXXXX")"
 export TOKENBATON_OWNER_SOCK="$O/keeper.sock" PEER=100.64.0.7 CTL="$O/ctl.json" OUT="$O/out.log" TOKENBATON_TEST_HOURS=1
 export TOKENBATON_BOARD_AUTOLABEL=0 TOKENBATON_ASKS_LOOP=0 TOKENBATON_COP_FAKE="$PWD/tests/tray/fake-cop.py"
 export HUB_HOME="$HOME/.cache/tokenbaton-board-test-machhub" FAR_HOME="$HOME/.cache/tokenbaton-board-test-machfar" FAR_TMUX=baton-test-machfar
+export FAR_LOGINS="$O/logins-far"; mkdir -p "$O/logins-hub" "$FAR_LOGINS"      # stand-in account logins: never this machine's real ones
 board() {   # hub|far, then what tokenbaton-board-test takes
   local w=$1; shift
   TOKENBATON_TEST_UNIT=tokenbaton-board-test-mach$w TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-mach$w" TOKENBATON_TEST_TMUX=baton-test-mach$w \
-    TOKENBATON_TEST_OWNER="machines $w $$" TOKENBATON_TEST_LINK_PEER="$([[ $w == far ]] && echo $PEER)" nice -n19 bin/tokenbaton-board-test "$@"
+    TOKENBATON_TEST_LOGINS="$O/logins-$w" TOKENBATON_TEST_OWNER="machines $w $$" TOKENBATON_TEST_LINK_PEER="$([[ $w == far ]] && echo $PEER)" nice -n19 bin/tokenbaton-board-test "$@"
 }
 KP=""
 trap '[[ -n "$KP" ]] && kill "$KP" 2>/dev/null; board hub stop >/dev/null 2>&1; board far stop >/dev/null 2>&1; rm -rf "$O"' EXIT
@@ -22,6 +23,7 @@ export BO="$(printf 'machines-e2e-%s' $$ | sha256sum | cut -c1-43)"
 echo "{\"devices\": {\"d1\": {\"h\": \"$(printf %s "$BO" | sha256sum | cut -d' ' -f1)\", \"ua\": \"Test browser\", \"ip\": \"100.64.0.2\", \"t\": 1, \"by\": \"root\", \"seen\": 0}}, \"machines\": {}}" > "$O/keeper.json"
 nice -n19 python3 bin/tokenbaton-owner keeper --state "$O/keeper.json" 2> "$O/keeper.log" &
 KP=$!
+python3 tests/machines/e2e.py soon
 HP="$(free_port 7557)"; HUB="$(board hub start --port "$HP" | tail -1)" || { echo "FAIL could not start the hub"; exit 1; }
 FP="$(free_port 7567)"; FAR="$(board far start --port "$FP" | tail -1)" || { echo "FAIL could not start the machine"; exit 1; }
 export HUB="${HUB%%/?t=*}" FAR="${FAR%%/?t=*}"
@@ -46,11 +48,13 @@ if [[ "${NOPAGE:-0}" != 1 ]]; then
   echo '{"state": "idle"}' > "$CTL"
 fi
 part echo
+part logins
 systemctl --user stop tokenbaton-board-test-machfar      # its baton only: its tmux and session keep running
 part off
+part renew
 # started again on the same state, as a restart is (tokenbaton-board-test start would wipe it)
 systemd-run --user --unit=tokenbaton-board-test-machfar --collect --quiet --slice=batontests.slice -E TOKENBATON_HOME="$FAR_HOME" -E TOKENBATON_BOARD_TEST=1 \
-  -E TOKENBATON_TMUX_SOCKET="$FAR_TMUX" -E PATH="$PATH" -E TOKENBATON_OWNER_SOCK="$FAR_HOME/no-keeper.sock" -E TOKENBATON_TEST_LINK_PEER="$PEER" \
+  -E TOKENBATON_TMUX_SOCKET="$FAR_TMUX" -E PATH="$PATH" -E TOKENBATON_OWNER_SOCK="$FAR_HOME/no-keeper.sock" -E TOKENBATON_TEST_LINK_PEER="$PEER" -E TOKENBATON_TEST_LOGINS="$FAR_LOGINS" \
   -E TOKENBATON_BOARD_AUTOLABEL=0 -E TOKENBATON_ASKS_LOOP=0 -E TOKENBATON_COP_FAKE="$TOKENBATON_COP_FAKE" "$PWD/bin/tokenbaton-board-web" --port "$FP"
 part back
 part leave
