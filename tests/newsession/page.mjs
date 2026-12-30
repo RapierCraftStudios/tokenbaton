@@ -13,7 +13,7 @@ await cdp("Page.addScriptToEvaluateOnNewDocument", {source: `window.__errs = [];
 const click = sel => ev(`(() => { const e = document.querySelector(${Q(sel)}); if (!e) return false; e.click(); return true; })()`);
 const chips = () => ev(`[...document.querySelectorAll("#lhar button")].map(b => ({t: b.textContent, on: b.classList.contains("on"), har: b.dataset.har, acc: b.dataset.acc}))`);
 async function open() {
-  await ev(`closeOv && closeOv(), newSession(), 1`).catch(() => ev(`newSession(), 1`));
+  await ev(`closeOv && closeOv(), newSession().then(() => 1)`).catch(() => ev(`newSession().then(() => 1)`));
   await until(`!!document.querySelector("#lhar button") && !!document.querySelector("#lchips button")`, 15000);
   await ev(`(() => { const q = document.getElementById("lq"); q.value = ${Q(DIR)}; q.dispatchEvent(new Event("input", {bubbles: true})); return 1; })()`);
   await sleep(400);

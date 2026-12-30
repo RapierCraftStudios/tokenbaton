@@ -9,7 +9,7 @@ try {
   await B.cdp("Page.addScriptToEvaluateOnNewDocument", {source: `window.__errs = []; addEventListener("error", e => __errs.push(String(e.message)));`});
   await B.goto();
   const type = id => ev(`(() => { const e = $("#nre"); e.value = ${Q(id)}; e.dispatchEvent(new Event("input", {bubbles: true})); return 1; })()`);
-  await ev(`newSession(), 1`);
+  await ev(`newSession().then(() => 1)`);
   await type(FOUND);
   check("a saved one: what was asked first, its folder, Reopen", await until(`$("#nrs").textContent.includes("sweep the deck") && $("#lpdir").textContent.includes("app one") && $("#ngo").textContent.startsWith("Reopen")`), await ev(`[$("#nrs").textContent, $("#lpdir").textContent, $("#ngo").textContent]`));
   await type("12345");
@@ -22,9 +22,9 @@ try {
   check("an open one: says so, with a button", await until(`$("#nrs").textContent.includes("already open in") && $("#nrs [data-show]")?.dataset.show === ${Q(PANE)}`), await ev(`$("#nrs").textContent`));
   await ev(`$("#nrs [data-show]").click(), 1`);
   check("…which shows that session", await until(`!$("#lpr") && W().slots.some(s => s.cur === ${Q(PANE)} || s.pin === ${Q(PANE)})`), await ev(`JSON.stringify(W().slots)`));
-  await ev(`newSession(), 1`); await type(OPEN); await ev(`$("#ngo").click(), 1`);
+  await ev(`newSession().then(() => 1)`); await type(OPEN); await ev(`$("#ngo").click(), 1`);
   check("Reopen on an open one: refused, a tap shows it", await until(`$("#toast").classList.contains("act") && $("#toast").textContent.includes("tap to show it")`), await ev(`$("#toast").textContent`));
-  await ev(`(window.__api = api, api = async (p, b) => { if (b) window.__sent = p; throw new Error("not found"); }, closeOv(), newSession(), 1)`); await type(FOUND);
+  await ev(`(window.__api = api, api = async (p, b) => { if (b) window.__sent = p; throw new Error("not found"); }, closeOv(), newSession().then(() => 1))`); await type(FOUND);
   await ev(`$("#ngo").click(), 1`);
   check("a board from before this: says it needs a restart, starts nothing", await until(`$("#toast").textContent.includes("has to be restarted")`) && !(await ev(`window.__sent || ""`)), await ev(`[$("#toast").textContent, window.__sent]`));
   await ev(`(api = window.__api, closeOv(), 1)`);
