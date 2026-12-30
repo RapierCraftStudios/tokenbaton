@@ -7647,9 +7647,14 @@ function renderWaitList() {
   // an archived row leaves at once; the sessions list catches up a moment later (if it still lists it after 10 s, it comes back)
   for (const [id, t] of WL.gone) if (Date.now() - t > 10000) WL.gone.delete(id);
   const q = WL.q.trim().toLowerCase(), hit = s => !WL.gone.has(s.id) && (!q || [nm(s), s.group, wlSummary(s)].join(" ").toLowerCase().includes(q));
+  // the row whose reply box you are typing in stays where it is, also when its session starts working meanwhile: gone or moved,
+  // the box would lose the focus and the next letters would be the list's shortcuts
+  const ae = document.activeElement, mine = ae?.matches("textarea") && el.contains(ae) && ae.closest(".wr")?.dataset.k, was = mine && WL.open.has(mine) ? WL.at : null;
+  const place = s => was && s.id === mine ? was[s.id] || s.state : s.state;
+  WL.at = Object.fromEntries(D.sessions.map(s => [s.id, place(s)]));
   const want = [];
   for (const [st, title] of WL_G) {
-    const L = D.sessions.filter(s => s.state === st && hit(s));
+    const L = D.sessions.filter(s => place(s) === st && hit(s));
     if (!L.length && st !== "ask") continue;
     const fold = st === "busy" && !WL.work;
     want.push({k: "g:" + st, cls: "wgh " + st, html: `${title} <span>${L.length}</span>${st === "busy" ? `<span class="wtog">${fold ? "show ▸" : "hide ▾"}</span>` : ""}${!L.length ? `<span class="wnone">nothing needs you${q ? " for this filter" : ""}</span>` : ""}`});

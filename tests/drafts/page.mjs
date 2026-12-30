@@ -33,6 +33,11 @@ async function run(w) {
     check(at + "the box in the other window empties too", await val(B) === "", await val(B));
     check(at + "…and nothing is stored", await kept(B) === "", await kept(B));
     await show(A); check(at + "back in the session, the box is empty", await val(A) === "", await val(A));
+    // 2b. a reply box in use stays, focused and in its place, when its session starts working
+    await idle(A); await show(A);
+    const use = await A.ev(`(() => { const ta = ${box}; ta.focus(); const y = ta.getBoundingClientRect().top, s = byId(${K}), was = s.state; s.state = "busy"; render(); s.state = "busy"; render();
+      const r = {same: ${box} === ta, focus: document.activeElement === ta, moved: Math.abs(ta.getBoundingClientRect().top - y)}; s.state = was; render(); return r; })()`);
+    check(at + "a reply box in use stays when its session starts working", use.same && use.focus && use.moved < 40, use);
     // 3. a window that was frozen meanwhile (it hears nothing) never writes the sent text back
     await idle(A); await type(A, `second @${w}`); await B.until(`${box}?.value === ${Q(`second @${w}`)} || drafts[${K}] === ${Q(`second @${w}`)}`, 4000);
     await type(B, `second @${w}`); await B.ev(`(window.keepBC = BC.onmessage, BC.onmessage = null), 1`);
