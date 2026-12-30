@@ -5804,7 +5804,7 @@ function adopt(j, ch) {                         // the new state; ch: the sectio
     if (!ch || ["topics", "trackers", "asks", "decisions"].some(k => ch.has(k))) { TP.m?.changed(); flowBtn(); }
     if (!backT) flowBack();
     if (AUTO.short !== !!j.topics?.short) { AUTO.short = !!j.topics?.short; if (AUTO.feed) copAutoSync(true, true); }
-    if (AUTO.old !== oldV()) { AUTO.old = oldV(); copTasks(); statDraw(); }
+    if (AUTO.old !== oldV()) { AUTO.old = oldV(); copTasks(); asksDraw(); trackDraw(); statDraw(); }      // the first three empty themselves with Status closed too
     const ask = j.machines?.ask || 0; if (ask > machAsk && !POP) machJs(m => m.asked()); machAsk = ask;
     wsCheck(j.ws); copAutoCheck(j.copauto); dsCheck(j.dstore); skCheck(j.sketch); artCheck(j.arts); ghOpensCheck(j.ghts);    // stamps: each does nothing unless its own moved
     sySub(); snapSave();
