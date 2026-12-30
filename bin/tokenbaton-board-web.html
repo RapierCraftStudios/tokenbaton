@@ -1017,7 +1017,7 @@ svg.bars{height:auto}
 .decc{color:var(--dim);font-size:11.5px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.decw{color:var(--body)}
 .decx{white-space:pre-wrap;color:var(--text2);font-size:11.5px;max-height:30vh;overflow:auto}.decmore summary{cursor:pointer;color:var(--text2);font-size:11.5px}
 .decol{display:grid;gap:3px}.decb{display:grid;gap:1px;text-align:left;width:100%;padding:5px 8px;border-radius:6px;border:1px solid var(--line2);background:var(--panel2);color:var(--body);font:inherit;font-size:12px;cursor:pointer}
-.decb:hover{background:var(--hover);border-color:var(--focus)}.decb:focus-visible,.decbox .btn:focus-visible,.decbox .lnk:focus-visible{outline:2px solid var(--hl);outline-offset:1px}.decb.rec{border-color:var(--busy)}
+.decb[aria-pressed=true]{background:var(--text)!important;color:var(--ink)}.decb:hover{background:var(--hover);border-color:var(--focus)}.decb:focus-visible,.decbox .btn:focus-visible,.decbox .lnk:focus-visible{outline:2px solid var(--hl);outline-offset:1px}.decb.rec{border-color:var(--busy)}
 .decb .dbl{display:flex;gap:6px;align-items:baseline;font-weight:600}.decb .dbd{font-size:11px;color:var(--dim)}.decrb{font-size:9.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ink);background:var(--busy);border-radius:3px;padding:0 4px}
 /* an own-words answer waiting on one tap: Run the option it names / just send the words / edit */
 .aqc{border:1px solid var(--line2);border-radius:8px;padding:6px 8px;background:var(--panel2);display:flex;flex-direction:column;gap:4px;min-width:0}
@@ -4634,11 +4634,12 @@ function decItemHTML(x, snoozed) {
   } else if (z === "choice") {                   // quoted from its final message: a tap on an option is your reply there
     const P = DEC.pick[x.id] || {}, on = P.i >= 0, n = (x.options || []).length;
     body += (x.here ? `<div class="decc"><span class="dechere">You are in this session: the copilot leaves it to you.</span></div>` : "")
+      + (x.qs ? decAsks(x, P) : "")
       + (!n && x.text ? `<div class="decx dectx">${esc(named(x.text.join("\n")))}</div>` : "")      // its own words, when its options were not found
       + (n ? `<div class="decol">${x.options.map(([k, l], i) => `<button class="decb${(k || l) === x.rec ? " rec" : ""}${P.i === i ? " tap" : ""}" data-dec="pick" data-o="${i}"${on ? " disabled" : ""}><span class="dbl">${k ? `<b>${esc(k)}</b>` : ""}<span>${esc(named(l))}${(k || l) === x.rec ? ` <span class="decrb">Recommended</span>` : ""}</span></span></button>`).join("")}</div>` : "")
       + (x.say ? `<div class="decc" title="${esc(named(x.say))}">${esc(named(x.say))}</div>` : "")
       + (on || P.note ? `<div class="${on ? "decc" : "decblk"}" role="status">${on ? "Sending…" : esc(P.note)}</div>` : "");
-    main = `<button class="btn${n ? "" : " pri"}" data-dec="go" title="Open that session to read it and answer">Open session</button>`;
+    main = `<button class="btn${n || x.qs ? "" : " pri"}" data-dec="go" title="Open that session to read it and answer">Open session</button>`;
   } else {
     const rec = x.rec || "";
     body = (x.about ? `<code class="decx decab">${esc(x.about)}</code>` : "")      // the command or file, as it is on the screen
@@ -4666,7 +4667,7 @@ function decHTML(mode) {
 // a press on a tray button counts even if the tray changes under it: a tray isn't redrawn between press and click (the click
 // would have no button left to land on), and a button that moved meanwhile is still the one pressed. What was on show at the
 // press is kept (sig), so that a late click never acts on something you didn't see
-const decSig = x => JSON.stringify([x.title, x.question, x.what, x.about, x.options, x.rec, x.recommend, x.card?.text, x.card?.prompt, !!x.retired]);
+const decSig = x => JSON.stringify([x.title, x.question, x.what, x.about, x.options, x.qs, x.rec, x.recommend, x.card?.text, x.card?.prompt, !!x.retired]);
 function decUnpress(p) { if (p && DEC.press === p) { DEC.press = null; if (p.late) decDraw(); } }
 document.addEventListener("pointerdown", e => {
   if (!e.isPrimary || e.button) return;
@@ -4850,12 +4851,14 @@ async function decKey(x, key) {
   try { await api("/api/key", {id: x.to, key}); } catch (e) { decFail(x, e.message); }
   setTimeout(poll, 400);
 }
-// an option of a session's choice: the tap shows at once, bin/page/choice.js sends it
-let pickR = 0;
+// an option of a session's choice: the tap shows at once, bin/page/choice.js sends it. Several questions at once are drawn there too
+let pickR = 0, chM = null, chP = null;
+const chLoad = () => chP ||= import("/page/choice.js" + (pickR ? "?r=" + pickR : "")).then(m => chM = m, e => { pickR++; chP = null; throw e; });
+const decAsks = (x, P) => { if (chM) return chM.asks(x, P); const r = () => { DEC.v++; decDraw(); }; chLoad().then(r, () => setTimeout(r, 5000)); return `<div class="decc" role="status">Loading the choices…</div>`; };
 function decPick(x, i) {
   if (DEC.pick[x.id]?.i >= 0) return;
-  const say = v => { DEC.pick[x.id] = v; DEC.v++; decDraw(); };
-  say({i}); import("/page/choice.js" + (pickR ? "?r=" + pickR : "")).then(m => m.pick(x, i, say), () => { pickR++; say({note: "Nothing was sent: baton didn't answer. Tap again."}); });
+  const a = DEC.pick[x.id]?.a, say = v => { DEC.pick[x.id] = {a, ...v}; DEC.v++; decDraw(); };
+  say({i}); chLoad().then(m => m.pick(x, i, say), () => say({note: "Nothing was sent: baton didn't answer. Tap again."}));
 }
 // dismissed in the tray: the chat's own copy says so too (its label, and it never comes back as this page's local item)
 function decChatMark(x) {
@@ -4929,7 +4932,7 @@ document.addEventListener("click", e => {
   // the same item within 500 ms is ignored, so a double tap never answers or approves twice. An item that answers leaves
   // the queue and the next one slides under the pointer: the rest of that double or triple click (a pointer click with
   // detail > 1, or one within 24 px of the last action's spot) must not act on the newcomer. Any other card goes through.
-  const ACT = act === "approve" || act === "answer" || act === "send" || act === "key" || act === "pick" || act === "dismiss" || (act === "aqc" && b.dataset.aqc !== "edit");   // Run / Send right under a double-tapped Send: held
+  const ACT = act === "approve" || act === "answer" || act === "send" || act === "key" || act === "pick" || act === "picks" || act === "dismiss" || (act === "aqc" && b.dataset.aqc !== "edit");   // Run / Send right under a double-tapped Send: held
   if (ACT && decHeld(x.id, e) || DEC.pick[x.id]?.i >= 0 && act !== "go") return;
   if (act === "edit") { DEC.edit.add(x.id); DEC.v++; decDraw(); const f = $(`.deci[data-id="${CSS.escape(x.id)}"] [data-dec-ed]`, b.closest(".decbox,.decsheet")); f?.focus(); return; }
   if (act === "cancel") { DEC.edit.delete(x.id); delete DEC.ed[x.id]; DEC.v++; return decDraw(); }
@@ -4955,6 +4958,8 @@ document.addEventListener("click", e => {
     if (b.dataset.aqc === "run" && C.oi >= 0) decAnswer(x, C.oi, "", C.text); else decAnswer(x, -1, C.text); }
   else if (act === "key") decKey(x, b.dataset.k);
   else if (act === "pick") decPick(x, +b.dataset.o);
+  else if (act === "qpick") chM?.tap(x, b);
+  else if (act === "picks") decPick(x, 0);
   else if (act === "dismiss") decOp(x, "dismiss");
   else if (act === "retract") decOp(x, "retract");
   else if (act === "snooze") decOp(x, "snooze", b.dataset.until);

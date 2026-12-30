@@ -455,7 +455,9 @@ keeper's memory.
 A session that ends its turn with a choice in plain text ("1. … 2. … I recommend 1.") gets an item in Decisions with its options as
 buttons. A tap is your reply to that session: baton types the option's number when the session's last message lists it under one,
 else the option's text, presses Enter, and closes the item as answered with that option. A question with a yes or no for an answer
-gets Yes and No, unless the message asks more than one. When no options are found, the item shows the lines that ask as plain text.
+gets Yes and No. A message that asks several such questions gets a block of buttons for each; **Send answers** then types all of
+them as one reply ("1. Yes; 2. No"), because the first reply sets the session to work. When no options are found, the item reads
+"Preparing choices…" for up to a minute, while the copilot writes a question with options; only then it shows the lines that ask.
 
 - Nothing is sent, and the item says why, when the session's reply box holds text, you have an unsent reply to it in this browser, or
   it is no longer your move (working, showing a prompt, waiting on its own job).

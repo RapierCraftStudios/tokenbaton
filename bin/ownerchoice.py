@@ -4,11 +4,14 @@ A session that ends its turn with 'The owner can choose one of these: (a) … (b
 on screen, so its state is plain 'your move' (2026-12-23: a release waited 1 h 40 min on such a message). find() reads it:
 
   reply(option, listed, q) → the words the owner's tap on that option types into the session
+  reply_all(qs, picks, listed) → the same for several questions, answered together in one reply
 
   find(text) → None, or {"q": the sentence that asks, "options": [[key, text], …] (may be empty), "rec": the recommended
       option's key (its text when it has none) or "", "why": rule}, and when there is one:
       "say"   the recommendation in the session's words, when it says more than which option
       "text"  no options were found: the lines that ask, as plain text, so that the card is never empty
+      "qs"    it asks several questions, and each has options: [{"k": its number or "", "q", "options", "rec", "say"?}, …].
+              All or nothing: one open question among them ('How should …?') and there is no "qs"
 
 Two rules, both on prose only (code, quotes and tables are not read):
   asked    a sentence hands the choice over ('the owner can choose', 'decision for the owner', 'your call', 'which do you
@@ -17,7 +20,8 @@ Two rules, both on prose only (code, quotes and tables are not read):
            introduced as a choice ('Two options:') with a recommendation under it. A numbered list of steps is neither
 
 What the question is decides what its options are (2026-12-28): 'A or B?' has two; 'may I …?' has Yes and No, and a list under
-it only explains; a list of questions ('Two decisions for you: 1. Can I …? 2. How …?') or of things to do together has none.
+it only explains; a list of questions ('Two decisions for you: 1. Can I …? 2. May I …?') has options per question ("qs",
+2026-12-30); things to do together have none.
 """
 import re
 
@@ -56,6 +60,7 @@ WHICH = re.compile(r"\bwhich\b[^?,;]{0,60}\b(?:do|would|should|shall)\s+(?:you|w
                    r"\b(?:should|shall)\s+(?:i|we)\b[^?]{0,300}\bor\b[^?]{2,}", re.I)
 # the clause that makes it a question: 'once it is green, may I …' is a yes or no, 'how should …' is not
 CLAUSE = re.compile(r"(?:^|[,:;]\s+)(?:(?:and|so|then)\s+)*(?:(which|how|what|when|where|who|why)|(can|may|should|shall|could|do|does|is|are|will|would|want|ok|okay|merge|approve))\b", re.I)
+WH = re.compile(r"\b(?:which|how|what|when|where|who|whom|whose|why)\b", re.I)
 OR = re.compile(r"\bor\b(?!\s+(?:so|more|less|fewer|not|later|two)\b)", re.I)
 LEAD = re.compile(r"(?:^|[,:;]\s+)(?:and\s+)?(?:(?:should|shall|(can|may|could))\s+(?:i|we)|(?:do|would)\s+you\s+(?:want|like|prefer)(?:\s+(?:me|us))?(?:\s+to\b)?|want\s+me\s+to)\s+", re.I)
 LABEL = re.compile(r"^(?:[\w’']+\s+){0,3}?(?:call|decisions?|choices?|questions?|ok|approval)(?:\s+(?:for|needed|required|pending)(?:\s+(?:you|the\s+owner|owner))?)?(?:[\s,][^:?]{0,40})?:\s*", re.I)
@@ -123,6 +128,16 @@ def reply(opt, listed=True, q=""):
     if not k and t in ("Yes", "No") and not listed and q:          # its last message is another one: say what the answer is to
         return f'{t}, about your question "{q}"'
     return f"({k}) {t}" if k else f"My choice: {t}" if t[:1] in tuple("/!#@&") else t
+
+
+def reply_all(qs, picks, listed=True):
+    """what the owner's answers to several questions type, on one line: '1. Yes; 2. No' when the session's last message
+    numbers them, else each with its question"""
+    a = [q["options"][i][1].rstrip(" .") for q, i in zip(qs, picks)]
+    if listed and all(q["k"] for q in qs):
+        return "; ".join(f"{q['k']}. {t}" for q, t in zip(qs, a))
+    s = "; ".join(f'about "{cut(q["q"], 120)}": {t}' for q, t in zip(qs, a))
+    return s[:1].upper() + s[1:]
 
 
 def lists(lines):
@@ -275,6 +290,56 @@ def _questions(opts):
     return sum("?" in t for _, t in opts) * 2 > len(opts)
 
 
+def _yesno(say):
+    """which of Yes and No a recommendation names, or ''"""
+    w = clean(say)
+    return "No" if re.search(r"\brecommend\s+(?:no\b|against|not\b|waiting|leaving)", w, re.I) else "Yes" if re.search(r"\brecommend\s+(?:yes|it|this|approving|doing)\b|\bi['’]d\s+say\s+yes\b", w, re.I) else ""
+
+
+def _items(lines, frm, stop):
+    """the list on these lines as [[key, text], …], what stands under an item in its text. [] when an item has lettered or
+    numbered options of its own"""
+    out, ind = [], None
+    for l in lines[frm:stop]:
+        if not l.strip():
+            continue
+        m, b, n = OPT.match(l), BULLET.match(l), len(l) - len(l.lstrip())
+        if (m or b) and (ind is None or n <= ind):
+            ind = n
+            out.append([m.group(1), m.group(2)] if m else ["", b.group(1)])
+        elif m or not out:
+            return []
+        else:
+            out[-1][1] += " " + (b.group(1) if b else l.strip())
+    return out
+
+
+def each(items):
+    """a list of questions, each with its own options; [] unless every one is a yes or no, or names its options"""
+    out = []
+    for k, t in items:
+        ss = [x for _, x in _sentences([t])]
+        ask = [j for j, x in enumerate(ss) if clean(x).endswith("?")]
+        if len(ask) != 1:
+            return []
+        at = ask[0]
+        bare = re.sub(r"^[^?:]{1,40}:\s+", "", clean(ss[at]))
+        frm = at - 1 if at and re.match(r"[^:]{1,40}:$", clean(ss[at - 1])) else at      # 'Retry limit: 3 or 5?'
+        q = clean(" ".join(ss[frm:at + 1]))
+        kind = _kind(bare)
+        if kind == "or":
+            opts = either(bare)
+        elif kind == "yes" or not WH.search(bare):     # 'Publish the benchmark?' too
+            opts = [["", "Yes"], ["", "No"]]
+        else:
+            opts = []
+        if not opts:
+            return []
+        say = " ".join(clean(x) for x in ss[:frm] + ss[at + 1:])
+        out.append({"k": k, "q": cut(_cap(q), Q_CHARS), "options": opts, "rec": _yesno(say) if opts[0][1] == "Yes" else "", **({"say": cut(say, OPT_CHARS)} if say else {})})
+    return out if 2 <= len(out) <= MAX_OPTS else []
+
+
 def _options_of(i, kind, lines, L, sents, reco):
     """(the options of the question on line i, is it a list of questions, its first line): the list right after it, else the
     one before it when that is a list of options and not the report it closes"""
@@ -396,15 +461,19 @@ def find(text):
             r = out(_numberless(head), [], "asked", near)
             stop = next((k for k in range(frm, len(lines)) if lines[k].strip() and not OPT.match(lines[k]) and not BULLET.match(lines[k]) and not re.match(r"\s{2,}", lines[k])), len(lines))
             r["text"] = [cut(re.sub(r"^\s*[-*•]\s+", "", lines[j]), TEXT_CHARS) for j in full if frm <= j < stop][:MAX_OPTS]
-            return r
+            qs = each(_items(lines, frm, stop))
+            return {**r, "qs": qs} if qs else r
         say = next((x for m, (j, x) in enumerate(sents) if m > at and j - near <= 4 and (j == near or not OPT.match(lines[j]) and not BULLET.match(lines[j])) and clean(x)[-1:] in ".!?:)" and (RECO.search(x) or m == at + 1 and re.match(r"I['’]d\s", clean(x)))), "")
         if not opts and (kind == "or" or lab and not kind and OR.search(c)):
             opts = either(q, bool(lab))
-        rec = ""
-        if not opts and kind == "yes" and sum(clean(x).endswith("?") for _, x in sents[at:]) == 1:      # a yes to one question only
+        rec, qs = "", []
+        more = [m for m, (_, x) in enumerate(sents) if m >= at and clean(x).endswith("?")]
+        if not opts and kind == "yes" and len(more) == 1:      # a yes to one question only
             opts = [["", "Yes"], ["", "No"]]
-            w = clean(say)
-            rec = "No" if re.search(r"\brecommend\s+(?:no\b|against|not\b|waiting|leaving)", w, re.I) else "Yes" if re.search(r"\brecommend\s+(?:yes|it|this|approving|doing)\b|\bi['’]d\s+say\s+yes\b", w, re.I) else ""
+            rec = _yesno(say)
+        elif not opts and kind == "yes" and more and sents[more[-1]][0] - near <= 4:       # several in a row: each its own, with the rest of its line
+            qs = each([["", " ".join([c[lab.end():] if lab and m == at else sents[m][1]] + [x for n_, (j, x) in enumerate(sents) if m < n_ < e and j == sents[m][0]])]
+                       for m, e in zip(more, more[1:] + [len(sents)])])
         if lab and kind and len(c) - lab.end() >= 20:
             c = c[lab.end():]
             c = c[:1].upper() + c[1:]
@@ -415,6 +484,8 @@ def find(text):
                 r.pop("say", None)
         if not opts and not (kind and r.get("say")):
             r["text"] = plain(near)
+        if qs:
+            r["qs"] = qs
         b = LABEL.match(r["q"])
         if not opts and b and b.end() >= len(r["q"]):
             return None                            # 'Your call:' and nothing else
