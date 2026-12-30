@@ -41,9 +41,9 @@ async function run(w) {
     // 2c. a box in use here that holds nothing of its own follows what is typed in the other window; one with words of its own keeps them
     await show(B); await B.ev(`document.hasFocus = () => true, ${box}.focus(), 1`); await type(A, `shared @${w}`);
     check(at + "a box in use follows the other window", await B.until(`${box}?.value === ${Q(`shared @${w}`)}`, 4000), await val(B));
-    await B.ev(`${box}.value = "my own", 1`); await type(A, `shared more @${w}`); await B.until(`drafts[${K}] === ${Q(`shared more @${w}`)}`, 4000);
+    await B.ev(`(e => { e.value = "my own"; return 1; })(${box})`); await type(A, `shared more @${w}`); await B.until(`drafts[${K}] === ${Q(`shared more @${w}`)}`, 4000);
     check(at + "…but words of its own stay", await val(B) === "my own", await val(B));
-    await type(A, ""); await B.until(`drafts[${K}] === ""`, 4000); await B.ev(`delete document.hasFocus, ${box}.value = "", 1`);
+    await type(A, ""); await B.until(`drafts[${K}] === ""`, 4000); await B.ev(`(e => { delete document.hasFocus; e.value = ""; return 1; })(${box})`);
     // 3. a window that was frozen meanwhile (it hears nothing) never writes the sent text back
     await idle(A); await type(A, `second @${w}`); await B.until(`${box}?.value === ${Q(`second @${w}`)} || drafts[${K}] === ${Q(`second @${w}`)}`, 4000);
     await type(B, `second @${w}`); await B.ev(`(window.keepBC = BC.onmessage, BC.onmessage = null), 1`);
