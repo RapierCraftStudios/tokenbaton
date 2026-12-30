@@ -117,7 +117,7 @@ for path, req, got in (("/api/send", {"id": "%5", "text": "go on", "cid": "t4.0"
     check(f"{path} card 5 times at once: done once", len(got) == 1, got)
     check(f"…every caller gets '{out[0][0]['done']}'", all(o[0]["done"] == out[0][0]["done"] for o in out), out)
 exits = []
-bw.exit_session = lambda pid: exits.append(pid) or "sent /exit"
+bw.exit_session = lambda pid: exits.append(pid) or "ended"
 out = together(5, lambda: bw.card_run_once("t4.2", lambda: {"done": bw.exit_session("%5")}))
 check("an exit card 5 times at once: /exit once", exits == ["%5"], exits)
 

@@ -360,7 +360,10 @@ bw.find = lambda pid: idle()
 bw.sessions_stale = lambda: None
 bw.exit_block = lambda pid, s=None: ""
 p = ExitPane(); bw.board.tmux = p.tmux
-check("exit card: exit_session says 'sent /exit'", bw.exit_session("%9") == "sent /exit" and p.enters == 1, p.enters)
+board.tb_waiting = lambda ppid: False
+bw.EXIT_QUIET_S = 0.5
+r = bw.exit_session("%9")
+check("exit card: exit_session says 'ended'", r.startswith("ended") and p.enters == 1, (r, p.enters))
 
 # the card path: type_wait says 'sent' only when confirmed, and raises otherwise (the card then shows failed)
 bw.find = lambda pid: idle()

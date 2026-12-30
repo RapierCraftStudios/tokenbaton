@@ -1,6 +1,6 @@
 """baton on native Windows: the terminal emulator, the process reader, the pane host, the stand-ins for tmux and /proc, and
 the board itself with a stand-in for Claude Code. A throwaway home and port: no network, no account, nothing in the real
-~/.claude or ~/.tokenbaton.   py -3 tests/winboard.py [vt keys proc panes move board resume limit]   (needs Git for Windows and pywinpty)"""
+~/.claude or ~/.tokenbaton.   py -3 tests/winboard.py [vt keys proc panes move board resume limit exit]   (needs Git for Windows and pywinpty)"""
 import json, os, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -511,6 +511,148 @@ def test_limit():
         b.end()
 
 
+# Claude Code's input box, as far as ending it goes: keys edit it, Enter submits, /exit ends it after a moment. A first word of
+# its prompt says how it behaves: "asks" puts a question instead of ending
+BOXED = r'''
+import json, msvcrt, os, subprocess, sys, time
+here, a = os.path.dirname(os.path.abspath(__file__)), sys.argv[1:]
+if os.path.basename(sys.executable) != "claude.exe":
+    sys.exit(subprocess.call([here + "/claude.exe", os.path.abspath(__file__), *a], env={**os.environ, "PYTHONHOME": sys.base_prefix}))
+sys.stdout.reconfigure(encoding="utf-8")
+cfg, i = os.environ["CLAUDE_CONFIG_DIR"], a.index("--resume" if "--resume" in a else "--session-id")
+def note(**k):
+    with open(os.environ["USERPROFILE"] + "/calls", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"pane": os.environ.get("TMUX_PANE"), **k}) + "\n")
+note(start=a[i:])
+os.makedirs(cfg + "/sessions", exist_ok=True)
+with open(cfg + f"/sessions/{os.getpid()}.json", "w") as f:
+    json.dump({"pid": os.getpid(), "sessionId": a[i + 1], "startedAt": int(time.time() * 1000), "kind": "interactive", "status": "idle"}, f)
+box, rule = "", "─" * 60
+def draw(extra="  ? for shortcuts"):
+    print("\x1b[2J\x1b[H● hello from the stand-in\n\n" + rule + "\n❯ " + (box or "\x1b[2mfix the tests\x1b[0m") + "\n" + rule + "\n" + extra, end="", flush=True)
+draw()
+while True:
+    c = msvcrt.getwch()
+    if c in "\r\n":
+        if not box:
+            continue
+        note(typed=box)
+        if box == "/exit" and "asks" in a:
+            print("\x1b[2J\x1b[HA job is still running. Do you want to exit anyway?\n\n❯ 1. Exit\n  2. Stay\n\nEnter to select · Esc to cancel", end="", flush=True)
+            time.sleep(300)
+        if box == "/exit":
+            draw("  /exit      Exit the CLI"); time.sleep(1)
+            print("\n\nResume this session with:\nclaude --resume " + a[i + 1])
+            sys.exit(0)
+        box = ""
+    elif c in "\x00\xe0":
+        msvcrt.getwch(); continue
+    elif c == "\x15":
+        box = ""
+    elif c == "\b":
+        box = box[:-1]
+    elif c.isprintable():
+        box += c
+    draw()
+'''
+
+
+def test_exit():
+    """sessions ended from their cards, with the real launcher: the owner's click is enough in a folder with work left in it,
+    the session is really gone afterwards with its window, and the folder is as it was. Then Run now, in a browser"""
+    home, d = os.path.join(TMP, "exit home"), os.path.join(TMP, "exit home", "Projects", "app")
+    exe = os.path.dirname(stand_in())
+    fake, sh, now = os.path.join(exe, "boxed.py"), os.path.join(exe, "launch-boxed"), int(time.time())
+    os.makedirs(d); os.makedirs(os.path.join(home, ".claude", "projects"))
+    with open(fake, "w", encoding="utf-8") as f:
+        f.write(BOXED)
+    with open(sh, "w", newline="\n") as f:
+        f.write(f"#!/usr/bin/env bash\nexport TOKENBATON_CLAUDE='{fake}' TOKENBATON_PROFILES=1 TOKENBATON_USAGE_URL=http://127.0.0.1:9/\n"
+                f"exec '{BIN.replace(chr(92), '/')}/win/tokenbaton' \"$@\"\n")
+    git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d, *a], check=True, capture_output=True, text=True).stdout
+    git("init", "-q", "-b", "main"); git("remote", "add", "origin", "https://github.com/x/y.git")
+    for i in range(3):
+        git("commit", "-q", "--allow-empty", "-m", str(i))
+    for f in ("draft.txt", "notes.txt"):
+        with open(os.path.join(d, f), "w") as h:
+            h.write("mine")
+    b = Board("t5", USERPROFILE=home, HOME=home, TOKENBATON_TEST_LAUNCH=sh.replace("\\", "/"), TOKENBATON_PROFILES="1", TOKENBATON_USAGE_URL="http://127.0.0.1:9/",
+              TOKENBATON_EXIT_END_S="8")
+    c = os.path.join(home, ".claude-1"); os.makedirs(c)
+    for f, x in (("/.credentials.json", {"claudeAiOauth": {"accessToken": "x", "refreshToken": "r"}}), ("/.claude.json", {"oauthAccount": {"accountUuid": "u1"}})):
+        with open(c + f, "w") as h:
+            json.dump(x, h)
+    with open(os.path.join(b.home, "live.1"), "w") as h:
+        h.write(f"5 {now + 3600} 10 {now + 180000} {now}")
+
+    def calls(pane, k="typed"):
+        try:
+            with open(os.path.join(home, "calls"), encoding="utf-8") as f:
+                return [x[k] for x in map(json.loads, f) if x["pane"] == pane and k in x]
+        except OSError:
+            return []
+    listed = lambda: {s["id"]: s for s in b.api("/api/sessions")["sessions"]}
+    windows = lambda: subprocess.run([sys.executable, "-X", "utf8", os.path.join(BIN, "panehost.py"), "-L", b.sock, "list-panes", "-a", "-F", "#{pane_id}"],
+                                     env=b.env, capture_output=True, text=True).stdout.split()
+    tree = lambda: (sorted(os.listdir(d)), git("log", "--oneline", "--all"), git("status", "--porcelain"), git("branch"))
+    LEFT = "3 commits not on GitHub, 2 files not committed; everything stays in the folder"
+    try:
+        ok("the board starts", b.start(), b.said()[-700:] if os.path.exists(b.log) else "")
+        ids = [b.api("/api/new", {"dir": d, "name": f"s{i}", **({"prompt": "asks"} if i == 3 else {})}).get("id") for i in range(5)]
+        ok("five sessions, your move", until(lambda: [listed().get(i, {}).get("state") for i in ids] == ["idle"] * 5, 30), (ids, listed(), b.said()[-500:]))
+        was = tree()
+        r = b.api("/api/exit", {"id": ids[0]})
+        ok("without a click: the strict check", r.get("error", "").startswith("not ending it: untracked files") and "3 unpushed commits" in r["error"] and not calls(ids[0]), r)
+        t0 = time.time(); r = b.api("/api/exit", {"id": ids[0], "click": True})
+        ok("the click ends it and says what stays", r.get("done", "").startswith("ended · " + LEFT + " · conversation "), r)
+        ok("…with /exit, once", calls(ids[0]) == ["/exit"], calls(ids[0]))
+        ok("…tokenbaton's prompt answered: not continued, no window left", len(calls(ids[0], "start")) == 1 and ids[0] not in windows() and ids[0] not in listed(), (calls(ids[0], "start"), windows()))
+        ok("…soon", time.time() - t0 < 12, time.time() - t0)
+        b.api("/api/input", {"id": ids[1], "keys": [{"text": "half typed"}]})
+        ok("text in the box", until(lambda: "half typed" in b.screen(ids[1]), 5), b.screen(ids[1]))
+        r = b.api("/api/exit", {"id": ids[1], "click": True})
+        ok("typed text: refused and left there", r.get("error") == "not ending it: its input box has text" and "half typed" in b.screen(ids[1]) and not calls(ids[1]), r)
+        r = b.api("/api/copilot/batch", {"cards": [{"i": 0, "do": "exit", "to": ids[2], "card": {"do": "exit", "to": ids[2]}}, {"i": 1, "do": "exit", "to": ids[3], "card": {"do": "exit", "to": ids[3]}}]})
+        r = {x["i"]: x for x in r}
+        ok("Approve all ends the one that can", r[0].get("done", "").startswith("ended · " + LEFT) and ids[2] not in windows(), r)
+        ok("the one that asks first: said, not answered, still there", "asking something first" in r[1].get("error", "") and "2. Stay" in b.screen(ids[3]) and ids[3] in windows(), (r, b.screen(ids[3])[-300:]))
+        eq("files, commits, branches as they were", tree(), was)
+
+        # Run now: cards counting down, as an automatic update leaves them
+        chrome = next((p for p in (os.path.join(os.environ.get(v, ""), *x) for v in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")
+                                   for x in (("Google", "Chrome", "Application", "chrome.exe"), ("Microsoft", "Edge", "Application", "msedge.exe")))
+                       if os.path.isfile(p)), None)
+        if not chrome or not shutil.which("node"):
+            return print("not run: the Run now page (no Chrome or Edge, or no node)")
+        to, cop = ids[4], os.path.join(b.home, "copilot")
+        with open(os.path.join(cop, "log.jsonl"), "a", encoding="utf-8") as lg:
+            wakes = []
+            lg.write(json.dumps({"t": time.time() - 1, "ev": "turn", "msg": "m", "answer": "a", "actions": [
+                {"do": "exit", "to": ids[1], "why": "its work is done", "cid": "ex.0", "blocked": "3 unpushed commits"}]}) + "\n")      # as before 2026-12-30
+            for k, t in enumerate(("panel", "twice", "all one", "all two", "phone", "undo me", "all three")):
+                t0, c = time.time() + k / 100, {"do": "send", "to": to, "text": t, "why": "why " + t, "key": f"rn-{k}", "cid": f"rn{k}.0"}
+                lg.write(json.dumps({"t": t0, "ev": "turn", "msg": "m", "answer": "a", "actions": [c]}) + "\n")
+                wakes.append({"id": k + 1, "t": t0, "kind": "learned", "events": [], "lines": ["- 10:00 learned approval"], "text": "**Learned approval**", "error": "",
+                              "actions": [{**c, "auto": "queued", "due": time.time() + 900, "aa": {"decision": "approve", "rule": "classifier", "reason": "test", "due": 0}}]})
+        with open(os.path.join(cop, "auto-feed.json"), "w", encoding="utf-8") as f:
+            json.dump({"seq": len(wakes), "v": 1, "wakes": wakes}, f)
+        g = subprocess.run(["node", os.path.join(REPO, "tests", "runnow", "page.mjs"), f"http://127.0.0.1:{b.port}"], capture_output=True,
+                           text=True, encoding="utf-8", timeout=150, env={**os.environ, "HOME": TMP, "CHROME": chrome, "BATON_TEST_TOKEN": b.token(), "PANE": to, "EXIT": ids[1], "SHOTS": os.environ.get("RUNNOW_SHOTS", "")})
+        ok("the page", g.returncode == 0 and g.stdout.count("PASS") > 10, [l[:600] for l in g.stdout.splitlines() if "PASS" not in l] + [g.stderr[-600:]])
+        import collections
+        ran = collections.Counter(calls(to))
+        eq("each was typed into the session once, the undone one never", {t: ran[t] for t in ("panel", "twice", "all one", "all two", "all three", "phone", "undo me")},
+           {"panel": 1, "twice": 1, "all one": 1, "all two": 1, "all three": 1, "phone": 1, "undo me": 0})
+        import sqlite3
+        db = sqlite3.connect(os.path.join(b.home, "baton-decisions.db"))
+        rows = {json.loads(x).get("text"): (s, w) for x, s, w in db.execute("select body, status, decided_by from items where kind = 'card'")}
+        db.close()
+        eq("the store: approved by the owner", [rows.get(t) for t in ("panel", "twice", "all one", "all two", "phone")], [("executed", "owner")] * 5)
+        ok("no errors in its log", "Traceback" not in b.said(), b.said()[-900:])
+    finally:
+        b.end()
+
+
 def test_board():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
     home, d = os.path.join(TMP, "board"), os.path.join(TMP, "My Projects", "app one")
@@ -579,7 +721,7 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     t0 = time.time()
     stand_in()                                                        # two of them use it
-    tests = [test_vt, test_keys, test_proc, test_panes, test_move, test_board, test_resume, test_limit]
+    tests = [test_vt, test_keys, test_proc, test_panes, test_move, test_board, test_resume, test_limit, test_exit]
     tests = [t for t in tests if not sys.argv[1:] or t.__name__[5:] in sys.argv[1:]]
     try:
         with ThreadPoolExecutor(len(tests)) as ex:                   # they share nothing

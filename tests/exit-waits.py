@@ -49,6 +49,7 @@ bw.session_peek = lambda pid, max_age=10.0: SS.get(pid)
 bw.dec_panes_gone = lambda pids: {p for p in pids if p not in SS}
 bw.type_text = lambda s, text, enter, hold=False: typed.append((s.id, text))
 bw.sessions_stale = lambda: None
+bw.exit_ended = lambda pid: None                   # seeing the session end: tests/exit-click.py, tests/winboard.py
 bw.pane_ident = lambda pid: IDENT.get(pid)
 bw.card_ident = lambda pid: dict(IDENT[pid])
 bw.pane_mismatch = lambda pid, *ex, now=None: "" if all(e == IDENT[pid] for e in ex if e) else "it is another session now"
@@ -149,7 +150,7 @@ def said(pid, text):
 
 c = back("a message went to it", "%3", lambda p: said(p, "one more thing"), "something was sent to it after you approved")
 r = approve(c)[0]
-check("…approving it again ends it at once", r.get("done") == "sent /exit" and typed == [("%3", "/exit")], (r, typed))
+check("…approving it again ends it at once", r.get("done") == "ended" and typed == [("%3", "/exit")], (r, typed))
 typed.clear()
 back("the owner typed in its terminal", "%4", lambda p: bw._touch.__setitem__(p, time.time() + 1), "something was sent to it after you approved")
 back("text in its box", "%5", lambda p: setattr(SS[p], "draft", "half"), "its input box has text")
@@ -166,7 +167,9 @@ def dirty(pid):
     return lambda: (os.remove(f), bw._exit_git.clear(), bw.exit_git(W, wait=5))
 
 
-back("its folder is dirty", "%9", dirty, "untracked files")
+undo = dirty("%9"); c = card("%9"); approve(c); SS["%9"].state = "idle"; settle()
+check("its folder is dirty: the owner's click counts all the same", typed == [("%9", "/exit")] and status(c) == "executed", (typed, status(c)))
+typed.clear(); undo()
 
 c = card("%10"); approve(c); said("%10", "<task-notification><task-id>b1</task-id></task-notification>")
 SS["%10"].state = "idle"; settle()

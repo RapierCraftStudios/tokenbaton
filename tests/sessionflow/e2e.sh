@@ -131,10 +131,11 @@ echo "== exit =="
 settle "$P1"; sleep 1
 ok '[[ -z "$(typed "$P1")" ]]' "nothing typed yet"
 RX="$(api /api/exit "$(jf --arg i "$P1" '{id:$i}')")"; echo "   $RX"
-ok '[[ "$(jq -r .done <<<"$RX")" == "sent /exit" ]]' "exit on a clean pushed idle session answers 'sent /exit'"
+ok '[[ "$(jq -r .done <<<"$RX")" == "ended"* ]]' "exit on a clean pushed idle session answers 'ended'"
 waitfor '[[ "$(typed "$P1")" == "/exit" ]]' 20
 ok '[[ "$(typed "$P1")" == "/exit" ]]' "the fake received /exit"
 
+# without "click" (an automatic run) the check is strict; the owner's click is tested in tests/exit-click.py and below
 refuse() {   # refuse <pane> <label> <expected reason substring>
   local before r; before="$(typed "$1")"
   r="$(api /api/exit "$(jf --arg i "$1" '{id:$i}')")"; echo "   $r"
@@ -153,7 +154,7 @@ rm "$WT/fix-login-flow-2/untracked.txt"
 refuse "$P2" "unpushed commit" "1 unpushed commit"
 G -C "$WT/fix-login-flow-2" push -q origin fix-login-flow-2
 RX2="$(api /api/exit "$(jf --arg i "$P2" '{id:$i}')")"
-ok '[[ "$(jq -r .done <<<"$RX2")" == "sent /exit" ]]' "after pushing the commit, exit goes through ($RX2)"
+ok '[[ "$(jq -r .done <<<"$RX2")" == "ended"* ]]' "after pushing the commit, exit goes through ($RX2)"
 settle "$P3"
 n="${P3#%}"; sid="$(awk '{print $3}' "$H/panes/$n")"; sock="$(awk '{print $4}' "$H/panes/$n")"
 echo "busy $(date +%s) $sid $sock" > "$H/panes/$n.tmp" && mv "$H/panes/$n.tmp" "$H/panes/$n"
@@ -165,10 +166,10 @@ refuse "$PN" "non-git folder" "not a git checkout: use archive instead"
 
 echo "== exit via batch =="
 RXB="$(api /api/copilot/batch "$(jf --arg a "$PB" --arg n "$PN" '{cards:[{do:"exit",i:0,to:$a},{do:"exit",i:1,to:$n}]}')")"; echo "$RXB" | sed 's/^/   /'
-ok '[[ "$(jq -rs "[.[]|select(.i==0)][0].done" <<<"$RXB")" == "sent /exit" ]]' "batch exit on the clean session: sent /exit"
-ok '[[ "$(jq -rs "[.[]|select(.i==1)][0].error" <<<"$RXB")" == "not ending it: not a git checkout: use archive instead" ]]' "batch exit on the non-git session: error line with the reason"
+ok '[[ "$(jq -rs "[.[]|select(.i==0)][0].done" <<<"$RXB")" == "ended"* ]]' "batch exit on the clean session: ended"
+ok '[[ "$(jq -rs "[.[]|select(.i==1)][0].done" <<<"$RXB")" == "ended · not a git checkout; everything stays in the folder"* ]]' "batch exit (the owner's click) on the non-git session: ended, saying what stays"
 waitfor '[[ "$(typed "$PB")" == "/exit" ]]' 20
-ok '[[ "$(typed "$PB")" == "/exit" && -z "$(typed "$PN")" ]]' "batch: /exit reached only the clean one"
+ok '[[ "$(typed "$PB")" == "/exit" && "$(typed "$PN")" == "/exit" && -d "$F/plain" ]]' "batch: /exit reached both, the folder is there"
 
 echo; [[ $fails -eq 0 ]] && echo "all passed" || echo "$fails failed"
 exit $((fails > 0))

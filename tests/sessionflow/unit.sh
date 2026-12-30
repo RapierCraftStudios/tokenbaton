@@ -59,13 +59,14 @@ ok(it[1]["group"] == "g" and "worktree" not in it[1] and "track" not in it[1], "
 def fake(state="idle", draft=""):
     return types.SimpleNamespace(id="%9", state=state, draft=draft, since=None, title="x", label="x")
 live = {"%9": fake()}
-m.exit_judged = lambda c, s=None, wait=0.0: ("uncommitted changes, 2 unpushed commits", "")
+m.exit_cwd = lambda pid: "/x"
+m.exit_git_look = lambda d, wait=0.0: {"mod": 1.0, "new": None, "cts": [1, 2], "cerr": False, "noremote": False, "files": 3, "hub": True}
 m.panes_info = lambda: {"%9": {"cwd": "/x"}}
 c = m.cop_card({"do": "exit", "to": "%9", "why": "done"}, live)
-ok(c and c["do"] == "exit" and c.get("blocked") == "uncommitted changes, 2 unpushed commits" and "invalid" not in c, "exit card on a dirty session: blocked with the reasons (" + str(c.get("blocked")) + ")")
-m.exit_judged = lambda c, s=None, wait=0.0: ("", "")
+ok(c and c["do"] == "exit" and c.get("leaves") == "2 commits not on GitHub, 3 files not committed; everything stays in the folder" and "invalid" not in c and "blocked" not in c, "exit card on a dirty session: says what stays there, not blocked (" + str(c.get("leaves")) + ")")
+m.exit_git_look = lambda d, wait=0.0: {"mod": None, "new": None, "cts": [], "cerr": False, "noremote": False, "files": 0, "hub": True}
 c = m.cop_card({"do": "exit", "to": "%9", "why": "done"}, live)
-ok(c and "invalid" not in c and "blocked" not in c and c["to"] == "%9", "exit card on a clean idle session: neither blocked nor invalid")
+ok(c and "invalid" not in c and "leaves" not in c and c["to"] == "%9", "exit card on a clean idle session: nothing to say, not invalid")
 c = m.cop_card({"do": "exit", "to": "%404"}, live)
 ok(c is not None and c["to"] == "%404", "exit card for an unknown session still a card (no crash)")
 

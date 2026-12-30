@@ -35,7 +35,7 @@ try {
   check("desktop: the session still runs", await ev(`byId(${Q(P[0])})?.state === "job"`));
   console.log("JOBDONE 1");
   check("desktop: its job done, the session ends and the card leaves the tray", await until(`!byId(${Q(P[0])}) && !${item(P[0])}`, 30000), await text(D, P[0]));
-  check("desktop: the label ends as 'sent /exit'", await until(`/sent \\/exit/.test(${label(P[0])})`, 10000), await ev(label(P[0])));
+  check("desktop: the label ends as 'ended'", await until(`/ended/.test(${label(P[0])})`, 10000), await ev(label(P[0])));
 
   // a message sent after the approval: not ended, the card is back with the reason
   await propose(P[2]); await until(`!!${el(D, P[2])}`, 8000); await click(D, P[2], "approve");

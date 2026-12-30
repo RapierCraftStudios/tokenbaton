@@ -234,14 +234,15 @@ bw.dec_panes_gone = lambda pids: {p for p in pids if p not in SS}
 typed = []
 bw.type_text = lambda s, text, enter, hold=False: typed.append((s.id, text))
 bw.sessions_stale = lambda: None
+bw.exit_ended = lambda pid: None                   # seeing the session end: tests/exit-click.py, tests/winboard.py
 os.makedirs(bw.COP_DIR, exist_ok=True)
 bw.dec_migrate(); bw.dec_log_follow()
 
 acts = [bw.cop_card({"do": "exit", "to": p, "why": "done " + p}, SS) for p in SS]
-check("proposed: blocked for the session the file is newer than", acts[0].get("blocked") == "untracked files" and not acts[0].get("mayexit"), acts[0])
-check("proposed: runnable for the one begun after it, with the reason", not acts[1].get("blocked") and acts[1].get("mayexit") == "untracked files predate session", acts[1])
-check("proposed: start not known: blocked", acts[2].get("blocked") == "untracked files", acts[2])
-check("proposed: folder gone: runnable, with the reason", not acts[3].get("blocked") and acts[3].get("mayexit") == "folder gone", acts[3])
+FILE, GONE_ = "1 file not committed; everything stays in the folder", "its folder is gone"
+strict = [bw.exit_judged(c, SS[c["to"]], wait=5) for c in acts]
+check("without a click: each session by its own start", strict == [("untracked files", ""), ("", "untracked files predate session"), ("untracked files", ""), ("", "folder gone")], strict)
+check("proposed: every card says what stays there, none is blocked", [c.get("leaves") for c in acts] == [FILE, FILE, FILE, GONE_] and not any(c.get("blocked") for c in acts), acts)
 t = time.time()
 for i, c in enumerate(acts):
     c["cid"] = f"r1.{i}"
@@ -249,20 +250,18 @@ bw.dec_raise_turn(t, acts)
 bw.cop_log(ev="turn", t=t, msg="m", answer="a", actions=acts)
 d = bw.decisions_build()
 ex = {x["to"]: x for x in d["items"] if x["kind"] == "approval"}
-check("tray: the same folder, each session by its own start", [ex[p].get("blocked", "") for p in SS] == ["untracked files", "", "untracked files", ""], ex)
-check("tray: the reason is on the cards that may exit, and only there", [ex[p].get("mayexit", "") for p in SS] == ["", "untracked files predate session", "", "folder gone"], ex)
-check("tray: the two that may exit are counted", d["n"] == 2, d["n"])
+check("tray: every card says it", [ex[p].get("leaves", "") for p in SS] == [FILE, FILE, FILE, GONE_], ex)
+check("tray: all four are yours to decide", d["n"] == 4, d["n"])
 sec = {l.split("exit → ")[1][:2]: l for l in bw.cop_actions_section().splitlines() if "exit → " in l}
-check("ACTIONS: 'may exit: <reason>'", "· may exit: untracked files predate session" in sec["%2"] and "· may exit: folder gone" in sec["%4"], sec)
-check("ACTIONS: the others say BLOCKED", all("BLOCKED: untracked files" in sec[p] and "may exit" not in sec[p] for p in ("%1", "%3")), sec)
+check("ACTIONS says it too", all("the user's click ends it (its card says: " in sec[p] for p in SS), sec)
 r = bw.exit_session("%2")
-check("run: /exit goes in, the answer says what it left", r == "sent /exit (untracked files predate session)" and typed == [("%2", "/exit")], (r, typed))
+check("run without a click: /exit goes in, the answer says what it left", r == "ended · " + FILE and typed == [("%2", "/exit")], (r, typed))
 r = bw.exit_session("%4")
-check("run: folder gone: /exit goes in", r == "sent /exit (folder gone)" and typed[-1] == ("%4", "/exit"), (r, typed))
+check("run: folder gone: /exit goes in", r == "ended · " + GONE_ and typed[-1] == ("%4", "/exit"), (r, typed))
 typed.clear()
 for p in ("%1", "%3"):
     try:
-        bw.exit_session(p); check(f"run: {p} is refused", False)
+        bw.exit_session(p); check(f"run without a click: {p} is refused", False)
     except ValueError as x:
         check(f"run: {p} is refused, nothing typed", str(x) == "not ending it: untracked files" and not typed, (x, typed))
 SS["%2"].state = "busy"

@@ -17,6 +17,7 @@ const env = {
   byId: id => S0.sessions[id] || null, nm: s => s.title, named: x => String(x), goalName: g => "goal " + g,
   esc: x => String(x).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
   askState: q => q.qst, askClosed: () => null, aaBusy: c => ["queued", "checking", "running"].includes(c.aauto) || ["page", "claimed"].includes(c.auto),
+  aaWait: c => !c.done && !c.dismissed && (c.aauto === "queued" || c.auto === "queued" || c.auto === "page"),
   decSame: (x, c) => x.do === c.do && (x.to || "") === (c.to || "") && (x.text || "") === (c.text || ""), cardOutdated: () => "",
   decD: () => env.D.decisions, decItems: () => [], cardHTML: (c, mi, ci) => `<div class="card" data-card="${mi}:${ci}"></div>`, askHTML: () => `<div class="dq"></div>`,
 };
@@ -31,13 +32,11 @@ const T = x => `${x.head} · ${x.st}`;
 // 1. text: verb → session · state
 check("pending send: 'send → lanes · waiting'", T(L(card())) === "send → lanes · waiting", T(L(card())));
 check("pending is the open class", L(card()).cls === "open");
-check("exit sent: 'exit → header · exit sent', muted", (x => T(x) === "exit → header · exit sent" && x.cls === "done")(L(card({do: "exit", to: "%2", done: "sent /exit"}))), T(L(card({do: "exit", to: "%2", done: "sent /exit"}))));
+check("exit done: 'exit → header · ended', muted", (x => T(x) === "exit → header · ended" && x.cls === "done")(L(card({do: "exit", to: "%2", done: "ended"}))), T(L(card({do: "exit", to: "%2", done: "ended"}))));
 check("done: the title carries the server's whole result", /title="start → x · started in worktree fix \(fix\) · on tracker k1"/.test(M.labHTML(card({do: "new", to: "", name: "x", done: "started in worktree fix (fix) · on tracker k1"}), 0, 0, fresh, [])));
-const blkS = [{kind: "approval", id: "c:9", card: {do: "exit", to: "%2"}, blocked: "not a git checkout: use archive instead"}];
-check("exit blocked (the server's tray says so): 'exit → header · blocked', muted, waits on nobody", (x => T(x) === "exit → header · blocked" && x.cls === "done bad" && x.more === "blocked: not a git checkout: use archive instead")(L(card({do: "exit", to: "%2", text: undefined}), fresh, blkS)), L(card({do: "exit", to: "%2", text: undefined}), fresh, blkS));
-check("exit blocked when proposed, before the tray holds it: blocked from the card", T(L(card({do: "exit", to: "%2", text: undefined, blocked: "untracked files"}), fresh, null)) === "exit → header · blocked");
-check("exit the tray holds unblocked (cleaned up since): waiting again", T(L(card({do: "exit", to: "%2", text: undefined, blocked: "untracked files"}), fresh, [{kind: "approval", id: "c:9", card: {do: "exit", to: "%2"}}])) === "exit → header · waiting");
-check("a blocked exit card is no local tray item waiting on you", (x => x.length === 1 && x[0].blocked === "untracked files" && !x[0].batch)((env.COP.items = [{k: "ai", doneAt: now - 3000, acts: [card({do: "exit", to: "%2", text: undefined, blocked: "untracked files"})]}], M.decLocal([]))), M.decLocal([]));
+check("an exit card from before 2026-12-30, stored as blocked: waits on you like any card", T(L(card({do: "exit", to: "%2", text: undefined, blocked: "untracked files"}), fresh, null)) === "exit → header · waiting");
+check("…and Approve all takes it", (x => x.length === 1 && x[0].batch)((env.COP.items = [{k: "ai", doneAt: now - 3000, acts: [card({do: "exit", to: "%2", text: undefined, blocked: "untracked files"})]}], M.decLocal([]))));
+check("a card on its timer is one Approve all takes; one being run is not", [{aauto: "queued"}, {auto: "queued"}, {aauto: "running"}, {auto: "claimed"}].map(o => { env.COP.items = [{k: "ai", doneAt: now - 5 * 60000, acts: [card(o)]}]; return M.decLocal([])[0]?.batch; }).join() === "true,true,false,false");
 env.COP.items = [];
 check("couldn't run: the title says why", /title="exit → header · couldn&#39;t run: can&#39;t end it now|title="exit → header · couldn't run: can't end it now/.test(M.labHTML(card({do: "exit", to: "%2", invalid: "can't end it now: untracked files"}), 0, 0, fresh, [])), M.labHTML(card({do: "exit", to: "%2", invalid: "can't end it now: untracked files"}), 0, 0, fresh, []));
 check("send done: 'sent', the server's long text cut at its note", T(L(card({done: "sent (it had changed: was idle, now busy)"}))) === "send → lanes · sent");
@@ -79,7 +78,7 @@ env.COP.qs = [];
 check("closed elsewhere (not in the open list after the reply): 'closed'", L(ask(), {k: "ai", doneAt: 0}).st === "closed");
 
 // 4. markup: one button per card/question, never the option cards, one line, title = full text, no buttons inside
-const it = {k: "ai", doneAt: now, acts: [card(), ask(), card({q: "q7", for: "yes", text: "opt"}), card({do: "exit", to: "%2", done: "sent /exit"})]};
+const it = {k: "ai", doneAt: now, acts: [card(), ask(), card({q: "q7", for: "yes", text: "opt"}), card({do: "exit", to: "%2", done: "ended"})]};
 env.COP.qs = [{id: "q7"}];
 const h = M.labsHTML(it, 4, []);
 check("one label per card and question; a question's option cards get none", (h.match(/class="clab /g) || []).length === 3, h);
@@ -124,18 +123,50 @@ check("local ids are l:<mi>:<ci> with kind", loc.every(x => /^l:\d+:\d+$/.test(x
     const COP = {items: [{k: "you", t: "go"}, {k: "ai", doneAt: Date.now(), acts}]}, toasts = [];
     const DEC = {gone: new Map([0, 1, 2].map(i => [`l:1:${i}`, Date.now()])), v: 0}, atFail = [];
     const bytes = new TextEncoder().encode(lines.map(l => JSON.stringify(l) + "\n").join("")); let sent = false;
-    const g = {COP, DEC, D: {tmux: ["t"]}, $: () => null, byId: env.byId, cardBlk: () => "", aaBusy: () => false, BATCH_DO: new Set(["exit"]), TAG: {}, labSync() {}, copDraw() {},
+    const g = {COP, DEC, D: {tmux: ["t"]}, $: () => null, byId: env.byId, aaWait: () => false, aaBusy: () => false, BATCH_DO: new Set(["exit"]), TAG: {}, labSync() {}, copDraw() {},
       requestAnimationFrame: f => f(), copApprove() {}, draftDrop() {}, draftSent() {}, pendingNew: [], BH: () => ({}), poll() {}, named: String, decTr: x => x, labTarget: c => c.to, LAB_VERB: {exit: "exit"},
       toast: m => toasts.push(m), decDraw: () => atFail.push([...DEC.gone.keys()].join()),
       fetch: async () => ({ok: true, body: {getReader: () => ({read: async () => sent ? {done: true} : (sent = true, {done: false, value: bytes})})}})};
     await new Function(...Object.keys(g), `${failFn}\n${fn}\nreturn copApproveAll;`)(...Object.values(g))(1, null);
     return {acts, gone: [...DEC.gone.keys()], toasts, atFail};
   };
-  const r = await run([{i: 0, done: "sent /exit"}, {i: 1, error: "not ending it: untracked files"}]);
-  check("approve-all: the card that ran keeps its mark (it stays out of the tray)", r.acts[0].done === "sent /exit" && r.gone.join() === "l:1:0", r.gone);
-  check("approve-all: the refused card is unmarked and the tray redrawn at once, with its reason", !r.acts[1].done && r.acts[1].stale === "not ending it: untracked files" && r.atFail[0] === "l:1:0,l:1:2" && r.toasts.some(m => /not ending it: untracked files/.test(m)), r);
+  const r = await run([{i: 0, done: "ended"}, {i: 1, error: "not ending it: it is showing a prompt"}]);
+  check("approve-all: the card that ran keeps its mark (it stays out of the tray)", r.acts[0].done === "ended" && r.gone.join() === "l:1:0", r.gone);
+  check("approve-all: the refused card is unmarked and the tray redrawn at once, with its reason", !r.acts[1].done && r.acts[1].stale === "not ending it: it is showing a prompt" && r.atFail[0] === "l:1:0,l:1:2" && r.toasts.some(m => /not ending it: it is showing a prompt/.test(m)), r);
   check("approve-all: a card with no answer is back too", !r.acts[2].done && /didn't go through/.test(r.acts[2].stale) && !r.gone.includes("l:1:2"), r);
 }
+
+// 6c. Run now (aaNow, aaTake) and the page's own timer (aaRun), as they are in the page
+{
+  const cut = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
+  const fns = cut("const aaWait = c =>", "const aaWhy = a =>") + cut("async function aaRun(", "setInterval(() => { if (!COP.items) return; const now");
+  const make = (c, {take = {ok: true}, slowCheck = 0} = {}) => {
+    const runs = [], calls = [], toasts = [], COP = {items: [{acts: [c]}]};
+    const g = {COP, AA: {on: true, data: {}}, aaLoad() {}, aaLog() {}, copDraw() {}, $: () => null, toast: m => toasts.push(m),
+      api: async (path, b) => { calls.push(path); await new Promise(r => setTimeout(r, path.endsWith("/check") ? slowCheck : 5)); return path.endsWith("/now") ? take : {why: ""}; },
+      copApprove: async () => { runs.push(c.aauto === "running" ? "timer" : "click"); c.done = "sending…"; await new Promise(r => setTimeout(r, 5)); c.done = "sent"; }};
+    return {...new Function(...Object.keys(g), fns + "\nreturn {aaNow, aaRun, aaWait};")(...Object.values(g)), runs, calls, toasts, c};
+  };
+  const btn = () => ({disabled: false});
+  let m = make(card({aauto: "queued", adue: 1}));
+  await Promise.all([m.aaNow(0, 0, btn()), m.aaNow(0, 0, btn())]);
+  check("Run now on the page's own timer, clicked twice: runs once, as a click", m.runs.join() === "click" && !m.calls.length, m);
+  await m.aaRun(0, 0);
+  check("…and the timer's end runs nothing more", m.runs.join() === "click", m.runs);
+  m = make(card({aauto: "queued", adue: 1}), {slowCheck: 20});
+  const timer = m.aaRun(0, 0); await m.aaNow(0, 0, btn()); await timer;
+  check("a click right as the timer ends (it is checking the card): once, as a click", m.runs.join() === "click", m.runs);
+  m = make(card({aauto: "queued", adue: 1})); const t2 = m.aaRun(0, 0); await new Promise(r => setTimeout(r, 3)); await t2; await m.aaNow(0, 0, btn());
+  check("a click after the timer ran it: nothing again", m.runs.join() === "timer", m.runs);
+  m = make(card({auto: "queued", due: 1, wake: 3, wi: 0}));
+  await Promise.all([m.aaNow(0, 0, btn()), m.aaNow(0, 0, btn())]);
+  check("Run now on the server's timer, clicked twice: taken off it once, then run once", m.runs.join() === "click" && m.calls.join() === "/api/copilot/auto/now", m);
+  m = make(card({auto: "queued", due: 1, wake: 3, wi: 0}), {take: {done: "sent"}}); await m.aaNow(0, 0, btn());
+  check("the server's timer was first: its result, nothing run, no error", !m.runs.length && m.c.done === "sent" && m.c.auto === "done" && !m.toasts.length, m);
+  m = make(card({auto: "queued", due: 1, wake: 3, wi: 0}), {take: {why: "it was undone"}}); await m.aaNow(0, 0, btn());
+  check("undone on another page: said, nothing run", !m.runs.length && m.toasts.join() === "it was undone", m);
+}
+check("Run now stands next to both countdowns' Undo", (page.match(/">Undo<\/button>\$\{runNow\}`/g) || []).length === 2);
 
 // 7. the page itself: nothing actionable in the chat body any more; the server sends retire notes
 const ci = page.slice(page.indexOf("function copItemHTML("), page.indexOf("// ── a reply's cards and questions in the chat"));
