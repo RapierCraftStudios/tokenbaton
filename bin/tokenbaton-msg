@@ -54,7 +54,10 @@ def main():
         print("tokenbaton-msg: " + r["error"], file=sys.stderr)
         return 1
     if op in ("send", "reply"):
-        print(f"thread {r['thread']}, message {r['n']} of {r['cap']}: goes to “{r['to']}” once it is idle. "
+        when = {"busy": "it is working: it is told at its next step that this waits, and gets it when its turn ends at the latest",
+                "job": "it waits on its own background job: it is told that this waits, and gets it when the job is done at the latest",
+                "ask": "it is waiting for the owner's answer: it gets this after that"}.get(r.get("now"))
+        print(f"thread {r['thread']}, message {r['n']} of {r['cap']}: goes to “{r['to']}” once it is idle. " + (f"Now {when}. " if when else "")
               + (f"No answer can reach you: you were started without baton's hook for messages, and only the owner can change that, with Restart in your "
                  f"tile's menu. Tell the owner if you need the answer. `tokenbaton-msg thread {r['thread']}` says whether yours was delivered" if r.get("deaf") else
                  "An answer comes to you by itself: don't wait for it, end your turn when you have nothing else to do"))

@@ -6,7 +6,7 @@
             sends is found from the process, delivery waits for an idle session with an empty box, nothing is overwritten, and a
             new tmux server that gives the same pane id to another session never gets the old one's message
     python3 tests/peer-messages.py"""
-import importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, threading, time, types
+import importlib.machinery, importlib.util, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, types
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path[:] = [x for x in sys.path if os.path.realpath(x or ".") != HERE]
@@ -15,7 +15,7 @@ BIN = os.path.realpath(os.path.join(HERE, "..", "bin"))
 T = tempfile.mkdtemp(prefix="bpm-")
 SOCK = "baton-peermsg-%d" % os.getpid()
 os.makedirs(os.path.join(T, "panes"))
-os.environ.update(TOKENBATON_HOME=T, TOKENBATON_TMUX_SOCKET=SOCK, TOKENBATON_BOARD_AUTOLABEL="0", TOKENBATON_MSG_TOUCH_S="1.5", TOKENBATON_MSG_POLL_S="0.2", TOKENBATON_MSG_BACK_S="12")
+os.environ.update(TOKENBATON_HOME=T, TOKENBATON_TMUX_SOCKET=SOCK, TOKENBATON_BOARD_AUTOLABEL="0", TOKENBATON_MSG_TOUCH_S="1.5", TOKENBATON_MSG_POLL_S="0.2", TOKENBATON_MSG_BACK_S="12", TOKENBATON_MSG_NOTE_S="1")
 for k in ("TMUX", "TMUX_PANE", "TOKENBATON_BOARD_TEST"):
     os.environ.pop(k, None)
 L = importlib.machinery.SourceFileLoader("bw", os.path.join(BIN, "tokenbaton-board-web"))
@@ -249,6 +249,39 @@ ms = h.q("SELECT * FROM msgs ORDER BY id")
 check("one that turns out to run without the hook: back at once, and its sender hears why and whom to ask",
       [(m["state"], m["dst"]) for m in ms] == [("returned", "b"), ("waiting", "a")] and "was not delivered" in ms[1]["text"] and "ask the owner" in ms[1]["text"], ms)
 
+# told that a message waits
+b, h, me = hub("a", "b\nANSWER [q1] yes", "c")
+typed = []
+b.sendq_of, b.send_hold = lambda p: [], lambda s: ""
+h.type_in = lambda s, text, toks, hop, note=False: typed.append((s.id, text, note)) or ""
+b.S["%0"].state = "busy"
+h.send(me("%1"), "a", "SECRET-WORDS push it"); h.tick()
+note = lambda: json.load(open(h.note_f("%0")))["hookSpecificOutput"]["additionalContext"] if os.path.exists(h.note_f("%0")) else ""
+check("a working session: a note for its next tool result, in baton's words, never the peer's", note().startswith("FROM BATON, not from the owner [") and "SECRET-WORDS" not in note()
+      and "ANSWER [" not in note() and "\n" not in note() and "read it now with" in note() and pm.MAY in note() and not typed, note())
+check("…its message still waits, and no mark is set", [m["why"] for m in h.waiting()] == ["it is working"] and not h.mark("%0"))
+os.unlink(h.note_f("%0")); h.tick()
+check("…once it was told, not again", not note())
+h.send(me("%2"), "a", "another"); h.tick()
+check("…a new message makes a new note, with all that wait", "2 messages" in note() and "(%2, " in note(), note())
+b.S["%0"].state = "job"
+h.tick()
+check("its turn ended unread, and it waits on its own job: not typed at once, the job may end first", not typed and note())
+NOW[0] += 11
+h.tick(); h.tick()
+check("…then typed at its prompt, once, as baton's own words", len(typed) == 1 and typed[0][0] == "%0" and typed[0][2] and "background job" in typed[0][1] and "SECRET-WORDS" not in typed[0][1] and not note(), typed)
+h.send(me("%2"), "a", "a third"); NOW[0] += 11
+b._touch["%0"] = NOW[0]; h.tick()
+check("…never while the owner types there", len(typed) == 1 and h.waiting()[0]["why"] == "the owner has just typed there", h.waiting())
+b._touch.clear(); b.S["%0"].state = "busy"; h.tick()
+check("reading them with inbox takes the note away, and marks the turn", note() and "SECRET-WORDS" in h.inbox(me("%0"))[0] and not note() and h.mark("%0") and not h.waiting())
+b.S["%0"].state = "ask"
+h.send(me("%1"), "a", "at a prompt"); NOW[0] += 11; h.tick()
+check("one that shows a prompt is told nothing", not note() and len(typed) == 1)
+old = sqlite3.connect(os.path.join(T, "old.db")); old.executescript(pm.SCHEMA.replace(", told REAL", "")); old.close()
+b, h, me = hub("a", "b"); h.f = os.path.join(T, "old.db")
+check("a store from before has room for it", h.send(me("%0"), "b", "x")["n"] == 1 and h.waiting()[0]["told"] is None)
+
 # copilots
 b, h, me = hub("a")
 b.cop = {"key": "acme", "name": "Acme"}
@@ -406,6 +439,42 @@ try:
     ctl(state="idle")
     time.sleep(1.5)
     check("…it isn't typed in again", read(OUT).count("read this now") == 0, read(OUT))
+
+    # it works, or waits on its own job: it is told that one waits, and may read it
+    H.mark_back(A, None)
+    ctl(state="busy")
+    until(lambda: bw.find(A).state == "busy")
+    o = said(codex, f"reply {tid} 'are you there'")
+    check("the writer hears that its reader is working", "Now it is working: it is told at its next step" in o, o)
+    srvpid = tmux("display-message", "-p", "#{pid}")
+    hook = lambda: subprocess.run([os.path.join(BIN, "tokenbaton-hook"), "PostToolUse"], input='{"session_id":"%s","tool_name":"Bash"}' % S1, capture_output=True, text=True,
+                                  env={**os.environ, "TMUX_PANE": A, "TMUX": f"{bw.board.socket_path()},{srvpid},0"}).stdout
+    until(lambda: os.path.exists(H.note_f(A)))
+    pf = os.path.join(T, "panes", A[1:])
+    was, o = read(pf), hook()
+    check("…its next tool result says so, once", "FROM BATON" in o and "planner two" in o and "are you there" not in o and not hook(), o)
+    open(pf, "w").write(was)
+    n, real_job, JOB = read(OUT).count("SUBMIT"), bw._with_job, set()
+
+    def with_job(s, now=None):
+        s = real_job(s, now)
+        if s.id in JOB and s.state in ("idle", "job"):
+            s.state, s.job, s.job_said = "job", "its own job", False
+        return s
+    bw._with_job = with_job
+    said(claude, "inbox"); H.mark_back(A, None)
+    JOB.add(A); ctl(state="idle")
+    until(lambda: bw.find(A).state == "job")
+    said(codex, f"reply {tid} 'while your job runs'")
+    check("one that waits on its own job is told at its prompt", until(lambda: read(OUT).count("SUBMIT") == n + 1) and "SUBMIT FROM BATON, not from the owner" in read(OUT), read(OUT)[-600:])
+    until(lambda: [m["why"] for m in H.waiting()] == ["it waits on its own job"])          # the stand-in's turn on it is over
+    time.sleep(1.5)
+    check("…once, without the peer's words or a mark, and the message still waits", read(OUT).count("SUBMIT") == n + 1 and "while your job runs" not in read(OUT) and not H.mark(A)
+          and [m["why"] for m in H.waiting()] == ["it waits on its own job"], (read(OUT).count("SUBMIT") - n, H.mark(A), [m["why"] for m in H.waiting()]))
+    JOB.clear()
+    check("…and goes in when the job is done", until(lambda: "while your job runs" in read(OUT) and not H.waiting()), H.waiting())
+    bw._with_job = real_job
+    until(lambda: bw.find(A).state == "idle")
 
     # other keys land in the box in the same instant
     n, real = read(OUT).count("SUBMIT"), bw.board.paste

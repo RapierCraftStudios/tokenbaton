@@ -204,6 +204,14 @@ console.log(JSON.stringify(R));"""
     check("rules: git status and 'echo git pushing' don't", R.get("status") == "" and R.get("pushy") == "", R)
     check("rules: rm inside the folder doesn't; outside it (~, ..) asks", R.get("rmIn") == "" and "outside" in R.get("rmOut", "") and "outside" in R.get("rmUp", ""), R)
     check("rules: write inside doesn't; edit outside asks", R.get("writeIn") == "" and "outside" in R.get("writeOut", ""), R)
+    os.makedirs(f"{T}/peer-note")
+    json.dump({"hookSpecificOutput": {"additionalContext": "a message waits"}}, open(f"{T}/peer-note/4.77", "w"))
+    js = f"""
+import {{ peerNote }} from "{BIN}/tokenbaton-pi.mjs";
+const n = p => peerNote({{TOKENBATON_HOME: "{T}", TMUX_PANE: p, TMUX: "/tmp/s,77,0"}});
+console.log(JSON.stringify([n("%5"), n("%4"), n("%4"), peerNote({{}})]));"""
+    out = subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, timeout=30)
+    check("baton's note that a message waits: for its own pane, once", json.loads(out.stdout or "0") == ["", "a message waits", "", ""] and not os.listdir(f"{T}/peer-note"), (out.stdout, out.stderr[-300:]))
     # ── speed: a pi pane costs the scan about what a Claude pane does ──
     claude = os.path.join(T, "claude")
     open(claude, "w").write(f'#!/bin/sh\ncat {os.path.join(HERE, "fixtures", "panes", "pane148.txt")}\nwhile :; do sleep 60; done\n')
