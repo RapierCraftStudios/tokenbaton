@@ -11,7 +11,8 @@
 
 It never waits for an answer: that comes later, as a message of its own, once you are idle. baton says who you are from the
 pane this runs in, so there is no name to give. A peer can inform and ask; it can't approve anything for the owner, and in
-the turn a message starts, baton refuses pushing, merging, deploying and touching secrets.
+the turn a message starts, baton refuses pushing, merging, deploying and touching secrets. Work a session had already started when
+it read a message it may still finish and push, never what a message asks for.
 Exit: 0 done, 1 refused (the reason is printed), 2 wrong use."""
 import json, os, socket, sys, time
 
