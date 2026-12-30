@@ -22,7 +22,11 @@ case "$1" in
   PreToolUse) gate pre || { echo "baton couldn't check this call, and another session's message started this turn" >&2; exit 2; }; exit 0 ;;
   PeerPrompt) gate prompt; exit 0 ;;           # Codex: its pane state is read from its own files
   PeerNote) tell; exit 0 ;;                    # Codex, after a tool
-  UserPromptSubmit) gate prompt ;;
+  UserPromptSubmit)
+    # Claude Code's own messages between sessions come this way too, also in the middle of a turn: baton typed nothing, so
+    # there may be no mark yet, and the gate makes it
+    if [[ "$in" =~ \"prompt\":\ ?\"\<cross-session-message ]]; then mkdir -p "${mark%/*}"; [[ -e "$mark" ]] || printf '{}' > "$mark"; fi
+    gate prompt ;;
   PostToolUse) tell ;;
 esac
 case "$1" in

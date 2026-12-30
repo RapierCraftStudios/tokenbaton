@@ -105,6 +105,34 @@ for name, t, q, opts, rec, n in SHAPES:
     o = [x for _, x in c["options"]]
     check("shape: " + name, c["q"].endswith(q) and len(o) == len(opts) and all(a.startswith(b) for a, b in zip(o, opts)) and c["rec"] == rec and len(c.get("text", [])) == n, c)
     check("…its card is never empty", c["options"] or c.get("text") or c.get("say"), c)
+# several questions, each with buttons of its own (ledger a1163): (name, text, [(key, question's start, options, recommended, part of what it says)])
+MANY = "The sweep is done.\n\nQuestions for you:\n1. Can I close the 6 finished tickets, plus 2 leftovers they cover? The shop can't prove them until they're switched on.\n2. Can I start work on the 4 that don't build? Most are labelled as done. I'd leave out #21, which waits on #22."
+QS = [
+    ("two yes-or-no questions, no options written out", MANY,
+     [("1", "Can I close the 6 finished", YN, "", "The shop can't prove"), ("2", "Can I start work on the 4", YN, "", "I'd leave out #21")]),
+    ("each with its recommendation", "**Two decisions for you:**\n1. **Can #12 add the job?** I recommend yes.\n2. **Can I close #13?** I recommend waiting: #14 isn't in yet.\n\nThe next check is at 11:42.",
+     [("1", "Can #12 add", YN, "Yes", "I recommend yes"), ("2", "Can I close #13?", YN, "No", "#14 isn't in yet")]),
+    ("bullets, and a question that starts with its verb", "Decisions for you:\n- **Merge #12?** I recommend yes.\n- **Publish the benchmark?** I'd wait.",
+     [("", "Merge #12?", YN, "Yes", ""), ("", "Publish the benchmark?", YN, "", "I'd wait")]),
+    ("one of them names its options", "Two questions for you:\n1. Should I ship it now, or wait for Monday?\n2. Retry limit: 3 or 5?",
+     [("1", "Should I ship", ["Ship it now", "Wait for Monday"], "", ""), ("2", "Retry limit", ["3", "5"], "", "")]),
+    ("text before the question, and bullets under it", "Questions for you:\n1. The index is stale. Can I rebuild it?\n   - It takes 4 minutes.\n2. Can I drop the old one?",
+     [("1", "Can I rebuild it?", YN, "", "The index is stale. It takes 4 minutes."), ("2", "Can I drop", YN, "", "")]),
+    ("two in a row, in prose", "**Your decision:** do you approve the cleanup and one more backup? If it commits, may I then start the switch-on?",
+     [("", "Do you approve", YN, "", ""), ("", "If it commits, may I", YN, "", "")]),
+]
+for name, t, want in QS:
+    c = oc.find(t) or {}
+    q = c.get("qs") or []
+    check("questions: " + name, len(q) == len(want) and not c["options"] and c.get("text") and all(
+        x["k"] == k and x["q"].startswith(s) and [o[1] for o in x["options"]] == o_ and x["rec"] == r and p in x.get("say", "") for x, (k, s, o_, r, p) in zip(q, want)), c)
+for name, t in (("one is open", "Two decisions for you:\n1. Can I close #12?\n2. How should the job run?"),
+                ("one asks two things", "Two questions for you:\n1. Can I close #12? And may I drop the branch?\n2. Can I merge #13?"),
+                ("one is no question", "Questions for you:\n1. Can I close #12?\n2. Can I merge #13?\n3. The label on #14."),
+                ("one has options of its own", "Questions for you:\n1. Can I move the page?\n   a) to the blue shop\n   b) to the green shop\n2. Can I merge #13?"),
+                ("'which' inside", "Questions for you:\n1. Can I close #12?\n2. On which day do we ship?")):
+    c = oc.find(t)
+    check("no buttons that would be wrong: " + name, c and not c.get("qs") and not c["options"] and c.get("text"), c)
 for name, t, n, rec in YES:
     c = oc.find(t)
     check("a choice: " + name, c and len(c["options"]) == n and (rec is None or c["rec"] == rec), c)
@@ -469,7 +497,13 @@ sess("%7", "abababab-7", label="signup question")
 TWO = "Two decisions for you:\n1. Can I close #12?\n2. How should the job run?"
 ended("%7", "1. Built.\n2. Tested.\n3. **Your call:** nothing is merged, and the switch is off.", time.time() - 4)
 x = tray()["%7"]
-check("no options: the item carries the message's last lines", not x["options"] and x["text"] == ["1. Built.", "2. Tested.", "3. Your call: nothing is merged, and the switch is off."], x)
+check("no options were found: it says that choices are being prepared, and nothing of the raw message", x.get("prep") and x["title"] == "Preparing choices…" and "text" not in x and "merged" not in json.dumps(x), x)
+drain()
+tray_at = lambda t: (bw._dec_cache.update(key=None), {x["to"]: x for x in bw.decisions_build(bw.sessions(), t)["items"] if x["kind"] == "choice"})[1]
+check("…still so after 50 s", tray_at(time.time() + 50)["%7"].get("prep"))
+n0 = bw.decisions_build(bw.sessions(), time.time())
+x = {y["to"]: y for y in bw.decisions_build(bw.sessions(), time.time() + bw.CHOICE_PREP_S + 1)["items"]}["%7"]      # the tray's cache must not hold it back
+check("no ask within a minute: the item carries the message's last lines", not x.get("prep") and not x["options"] and x["text"] == ["1. Built.", "2. Tested.", "3. Your call: nothing is merged, and the switch is off."], x)
 check("…and so does the copilot's line", "2. Tested. / 3. Your call: nothing is merged" in bw.choice_text(bw.ds().get(x["id"])["body"]), bw.choice_text(bw.ds().get(x["id"])["body"]))
 check("two lists of questions under one heading are two decisions", bw.choice_words(oc.find(TWO)) != bw.choice_words(oc.find(TWO.replace("#12", "#13"))) and bw.choice_words(oc.find(TWO)) == bw.choice_words(oc.find("Hello.\n\n" + TWO)))
 ended("%7", "**Your decision:** can I merge #12? I recommend yes, because the checks are green.", time.time() + 2)
@@ -477,6 +511,40 @@ x = tray()["%7"]
 check("a yes or no: two options, the recommended one and why", [o[1] for o in x["options"]] == ["Yes", "No"] and x["rec"] == "Yes" and x["say"].startswith("I recommend yes, because"), x)
 tap(x["id"], 0)
 check("…a tap types Yes", typed == [("%7", "Yes")], typed)
+
+# with nobody to write the ask there is nothing to wait for
+bw.auto_settings({"paused": True})
+ended("%7", "Your call: keep the log for a month, as the plan says.", time.time() + 4)
+x = tray()["%7"]
+check("automatic updates are paused: its words at once", not x.get("prep") and x["text"], x)
+bw.auto_settings({"paused": False})
+# the copilot's ask comes while it is being prepared: the raw words were never shown
+sess("%11", "cdcdcdcd-1", label="log question")
+ended("%11", "Your call: keep the log for a year, as the plan says.", time.time() - 1)
+i8 = tray()["%11"]["id"]
+check("preparing again", tray()["%11"].get("prep"))
+bw.cop_questions_add(bw.cop_ask({"id": "q10", "title": "Keep the log for a year?", "options": ["A year", "A month"], "to": "%11"}, {}), "turn")
+bw.choice_scan(bw.sessions(), [])
+check("…the ask takes its place", bw.ds().get(i8)["status"] == "superseded" and "%11" not in tray(), bw.ds().get(i8))
+
+# several questions: a block each at once, answered in one reply
+typed.clear()
+drain()
+sess("%10", "bcbcbcbc-1", label="ticket sweep")
+ended("%10", MANY, time.time() - 3)
+x = tray()["%10"]
+check("two questions: their buttons are there at once, not the raw text", [q["k"] for q in x["qs"]] == ["1", "2"] and not x.get("prep") and "text" not in x and x["title"] == "Questions for you:", x)
+_, ls = bw.auto_lines([e for e in queue() if e["kind"] == "choice" and e["id"] == "%10"], night)
+check("the copilot is told, and told not to ask them again", len(ls) == 1 and "don't ask them again" in ls[0] and "Ask the user now" not in ls[0] and "retract the item" in ls[0], ls)
+bad = [tap(x["id"], i) for i in (0, [0], [0, 2], [0, 1, 0], [0, True], [0, None], [-1, 0])]
+check("an answer is missing or no such option: refused", all("no such option" in b for b in bad) and not typed, bad)
+check("a session's request is refused here too", "only the owner" in tap(x["id"], [0, 1], PEER) and not typed)
+tap(x["id"], [0, 1])
+y = bw.ds().get(x["id"])
+check("both answers go as one reply, and the item is closed with them", typed == [("%10", "1. Yes; 2. No")] and y["status"] == "resolved" and y["answer"] == "1. Yes; 2. No" and "%10" not in tray(), (typed, y))
+check("the same answers again: sent once", (tap(x["id"], [0, 1]) or {}).get("dup") and len(typed) == 1)
+qs = oc.find(MANY)["qs"]
+check("once its last message is another one, each answer names its question", oc.reply_all(qs, [0, 1], False).startswith('About "Can I close the 6 finished tickets') and oc.reply_all(qs, [0, 1], False).endswith('": No'), oc.reply_all(qs, [0, 1], False))
 
 print(f"\n{'all passed' if not fails else str(fails) + ' FAILED'}")
 sys.exit(1 if fails else 0)

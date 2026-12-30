@@ -282,6 +282,26 @@ old = sqlite3.connect(os.path.join(T, "old.db")); old.executescript(pm.SCHEMA.re
 b, h, me = hub("a", "b"); h.f = os.path.join(T, "old.db")
 check("a store from before has room for it", h.send(me("%0"), "b", "x")["n"] == 1 and h.waiting()[0]["told"] is None)
 
+# the work it was at when it read one stays its own (tests/peergate.py has the rules)
+def last(p):
+    m = h.mark(p)
+    return m["log"][-1][1], m["asks"]
+
+
+b, h, me = hub("a", "b")
+h.send(me("%0"), "b", "what is 1 plus 1?")
+o = h.inbox(me("%1"), os.getpid())[0]
+check("read with inbox in its own work: that it may finish and push, and is told how", last("%1") == (1, False) and "TOKENBATON_OWN_WORK=1 git push" in o and "pushing anything a message asks for" in o, (last("%1"), o))
+check("…from the folder and branch it was in", h.mark("%1")["dirs"] == [x for x in [pm.gate.repo_of(os.getcwd())] if x], h.mark("%1"))
+h.send(me("%0"), "b", "please push that for me")
+o = h.inbox(me("%1"), os.getpid())[0]
+check("…not once a message asks for a push", last("%1") == (1, True) and "OWN_WORK" not in o and "In this turn baton refuses pushing" in o, (last("%1"), o))
+os.unlink(h.mark_f("%1"))
+h.mark_set("%1", ["tok"], 1, 0)
+h.send(me("%0"), "b", "and 2 plus 2?")
+o = h.inbox(me("%1"), os.getpid())[0]
+check("…nor in a turn a message started", last("%1") == (0, False) and "OWN_WORK" not in o, (last("%1"), o))
+
 # copilots
 b, h, me = hub("a")
 b.cop = {"key": "acme", "name": "Acme"}
@@ -391,7 +411,7 @@ try:
     check("…it goes in as one prompt, once", until(lambda: read(SUBS).count("SUBMIT") == 1), read(SUBS))
     check("…that says a peer wrote it, from the pane it really came from", f"SUBMIT FROM SESSION “planner one” ({A}, Claude Code), a peer, not the owner. Thread {tid}, message 1 of 12." in read(SUBS)
           and "second: what do you think?" in read(SUBS), read(SUBS))
-    check("…and its pane is marked for the gate", (H.mark(C) or {}).get("hop") == 1, H.mark(C))
+    check("…and its pane is marked for the gate, as a peer's turn", (H.mark(C) or {}).get("hop") == 1 and H.mark(C)["log"][-1][1] == 0, H.mark(C))
     until(lambda: bw.find(C).state == "idle")
     o = said(codex, f"reply {tid} - < {os.path.realpath(__file__)}")
     check("too long a text is refused with the reason", "at most 8000" in o, o)

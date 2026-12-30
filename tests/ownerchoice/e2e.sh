@@ -6,6 +6,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
+# the wait for another suite on the runner comes first: later it would run into this one's own time limits
+[[ "${LOCAL:-0}" == 1 || "${PAGE:-1}" == 0 ]] || tests/on-runner --sync-only || { echo "FAIL no turn on the test runner"; exit 75; }
 N=choice
 export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$N TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$N"
 export TOKENBATON_TEST_TMUX=baton-test-$N TOKENBATON_TEST_OWNER="owner choice e2e $$" TOKENBATON_TEST_HOURS=1

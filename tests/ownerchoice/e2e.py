@@ -41,6 +41,17 @@ def wait(fn, secs, every=0.5):
     return None
 
 
+def keep(log):
+    """the pictures in a page's log go to the shot directory"""
+    import base64
+    d = {}
+    for m in filter(None, (re.match(r"SHOTB64:([\w-]+):(\S+)", l) for l in log if shots)):
+        d[m[1]] = d.get(m[1], "") + m[2]
+    for k, v in d.items():
+        os.makedirs(shots, exist_ok=True)
+        open(f"{shots}/{k}.png", "wb").write(base64.b64decode(v))
+
+
 tmux = lambda *a: subprocess.run(["tmux", "-L", sock, *a], capture_output=True, text=True).stdout.strip()
 wait(lambda: os.path.getsize(f"{home}/board-web.token"), 40)
 TOK = open(f"{home}/board-web.token").read().strip()
@@ -197,7 +208,20 @@ CARDS = {"text": ("1. PR open: #12 asks each new signup once, in a dismissible d
 for kind, (text, n) in CARDS.items() if os.environ.get("PAGE") != "0" else ():
     time.sleep(3)
     open(f"{out}/reply-a", "w").write(text)
+    old = {x["id"] for x in tray()}
     turn("a")
+    if not n:                                      # no options in it: 'Preparing choices' first, its own words only after a minute (owner 2026-12-30)
+        it = wait(lambda: [x for x in tray() if x["id"] not in old], 60, 0.2)
+        t3 = time.time()
+        check("prep: from the first moment it says choices are being prepared, and nothing of the message", it and it[0].get("prep") and "text" not in it[0] and "merged" not in json.dumps(it), it)
+        ps = {W: subprocess.Popen([*run, "env", f"BATON_TEST_TOKEN={TOK}", "node", "tests/ownerchoice/card.mjs", base, str(W), "prep"], cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for W in (390, 1440)}
+        for W, p in ps.items():
+            log = p.communicate()[0].splitlines()
+            print("\n".join(l for l in log if not l.startswith("SHOTB64:")))
+            check(f"the prep card at {W} px", p.returncode == 0, p.returncode)
+            keep(log)
+        it = wait(lambda: [x for x in tray() if x.get("text")], 90, 0.2)
+        check("no ask came: its own words show after a minute", it and 50 < time.time() - t3 < 70, (time.time() - t3, tray()))
     it = wait(lambda: [x for x in tray() if len(x["options"]) == n and (n or x.get("text"))], 60)
     check(f"{kind}: the card is in the tray", it, tray())
     ps = {W: subprocess.Popen([*run, "env", f"BATON_TEST_TOKEN={TOK}", "node", "tests/ownerchoice/card.mjs", base, str(W), kind], cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for W in (390, 1440)}
@@ -214,4 +238,22 @@ for kind, (text, n) in CARDS.items() if os.environ.get("PAGE") != "0" else ():
                     d[m[1]] = d.get(m[1], "") + m[2]
             for k, v in d.items():
                 open(f"{shots}/{k}.png", "wb").write(base64.b64decode(v))
+# two questions with no options written out: a block of buttons each, answered in one reply (many.mjs; owner 2026-12-30, ledger a1163)
+MANY = "The sweep is done.\n\nQuestions for you:\n1. Can I close the 6 finished tickets, plus 2 leftovers they cover? The shop can't prove them until they're switched on or published, and those steps mostly have their own tickets.\n2. Can I start work on the 4 that don't build? Most are labelled as done, so the sweep skips them. I'd leave out #21, which waits on #22."
+for W, want in ((390, "1. Yes; 2. No"), (1440, "1. No; 2. Yes")) if os.environ.get("PAGE") != "0" else ():
+    time.sleep(3)
+    open(f"{out}/reply-a", "w").write(MANY)
+    old = {x["id"] for x in tray()}
+    turn("a")
+    it = wait(lambda: [x for x in tray() if x["id"] not in old], 60, 0.2)
+    check(f"{W} px: from the first moment both questions have their options", it and [[o[1] for o in q["options"]] for q in it[0].get("qs", [])] == [["Yes", "No"]] * 2 and "text" not in it[0], it)
+    open(f"{out}/reply-a", "w").write("Done: on it.")
+    n = len(yours())
+    p = subprocess.run([*run, "env", f"BATON_TEST_TOKEN={TOK}", "node", "tests/ownerchoice/many.mjs", base, str(W), want], cwd=REPO, capture_output=True, text=True)
+    log = p.stdout.splitlines()
+    print("\n".join(l for l in log if not l.startswith("SHOTB64:")))
+    check(f"answering both at {W} px", p.returncode == 0, p.stderr[-600:])
+    keep(log)
+    check(f"{W} px: the session got both answers in one reply, once", yours()[n:] == [want], yours()[n:])
+    check(f"{W} px: nothing waits in the tray", not tray(), tray())
 sys.exit(1 if fails else 0)
