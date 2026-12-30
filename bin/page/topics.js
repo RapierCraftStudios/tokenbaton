@@ -47,11 +47,17 @@ const flow = () => D.topics?.flow != null && !plain_;
 function flowJs() {
   if (F || fn < 0) return; const r = fn; fn = -1;
   import("/page/flow.js" + (r ? "?r=" + r : "")).then(m => { F = m;
-    F.mount(el, {id: () => id, open: i => { if (phone()) sheetIn(5); go(i); }, list: () => { plain_ = true; go(null); }, chat: () => $("#copchat").onclick(),
+    F.mount(el, {id: () => id, held, free, open: i => { if (phone()) sheetIn(5); go(i); }, list: () => { plain_ = true; go(null); }, chat: () => $("#copchat").onclick(),
       ask: (msg, fn) => { const a = {k: "ai", own: true, msg, t: "", acts: [], status: "", live: true, n: 0, run: Math.random().toString(36).slice(2, 10) + Date.now().toString(36)}, i = setInterval(fn, 200);
         elsewhere(COP.cur, a).then(() => { clearInterval(i); fn(); if (!COP.busy) copLoad(true); }); return a; }});
     draw(); F.load(); }, () => { fn = r + 1; bad = "the connection dropped"; draw(); setTimeout(() => on && flow() && flowJs(), 4000); });
 }
+// a press on a button counts even if news comes in under it: between press and click nothing is drawn and no new data is taken
+// (the click would have no button left to land on, or act on something you didn't see), as in the decisions tray
+let press = null;                                         // {late: a draw waits, after: loads that wait}
+const held = () => !!press && (press.late = true), free = () => press ? new Promise(r => press.after.push(r)) : null;
+const settle = p => { p.after.forEach(f => f()); if (p.late) draw(); };
+const unpress = p => { if (p && press === p) { press = null; settle(p); } };
 const older = new Map();                                  // thread -> the older messages fetched so far
 const put = (n, h) => { if (n._h !== h) n.innerHTML = n._h = h; };
 const holder = t => copOf(t.cop) ? t.cop : "";            // a closed project copilot's topics are Main's again
@@ -119,7 +125,7 @@ function details() {
 }
 
 function draw() {
-  if (!on) return;
+  if (!on || held()) return;
   const fl = flow(); el.classList.toggle("fl", fl && !!F); el.classList.toggle("in", id !== null);
   if (fl) { flowJs(); F?.draw(); if (F && id === null) return; }
   const t = id !== null && T?.key === id ? T : null, wait = bad ? `<div class="tpe">Topics didn't load: ${esc(bad)}. Trying again.</div>` : `<div class="tpe">Loading…</div>`;
@@ -147,6 +153,7 @@ async function load() {
   if (flow()) { F?.load(); if (at === null) return draw(); }
   try {
     const j = await api(at === null ? "/api/topics" : "/api/topic?id=" + encodeURIComponent(at === UNFILED ? "" : at));
+    await free();
     if (n !== req || !on) return;
     bad = "";
     if (at === null) L = j;
@@ -240,6 +247,13 @@ export function back(any) {                               // one step; the phone
 }
 const step = () => phone() && history.state?.m === (id === null ? 4 : 5) ? history.back() : back(true);
 
+el.addEventListener("pointerdown", e => {
+  if (!e.isPrimary || e.button || !e.target.closest("button")) return;
+  const p = press = {late: !!press?.late, after: press?.after || []}; setTimeout(() => unpress(p), 10000);
+}, {passive: true, capture: true});
+document.addEventListener("pointerup", () => { const p = press; if (p) setTimeout(() => unpress(p), 400); }, {passive: true, capture: true});     // let go elsewhere: no click comes
+document.addEventListener("pointercancel", () => unpress(press), {passive: true, capture: true});     // it was a scroll
+document.addEventListener("click", () => { const p = press; if (p) { press = null; setTimeout(() => settle(p)); } }, true);     // the button's own work first, then what waited
 el.addEventListener("click", async e => {
   const b = e.target.closest("button"); if (!b || b.closest(".flw")) return;
   const d = b.dataset;

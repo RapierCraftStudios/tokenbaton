@@ -111,6 +111,14 @@ try {
   const say = async s => { await loc(F + "input").fill(s); return tap(F + "[data-tell]"); };
   check("a sentence does it too", await say("load test is my main focus") && await has(F + ".say", "Load test is core focus.") && await has(F, "Core focus, 4 of 5"), await text(F + ".say"));
   await say("load test is not my focus"); check("…and takes it out", await has(F, "Core focus, 3 of 5"));
+  // a button held down while news comes in and changes what is around it: the press still counts, and the news shows after it
+  const focus = on => ev(on => api("/api/topic", {op: "focus", id: "k17", on}).then(() => 1), on);
+  await loc(F + "[data-edit]").scrollIntoViewIfNeeded(); const eb = await loc(F + "[data-edit]").boundingBox();
+  await p.mouse.move(eb.x + eb.width / 2, eb.y + eb.height / 2); await p.mouse.down(); await focus(true); await sleep(2500);
+  const during = await text(F + ".foc"); await p.mouse.up();
+  check("a press counts though news came in under it", await until(`document.querySelector("#coptopics .flw [data-edit]").getAttribute("aria-pressed") === "true"`, 3000), during);
+  check("…and the news shows right after", during.includes("3 of 5") && await has(F, "Core focus, 4 of 5", 3000), during);
+  await tap(F + "[data-edit]"); await focus(false); await has(F, "Core focus, 3 of 5");
   const reply = "Search is the slow part. [[t:k3]] It is at 240 ms.";
   check("anything else goes to the copilot, and its answer shows there", await say(`why is it slow? [text:${Buffer.from(reply).toString("base64")}]`) && await has(F + ".say", "Search is the slow part.", 25000) && !(await text(F + ".say")).includes("[["), await text(F + ".say"));
   await until(`!!document.querySelector("#coptopics [data-chat]")`, 10000); await finger("the answer"); await tap(F + "[data-hush]");

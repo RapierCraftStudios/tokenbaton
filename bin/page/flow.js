@@ -129,7 +129,7 @@ const found = () => `<div class="hit fd">What you said, ${hits.length === 30 ? "
 // ── drawing ──
 const put = (n, h) => { if (n._h !== h) n.innerHTML = n._h = h; };
 export function draw() {
-  if (!el) return;
+  if (!el || H.held()) return;                            // a button is being pressed: drawn once its click has run
   const [top, note, sc] = box;
   if (!V) { note.hidden = true; return put(sc, `<div class="tpe">${bad ? `The flow didn't load: ${esc(bad)}. Trying again.` : "Loading…"}</div>`); }
   const n = V.topics.filter(t => t.new && inn(t)).length, [from, till] = V.away, s = Date.now() / 1000, back = till && s - till < HOUR, h = Math.round((till - from) / HOUR);
@@ -143,11 +143,11 @@ export function draw() {
 }
 export async function load() {
   const n = ++pend;
-  try { const j = await api("/api/flow"); if (n !== pend) return; j.topics.push(...j.tasks, ...(j.runs || []).map(r => ({id: "run:" + r.id, run: r, title: "", at: "done", st: "done", small: true, last: r.end, since: r.end}))); V = j; bad = ""; }
+  try { const j = await api("/api/flow"); await H.free(); if (n !== pend) return; j.topics.push(...j.tasks, ...(j.runs || []).map(r => ({id: "run:" + r.id, run: r, title: "", at: "done", st: "done", small: true, last: r.end, since: r.end}))); V = j; bad = ""; }
   catch (e) { if (n !== pend) return; bad = e.message; setTimeout(() => n === pend && load(), 4000); }
   draw();
 }
-// H: the Topics panel: id() the open thread or null, open(id), list(), chat()
+// H: the Topics panel: id() the open thread or null, open(id), list(), chat(); held() while a button is pressed, free() when it is over
 export function mount(host, h) {
   H = h; el = document.createElement("div"); el.className = "flw";
   el.innerHTML = `<div class="ft"></div><div class="say" role="status" hidden></div><div class="sc" tabindex="-1"></div><div class="fb"><input placeholder="Tell baton, or search" aria-label="Tell baton, or search what you said" enterkeyhint="send"><button class="bt" data-find>Search</button><button class="bt pri" data-tell>Tell</button></div>`;
