@@ -8744,9 +8744,9 @@ function popPatch(p, sl, i) {               // a session or tile that is out in 
   setText($(".popn", p), v.startsWith("tab:") ? "with its tab, “" + popTitle(v) + "”" : "");
 }
 const tabCtx = id => menusJs().then(m => m.tabCtx(id), e => toast("The menu didn't load: " + e.message, true));
-function draftFromWindow(key, value) {      // a reply box typed into in another window
-  drafts[key] = value;
-  for (const ta of draftBoxes(key)) if ((ta !== document.activeElement || !document.hasFocus()) && ta.value !== value) boxSet(ta, value);
+function draftFromWindow(key, value) {      // a reply box typed into in another window (the box in use here only while it holds nothing of its own)
+  const old = drafts[key] || ""; drafts[key] = value;
+  for (const ta of draftBoxes(key)) if ((ta !== document.activeElement || !document.hasFocus() || ta.value === old) && ta.value !== value) boxSet(ta, value);
 }
 function popReady() {                       // first drawn: the speed check reads this (tests/popout)
   if (!D.all?.length || !window.batonPop) return;

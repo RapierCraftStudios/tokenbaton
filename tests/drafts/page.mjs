@@ -38,6 +38,12 @@ async function run(w) {
     const use = await A.ev(`(() => { const ta = ${box}; ta.focus(); const y = ta.getBoundingClientRect().top, s = byId(${K}), was = s.state; s.state = "busy"; render(); s.state = "busy"; render();
       const r = {same: ${box} === ta, focus: document.activeElement === ta, moved: Math.abs(ta.getBoundingClientRect().top - y)}; s.state = was; render(); return r; })()`);
     check(at + "a reply box in use stays when its session starts working", use.same && use.focus && use.moved < 40, use);
+    // 2c. a box in use here that holds nothing of its own follows what is typed in the other window; one with words of its own keeps them
+    await show(B); await B.ev(`document.hasFocus = () => true, ${box}.focus(), 1`); await type(A, `shared @${w}`);
+    check(at + "a box in use follows the other window", await B.until(`${box}?.value === ${Q(`shared @${w}`)}`, 4000), await val(B));
+    await B.ev(`${box}.value = "my own", 1`); await type(A, `shared more @${w}`); await B.until(`drafts[${K}] === ${Q(`shared more @${w}`)}`, 4000);
+    check(at + "…but words of its own stay", await val(B) === "my own", await val(B));
+    await type(A, ""); await B.until(`drafts[${K}] === ""`, 4000); await B.ev(`delete document.hasFocus, ${box}.value = "", 1`);
     // 3. a window that was frozen meanwhile (it hears nothing) never writes the sent text back
     await idle(A); await type(A, `second @${w}`); await B.until(`${box}?.value === ${Q(`second @${w}`)} || drafts[${K}] === ${Q(`second @${w}`)}`, 4000);
     await type(B, `second @${w}`); await B.ev(`(window.keepBC = BC.onmessage, BC.onmessage = null), 1`);
