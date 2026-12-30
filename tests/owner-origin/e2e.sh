@@ -27,7 +27,11 @@ start() {
   TOK="$(cat "$H/board-web.token")"
   for i in $(seq 1 30); do curl -sf -o /dev/null -H "Cookie: bt=$TOK" "$BASE/api/sessions" && break; sleep 0.5; done
 }
-page() {   # $1 = off | on
+page() {   # $1 = off | on | dev
+  if [[ "${LOCAL:-0}" != 1 && "$1" != dev ]]; then      # the runner's browser comes in through ssh: not a browser's own process
+    nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1
+    export TOKENBATON_TEST_STRICT_LOCAL=; start; export TOKENBATON_TEST_STRICT_LOCAL=1
+  fi
   local log="$O/page-$1.log" r
   if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env BATON_TEST_TOKEN="$TOK" BATON_OWNER_A="${OWNER_A:-}" node tests/owner-origin/page.mjs "$1" "$BASE" > "$log" 2>&1; r=$?
   else timeout 400 tests/on-runner env BATON_TEST_TOKEN="$TOK" BATON_OWNER_A="${OWNER_A:-}" node tests/owner-origin/page.mjs "$1" "$BASE" > "$log" 2>&1; r=$?; fi
@@ -43,19 +47,35 @@ page() {   # $1 = off | on
   return $r
 }
 
+keep() {   # the test's own keeper, never the real one
+  TOKENBATON_OWNER_SOCK="$SOCK" nice -n19 python3 bin/tokenbaton-owner keeper --test-root-uid "$(id -u)" 2>> "$O/keeper.log" &
+  KP=$!
+  for i in $(seq 1 20); do [[ -S "$SOCK" ]] && break; sleep 0.2; done
+}
+export TOKENBATON_OWNER_SOCK="$SOCK"
+keep
 echo "== pairing off"
 start
 nice -n19 python3 tests/owner-origin/e2e.py off "$BASE" "$H" || rc=1
 [[ "${NOPAGE:-0}" == 1 ]] || page off || rc=1
 
+echo "== another device"
+nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1
+export TOKENBATON_TEST_PEER=100.64.0.9     # every browser counts as one on another device
+start
+out="$(nice -n19 python3 tests/owner-origin/e2e.py dev "$BASE" "$H")" || rc=1
+echo "$out" | grep -v '^BATON_OWNER_A='
+OWNER_A="$(echo "$out" | sed -n 's/^BATON_OWNER_A=//p')"
+[[ "${NOPAGE:-0}" == 1 ]] || page dev || rc=1
+export TOKENBATON_TEST_PEER=
+
 echo "== pairing on (test keeper)"
 nice -n19 bin/tokenbaton-board-test stop >/dev/null 2>&1
-TOKENBATON_OWNER_SOCK="$SOCK" nice -n19 python3 bin/tokenbaton-owner keeper --test-root-uid "$(id -u)" 2> "$O/keeper.log" &
-KP=$!
-for i in $(seq 1 20); do [[ -S "$SOCK" ]] && break; sleep 0.2; done
+kill "$KP"; wait "$KP" 2>/dev/null; rm -f "$SOCK"
+keep
 grep -q '^State:.*' /proc/$KP/status && { d="$(stat -c %U /proc/$KP/environ)"; [[ "$d" == root ]] && echo "ok   keeper is non-dumpable (its /proc files belong to root)" || { echo "FAIL keeper /proc/environ owned by $d"; rc=1; }; }
 cat /proc/$KP/environ >/dev/null 2>&1 && { echo "FAIL this user can read the keeper's environment"; rc=1; } || echo "ok   this user can't read the keeper's environment"
-export TOKENBATON_TEST_OWNER_PAIRING=1 TOKENBATON_OWNER_SOCK="$SOCK"
+export TOKENBATON_TEST_OWNER_PAIRING=1
 start
 out="$(TOKENBATON_OWNER_SOCK="$SOCK" nice -n19 python3 tests/owner-origin/e2e.py on "$BASE" "$H")" || rc=1
 echo "$out" | grep -v '^BATON_OWNER_A='

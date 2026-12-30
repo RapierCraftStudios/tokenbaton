@@ -4,6 +4,8 @@
                           answer the owner's questions); simulated browser headers count as the owner; forged browser
                           headers from inside a session are still caught (the kernel says whose socket it is); agent
                           routes keep working.
+   e2e.py dev BASE HOME   another device (X-Test-Peer), pairing off: refused everywhere, the sign-in token or not, until its
+                          code is approved; then it is in, and out again once unpaired
    e2e.py on BASE HOME    pairing on (test keeper): browser headers alone are session-origin; a device paired through
                           the console (keeper, test root) gets a cookie and with its CSRF token counts as the owner; a
                           paired device approves another and unpairs it; a session can't approve; the keeper refuses
@@ -143,8 +145,6 @@ def off(base, home):
     check("the owner's browser may still answer/dismiss questions", s == 200, (s, d))
     s, d, _ = req(base, "GET", "/api/owner", None, {"Cookie": f"bt={tok}"})
     check("pairing is off: /api/owner says so", s == 200 and json.loads(d).get("flag") is False, d)
-    s, d, _ = req(base, "POST", "/api/owner/pair/start", {}, heads(base, tok, browser=True), clean=True)
-    check("pairing off: pairing calls are refused (409)", s == 409, (s, d))
     s, d, _ = req(base, "GET", "/api/sessions", None, {"Cookie": f"bt={tok}"})
     check("agent route: GET /api/sessions still works with the token", s == 200, s)
     # typing into sessions is the owner's (q27, 2026-12-24): a session writes with tokenbaton-msg
@@ -183,6 +183,56 @@ def ws_keys(base, tok):
             pass
     c.close()
     return got.decode(errors="replace")[-600:]
+
+
+def dev(base, home):
+    tok = open(os.path.join(home, "board-web.token")).read().strip()
+    far = {"X-Test-Peer": "100.64.0.9"}
+    def ask(method, path, body=None, bo="", csrf="", bt=tok):
+        h = heads(base, bt, browser=True, bo=bo, csrf=csrf, extra=far)
+        return req(base, method, path, body, h, clean=True)
+    s, d, _ = ask("GET", "/")
+    check("another device gets the pairing page, not baton", s == 403 and "Pair this device" in d and "tokenbaton-owner approve" in d, (s, d[:200]))
+    for p in ("/api/sessions", "/api/history?id=%250", "/api/screen?id=%250", "/api/ws", "/api/tty", "/api/term?ids=%250", "/page/menus.js"):
+        s, d, _ = ask("GET", p)
+        check(f"another device with the sign-in token: GET {p} is refused", s == 403 and '"sessions"' not in d, (s, d[:200]))
+    s, d, _ = ask("GET", "/?t=" + tok)
+    s, d, _ = ask("GET", "/api/sessions")
+    check("the sign-in link doesn't let another device in", s == 403, s)
+    for p in ("/api/new", "/api/close", "/api/exit", "/api/restart", "/api/archive", "/api/meta", "/api/send", "/api/ws", "/api/owner/approve", "/api/owner/revoke"):
+        s, d, _ = ask("POST", p, {"id": "%0"})
+        check(f"another device with the sign-in token: POST {p} is refused", s == 403, (s, d[:200]))
+    s, d, _ = ask("GET", "/api/owner")
+    check("/api/owner tells it that it isn't paired, and nothing else", s == 200 and json.loads(d) == {"flag": False, "paired": False}, d)
+    s, d, _ = ask("POST", "/api/owner/pair/start", {})
+    st = json.loads(d)
+    check("it gets a code", s == 200 and re.fullmatch(r"[A-Z2-9]{4}-[A-Z2-9]{4}", st.get("code", "")), d)
+    r = keeper("approve", st["code"])
+    check("approved on baton's own machine", r.returncode == 0, r.stdout + r.stderr)
+    s, d, ck = ask("POST", "/api/owner/pair/poll", {"id": st["id"], "claim": st["claim"]})
+    j, bo = json.loads(d), re.match(r"bo=([A-Za-z0-9_-]+)", ck).group(1)
+    s, d, _ = ask("GET", "/api/sessions", bo=bo, bt="none")
+    check("paired: it is in, without the sign-in token", s == 200 and '"sessions"' in d, (s, d[:200]))
+    s, d, _ = ask("GET", "/api/owner", bo=bo)
+    check("paired: it gets its CSRF token with pairing off too", json.loads(d).get("csrf") == j["csrf"], d)
+    s, d, _ = ask("POST", "/api/send", {"id": "%0", "text": "x"}, bo=bo)
+    check("typing without its CSRF token is refused", s == 403 and "CSRF" in d, (s, d))
+    s, d, _ = ask("POST", "/api/send", {"id": "%999999", "text": "x"}, bo=bo, csrf=j["csrf"])
+    check("typing with it isn't refused for who asks", '"origin"' not in d, (s, d))
+    s, d, _ = req(base, "GET", "/api/sessions", None, {"Cookie": f"bt={tok}"})
+    check("this machine's own tools still get in with the token", s == 200, s)
+    s, d, _ = ask("POST", "/api/owner/pair/start", {})
+    sb = json.loads(d)
+    s, d, _ = ask("POST", "/api/owner/approve", {"code": sb["code"]}, bo=bo, csrf=j["csrf"])
+    check("a paired device lets another one in", s == 200, (s, d))
+    s, d, ck = ask("POST", "/api/owner/pair/poll", {"id": sb["id"], "claim": sb["claim"]})
+    jb, bob = json.loads(d), re.match(r"bo=([A-Za-z0-9_-]+)", ck).group(1)
+    s, d, _ = ask("GET", "/api/sessions", bo=bob)
+    check("that one is in", s == 200, s)
+    s, d, _ = ask("POST", "/api/owner/revoke", {"dev": jb["dev"]}, bo=bo, csrf=j["csrf"])
+    s, d, _ = ask("GET", "/api/sessions", bo=bob)
+    check("unpaired: it is out at once", s == 403, s)
+    print(f"BATON_OWNER_A={bo}|{j['csrf']}")
 
 
 def keeper(*a):
@@ -262,6 +312,6 @@ if __name__ == "__main__":
         b, m, p, body, h = sys.argv[2:7]
         print(json.dumps(raw(b, m, p, json.loads(body), json.loads(h))))
         sys.exit(0)
-    {"off": off, "on": on}[sys.argv[1]](sys.argv[2], sys.argv[3])
+    {"off": off, "on": on, "dev": dev}[sys.argv[1]](sys.argv[2], sys.argv[3])
     print(f"{len(fails)} failed" if fails else "all passed")
     sys.exit(1 if fails else 0)

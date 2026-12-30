@@ -1,5 +1,5 @@
 // who counts as the owner, in a real browser, against a TEST instance only (started by tests/owner-origin/e2e.sh).
-//   BATON_TEST_TOKEN=.. [BATON_OWNER_A=bo|csrf] node tests/owner-origin/page.mjs off|on http://<host>:<test port>
+//   BATON_TEST_TOKEN=.. [BATON_OWNER_A=bo|csrf] node tests/owner-origin/page.mjs off|dev|on http://<host>:<test port>
 // off: the page's own copilot message is the owner's (no session label, on the ledger), the owner may answer, and no
 //      pairing bar shows; desktop 1440x900 and phone 390x844.
 // on:  an unpaired page shows the pairing bar (fits 390 px), its message is session-origin; Pair shows a code; device A
@@ -21,6 +21,31 @@ async function say(words, expect) {
   let filed = false;
   for (let i = 0; i < 20 && !filed; i++) { filed = await ev(`api("/api/sessions").then(j => (j.asks?.lines || []).some(x => (x.words || "").includes(${JSON.stringify(words.slice(-10))})))`).catch(() => false); if (!filed) await sleep(300); }
   return {filed};
+}
+if (mode === "dev") {       // a browser on another device: the pairing page, its code approved by device A, then baton itself
+  try {
+    const root = base.replace(/\/$/, ""), [bo, csrf] = (process.env.BATON_OWNER_A || "|").split("|");
+    for (const [w, h, name] of [[1440, 900, "desktop"], [390, 844, "phone"]]) {
+      await viewport(w, h, name === "phone");
+      await cdp("Network.clearBrowserCookies");
+      await cdp("Page.navigate", {url: root + "/?t=" + (process.env.BATON_TEST_TOKEN || "")});
+      check(`${name}: the pairing page, sign-in link or not`, await until(`document.querySelector("h1")?.textContent === "Pair this device"`, 8000));
+      const btn = await ev(`document.getElementById("go").getBoundingClientRect().height`);
+      check(`${name}: its button is at least 44 px high`, btn >= 44, btn);
+      await ev(`document.getElementById("go").click()`);
+      const code = await until(`document.getElementById("code").textContent`, 6000);
+      check(`${name}: a code`, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code || ""), code);
+      const g = await ev(`({pw: document.documentElement.scrollWidth, W: innerWidth, cmd: document.getElementById("cmd").textContent})`);
+      check(`${name}: nothing sideways, and the command to approve it`, g.pw <= g.W && g.cmd.startsWith("sudo ") && g.cmd.endsWith(code), g);
+      await shot(`dev-${name}`);
+      const ap = await fetch(root + "/api/owner/approve", {method: "POST", body: JSON.stringify({code}), headers: {"Content-Type": "application/json", "X-Board": "1",
+        "X-Baton-CSRF": csrf, Cookie: `bo=${bo}`, Origin: root, "Sec-Fetch-Site": "same-origin", "User-Agent": "Mozilla/5.0 (device A) Chrome/131.0"}});
+      check(`${name}: device A approves it`, ap.status === 200, [ap.status, await ap.text()]);
+      check(`${name}: baton opens by itself, paired`, await until(`typeof OWNER === "object" && OWNER.paired && OWNER.csrf.length === 32 && typeof D === "object" && D.sessions?.length >= 0`, 15000));
+    }
+  } catch (e) { check("no exception", false, String(e && e.stack || e)); }
+  finally { b.close(); }
+  process.exit(ok() ? 0 : 1);
 }
 try {
   for (const [w, h, name] of [[1440, 900, "desktop"], [390, 844, "phone"]]) {

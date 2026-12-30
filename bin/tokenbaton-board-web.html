@@ -59,7 +59,8 @@ button{border:0;background:none;cursor:pointer;padding:0}
 .cnt b{font-variant-numeric:tabular-nums;color:var(--text);font-weight:650}
 .cnt .d.job{background:none;box-shadow:inset 0 0 0 2px var(--busy);border-radius:50%;clip-path:polygon(0 0,100% 0,100% 100%,52% 100%,52% 50%,0 50%)}   /* a ring turning: busy in the background */
 .d{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
-.d.ask{background:var(--ask);box-shadow:0 0 0 3px oklch(from var(--ask) l c h / 0.15)} .d.idle{background:var(--idle)} .d.busy{background:var(--busy)} .d.job{background:var(--busy)} .d.gone{background:var(--faint)}
+.d.ask{background:var(--ask);box-shadow:0 0 0 3px oklch(from var(--ask) l c h / 0.15)} .d.idle{background:var(--idle)} .d.busy{background:var(--busy)} .d.job{background:var(--busy)} .d.gone,.d.off{background:var(--faint)}
+.farm.farm{flex:none;margin-left:7px;padding:0 6px;border-left:3px solid oklch(0.68 0.14 var(--h));background:var(--hover);font:500 12px/18px system-ui,sans-serif;color:var(--text2);white-space:nowrap} .row.off,.wr.off,.panel:has(.d.off) .scrwrap{opacity:.6}
 /* marks that never stop (a working dot, a running job's ring, a cursor, a "refreshing" label) move on one half-second beat, :root[data-beat]
    0-3, which beatTick() sets only while one of them is on screen. No CSS animation does this at rest: a fade sends the whole page to
    the GPU process 60 times a second, and one in steps() still wakes the compositor or the main thread 60 times (measured by tests/idle) */
@@ -1639,7 +1640,7 @@ function beatTick() {
 }
 setInterval(beatTick, 500);
 const PHONE_MQ = matchMedia("(max-width:820px)"), phone = () => PHONE_MQ.matches;   // one query, not a new one per call
-const TAG = {ask: "needs you", idle: "your move", busy: "working", job: "waiting on job", gone: "closed"};
+const TAG = {ask: "needs you", idle: "your move", busy: "working", job: "waiting on job", gone: "closed", off: "offline"};
 // copilot tasks still open to a session, and a working session with no progress for a while
 const qh = s => (s.sendq?.length ? ` · ${s.sendq.length} to send` : "") + (s.queue ? ` · ${s.queue} queued` : "") + (s.pm ? ` · ${s.pm.n} from sessions` : "") + (s.hung ? ` · possibly hung ${s.hung.min}m` : "")
   + (s.limit ? ` · ${s.limit}` : "")
@@ -5678,7 +5679,7 @@ function syWants() {
   if (railView === "arch") for (const s of D.archived || []) g.add("p:" + s.id);
   for (const s of unarchReqs()) g.add("p:" + s.id);
   $$(".panel[data-key]").forEach(p => { if (byId(p.dataset.key) && $(".pin2", p)) g.add("p:" + p.dataset.key); });
-  return [...g].filter(x => x[0] !== "p" || /^p:%\d+$/.test(x)).slice(0, 200).sort();
+  return [...g].filter(x => x[0] !== "p" || /^p:(%\d+|m[\w.]+)$/.test(x)).slice(0, 200).sort();
 }
 const syAsk = w => w.map(g => g + ":" + (SY.hv[g] || 0)).join(",");
 const onHdr = () => WIN + " " + [...new Set([...tabsShown(), ...tabsPeers()])].slice(0, 20).join(",");
@@ -5771,8 +5772,8 @@ function srvCheck(s) {
   saveWs();
 }
 // sections the main view doesn't draw: when only these changed it isn't redrawn
-const SY_LIGHT = new Set(["topics", "prod", "trackers", "asks", "coptasks", "goals", "watches", "copauto", "ws", "sketch", "arts", "ghts", "dstore", "events", "https", "ver", "clients", "dirs"]);
-const SY_STAMP = new Set(["topics", "ws", "sketch", "arts", "ghts", "dstore", "copauto", "events", "https", "ver", "clients", "dirs"]);    // nothing at all to draw: a check each
+const SY_LIGHT = new Set(["machines", "topics", "prod", "trackers", "asks", "coptasks", "goals", "watches", "copauto", "ws", "sketch", "arts", "ghts", "dstore", "events", "https", "ver", "clients", "dirs"]);
+const SY_STAMP = new Set(["machines", "topics", "ws", "sketch", "arts", "ghts", "dstore", "copauto", "events", "https", "ver", "clients", "dirs"]);    // nothing at all to draw: a check each
 const syMs = [];                                // how long taking a change in took, the last 200 (tests/delta reads it)
 function adopt(j, ch) {                         // the new state; ch: the sections that changed, null: all of them (and redraw)
   const t0 = performance.now();
@@ -5797,6 +5798,7 @@ function adopt(j, ch) {                         // the new state; ch: the sectio
     if (!backT) flowBack();
     if (AUTO.short !== !!j.topics?.short) { AUTO.short = !!j.topics?.short; if (AUTO.feed) copAutoSync(true, true); }
     if (AUTO.old !== oldV()) { AUTO.old = oldV(); copTasks(); statDraw(); }
+    const ask = j.machines?.ask || 0; if (ask > machAsk && !POP) machJs(m => m.asked()); machAsk = ask;
     wsCheck(j.ws); copAutoCheck(j.copauto); dsCheck(j.dstore); skCheck(j.sketch); artCheck(j.arts); ghOpensCheck(j.ghts);    // stamps: each does nothing unless its own moved
     sySub(); snapSave();
   } catch (e) { console.warn("sessions", e); }
@@ -5894,6 +5896,9 @@ function archRow(s) {
     <span class="aacts"><button data-ax="open" title="Open as a tile (stays archived)">open</button><button data-ax="unarchive">unarchive</button>${s.unarchive_req ? `<button data-ax="undismiss" title="Keep it archived and drop the request">dismiss</button>` : `<button data-ax="close" class="danger">close…</button>`}</span></div>`;
 }
 const nm = s => s.label || s.title || s.dir || s.loc;
+// a session on another machine (bin/machines.py) has s.mach, that machine's name; its id starts with the machine's
+const mch = s => s.mach ? `<i class="farm" style="--h:${s.mc * 45}">${esc(s.mach)}</i>` : "", machJs = f => import("/page/machines.js").then(f, e => toast("It didn't load: " + e.message, true));
+let machAsk = 0;
 function dur(sec) {
   sec = Math.max(0, Math.round(sec)); const m = Math.floor(sec / 60);
   if (sec < 60) return sec + "s"; if (m < 60) return m + "m";
@@ -5995,7 +6000,7 @@ function untile(i) {
 // folder boundaries only: ~/Projects/X never takes ~/Projects/XFoo. The one project test: proj_takes on the server is the same.
 const inProj = (dir, cwd) => { const d = String(dir || "").replace(/\/+$/, ""), c = String(cwd || ""); return !!d && !!c && [d, d + "-wt"].some(p => c === p || c.startsWith(p + "/")); };
 const tabMatch = (t, s) => t.kind === "group" ? (s.group || "Ungrouped") === t.rule
-  : t.kind === "project" ? inProj(t.rule, s.cwd) : t.kind === "rules" && !!tabRule(t, s);
+  : t.kind === "machine" ? !!s.id?.startsWith(t.rule + ".") : t.kind === "project" ? !s.mach && inProj(t.rule, s.cwd) : t.kind === "rules" && !!tabRule(t, s);
 // a tab with several rules (kind "rules", made by "What fills this tab…", bin/page/fill.js) has t.fill = {in, out, pins}: rules
 // [kind, rule] to take in and to leave out, and session ids. tabRule: the rule by which tab t takes s, or null. A pin wins, then
 // what is left out, then a rule of kind top, then the longest
@@ -6004,7 +6009,8 @@ function tabRule(t, s, top = "project") {
   if (!f) return tabMatch(t, s) ? [t.kind, t.rule] : null;
   return f.pins.includes(s.id) ? ["pin", ""] : hit(f.out).length ? null : hit(f.in).sort((a, b) => (b[0] === top) - (a[0] === top) || b[1].length - a[1].length)[0] || null;
 }
-const fillSay = t => t.fill ? [t.fill.in.map(r => r.join(" ")).join(" + "), t.fill.out.length && "without " + t.fill.out.map(r => r.join(" ")).join(", "), t.fill.pins.length && t.fill.pins.length + " pinned"].filter(Boolean).join(", ") : t.kind + " " + t.rule;
+const ruleSay = ([k, r]) => k + " " + (k === "machine" ? D.machines?.l.find(m => m.id === r)?.name || r : r);
+const fillSay = t => t.fill ? [t.fill.in.map(ruleSay).join(" + "), t.fill.out.length && "without " + t.fill.out.map(ruleSay).join(", "), t.fill.pins.length && t.fill.pins.length + " pinned"].filter(Boolean).join(", ") : ruleSay([t.kind, t.rule]);
 // an artifact tab: a manual tab made for pages (art, the Board) or holding only panel tiles. Sessions never land there by themselves.
 const artTab = t => (!t.kind || t.kind === "manual") && (!!t.art || !!t.board || ((t.slots.length > 0 || t.shelf?.length > 0) && t.slots.every(sl => isPt(sl.pin))));
 // where a page a session announced opens:
@@ -6611,7 +6617,7 @@ function renderKeybar() {
     + `<span class="sp"></span><span class="r">${w} waiting · ${D.sessions.length} sessions</span><span class="r ${$("#live").classList.contains("off") ? "" : "on"}">${$("#live").classList.contains("off") ? "○ offline" : "● live"}</span><span class="r">${HHMM.format(new Date())}</span>`;
   setHtml($("#keybar"), html);
 }
-const QORD = {ask: 0, idle: 1, busy: 2, job: 3, gone: 4};
+const QORD = {ask: 0, idle: 1, busy: 2, job: 3, gone: 4, off: 5};
 // the header's counts, in one pass over the sessions a poll gave (archived ones never count; closed ones neither)
 function headCounts(S) {
   const c = {ask: 0, idle: 0, busy: 0, job: 0};
@@ -6753,14 +6759,14 @@ function row(s) {
   const sub = s.draft ? `<span style="color:var(--idle)">✎ ${esc(s.draft)}</span>` : s.suggest ? `<span class="sg">💡 ${esc(s.suggest)}</span>`
     : esc([s.group, s.dir, s.loc].filter(Boolean).join(" · "));
   return `<div class="row ${s.state} ${i >= 0 ? "on" : ""} ${popdId(s.id) ? "popd" : ""}" draggable="true" data-id="${esc(s.id)}">
-    ${rowMark(s)}<span class="t">${esc(nm(s))}${s.labeling ? " ✨" : ""}</span>
+    ${rowMark(s)}<span class="t">${esc(nm(s))}${s.labeling ? " ✨" : ""}${mch(s)}</span>
     <span class="a">${s.state === "busy" ? "working" : age(s.since)}${i >= 0 ? `<span class="slotno">${i + 1}</span>` : ""}</span>
-    <span class="s">${sub}</span>${waitBar(s)}<button class="rarch" data-arch="${esc(s.id)}" title="Archive: hide it, keep it running">⌫</button></div>`;
+    <span class="s">${sub}</span>${waitBar(s)}${s.mach ? "" : `<button class="rarch" data-arch="${esc(s.id)}" title="Archive: hide it, keep it running">⌫</button>`}</div>`;
 }
 const waitPct = s => (s.state === "ask" || s.state === "idle") && s.since ? Math.min(100, Math.round((now - s.since) / 18)) : -1;   // 100% at 30 min
 const waitBar = s => { const w = waitPct(s); return w < 0 ? "" : `<i class="wbar" style="--w:${w}%" title="${esc(TAG[s.state])} for ${esc(age(s.since))}"></i>`; };
 function rowMark(s) {                     // the project's icon ringed in the state colour; the dot until it is known
-  const ic = projIcon(s.cwd);
+  const ic = projIcon(!s.mach && s.cwd);
   return ic && ic !== `<i class="pic"></i>` ? `<span class="rmk" title="${esc(TAG[s.state] || s.state)}">${ic}</span>` : `<span class="d ${s.state}"></span>`;
 }
 
@@ -6874,7 +6880,8 @@ function patchHead(p, s, sl) {
   if (ut) { ut.classList.toggle("hidden", !isAuto() && !mt); const tt = mt ? `Remove from tab ${mt.name} (the session keeps running)` : "Close this tile (Alt+X); the session keeps running"; if (ut.title !== tt) ut.title = tt; }
   const m0 = $(".mode", p); if (m0) m0.classList.toggle("hidden", isAuto());
   $(".tl .x", p).textContent = nm(s) + (s.archived ? " · archived" : "");
-  const pw = $(".tl .picw", p), ic = projIcon(s.cwd); if (pw && pw.dataset.h !== ic) { pw.innerHTML = ic; pw.dataset.h = ic; }
+  const pw = $(".tl .picw", p), ic = projIcon(!s.mach && s.cwd); if (pw && pw.dataset.h !== ic) { pw.innerHTML = ic; pw.dataset.h = ic; }
+  const mc = $(".farm", p), mh = mch(s); if (mc ? mc._h !== mh : mh) { mc?.remove(); if (mh) { $(".tl .x", p).insertAdjacentHTML("afterend", mh); $(".farm", p)._h = mh; } }
   const m = $(".mode", p); m.textContent = sl.pin ? "PINNED" : "AUTO"; m.className = "mode " + (sl.pin ? "pin" : "") + (isAuto() || ws.mode === "term" ? " hidden" : "");
   $(".tl .d", p).className = "d " + s.state;
   const ph = $(".ph", p), wp = waitPct(s);
@@ -7644,12 +7651,12 @@ const WL_G = [["ask", "Needs you"], ["idle", "Your move"], ["busy", "Working"]];
 function wlHead(s) {
   const opts = s.state === "ask" ? s.options.map(([k, l]) => `<button class="wo" data-wk="${esc(k)}" title="Press ${esc(k)}: ${esc(l)}"><b>${esc(k)}</b>${esc(l.replace(/\s*\(esc\)$/, ""))}</button>`).join("") : "";
   return `<span class="wc ${s.state}">${{ask: "needs you", idle: "your move", busy: "working"}[s.state]}</span>`
-    + `<span class="wn"><b>${esc(nm(s))}</b>${s.group ? `<i>${esc(s.group)}</i>` : ""}</span>`
+    + `<span class="wn"><b>${esc(nm(s))}</b>${mch(s)}${s.group ? `<i>${esc(s.group)}</i>` : ""}</span>`
     + `<span class="wa">${s.state === "busy" ? "" : esc(age(s.since))}</span>`
     + `<span class="wsu">${s.draft && s.state === "idle" ? `<em>✎ ${esc(s.draft)}</em> ` : ""}${esc(wlSummary(s))}</span>`
     + `<span class="wbt">${opts ? `<span class="wos">${opts}</span>` : ""}${s.state === "busy" ? "" : `<button class="wi" data-wx="reply" title="Reply" aria-label="Reply">${ICON.chat}</button>`}`
     + `<button class="wi" data-wx="open" title="Open the session" aria-label="Open">${ICON.term}</button>`
-    + `<button class="wi" data-wx="arch" title="Archive: hide it, keep it running" aria-label="Archive">${ICON.arch}</button></span>`;
+    + (s.mach ? "</span>" : `<button class="wi" data-wx="arch" title="Archive: hide it, keep it running" aria-label="Archive">${ICON.arch}</button></span>`);
 }
 function wlBody(s) {                     // the end of the conversation, as text
   return (s.paras || []).filter(p => p[0] !== "blank").slice(-14).map(([k, t]) => {
@@ -8104,8 +8111,8 @@ function palette() {
   overlay(`<div class="pal"><input id="pq" placeholder="Jump or command…" autocomplete="off" autofocus><div class="res" id="pres"></div></div>`, "");
   const cmds = [["＋ New session", () => newSession()], ["Reopen a conversation by its ID…", () => { newSession(); $("#nre").focus(); }], ["Terminals", () => setMode("term")], ["Waiting for you", () => setMode("inbox")], ["Overview", () => setMode("overview")],
     ["Notifications", () => drawer()], ["New tab…", () => tabMenu()], ...ws.tabs.map(t => ["Tab: " + t.name, () => { setMode("term"); switchTab(t.id); }]), ["Layout: auto-tile", () => setLayout("auto")], ["Close the focused tile", () => untile(W().focus)], ...Object.keys(LAYOUTS).map(k => [`Layout ${k.replace("x", "×")}`, () => setLayout(k)]),
-    ["Toggle the session list", () => toggleRail()], ["Theme…", () => themePicker()], ["Copilot", () => copToggle(true)], ["Decisions: open as a tile", () => ptOpen("decisions", "tray")], ["Voice dictation…", () => voiceLoad().then(v => v.openDrawer())], ["Work: repos, worktrees, PRs", () => setMode("work")], ["Archived sessions", () => { railView = "arch"; if (!ws.rail) toggleRail(); renderRail(); }], ["Tiles: equal sizes", () => equalize()], ["Tiles: re-tile automatically", () => retile()], ...THEMES.map(([k, n]) => ["Theme: " + n, () => setTheme(k)]),
-    ["Restart every waiting fullscreen session with full scrollback", () => { const ids = D.sessions.filter(s => s.fullscreen && s.state !== "busy").map(s => s.id); ids.length ? restart(ids) : toast("No waiting session runs fullscreen"); }], ["Unpin every panel", () => { W().slots.forEach(sl => sl.pin = null); render(true); }]];
+    ["Toggle the session list", () => toggleRail()], ["Theme…", () => themePicker()], ["Devices and machines: link another", () => machJs(m => m.open())], ["Copilot", () => copToggle(true)], ["Decisions: open as a tile", () => ptOpen("decisions", "tray")], ["Voice dictation…", () => voiceLoad().then(v => v.openDrawer())], ["Work: repos, worktrees, PRs", () => setMode("work")], ["Archived sessions", () => { railView = "arch"; if (!ws.rail) toggleRail(); renderRail(); }], ["Tiles: equal sizes", () => equalize()], ["Tiles: re-tile automatically", () => retile()], ...THEMES.map(([k, n]) => ["Theme: " + n, () => setTheme(k)]),
+    ["Restart every waiting fullscreen session with full scrollback", () => { const ids = D.sessions.filter(s => s.fullscreen && !s.mach && s.state !== "busy").map(s => s.id); ids.length ? restart(ids) : toast("No waiting session runs fullscreen"); }], ["Unpin every panel", () => { W().slots.forEach(sl => sl.pin = null); render(true); }]];
   const draw = () => {
     const q = $("#pq").value.toLowerCase().trim();
     const ss = D.sessions.filter(s => !q || [s.label, s.title, s.group, s.dir, s.loc, ...s.tags].join(" ").toLowerCase().includes(q));
@@ -8273,6 +8280,7 @@ function newSession(preset) {
 }
 function openAs(id, act) { setMode(act === "chat" ? "inbox" : "term"); if (!phone()) place(id, W().focus); else openMobile(id); }
 function menu(s, p) {                       // p: the panel it was opened from; a narrow tile's header has no chat button, so it is here
+  if (s.mach) return machJs(m => m.menu(s, p));
   const cb = p && $('.ph [data-act="chat"]', p), noChat = cb && !cb.offsetWidth;
   const cl = [...D.clients].sort((a, b) => b.activity - a.activity);
   overlay(`<div class="form" style="padding-bottom:6px"><h2>${esc(nm(s))}</h2><p class="hint2">${esc(s.cwd)} · tmux ${esc(s.tmux)}:${esc(s.loc)}${s.acct ? " · " + esc(s.acct) : ""}</p>

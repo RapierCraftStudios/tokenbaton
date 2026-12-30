@@ -57,7 +57,7 @@ css.textContent = `
 @media (pointer:coarse){.fill .fr:not(.fh){min-height:44px} .fill .q,.fill footer .btn{height:44px} .fill input[type=checkbox]{width:20px;height:20px}}`;
 document.head.append(css);
 
-const short = r => r.replace(/^~\/Projects\//, "");
+const short = r => r.replace(/^~\/Projects\//, ""), rname = r => r[0] === "machine" ? D.machines?.l.find(m => m.id === r[1])?.name || "a machine no longer linked" : short(r[1]);
 const key = r => r.join("\0"), n1 = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 export function open(id) {
@@ -67,18 +67,18 @@ export function open(id) {
   // the folders and groups sessions are in now, those other tabs follow, and this tab's own, which come first
   const rules = kind => {
     const own = [...f.in, ...f.out].filter(r => r[0] === kind).map(r => r[1]), tabs = ws.tabs.flatMap(x => x.fill ? [...x.fill.in, ...x.fill.out] : [[x.kind, x.rule]]).filter(r => r[0] === kind).map(r => r[1]);
-    const live = kind === "group" ? D.sessions.map(s => s.group || "Ungrouped") : D.sessions.map(s => s.cwd.split("/").slice(0, 3).join("/").replace(/-wt$/, ""));
+    const live = kind === "group" ? D.sessions.map(s => s.group || "Ungrouped") : kind === "machine" ? (D.machines?.l || []).map(m => m.id) : D.sessions.filter(s => !s.mach).map(s => s.cwd.split("/").slice(0, 3).join("/").replace(/-wt$/, ""));
     return [...new Set([...own, ...[...new Set([...live, ...tabs])].sort((a, b) => (a === "Ungrouped") - (b === "Ungrouped") || short(a).localeCompare(short(b)))])]
       .map(rule => ({r: [kind, rule], n: D.sessions.filter(s => tabMatch({kind, rule}, s)).length}));
   };
   const box = (attr, k, on, label) => `<label><input type="checkbox" ${attr}="${esc(k)}" ${on ? "checked" : ""} aria-label="${esc(label)}"></label>`;
   const rows = [], head = (name, a, b) => `<div class="fr fh"><span>${name}</span><span></span><span>${a}</span><span>${b}</span></div>`;
-  const ruleRow = ({r, n}) => { rows.push(r); const k = rows.length - 1, nm_ = short(r[1]);
-    return `<div class="fr" data-f="${esc(r[1].toLowerCase())}"><span class="fn" title="${esc(r[1])}">${esc(nm_)}</span><small>${n1(n, "session")}</small>${box("data-in", k, inn.has(key(r)), "Include " + nm_)}${box("data-out", k, out.has(key(r)), "Leave out " + nm_)}</div>`; };
+  const ruleRow = ({r, n}) => { rows.push(r); const k = rows.length - 1, nm_ = rname(r);
+    return `<div class="fr" data-f="${esc((r[1] + " " + nm_).toLowerCase())}"><span class="fn" title="${esc(r[0] === "machine" ? nm_ : r[1])}">${esc(nm_)}</span><small>${n1(n, "session")}</small>${box("data-in", k, inn.has(key(r)), "Include " + nm_)}${box("data-out", k, out.has(key(r)), "Leave out " + nm_)}</div>`; };
   const S = [...new Set([...f.pins.map(byId).filter(Boolean), ...[...D.sessions].sort((a, b) => nm(a).localeCompare(nm(b)))])];
   const sessRow = s => `<div class="fr" data-f="${esc([nm(s), s.group, s.cwd].join(" ").toLowerCase())}"><span class="fn" title="${esc(nm(s))}">${esc(nm(s))}</span><small>${esc([s.group, s.dir].filter(Boolean).join(" · "))}</small>${box("data-pin", s.id, pins.has(s.id), "Pin " + nm(s))}<span></span></div>`;
   overlay(`<header><h2>What fills ${esc(t.name)}</h2><input class="q" placeholder="Filter" aria-label="Filter folders, groups and sessions" autocomplete="off"></header>
-    <div class="fl">${head("Groups", "Include", "Leave out")}${rules("group").map(ruleRow).join("")}${head("Folders", "Include", "Leave out")}${rules("project").map(ruleRow).join("")}${head("Single sessions", "Pin", "")}${S.map(sessRow).join("")}</div>
+    <div class="fl">${head("Groups", "Include", "Leave out")}${rules("group").map(ruleRow).join("")}${head("Folders", "Include", "Leave out")}${rules("project").map(ruleRow).join("")}${rules("machine").length ? head("Machines", "Include", "Leave out") + rules("machine").map(ruleRow).join("") : ""}${head("Single sessions", "Pin", "")}${S.map(sessRow).join("")}</div>
     <footer><p role="status"></p><button class="btn" data-x="1">Cancel</button><button class="btn pri" data-ok="1">Save</button></footer>`, "fill", e => {
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.x) return closeOv();
@@ -91,7 +91,7 @@ export function open(id) {
   const list = set => [...set].map(k => k.split("\0"));
   const say = () => {
     const p = pick(), x = {kind: "rules", fill: {...p, out: p.in.length ? p.out : []}, slots: [], hidden: (t.hidden || []).filter(i => !pins.has(i))}, n = tabIds(x, false).length;
-    const names = l => l.map(r => short(r[1])).join(", ");
+    const names = l => l.map(rname).join(", ");
     $("footer p", dlg).textContent = p.in.length ? `${n1(n, "session")} now, from ${names(p.in)}${p.out.length ? " without " + names(p.out) : ""}${pins.size ? `, ${pins.size} pinned` : ""}.${n > MAX_TILES ? ` ${MAX_TILES} show as tiles.` : ""}`
       : pins.size ? `${n1(n, "pinned session")}. New sessions don't join by themselves.` : "Nothing ticked: an empty tab you fill yourself.";
   };

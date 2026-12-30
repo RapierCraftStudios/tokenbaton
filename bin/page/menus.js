@@ -5,6 +5,10 @@ $("#hmenu .hmlay").insertAdjacentHTML("beforeend", `<button class="hmi" data-hm=
 $('[data-hm="mainlist"]').addEventListener("click", () => mainList().then(m => m?.toggle()));
 $("#hmenu").insertAdjacentHTML("beforeend", `<button class="hmi" data-hm="msgs" role="menuitem"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h9v6H6l-2.5 2V9H2zM13 6h1v6h-1.500v2L10 12H7"/></svg><span>Messages between sessions</span></button>`);
 $('[data-hm="msgs"]').addEventListener("click", () => import("/page/messages.js").then(m => m.open(), e => toast("The messages didn't load: " + e.message, true)));
+// shown once this browser is paired, or a machine is linked or asks to be; before that it is found in Jump
+$("#hmenu").insertAdjacentHTML("beforeend", `<button class="hmi" data-hm="mach" role="menuitem"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.500 3h9v6.500h-9zM4 12h4M12 6h2.500v7H12z"/></svg><span>Devices and machines</span><small></small></button>`);
+const machItem = $('[data-hm="mach"]'), machShow = () => { machItem.style.display = OWNER.paired || D.machines ? "" : "none"; $("small", machItem).textContent = D.machines?.ask ? D.machines.ask + " waiting" : ""; };
+machItem.addEventListener("click", () => machJs(m => m.open())); $("#hmore").addEventListener("click", machShow); machShow();
 
 export function tabCtx(id) {
   const t = ws.tabs.find(x => x.id === id); if (!t) return;

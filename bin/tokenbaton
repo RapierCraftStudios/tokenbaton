@@ -66,6 +66,7 @@ mkdir -p "$ACC"
 case "${1:-}" in
   codex|codex:*|pi|pi:*) exec "$(dirname "$(readlink -f "$0")")/tokenbaton-agent" run "$@" ;;
   keepalive|prime|login|status) exec "$(dirname "$(readlink -f "$0")")/tokenbaton-ctl" "$@" ;;
+  join|leave) exec python3 "$(dirname "$(readlink -f "$0")")/machines.py" "$@" ;;
   board) shift; exec "$(dirname "$(readlink -f "$0")")/tokenbaton-board" "$@" ;;
   rewatch) REWATCH=1 ;;
 esac
