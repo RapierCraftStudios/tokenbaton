@@ -134,6 +134,8 @@ try {
   // 3. a socket that dies silently (frozen phone): nothing errors; back in view, the page drops it and catches up
   await ev(`copSend("resume test frozen"); 1`);
   await until(`${LAST}.t.length > 40`, 15000);
+  // every connection the browser keeps is one that dies: asking again must get past them all
+  await ev(`Promise.all([...Array(6)].map(() => fetch("/api/copilot/history").then(r => r.text()))).then(() => 1)`);
   await hide(true); freeze(); await sleep(4500); await hide(false);
   const l3 = (await state()).len, t3 = Date.now(); await until(`${LAST}.t.length > ${l3 + 5}`, 8000).catch(() => null);
   const c3 = Date.now() - t3, r3 = await finish("frozen");

@@ -4321,14 +4321,15 @@ async function copRead(r, a, att) {
   } finally { dog.end(); }
 }
 // ask for the rest of a turn. After a freeze or a change of network the browser may send it on a connection that died meanwhile, and
-// nothing says so. baton answers at once: with no answer in 0.7 s the same question goes out beside it, on another connection, up
-// to four, and the first answer counts; none in 8 s is given up. The message itself (the first request) is never sent like this
+// nothing says so; it keeps up to six. baton answers at once: with no answer the same question goes out again every 0.4 s, six in all,
+// and the first answer counts. The first five are given up after 1.5 s, which closes the dead connection each had; the last after 8 s.
+// The message itself (the first request) is never sent like this
 async function copCatchUp(a, att) {
   const dog = copWatch(att, 8000), tries = []; let left = 0, won, t;
   try { return await new Promise((res, rej) => { (function ask() {
-    const c = new AbortController(); tries.push(c); left++; att.signal.aborted ? c.abort() : att.signal.addEventListener("abort", () => c.abort());
+    const c = new AbortController(), n = tries.push(c); left++; att.signal.aborted ? c.abort() : att.signal.addEventListener("abort", () => c.abort());
     fetch(`/api/copilot/run?run=${encodeURIComponent(a.run)}&after=${a.n || 0}`, {signal: c.signal, headers: {"X-Board": "1"}}).then(r => { won ??= c; res(r); }, e => { if (!--left) rej(e); });
-    if (tries.length < 4) t = setTimeout(ask, 700);
+    if (n < 6) { t = setTimeout(ask, 400); setTimeout(() => c !== won && c.abort(), 1500); }
   })(); }); }
   finally { dog.end(); clearTimeout(t); tries.forEach(c => c !== won && c.abort()); }
 }
