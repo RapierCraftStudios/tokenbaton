@@ -1,0 +1,23 @@
+[Unit]
+Description=baton owner keeper: paired devices and linked machines, kept across a reboot (tokenbaton-owner)
+
+[Service]
+# a user of its own that systemd makes up: sessions can neither read its folder nor stand in for its socket. %UID% is the user
+# whose baton this is (bin/owner/install.sh fills it in)
+DynamicUser=yes
+StateDirectory=tokenbaton-owner
+StateDirectoryMode=0700
+RuntimeDirectory=tokenbaton-owner
+RuntimeDirectoryMode=0755
+UMask=0077
+ExecStart=/usr/local/bin/tokenbaton-owner keeper --sock /run/tokenbaton-owner/owner.sock --state /var/lib/tokenbaton-owner/keeper.json --for %UID%
+Restart=on-failure
+RestartSec=2
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

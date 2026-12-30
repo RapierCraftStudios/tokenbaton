@@ -435,20 +435,54 @@ is left alone (commit SHAs, UUIDs, digests, URLs without a credential), are in `
 harness's own files and are not touched. `tokenbaton-redact` finds what was stored before (a dry run; `--apply` masks it in
 place, `--backups` takes in the go-live backups and refreshes the hashes `snap.py restore` checks). Test: `tests/secret-mask.py`.
 
-Headers can be forged by a local process, so that labelling stops honest or careless agents. **Owner pairing** is the
-real fix (off by default): with it on, only a paired device's cookie plus its CSRF token counts as you. The device
-secrets live only in the memory of a non-dumpable keeper process (`bin/tokenbaton-owner`), never in a file.
+**Another device has to be paired** (since 2026-12-30; before that, any Tailscale device of yours was let in). Until it is,
+it gets a page with a code and nothing else, whether it has the sign-in link or not. This machine's own sessions, tools and
+browser come in as before.
 
-1. `bin/owner/install.sh` (starts `tokenbaton-owner-keeper.service`), then a root-owned copy of the CLI (root must never
-   run a file sessions can edit): `sudo install -o root -g root -m 755 bin/tokenbaton-owner /usr/local/bin/tokenbaton-owner`,
-   then `sudo mkdir -p /etc/tokenbaton && sudo touch /etc/tokenbaton/owner-pairing`.
-2. On each device, open baton and tap **Pair this device**. Approve the code it shows: on a device that is already
-   paired (🔒 owner → Approve), or at the console with `sudo tokenbaton-owner approve ABCD-EFGH`.
-3. Recovery: `sudo tokenbaton-owner approve CODE` always works, with no paired device at all. `sudo rm
-   /etc/tokenbaton/owner-pairing` turns pairing off. A keeper restart forgets every device: pair them again.
+1. Once, on baton's machine: `sudo bin/owner/install.sh system`. It runs the keeper of paired devices (`bin/tokenbaton-owner`)
+   as a system user of its own, so a reboot forgets nothing and sessions can't touch it, and it puts a root-owned
+   `tokenbaton-owner` in `/usr/local/bin`. (`bin/owner/install.sh` without sudo runs it as you, in memory only: a restart
+   forgets every device.)
+2. On each device, open baton, tap **Show a code**, and approve it: on a device that is already paired (More → Devices and
+   machines), or on baton's machine with `sudo tokenbaton-owner approve ABCD-EFGH`, which always works. The HTTP and the
+   HTTPS address are two sites to a browser: pair it on the one you use.
+3. `sudo tokenbaton-owner list` and `revoke ID` show and unpair devices; so does Devices and machines.
+
+A browser on baton's own machine counts as you without pairing. Headers can be forged by a local process, so there the
+labelling above stops only honest or careless agents. `sudo mkdir -p /etc/tokenbaton && sudo touch
+/etc/tokenbaton/owner-pairing` makes that browser need pairing too; `sudo rm` that file to undo it.
 
 This holds only while sessions can't become root. With passwordless `sudo`, any session can approve itself or read the
 keeper's memory.
+
+## Several machines, one baton
+
+One baton, on the machine that is always on, can show the sessions of your other machines: in Waiting, Overview, tabs and
+tiles, each with its machine's name, and you answer them there. Every machine keeps its own baton, sessions and logins. On the
+other machine:
+
+```
+tokenbaton join                  # finds the hub among your Tailscale devices and shows a code
+tokenbaton join --only-see       # the same, but nothing can be typed from the hub
+tokenbaton leave                 # unlink it
+```
+
+Type the code on the hub: More → Devices and machines, in a paired browser (or `sudo tokenbaton-owner approve CODE` there).
+Both machines need this version of baton, with its board running.
+
+- **For an agent asked to "link this PC to my baton":** run `tokenbaton join --json` on that machine, give the owner the
+  `code` it prints, and leave it running until it prints `"linked": true`. `error` says what is missing. There is no command
+  with which an agent approves it.
+- The linked machine dials out to the hub (`/link`) and opens no port. Its key works only from that Tailscale device and means
+  "I am this machine", never "I am the owner": it can't see or type anything on the hub.
+- From the hub, only your own clicks and words reach it: no session, no copilot card and nothing automatic. Its sessions
+  aren't in the hub's own list, so limit moves, labels and closing stay with its own baton. Starting, naming, restarting and
+  closing sessions there, files, and messages between machines are done there for now.
+- **Only see** is kept by the linked machine: the hub can switch it on; only `tokenbaton join --see-and-type` there undoes it.
+- Offline (noticed within about 30 seconds), its sessions stay, dimmed and not counted. A reply is held for 12 hours, can be
+  taken back, and goes only once its session is idle with an empty box. Key presses are never held.
+
+Code: `bin/machines.py`. Tests: `tests/machine-link.py`, and `tests/machines/e2e.sh` with two test batons on one machine.
 
 ## Choices a session puts to you
 

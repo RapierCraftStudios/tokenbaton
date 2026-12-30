@@ -11,7 +11,7 @@ A delta: {"now", "e", "v", "from", "w": {group: from}, "set": {section: value}, 
           "col": {list: {"o": [ids, when the list itself changed], "i": [lite items], "h": {id: heavy}, "r": {the rest}}}}
 A full:  {"now", "e", "v", "full": 1, "w", "h": {list: {id: heavy}}, ...}, otherwise shaped like the plain /api/sessions (lite items).
 The page's half is /* delta:core */ in tokenbaton-board-web.html; both are tested by tests/delta/."""
-import json, threading, time
+import json, re, threading, time
 
 COLS = {          # list section -> (key of the list inside the section, or None; lite fields, or None: all but heavy; heavy fields)
     "sessions": (None, None, ("paras",)),
@@ -20,6 +20,7 @@ COLS = {          # list section -> (key of the list inside the section, or None
     "coptasks": (None, ("id", "to", "label", "user", "t", "state", "ta", "tc"), None),
     "decisions": ("items", None, ()),
 }
+FAR = re.compile(r"m[0-9a-f]{6}\.[0-9a-f]{1,12}\.\d{1,7}")      # a session on a linked machine (bin/machines.py)
 PUSH_MAX = 48 * 1024           # a bigger change is fetched over HTTP, where it is compressed
 
 
@@ -164,7 +165,7 @@ def parse_want(raw):
     out = {}
     for part in str(raw or "").split(",")[:200]:
         g, _, n = part.rpartition(":")
-        if (g in COLS or (g.startswith("p:%") and g[3:].isdigit())) and n.isdigit() and len(n) < 16:
+        if (g in COLS or (g.startswith("p:%") and g[3:].isdigit()) or (g.startswith("p:") and FAR.fullmatch(g[2:]))) and n.isdigit() and len(n) < 16:
             out[g] = int(n)
     return out
 

@@ -140,7 +140,7 @@ case "${1:-}" in
       -E TOKENBATON_TEST_PROJECTS="${TOKENBATON_TEST_PROJECTS:-}" -E TOKENBATON_REPORTS="${TOKENBATON_REPORTS:-}" -E TOKENBATON_REPORTS_URL="${TOKENBATON_REPORTS_URL:-}" -E TOKENBATON_BOARD_AUTOLABEL="${TOKENBATON_BOARD_AUTOLABEL:-}" -E TOKENBATON_CODEX_HOME1="${TOKENBATON_CODEX_HOME1:-}" -E TOKENBATON_PI_HOME1="${TOKENBATON_PI_HOME1:-}" \
       -E TOKENBATON_AA_PAGE_WAIT="${TOKENBATON_AA_PAGE_WAIT:-}" -E TOKENBATON_EXIT_SETTLE_S="${TOKENBATON_EXIT_SETTLE_S:-}" \
       -E BATON_STT_DIR="${BATON_STT_DIR:-}" -E BATON_STT_AUTOFETCH="${BATON_STT_AUTOFETCH:-}" \
-      -E TOKENBATON_TEST_OWNER_PAIRING="${TOKENBATON_TEST_OWNER_PAIRING:-}" -E TOKENBATON_OWNER_SOCK="${TOKENBATON_OWNER_SOCK:-}" -E TOKENBATON_TEST_STRICT_LOCAL="${TOKENBATON_TEST_STRICT_LOCAL:-}" \
+      -E TOKENBATON_TEST_OWNER_PAIRING="${TOKENBATON_TEST_OWNER_PAIRING:-}" -E TOKENBATON_OWNER_SOCK="${TOKENBATON_OWNER_SOCK:-$TEST/no-keeper.sock}" -E TOKENBATON_TEST_PEER="${TOKENBATON_TEST_PEER:-}" -E TOKENBATON_TEST_LINK_PEER="${TOKENBATON_TEST_LINK_PEER:-}" -E TOKENBATON_TEST_STRICT_LOCAL="${TOKENBATON_TEST_STRICT_LOCAL:-}" \
       "$BIN/tokenbaton-board-web" --port "$port" "${front[@]}" 9>&- 8>&-
     exec 8>&-                                # started: the next one may count
     sleep 2
@@ -148,7 +148,7 @@ case "${1:-}" in
       sudo tailscale serve --bg --https="$HTTPS_PORT" "http://127.0.0.1:$FRONT" >/dev/null
       echo "$HTTPS_PORT $FRONT" > "$SERVED"
       name="$(tailscale status --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
-      echo "https://$name:$HTTPS_PORT/   (tailnet devices that are yours get in without the link)"
+      echo "https://$name:$HTTPS_PORT/   (another device has to be paired first)"
     fi
     TOKENBATON_HOME="$TEST" "$BIN/tokenbaton-board-web" --url --port "$port" ;;
   url)
