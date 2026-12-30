@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(REPO, "bin")
-TMP = tempfile.mkdtemp(prefix="winboard-")
+TMP = os.path.realpath(tempfile.mkdtemp(prefix="winboard-"))      # the long path: the temp folder may come as C:\Users\RUNNER~1\…
 for k in [k for k in os.environ if k.startswith(("TOKENBATON_", "TMUX", "BATON_"))]:
     del os.environ[k]
 os.environ["TOKENBATON_HOME"] = os.path.join(TMP, "tb home")          # a space, as in many Windows user names
