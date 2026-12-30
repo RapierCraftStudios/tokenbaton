@@ -63,7 +63,7 @@ test("a full tab has room for a page only when it has a shelf, and never for a s
 test("the page holds the menu entry and a loader that runs only for a tab with a shelf; baton serves the file and counts its changes", () => {
   assert.match(html, /if \(!shelfOn && ws\.tabs\.some\(t => t\.shelf\)\) shelfJs\(\);/); assert.equal(html.match(/import\("\/page\/shelf\.js"\)/g).length, 1);
   assert.ok(!/\bshov\b|data-sh\b/.test(html), "none of the shelf's drawing is in the page");
-  assert.ok(server.includes(`"/page/shelf.js"):`)); assert.ok(server.slice(server.indexOf("def ui_version")).slice(0, 700).includes(`"page/shelf.js"`));
+  assert.match(server, /if u\.path in \([^)]*"\/page\/shelf\.js"/); assert.ok(server.slice(server.indexOf("def ui_version")).slice(0, 700).includes(`"page/shelf.js"`));
   const names = js.match(/const page = \{([^}]+)\}/)[1].split(",").map(s => s.trim());
   for (const n of names) assert.match(html, new RegExp(`^function ${n}\\(`, "m"), n);
   for (const [, n] of js.matchAll(/^(\w+) = /gm)) assert.ok(names.includes(n), n + " is replaced but not kept");
