@@ -18,11 +18,12 @@ const chrome = process.env.CHROME || "/opt/google/chrome/chrome";
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // the network between the page and baton
-const NET = {mode: "up", socks: new Set()};
+const NET = {mode: "up", socks: new Set(), hole: 0};      // hole: so many catch-up requests are taken and never answered
 const px = net.createServer(c => {
   if (NET.mode === "down") return c.destroy();
   const u = net.connect(PORT, U.hostname); const pair = {c, u, frozen: false}; NET.socks.add(pair);
   const fwd = (a, b) => a.on("data", d => { if (!pair.frozen && NET.mode !== "down") b.write(d); });
+  c.on("data", d => { if (NET.hole && d.includes("GET /api/copilot/run")) { NET.hole--; pair.frozen = true; } });
   fwd(c, u); fwd(u, c);
   const end = () => { NET.socks.delete(pair); c.destroy(); u.destroy(); };
   c.on("close", end); u.on("close", end); c.on("error", end); u.on("error", end);
@@ -53,8 +54,9 @@ const turnsOf = async msg => (await ev(`fetch("/api/copilot/history").then(r => 
 async function finish(label, ms = 40000) {
   const end = Date.now() + ms; let s;
   while (Date.now() < end) { s = await state(); if (!s.busy && !s.live) return s; await sleep(150); }
-  throw new Error(label + ": the reply never finished: " + JSON.stringify(s));
+  throw new Error(label + ": the reply never finished: " + JSON.stringify(s) + "; its catch-up requests: " + JSON.stringify([...RUNS.values()].slice(-6)) + "; " + await ev(`JSON.stringify({hidden: document.hidden, online: navigator.onLine})`));
 }
+const RUNS = new Map();                                   // each catch-up request and what became of it
 const RAW = /input stream|network error|Failed to fetch|NetworkError|TypeError|Load failed/i;
 
 try {
@@ -63,6 +65,11 @@ try {
   ws = new WebSocket(list.find(t => t.type === "page").webSocketDebuggerUrl);
   await new Promise(r => ws.addEventListener("open", r));
   ws.addEventListener("message", m => { const j = JSON.parse(m.data); if (j.id && pend[j.id]) { (j.error ? pend[j.id].rej(new Error(j.error.message)) : pend[j.id].res(j.result)); delete pend[j.id]; } });
+  ws.addEventListener("message", m => { const {method, params: q} = JSON.parse(m.data), r = q && RUNS.get(q.requestId);
+    if (method === "Network.requestWillBeSent" && q.request.url.includes("/api/copilot/run")) RUNS.set(q.requestId, {at: new Date().toISOString().slice(14, 23), after: q.request.url.split("after=")[1], is: "no answer"});
+    else if (r && method === "Network.responseReceived") r.is = q.response.status;
+    else if (r && method === "Network.dataReceived") r.bytes = (r.bytes || 0) + q.dataLength;
+    else if (r && method === "Network.loadingFailed") r.is = q.errorText; });
   await cdp("Page.enable"); await cdp("Runtime.enable"); await cdp("Network.enable");
   await cdp("Page.addScriptToEvaluateOnNewDocument", {source: `window.__hid = false;
     Object.defineProperty(Document.prototype, "hidden", {configurable: true, get() { return !!window.__hid; }});
@@ -138,6 +145,13 @@ try {
   freeze();
   const r4 = await finish("stall", 45000);
   check("silent stall in view: the watchdog catches up", r4.t === FULL && !r4.err, `${r4.len} chars`);
+
+  // 4b. the stream drops and the request that catches up is never answered (its socket died on the way): asked again
+  await ev(`copSend("resume test unanswered"); 1`);
+  await until(`${LAST}.t.length > 40`, 15000);
+  NET.hole = 1; cut(); up();
+  const t4 = Date.now(), r4b = await finish("unanswered", 30000);
+  check("a catch-up that is never answered: asked again, the whole reply", !NET.hole && r4b.t === FULL && !r4b.err, `${Date.now() - t4} ms, ${r4b.len} chars, err ${JSON.stringify(r4b.err)}`);
 
   // 5. the page reloads mid-turn (an update, or the phone threw the tab away): it joins the turn
   await ev(`copSend("resume test reload"); 1`);

@@ -4296,15 +4296,19 @@ function copTurnEvent(a, ev) {
 // read one NDJSON response into the reply. A stream that goes quiet (a phone that slept: the socket is dead but never
 // says so) is given up after 25 s without a byte (the server writes a keep-alive every 15 s), or at once when the page
 // comes back into view with nothing heard for a few seconds; the caller then catches up from the last event it had
-async function copRead(r, a, att) {
-  const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "", last = Date.now();
-  const dog = setInterval(() => { if (Date.now() - last > 25000) att.abort(); }, 2000);
+function copWatch(att, ms) {                     // gives att up after ms of silence; heard(): not silent, end(): over
+  let last = Date.now();
+  const dog = setInterval(() => { if (Date.now() - last > ms) att.abort(); }, 1000);
   const wake = () => { if (!document.hidden && Date.now() - last > 3000) att.abort(); };
   document.addEventListener("visibilitychange", wake); addEventListener("online", wake);
+  return {heard() { last = Date.now(); }, end() { clearInterval(dog); document.removeEventListener("visibilitychange", wake); removeEventListener("online", wake); }};
+}
+async function copRead(r, a, att) {
+  const rd = r.body.getReader(), dec = new TextDecoder(), dog = copWatch(att, 25000); let buf = "";
   try {
     for (;;) {
       const {value, done} = await rd.read(); if (done) break;
-      last = Date.now();
+      dog.heard();
       buf += dec.decode(value, {stream: true}); let nl;
       while ((nl = buf.indexOf("\n")) >= 0) {
         const ln = buf.slice(0, nl); buf = buf.slice(nl + 1); if (!ln.trim()) continue;
@@ -4313,15 +4317,23 @@ async function copRead(r, a, att) {
       }
       if (a.live) copLive(a); else copDraw(true);
     }
-  } finally { clearInterval(dog); document.removeEventListener("visibilitychange", wake); removeEventListener("online", wake); }
+  } finally { dog.end(); }
 }
-// in view and online (a hidden phone page waits here: its requests would only fail); true if it had to wait
+// ask for the rest of a turn. baton answers at once, so a request with no answer after 8 s was lost on the way (its socket
+// died, and nothing says so): given up, and asked again. The first request (the message itself) is never given up like this
+async function copCatchUp(a, att) {
+  const dog = copWatch(att, 8000);
+  try { return await fetch(`/api/copilot/run?run=${encodeURIComponent(a.run)}&after=${a.n || 0}`, {signal: att.signal, headers: {"X-Board": "1"}}); }
+  finally { dog.end(); }
+}
+// in view (a hidden phone page waits here: its requests would only fail); true if it had to wait. "Offline" is no reason to wait:
+// a browser that sees no network of its own says so while baton answers it, and then no "online" ever comes. The next try tells
 function copUntilBack(sig) {
-  if (!document.hidden && navigator.onLine !== false) return Promise.resolve(false);
+  if (!document.hidden) return Promise.resolve(false);
   return new Promise(res => {
-    const go = () => { if (sig.aborted || (!document.hidden && navigator.onLine !== false)) { done(); res(true); } };
-    const done = () => { document.removeEventListener("visibilitychange", go); removeEventListener("online", go); sig.removeEventListener("abort", go); };
-    document.addEventListener("visibilitychange", go); addEventListener("online", go); sig.addEventListener("abort", go);
+    const go = () => { if (sig.aborted || !document.hidden) { done(); res(true); } };
+    const done = () => { document.removeEventListener("visibilitychange", go); sig.removeEventListener("abort", go); };
+    document.addEventListener("visibilitychange", go); sig.addEventListener("abort", go);
   });
 }
 const copNap = (ms, sig) => new Promise(res => { const t = setTimeout(res, ms); const go = () => { clearTimeout(t); res(); };
@@ -4335,7 +4347,7 @@ async function copFollow(a, start) {
   for (;;) {
     const att = new AbortController(), stop = () => att.abort(); sig.addEventListener("abort", stop);
     try {
-      const r = start ? await start(att.signal) : await fetch(`/api/copilot/run?run=${encodeURIComponent(a.run)}&after=${a.n || 0}`, {signal: att.signal, headers: {"X-Board": "1"}});
+      const r = start ? await start(att.signal) : await copCatchUp(a, att);
       if (start && !r.ok) { let j = {}; try { j = await r.json(); } catch (e) {} a.err = j.error || `baton answered ${r.status}`; break; }
       start = null;
       if (r.status === 404) { gone = true; break; }        // baton restarted (or the message never got there)
@@ -4348,6 +4360,7 @@ async function copFollow(a, start) {
     if (a.ended) break;
     a.status = "connection lost · catching up…"; copLive(a);
     if (await copUntilBack(sig)) { since = 0; wait = 400; }
+    if (navigator.onLine === false) since = 0;            // offline, as far as the browser knows: tried on, but never given up for it
     if (sig.aborted) { steered = true; break; }
     since ||= Date.now();
     if (Date.now() - since > 180000) { a.err = "can't reach baton: the reply will show once it's back"; a.lost = true; break; }
@@ -4365,7 +4378,13 @@ async function copFollow(a, start) {
   } else copFlush();
 }
 function copReloadWhenBack() {
-  const go = () => { if (document.hidden || navigator.onLine === false) return; document.removeEventListener("visibilitychange", go); removeEventListener("online", go); if (!COP.busy) copLoad(); };
+  let over = false, t = 0;
+  const go = async () => {
+    if (over || document.hidden) return;
+    if (navigator.onLine === false) try { await api("/api/copilot/history" + copQ()); } catch (e) { clearTimeout(t); t = setTimeout(go, 8000); return; }      // it says offline: only an answer tells
+    if (over) return; over = true;
+    document.removeEventListener("visibilitychange", go); removeEventListener("online", go); if (!COP.busy) copLoad();
+  };
   document.addEventListener("visibilitychange", go); addEventListener("online", go); setTimeout(go, 1500);
 }
 // a page that loads (or reloads) while the owner's turn runs on the server joins it: the reply streams in as if sent here
@@ -5382,7 +5401,7 @@ function workspaceInit() {
     localStorage.removeItem(d.storage); displayDraft(d);
   };
   if (!POP) setInterval(() => {
-    if (!COP.open || document.hidden || !navigator.onLine) return;
+    if (!COP.open || document.hidden) return;
     const tile = document.activeElement?.closest(".tile.typing");
     if (tile && performance.now() - PRED[tile.dataset.key]?.key < 1000) return;
     syncDraft();
