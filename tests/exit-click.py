@@ -225,13 +225,13 @@ check("…not over text typed there", "text is typed" in raises(lambda: bw.exit_
 
 # ── cards ──
 S("%1"); S("%2"); S("%3")
-n = [0]
+n, last = [0], [0.0]
 
 
 def card(pid, **k):
     n[0] += 1
     c = {"do": "exit", "to": pid, "why": "done", "cid": f"k{n[0]}.0", **k}
-    t = time.time()
+    t = last[0] = max(time.time(), last[0] + 0.001)      # each turn later than the one before: Windows' clock steps 16 ms
     bw.dec_raise_turn(t, [c]); bw.cop_log(ev="turn", t=t, msg="m", answer="a", actions=[c])
     return c
 
