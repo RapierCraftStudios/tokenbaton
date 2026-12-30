@@ -11271,6 +11271,8 @@ def _decisions_build(sessions_now, now):
     here = {x["session"] for x in choices if owner_in(x["session"], now)}
     prep = {x["id"] for x in choices if choice_preparing(x, now)}
     closed = goals_closed()
+    for d in _dec_cache.get("exitdirs", ()):          # a pending exit card's folder: looked at again once its look is stale, in the
+        exit_git_look(d)                               # background; a change there is in the tray in seconds, not at the next build
     key = (S.seq(), tuple(sorted(here)), tuple(sorted(prep)), _dec_mt(COP_Q_F), _dec_mt(DEC_F), _dec_mt(AUTO_FEED_F), _dec_mt(PCOP_F), asking, alive, closed, shelved,
            watches_active(),                          # an unwatch card's watch ended
            _exit_git_v[0],                            # an exit card's folder turned clean and pushed, or not
@@ -11439,6 +11441,8 @@ def _decisions_build(sessions_now, now):
     val = {"items": vis, "later": later, "n": len([x for x in vis if not x.get("retired") and not x.get("waiting")])}
     c.update(key=(S.seq(),) + key[1:], val=val, st={}, vids={x["id"]: x["id"] for x in items},
              exits=tuple(sorted({x["to"] for x in items if x["kind"] == "approval" and x["card"].get("do") == "exit"})),
+             exitdirs=tuple(sorted({d for x in items if x["kind"] == "approval" and x["card"].get("do") == "exit" and not x.get("retired")
+                                    and (d := cwds.get(x["to"], {}).get("cwd"))})),
              retiring=any(x.get("retired") for x in vis + later))
     return val
 

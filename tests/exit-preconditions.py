@@ -179,6 +179,16 @@ d = bw.decisions_build()
 ex = {x["to"]: x for x in d["items"] if x["kind"] == "approval"}
 check("cleaned up: it has nothing to say any more", not ex["%1"].get("leaves") and d["n"] == 3, (ex["%1"], d["n"]))
 
+# nothing else changes: the tray still looks again once the look is stale, not only at its next build (a minute away)
+open(os.path.join(WT, "late"), "w").write("l"); bw._exit_git[WT]["t"] = 0
+for _ in range(150):
+    ex = {x["to"]: x for x in bw.decisions_build()["items"] if x["kind"] == "approval"}
+    if ex["%1"].get("leaves"):
+        break
+    time.sleep(0.02)
+check("a quiet tray says within seconds that the folder changed", ex["%1"].get("leaves") == "1 file not committed; everything stays in the folder", ex["%1"])
+os.remove(os.path.join(WT, "late")); bw._exit_git[WT]["t"] = 0; bw.exit_git(WT, wait=5)
+
 # learner: never runs one by itself that the strict check refuses
 held = []
 bw.learn_tick_log = lambda now, line: held.append(line)

@@ -84,5 +84,5 @@ for w in fix-login add-docs; do
   got=""; for i in $(seq 1 20); do got="$(grep -l "\"cwd\": \"$R/proj-wt/$w\"" "$H"/launched/*.json 2>/dev/null | head -1 || true)"; [[ -n "$got" ]] && break; sleep 0.5; done
   ok '[[ -n "$got" ]]' "a session was launched with cwd the $w worktree"
 done
-ok '[[ "$(cat "$O/typed1")" == "/exit" && "$(cat "$O/typed2")" == "/exit" && "$(cat "$O/typed5")" == "/exit" && ! -s "$O/typed3" && ! -s "$O/typed4" ]]' "/exit reached exactly the two clean sessions and the one whose folder is gone"
+ok '[[ "$(cat "$O/typed1")" == "/exit" && "$(cat "$O/typed2")" == "/exit" && "$(cat "$O/typed3")" == "/exit" && "$(cat "$O/typed5")" == "/exit" && ! -s "$O/typed4" ]]' "/exit reached exactly the four approved (clean, with work left in the folder, folder gone), not the one still waiting"
 echo; [[ $fails == 0 ]] && echo "sessionflow page e2e: all passed" || { echo "sessionflow page e2e: $fails failed"; exit 1; }
