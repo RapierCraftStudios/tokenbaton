@@ -32,7 +32,8 @@ try {
     await ev(`${row(phone, "close nosuch" + v)}?.querySelector('[data-dec="approve"]').click()`); await sleep(1500);
     check(`${at}: closing a tab that is gone settles its card`, !await ev(`!!${row(phone, "close nosuch" + v)}`) && !await inTray("close nosuch" + v), await ev(`TT`));
     await b.goto(); await open(phone); await sleep(2500);
-    check(`${at}: after a reload none of them is back`, !await ev(`[${cards.map(([w]) => row(phone, "stop " + w)).join(", ")}, ${row(phone, "close nosuch" + v)}].some(Boolean)`));
+    check(`${at}: after a reload none of them is back`, !await ev(`[${cards.map(([w]) => row(phone, "stop " + w)).join(", ")}, ${row(phone, "close nosuch" + v)}].some(Boolean)`),
+      await ev(`({booted, live: !$("#live").classList.contains("off"), stateAge: Math.round(Date.now() / 1000 - D.now), polling: !!pollP, asked: performance.getEntriesByType("resource").filter(r => r.name.includes("/api/")).map(r => [r.name.split("/api/")[1].slice(0, 24), Math.round(r.startTime), Math.round(r.responseEnd), r.responseStatus]).slice(0, 12)})`));
     check(`${at}: nothing overflows the width`, await ev(`document.documentElement.scrollWidth <= innerWidth`));
     const ws = await ev(`Object.fromEntries((D.watches || []).map(w => [w.id, w.state]))`);
     check(`${at}: the running watches were stopped, the ended ones kept their end`, ws[`w${v}1`] === "cancelled" && ws[`w${v}3`] === "cancelled" && ws[`w${v}2`] === "done" && ws[`w${v}4`] === "done", ws);

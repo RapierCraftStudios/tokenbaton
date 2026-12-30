@@ -23,7 +23,9 @@ export async function launch(base, token, {width = 1440, height = 900, mobile = 
     if (j.method === "Page.javascriptDialogOpening") cdp("Page.handleJavaScriptDialog", {accept: true});
     if (j.method) handlers.forEach(h => h(j));
     if (j.id && pend[j.id]) { (j.error ? pend[j.id].rej(new Error(j.error.message)) : pend[j.id].res(j.result)); delete pend[j.id]; } });
-  const cdp = (method, params = {}) => new Promise((res, rej) => { const id = ++seq; pend[id] = {res, rej}; ws.send(JSON.stringify({id, method, params})); });
+  // a browser that never answers a call fails the suite with that call's name, instead of holding it to the time limit
+  const cdp = (method, params = {}) => new Promise((res, rej) => { const id = ++seq, t = setTimeout(() => { delete pend[id]; rej(new Error(`no answer in 90 s: ${method} ${JSON.stringify(params).slice(0, 200)}`)); }, 90000);
+    pend[id] = {res: v => { clearTimeout(t); res(v); }, rej: e => { clearTimeout(t); rej(e); }}; ws.send(JSON.stringify({id, method, params})); });
   const ev = async expr => { const r = await cdp("Runtime.evaluate", {expression: expr, awaitPromise: true, returnByValue: true}); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
   const until = async (expr, ms = 10000, every = 100) => { const end = Date.now() + ms; while (Date.now() < end) { const v = await ev(expr).catch(() => null); if (v) return v; await sleep(every); } return null; };
   const viewport = (w, h, m) => cdp("Emulation.setDeviceMetricsOverride", {width: w, height: h, deviceScaleFactor: 1, mobile: m});
