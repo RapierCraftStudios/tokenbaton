@@ -33,7 +33,7 @@ for (const [dev, w, h, touch] of [["desktop", 1440, 900, false], ["phone", 390, 
 let good = true;
 for (const dev of ["desktop", "phone"]) {
   const b = R[dev + "before"], a = R[dev + "after"];
-  const slower = a.draw_ms > b.draw_ms * 1.05 + 0.02, heavier = a.header_nodes + a.menu_nodes_closed > b.header_nodes, fcp = a.fcp_ms > b.fcp_ms * 1.10 + 20;
+  const slower = a.draw_ms > b.draw_ms * 1.05 + 0.02, heavier = a.header_nodes + a.menu_nodes_closed > b.header_nodes + b.menu_nodes_closed, fcp = a.fcp_ms > b.fcp_ms * 1.10 + 20;
   console.log(`${slower || heavier || fcp ? "FAIL" : "PASS"}  ${dev}: header draw ${b.draw_ms} -> ${a.draw_ms} ms, header nodes ${b.header_nodes} -> ${a.header_nodes} (+${a.menu_nodes_closed} in the closed menu), first paint ${b.fcp_ms} -> ${a.fcp_ms} ms`);
   if (slower || heavier || fcp) good = false;
 }

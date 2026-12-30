@@ -1560,7 +1560,7 @@ body.popwin .talk{display:none!important}
   <header class="top">
     <button class="ib" id="menubtn" title="Menu: views and sessions" aria-label="Menu"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg></button>
     <button class="hbtn hide-m" id="railbtn" title="Toggle the session list ( [ )" aria-label="Toggle the session list"><svg class="hic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3h11v10h-11zM6.5 3v10"/></svg></button>
-    <div class="logo" title="RapierCraft TokenBaton"><svg class="mark" viewBox="0 0 433 302" width="26" height="18" aria-hidden="true"><path fill="currentColor" d="M293,125 L236,125 L222,127 L201,135 L181,149 L166,164 L149,185 L122,227 L96,277 L95,291 L97,295 L106,301 L193,301 L203,298 L217,289 L229,273 L235,257 L286,144Z M0,103 L5,109 L10,111 L142,111 L151,93 L164,79 L174,72 L193,64 L203,62 L300,62 L314,58 L322,54 L330,48 L340,37 L358,1 L352,0 L141,0 L140,1 L103,0 L98,1 L95,0 L81,2 L71,5 L57,12 L47,19 L35,31 L28,41 L1,90Z"/><path fill="#3ef5b0" d="M430,7 L424,2 L415,0 L359,0 L347,28 L340,39 L327,52 L313,60 L302,63 L209,63 L200,64 L183,69 L166,79 L159,85 L151,95 L143,112 L99,268 L120,228 L149,183 L176,152 L192,139 L202,133 L217,127 L231,124 L352,124 L369,119 L384,110 L397,97 L405,84 L418,52 L431,25 L432,12Z"/></svg><span class="wm">TokenBaton</span><span class="mach" id="machine" hidden></span><span class="live" id="live" title="Live: polling baton"></span></div>
+    <div class="logo" title="RapierCraft TokenBaton"><svg class="mark" viewBox="0 0 433 302" width="26" height="18" aria-hidden="true"><path fill="currentColor" d="M293,125 L236,125 L222,127 L201,135 L181,149 L166,164 L149,185 L122,227 L96,277 L95,291 L97,295 L106,301 L193,301 L203,298 L217,289 L229,273 L235,257 L286,144Z M0,103 L5,109 L10,111 L142,111 L151,93 L164,79 L174,72 L193,64 L203,62 L300,62 L314,58 L322,54 L330,48 L340,37 L358,1 L352,0 L141,0 L140,1 L103,0 L98,1 L95,0 L81,2 L71,5 L57,12 L47,19 L35,31 L28,41 L1,90Z"/><path fill="#3ef5b0" d="M430,7 L424,2 L415,0 L359,0 L347,28 L340,39 L327,52 L313,60 L302,63 L209,63 L200,64 L183,69 L166,79 L159,85 L151,95 L143,112 L99,268 L120,228 L149,183 L176,152 L192,139 L202,133 L217,127 L231,124 L352,124 L369,119 L384,110 L397,97 L405,84 L418,52 L431,25 L432,12Z"/></svg><span class="wm">TokenBaton</span><span class="live" id="live" title="Live: polling baton"></span></div>
     <div class="modes" id="modes" role="tablist">
       <button class="md" data-mode="term" title="Terminals (Alt+T)">Terminals</button>
       <button class="md" data-mode="inbox" title="Waiting: sessions that need you or are your move (Alt+W)">Waiting <b id="mwait"></b></button>
@@ -6632,8 +6632,9 @@ function headCounts(S) {
 }
 // which board this is, when it has a name (TOKENBATON_BOARD_NAME, _COLOR): by the logo, and a line in its colour along the top
 function renderMachine() {
-  const m = D.machine || {}, el = $("#machine"); if (!el) return;
-  setText(el, m.name || ""); el.hidden = !m.name;
+  const m = D.machine || {}; let el = $("#machine");
+  if (!m.name) el?.remove();
+  else { if (!el) { $(".logo .live").insertAdjacentHTML("beforebegin", `<span class="mach" id="machine"></span>`); el = $("#machine"); } setText(el, m.name); }
   document.documentElement.classList.toggle("named", !!m.name);
   if (m.color) document.documentElement.style.setProperty("--machine", m.color);
 }
