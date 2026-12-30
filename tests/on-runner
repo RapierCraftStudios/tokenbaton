@@ -69,7 +69,10 @@ case $what in
       f=$(free); echo "on-runner: $image is $(docker image ls --format "{{.Size}}" "$image"), $f GB free"; (( f >= min ))' setup "$RUNNER_IMAGE" "$RUNNER_BASE" "$RUNNER_MIN_FREE_GB" < "$HERE/runner.Dockerfile"; exit ;;
 esac
 room || exit
-if [[ $sync == 1 ]]; then mirror || { say "could not mirror the worktree"; exit 1; }; fi
+if [[ $sync == 1 ]]; then      # one copy at a time: a second one's --delete would take the first one's half-written files (8 closed: the shared ssh outlives us)
+  mkdir -p "$HOME/.cache"
+  ( flock 8; mirror 8>&- ) 8>"$HOME/.cache/on-runner-$(basename "$dir").lock" || { say "could not mirror the worktree"; exit 1; }
+fi
 [[ $what == run ]] || set --          # --sync-only: no command, so it only waits for a turn (outside the suite's own time limits)
 
 # this machine's servers the command names; never the real baton (7461, 7465, 7471) or the report server (7460)
