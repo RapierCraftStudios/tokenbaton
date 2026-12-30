@@ -54,9 +54,9 @@ const turnsOf = async msg => (await ev(`fetch("/api/copilot/history").then(r => 
 async function finish(label, ms = 40000) {
   const end = Date.now() + ms; let s;
   while (Date.now() < end) { s = await state(); if (!s.busy && !s.live) return s; await sleep(150); }
-  throw new Error(label + ": the reply never finished: " + JSON.stringify(s) + "; its catch-up requests: " + JSON.stringify([...RUNS.values()].slice(-6)) + "; " + await ev(`JSON.stringify({hidden: document.hidden, online: navigator.onLine})`));
+  throw new Error(label + ": the reply never finished: " + JSON.stringify(s) + runs() + "; " + await ev(`JSON.stringify({hidden: document.hidden, online: navigator.onLine})`));
 }
-const RUNS = new Map();                                   // each catch-up request and what became of it
+const RUNS = new Map(), runs = () => "; asked: " + JSON.stringify([...RUNS.values()].slice(-5));     // each catch-up request and what became of it
 const RAW = /input stream|network error|Failed to fetch|NetworkError|TypeError|Load failed/i;
 
 try {
@@ -67,7 +67,7 @@ try {
   ws.addEventListener("message", m => { const j = JSON.parse(m.data); if (j.id && pend[j.id]) { (j.error ? pend[j.id].rej(new Error(j.error.message)) : pend[j.id].res(j.result)); delete pend[j.id]; } });
   ws.addEventListener("message", m => { const {method, params: q} = JSON.parse(m.data), r = q && RUNS.get(q.requestId);
     if (method === "Network.requestWillBeSent" && q.request.url.includes("/api/copilot/run")) RUNS.set(q.requestId, {at: new Date().toISOString().slice(14, 23), after: q.request.url.split("after=")[1], is: "no answer"});
-    else if (r && method === "Network.responseReceived") r.is = q.response.status;
+    else if (r && method === "Network.responseReceived") r.is = q.response.status, r.got = new Date().toISOString().slice(14, 23);
     else if (r && method === "Network.dataReceived") r.bytes = (r.bytes || 0) + q.dataLength;
     else if (r && method === "Network.loadingFailed") r.is = q.errorText; });
   await cdp("Page.enable"); await cdp("Runtime.enable"); await cdp("Network.enable");
@@ -128,7 +128,7 @@ try {
   await sleep(14000);
   await offline(false); up(); await hide(false);
   const t2 = Date.now(); const r2 = await finish("long", 10000);
-  check("away past the end: whole reply within 2 s of coming back", r2.t === FULL && r2.cards === 1 && !r2.err && Date.now() - t2 < 2000, `${Date.now() - t2} ms, ${r2.len} chars, err ${JSON.stringify(r2.err)}`);
+  check("away past the end: whole reply within 2 s of coming back", r2.t === FULL && r2.cards === 1 && !r2.err && Date.now() - t2 < 2000, `${Date.now() - t2} ms, ${r2.len} chars, err ${JSON.stringify(r2.err)}` + runs());
   check("away past the end: the live feed (EventSource) is open again", (await until(`LIVE.es && LIVE.es.readyState === 1`, 6000).catch(() => false)) === true);
 
   // 3. a socket that dies silently (frozen phone): nothing errors; back in view, the page drops it and catches up
@@ -137,7 +137,7 @@ try {
   await hide(true); freeze(); await sleep(4500); await hide(false);
   const l3 = (await state()).len, t3 = Date.now(); await until(`${LAST}.t.length > ${l3 + 5}`, 8000).catch(() => null);
   const c3 = Date.now() - t3, r3 = await finish("frozen");
-  check("frozen socket: picked up again within 3 s of coming back", c3 < 3000 && r3.t === FULL && !r3.err, `${c3} ms, ${r3.len} chars, err ${JSON.stringify(r3.err)}`);
+  check("frozen socket: picked up again within 3 s of coming back", c3 < 3000 && r3.t === FULL && !r3.err, `${c3} ms, ${r3.len} chars, err ${JSON.stringify(r3.err)}` + runs());
 
   // 4. frozen with the page in view (no visibility change): the 25 s watchdog
   await ev(`copSend("resume test stall"); 1`);
