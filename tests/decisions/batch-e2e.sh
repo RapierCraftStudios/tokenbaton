@@ -1,23 +1,29 @@
 #!/usr/bin/env bash
-# approve all end to end, on a test instance of its own (unit tokenbaton-board-test-batch, port 7480, tmux -L
-# baton-test-batch, state in ~/.cache/tokenbaton-board-test-batch) that answers every POST 2 s late
-# (TOKENBATON_TEST_POST_DELAY), like a loaded live baton. Four stand-in sessions record every line they're sent and
-# when; the page (tests/decisions/batch-page.mjs, headless Chromium, on Legion unless LOCAL=1) clicks like the owner:
+# approve all end to end, on a test baton of its own (127.0.0.1:7480, tmux -L baton-test-batch-<port>, state in a temp dir)
+# that answers every POST 2 s late (TOKENBATON_TEST_POST_DELAY), like a loaded live baton. Four stand-in sessions record
+# every line they're sent and when; the page (tests/decisions/batch-page.mjs, headless Chromium) clicks like the owner:
 #   round 1: 8 send cards (2 per session), one click: all approved within 100 ms, all sent within about 3 s
 #   round 2: a 30-minute-old reply (outdated), 6 cards over 3 sessions, Approve all double-clicked and called again:
 #            approved within 100 ms with no per-card confirm, done in under 3 s
 #   every session receives each of its cards exactly once, in the order they were written
+# All of it runs on the test runner (LOCAL=1: here), baton beside the browser: the times are baton's, not the internet's.
+# With the browser alone there, 200 to 1500 ms of each batch were the way between the two machines (2026-12-29), while
+# baton took 2449 to 2525 ms every time, so "under 3 s" failed or passed by the network.
 # The instance and its tmux server are removed at the end.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+[[ "${LOCAL:-0}" == 1 ]] || exec timeout 300 tests/on-runner env LOCAL=1 BATCH_PORT="${BATCH_PORT:-7480}" tests/decisions/batch-e2e.sh
 . tests/port.sh
-export TOKENBATON_TEST_UNIT=tokenbaton-board-test-batch TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-batch"
-export TOKENBATON_TEST_TMUX=baton-test-batch TOKENBATON_TEST_OWNER="${TOKENBATON_TEST_OWNER:-decisions batch e2e}" TOKENBATON_TEST_HOURS=1
-PORT="${BATCH_PORT:-7480}" H="$TOKENBATON_TEST_HOME" S=baton-test-batch
-O="$(mktemp -d /tmp/batch-e2e-XXXXXX)"
-PORT="$(free_port "$PORT")"
-URL="$(TOKENBATON_TEST_POST_DELAY=2 bin/tokenbaton-board-test start --port "$PORT" | tail -1)"; BASE="${URL%%/?t=*}"
-trap 'bin/tokenbaton-board-test stop >/dev/null 2>&1; rm -rf "$O"' EXIT
+PORT="$(free_port "${BATCH_PORT:-7480}")" BASE="" SP=""
+S="baton-test-batch-$PORT" H="$(mktemp -d /tmp/batch-home-XXXXXX)" O="$(mktemp -d /tmp/batch-e2e-XXXXXX)"
+export TOKENBATON_HOME="$H" TOKENBATON_BOARD_TEST=1 TOKENBATON_TMUX_SOCKET="$S" TOKENBATON_BOARD_AUTOLABEL=0 TOKENBATON_TEST_POST_DELAY=2 \
+  TOKENBATON_COP_FAKE="$PWD/tests/stream/fake-claude.py" TOKENBATON_ASKS_LOOP=0 TOKENBATON_TRACK_GH=0 BATON_STT_AUTOFETCH=0
+unset TMUX TMUX_PANE || true
+trap '[[ -z "$SP" ]] || { kill "$SP" 2>/dev/null; wait "$SP" 2>/dev/null; } || true; tmux -L "$S" kill-server 2>/dev/null || true; rm -rf "$H" "$O"' EXIT
+mkdir -p "$H/panes"
+tmux -L "$S" -f /dev/null new-session -d -s test -x 200 -y 50; tmux -L "$S" set-environment -g TOKENBATON_HOME "$H"
+nice -n19 python3 bin/tokenbaton-board-web --bind 127.0.0.1 --port "$PORT" >"$O/server.log" 2>&1 & SP=$!
+BASE="http://127.0.0.1:$PORT"
 for i in $(seq 1 40); do curl -s -o /dev/null "$BASE/" && break; sleep 0.5; done
 fails=0
 ok() { if eval "$1"; then echo "PASS $2"; else echo "FAIL $2"; fails=$((fails+1)); fi; }
@@ -30,11 +36,7 @@ python3 -c 'import json,sys; json.dump(sys.argv[2:], open(sys.argv[1], "w"))' "$
 LIST="$(IFS=,; echo "${PANES[*]}")"
 echo "   stand-in sessions $LIST; page against $BASE"
 TOK="$(cat "$H/board-web.token")"
-if [[ "${LOCAL:-0}" == 1 ]]; then
-  BATON_TEST_TOKEN="$TOK" nice -n19 node tests/decisions/batch-page.mjs "$BASE" "$LIST" > "$O/page.log" 2>&1 && rc=0 || rc=$?
-else
-  timeout 300 legion-run env BATON_TEST_TOKEN="$TOK" node tests/decisions/batch-page.mjs "$BASE" "$LIST" > "$O/page.log" 2>&1 && rc=0 || rc=$?
-fi
+BATON_TEST_TOKEN="$TOK" nice -n19 node tests/decisions/batch-page.mjs "$BASE" "$LIST" > "$O/page.log" 2>&1 && rc=0 || rc=$?
 grep -vE '^(CLICK|RESULT)' "$O/page.log" | sed 's/^/   /'
 ok '[[ $rc == 0 ]]' "page checks"
 for i in $(seq 1 40); do      # every card typed (a session's cards one after another): up to 20 s on a loaded machine
@@ -63,7 +65,7 @@ PY
 )
 echo "   logged approvals $na, copilot tasks $nt"
 ok '[[ $na == 14 && $nt == 14 ]]' "each card logged as approved once, with one task each"
-# when the text actually landed in the panes (the page's clicks are in epoch ms, from Legion's clock)
+# when the text actually landed in the panes (the page's clicks are in epoch ms, from the same clock)
 python3 - "$O" <<'PY'
 import glob, sys
 o = sys.argv[1]

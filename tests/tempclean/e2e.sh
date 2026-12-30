@@ -10,7 +10,7 @@
 #   B rm + git push never gets a key; the audit says why
 #   C a queued cleanup undone through the API never gets a key
 #   D with the switch off nothing is pressed
-# PAGE=1 adds the copilot panel in Chromium on Legion; PAGE=only runs just that part (beside a full run: see TC_NAME).
+# PAGE=1 adds the copilot panel in Chromium on the test runner; PAGE=only runs just that part (beside a full run: see TC_NAME).
 # Every check reads the server's own API and audit log. The instance and its tmux server are removed at the end.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -98,8 +98,8 @@ ok '[[ "$(audit "$D" decide)" == *"switched off"* ]]' "D: audit says it's switch
 api /api/copilot/auto/settings '{"classes": {"tempclean": true}}' >/dev/null
 ok '[[ "$(api /api/copilot/auto | python3 -c "import json,sys; print(json.load(sys.stdin)[\"settings\"][\"classes\"][\"tempclean\"])")" == True ]]' "switch back on through the API"
 fi
-if [[ "${PAGE:-0}" != 0 ]]; then      # the copilot panel in headless Chromium on Legion (screenshots in Legion's /tmp/tc-shots)
-  ( timeout 240 legion-run env BATON_TEST_TOKEN="$(cat "$H/board-web.token")" node tests/tempclean/page-e2e.mjs "$BASE" /tmp/tc-shots \
+if [[ "${PAGE:-0}" != 0 ]]; then      # the copilot panel in headless Chromium on the test runner (screenshots in the runner's /tmp/tc-shots)
+  ( timeout 240 tests/on-runner env BATON_TEST_TOKEN="$(cat "$H/board-web.token")" node tests/tempclean/page-e2e.mjs "$BASE" /tmp/tc-shots \
       > "$O/page.log" 2>&1 && echo 0 > "$O/page.rc" || echo 1 > "$O/page.rc" ) &
   for i in $(seq 1 150); do grep -q READY "$O/page.log" 2>/dev/null && break; [[ -f "$O/page.rc" ]] && break; sleep 1; done
   E="$(new e "$SAFE" 11111111-2222-4333-8444-00000000000e)"

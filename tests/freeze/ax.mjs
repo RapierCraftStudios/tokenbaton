@@ -27,8 +27,14 @@ try {
     if (r) for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", {type, x: r[0], y: r[1], button: "left", clickCount: 1}); await sleep(300); }
   await sleep(1500); a = await inTerm(); const c = await ev("window.LC || 0");
   ok(c >= 1 && !blocked && a.text === 0, `clicked links leave the terminals out of the tree (${c} clicks, ${blocked} warnings, ${a.text} nodes)`);
-  // the check itself sees the bad case: a link that keeps the focus
-  await ev(`(() => { const l = document.querySelector("pre.scr a.ul"); if (l) { document.addEventListener("focusin", e => e.stopImmediatePropagation(), true); window.addEventListener("focusin", e => e.stopImmediatePropagation(), true); l.focus(); } })()`); await sleep(1500);
-  ok(blocked > 0, `(control) a link that keeps the focus is warned about (${blocked})`);
+  // the check itself sees the bad case: a link that keeps the focus. The terminals stream: a link is on screen for a few seconds,
+  // at times there is none, and a redraw takes the focused one away before the browser looks. So: wait for one, then hold the drawing
+  const kept = await ev(`(async () => { const stop = e => e.stopImmediatePropagation(), draw = flushScreens; window.addEventListener("focusin", stop, true);
+    for (let i = 0; i < 240; i++) { if (document.querySelector("pre.scr a.ul")) { flushScreens = () => { drawRaf = 0; }; await new Promise(r => setTimeout(r, 100));      // a draw under way ends
+        const l = document.querySelector("pre.scr a.ul"); if (l) { l.focus(); window.CL = l; return document.activeElement === l; } flushScreens = draw; }
+      await new Promise(r => setTimeout(r, 250)); } return "no link seen"; })()`);
+  for (let i = 0; i < 40 && !blocked; i++) { await inTerm(); await sleep(250); }
+  const still = await ev("!!window.CL?.isConnected && document.activeElement === window.CL");
+  ok(kept === true && still && blocked > 0, `(control) a link that keeps the focus is warned about (${blocked}; focused: ${kept}, still: ${still})`);
 } finally { const gone = new Promise(r => proc.once("exit", r)); proc.kill(); await gone; try { rmSync(prof, {recursive: true, force: true, maxRetries: 5}); } catch (e) {} }
 console.log(fails ? `${fails} FAILED` : "all passed"); process.exit(fails ? 1 : 0);

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # GitHub tiles end to end, on a test instance of its own (unit tokenbaton-board-test-ght, port 7479, tmux -L
 # baton-test-ght, state in ~/.cache/tokenbaton-board-test-ght), its GitHub replies from synthetic recordings
-# (tests/ghtiles/make_fixtures.py; TOKENBATON_GHT_FIXTURES, every call logged). The browser runs on Legion (legion-run;
+# (tests/ghtiles/make_fixtures.py; TOKENBATON_GHT_FIXTURES, every call logged). The browser runs on the test runner (tests/on-runner;
 # LOCAL=1 runs it here, niced); a tiny control server here switches the recorded state (running → failed), reads the
 # call log and makes the tracker poller's auto-open.
 #   tests/ghtiles/e2e.sh [--shots <dir on the browser's machine>]
@@ -126,5 +126,5 @@ PY
 fi
 E=(env GHT_CTL="http://$HOST:$CP" GHT_CTL_SECRET="$SECRET" GHT_RUN="${GHT_RUN:-acme/shop#run/7001}" GHT_PR="${GHT_PR:-acme/shop#pr/88}" SHOTS_ONLY="${SHOTS_ONLY:-}" GHT_ISSUE="${GHT_ISSUE:-}" GHT_MORE="${GHT_MORE:-}" GHT_RKEY="$RKEY")
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 "${E[@]}" node tests/ghtiles/e2e.mjs "$URL" "$@" || fails=$((fails+1))
-else timeout 600 legion-run "${E[@]}" node tests/ghtiles/e2e.mjs "$URL" "$@" || fails=$((fails+1)); fi
+else timeout 600 tests/on-runner "${E[@]}" node tests/ghtiles/e2e.mjs "$URL" "$@" || fails=$((fails+1)); fi
 echo; [[ $fails == 0 ]] && echo "ghtiles e2e: all passed" || { echo "ghtiles e2e: $fails failed"; exit 1; }

@@ -2,7 +2,7 @@
 # A copilot reply cut off mid-stream (screen locked, app switched, network changed, a silent dead socket, a reload)
 # recovers on its own, without the turn running twice and without the browser's error text: page.mjs, at 390 px and
 # 1440 px. A test instance of its own (unit tokenbaton-board-test-copresume, port 7547) with the stand-in copilot
-# tests/stream/fake-claude.py. The browser runs on Legion via legion-run (LOCAL=1: here at nice 19).
+# tests/stream/fake-claude.py. The browser runs on the test runner (tests/on-runner) (LOCAL=1: here at nice 19).
 #   MODE=before ROOT=<export of an older tree> tests/copresume/e2e.sh     the old page's behaviour, reported only
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -26,7 +26,7 @@ for i in $(seq 1 30); do curl -sf -o /dev/null -H "Cookie: bt=$TOK" "$BASE/api/s
 echo "   page against $BASE ($MODE)"
 cd "$HERE"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env MODE="$MODE" BATON_TEST_TOKEN="$TOK" node tests/copresume/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?
-else timeout 600 legion-run env MODE="$MODE" BATON_TEST_TOKEN="$TOK" node tests/copresume/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
+else timeout 600 tests/on-runner env MODE="$MODE" BATON_TEST_TOKEN="$TOK" node tests/copresume/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
 sed 's/^/   /' "$O/page.log"
 if [[ "$MODE" == after ]]; then          # the server's own log: each message one turn, never two
   python3 - "$H" <<'PY' || rc=1

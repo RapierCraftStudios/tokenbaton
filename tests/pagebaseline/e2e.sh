@@ -2,7 +2,7 @@
 # The page baseline in a browser, at 390 px and 1440 px: a report page that is too wide fits a phone, nothing moves on a
 # desktop, opted-out pages and designs in frames stay as they were made, a new page from the template (page.mjs).
 # A test instance of its own (unit tokenbaton-board-test-pagebaseline, port 7617), bin/tokenbaton-reports and python's
-# http.server on scratch pages under ~/.cache, removed at the end. The browsers run on Legion, at idle priority (LOCAL=1: here).
+# http.server on scratch pages under ~/.cache, removed at the end. The browsers run on the test runner, at idle priority (LOCAL=1: here).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
@@ -26,10 +26,10 @@ KEY="$(TOKENBATON_HOME="$TOKENBATON_TEST_HOME" python3 -c '
 import importlib.machinery as m, importlib.util as u
 L = m.SourceFileLoader("bw", "bin/tokenbaton-board-web"); b = u.module_from_spec(u.spec_from_loader("bw", L)); L.exec_module(b); print(b.rkey())')"
 rc=0 RUNS=()
-[[ "${LOCAL:-0}" == 1 ]] || legion-run --sync-only
+[[ "${LOCAL:-0}" == 1 ]] || tests/on-runner --sync-only
 for w in 390 1440; do                                    # side by side: a browser each, and neither changes what the other reads
   c=(nice -n19 ionice -c3 env W=$w BATON_TEST_TOKEN="$TOK" node tests/pagebaseline/page.mjs "$BASE" "http://$HOST0:$P1" "http://$HOST0:$P2" "$KEY")
-  if [[ "${LOCAL:-0}" == 1 ]]; then "${c[@]}"; else timeout 300 legion-run --no-sync "${c[@]}"; fi > "$W/$w.log" 2>&1 & RUNS+=($!)
+  if [[ "${LOCAL:-0}" == 1 ]]; then "${c[@]}"; else timeout 300 tests/on-runner --no-sync "${c[@]}"; fi > "$W/$w.log" 2>&1 & RUNS+=($!)
 done
 for p in "${RUNS[@]}"; do wait "$p" || rc=1; done
 for w in 390 1440; do echo "── $w px"; grep -v '^SHOTB64:' "$W/$w.log"; done

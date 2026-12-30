@@ -2,7 +2,7 @@
 # A text sent from a reply box never comes back into it, end to end, at 390 px and 1440 px (reported 2026-12-23): two
 # windows of one browser, one of them frozen, a voice send, a card, a reload; and an unsent draft stays. On a test instance
 # of its own (unit tokenbaton-board-test-drafts, port 7617, tmux -L baton-test-drafts) with stand-in Claudes
-# (tests/sendbox/fake-box.py). The browser (page.mjs) runs on Legion; LOCAL=1 runs it here at nice 19.   tests/drafts/e2e.sh
+# (tests/sendbox/fake-box.py). The browser (page.mjs) runs on the test runner; LOCAL=1 runs it here at nice 19.   tests/drafts/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
@@ -23,7 +23,7 @@ CFG="$(python3 tests/drafts/seed.py "$H" "$S" "$O")" || { echo "seeding failed";
 for i in $(seq 1 40); do [[ "$(curl -s -H "Cookie: bt=$TOK" "$BASE/api/decisions" | python3 -c 'import json,sys; print(json.load(sys.stdin)["n"])' 2>/dev/null)" == 2 ]] && break; sleep 0.5; done
 R=(node tests/drafts/page.mjs "$BASE")
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env CFG="$CFG" BATON_TEST_TOKEN="$TOK" "${R[@]}" > "$O/page.log" 2>&1; rc=$?
-else timeout 200 legion-run env CFG="$CFG" BATON_TEST_TOKEN="$TOK" nice -n19 ionice -c3 "${R[@]}" > "$O/page.log" 2>&1; rc=$?; fi
+else timeout 200 tests/on-runner env CFG="$CFG" BATON_TEST_TOKEN="$TOK" nice -n19 ionice -c3 "${R[@]}" > "$O/page.log" 2>&1; rc=$?; fi
 sed 's/^/   /' "$O/page.log"
 ok "page checks" '[[ $rc == 0 ]]'
 for w in 390 1440; do

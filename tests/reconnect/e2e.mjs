@@ -1,6 +1,6 @@
 // A terminal tile's scrollback across reconnects, in a real browser, against a TEST instance only. Run by
 // tests/reconnect/e2e.sh, which starts the instance and a session whose tmux history keeps growing
-// (tests/reconnect/fake-session.py), then runs this (headless Chromium) on Legion:
+// (tests/reconnect/fake-session.py), then runs this (headless Chromium) on the test runner:
 //   node tests/reconnect/e2e.mjs http://<host>:<port>/?t=<token> <pane id>
 // On desktop (1500×950) and a 390 px phone, with the tile showing that session:
 //   1. a /api/scrollback reply cut short (a 200 with no body, what a restart or a dropped link mid-reply leaves)

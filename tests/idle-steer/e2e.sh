@@ -7,7 +7,7 @@
 #     card waits for the owner
 #   B idle with 'steer' off: woken too, but nothing reaches its pane
 #   the server counts the unclicked cards after card_stale; the page shows the badge (tests/idle-steer/page.mjs,
-#   headless Chromium, on Legion unless LOCAL=1)
+#   headless Chromium, on the test runner unless LOCAL=1)
 # The instance and its tmux server are removed at the end.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -69,7 +69,7 @@ TOK="$(cat "$H/board-web.token")"
 if [[ "${LOCAL:-0}" == 1 ]]; then
   BATON_TEST_TOKEN="$TOK" nice -n19 node tests/idle-steer/page.mjs "$BASE" > "$O/page.log" 2>&1 && rc=0 || rc=$?
 else
-  timeout 300 legion-run env BATON_TEST_TOKEN="$TOK" node tests/idle-steer/page.mjs "$BASE" > "$O/page.log" 2>&1 && rc=0 || rc=$?
+  timeout 300 tests/on-runner env BATON_TEST_TOKEN="$TOK" node tests/idle-steer/page.mjs "$BASE" > "$O/page.log" 2>&1 && rc=0 || rc=$?
 fi
 sed 's/^/   /' "$O/page.log"
 ok '[[ $rc == 0 ]]' "page checks"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Approve on an unwatch card, in a real browser (desktop 1440 and phone 390), on a test instance of its own (unit
 # tokenbaton-board-test-unwatch, port 7527, tmux -L baton-test-unwatch). The browser (tests/unwatch/page.mjs) runs on
-# Legion (legion-run, nice 19 there); LOCAL=1 runs it here at nice 19.   SHOT=<dir> keeps screenshots.
+# the test runner (tests/on-runner, nice 19 there); LOCAL=1 runs it here at nice 19.   SHOT=<dir> keeps screenshots.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
@@ -44,7 +44,7 @@ for i in $(seq 1 40); do n="$(curl -s -H "Cookie: bt=$TOK" "$BASE/api/sessions" 
 echo "   page against $BASE; $n cards wait"
 SHOTV=""; [[ -n "${SHOT:-}" ]] && SHOTV=1
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env SHOT="$SHOTV" BATON_TEST_TOKEN="$TOK" node tests/unwatch/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?
-else timeout 400 legion-run env SHOT="$SHOTV" BATON_TEST_TOKEN="$TOK" node tests/unwatch/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
+else timeout 400 tests/on-runner env SHOT="$SHOTV" BATON_TEST_TOKEN="$TOK" node tests/unwatch/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
 { grep -v '^SHOTB64:' "$O/page.log" || true; } | sed 's/^/   /'
 if [[ -n "${SHOT:-}" ]]; then mkdir -p "$SHOT"; python3 - "$O/page.log" "$SHOT" <<'PY'
 import base64, re, sys

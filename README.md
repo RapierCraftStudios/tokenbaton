@@ -232,7 +232,7 @@ go live without one. Never move that checkout or restart `tokenbaton-board-web` 
 something: `tests/perf/regress.sh` times a restart on a test instance. Test: `tests/deploy.py`.
 
 Speed suite: `tests/perf/all.sh`, before going live with a change to the scan, the replies, the page's idle work or a cache.
-Its `tests/perf/regress.sh` (a minute, on Legion) runs 30 stand-in sessions and fails when a scan's CPU, what a page is sent,
+Its `tests/perf/regress.sh` (a minute, on the test runner) runs 30 stand-in sessions and fails when a scan's CPU, what a page is sent,
 the frames an idle page draws, the server's memory growth or the first answer after a restart goes over its budget.
 
 ## Keep the sessions alive across logouts
@@ -395,7 +395,7 @@ or `.png`, else `brand/logo*`, `assets/logo*`, `public/favicon*`, `web/public/fa
 colour of its own. The copilot sees the panel tiles and artifact tabs in its snapshot and can open one with
 `{"do": "open", "kind": "web" | "sketch" | "gh", "target": ..., "tab": ...}`.
 
-Tests: `tests/panels.py` (server side) and `tests/panels/e2e.sh` (its own test instance; the browser runs on Legion);
+Tests: `tests/panels.py` (server side) and `tests/panels/e2e.sh` (its own test instance; the browser runs on the test runner);
 GitHub tiles: `tests/ghtiles/unit.sh` and `tests/ghtiles/e2e.sh`, from synthetic replies (`tests/ghtiles/make_fixtures.py`).
 Scrollback across reconnects: `tests/reconnect/unit.sh` (the `have` argument: missing, `undefined`, garbage, valid) and `tests/reconnect/e2e.sh` (a reply cut short, a network drop and a baton restart, desktop and 390 px).
 
@@ -419,7 +419,7 @@ of parents) and SSH login. It keeps 48 h of logs there and POSTs the last hour o
 removes it. Nothing here may poll that PC over SSH: each command is an sshd, a PowerShell and a conhost. Test: `tests/pcmon.py`.
 - Reply boxes: a text that was sent leaves every box and stored draft that holds it, in every window of the browser; other unsent text
   stays. A copilot reading a screen (`tmux capture-pane`, through its guard) gets Claude's dim next-prompt suggestion marked as not
-  typed by the user. Tests: `tests/drafts/unit.mjs`, `tests/drafts/e2e.sh` (390 and 1440 px, browser on Legion), `tests/ghost-text.py`.
+  typed by the user. Tests: `tests/drafts/unit.mjs`, `tests/drafts/e2e.sh` (390 and 1440 px, browser on the test runner), `tests/ghost-text.py`.
 
 ## Wi-Fi watchdog
 
@@ -564,7 +564,7 @@ A session writes to another, whichever of Claude Code, Codex and pi each runs, w
 
 Every session runs as your Unix user, so one that sets out to cheat can type into another's pane with tmux itself: this stops
 mistakes and careless agents, not a hostile one. Tests: `tests/peer-messages.py`, `tests/peergate.py`, `tests/msgs/e2e.sh` (the view, on
-Legion), and with the real programs `tests/peer-messages-live.py` and `tests/peergate-live.py`.
+the test runner), and with the real programs `tests/peer-messages-live.py` and `tests/peergate-live.py`.
 
 ## What a session is told at its start
 
@@ -591,7 +591,7 @@ Merge one topic in another; a copilot may group two of its own, which you can un
 the last day, a switch at the end of the Topics list makes each automatic update in the chat one line that opens its topic. It is off until then.
 The tracker strip, task results and the asks ledger are hidden from the Status line since 2026-12-24, as Topics shows trackers and asks; a
 second switch there brings them back. An item in Decisions links to its topic.
-Tests: `tests/topic-filing.py`, `tests/topics/e2e.sh` (1440 and 390 px, browsers on Legion).
+Tests: `tests/topic-filing.py`, `tests/topics/e2e.sh` (1440 and 390 px, browsers on the test runner).
 
 **The flow** shows the same topics by what they wait for, down the page: what needs you, what finished since you looked, each release,
 date or other condition with the topics behind it in the order they happen, then what quietly runs. It is off; the switch is at the end of the Topics list.
@@ -609,6 +609,15 @@ Core focus is five topics at most. baton picks one you wrote about 4 times on 2 
 stay out. After 3 h or more without a sign of you on any device, the page opens on the flow, with the chat one tap away
 (a phone that just had to download the page itself shows a line that opens it instead, so its first load stays under 250 KB).
 The view is `bin/page/flow.js`, loaded when first shown. Tests: `tests/topic-flow.py`, `tests/flow/e2e.sh` (Chromium and WebKit, 1440 and 390 px).
+
+## Where the browser tests run
+
+The browser and phone tests start their test instance here and run the browser on another host. `tests/runner.conf` says
+which one, and is the only place to change it; every suite goes through `tests/on-runner` (`LOCAL=1` runs a suite's browser
+here instead). It mirrors the worktree to a directory of its own there and runs the command in a container of its own, at
+nice 19 and idle I/O, one job at a time, only with 40 GB free; nothing is installed on the host. The container has no
+network: the test instance's port comes in through an ssh tunnel. A new host needs `tests/on-runner --setup` once: it builds
+the tests' image there, with Playwright, Chromium, WebKit, tmux and strace (`tests/runner.Dockerfile`).
 
 ## Caveats
 

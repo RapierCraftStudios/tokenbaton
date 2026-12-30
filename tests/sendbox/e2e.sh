@@ -5,7 +5,7 @@
 #   good  the paste is replaced and the card's text goes in, once, alone; the card is executed: sent
 #   lost  every Enter is lost: nothing goes in, the card is failed, 'text stayed in the input box' in the tray; when Enter
 #         works again, Send again sends it, once
-# The browser (page.mjs) runs on Legion; LOCAL=1 runs it here at nice 19.   tests/sendbox/e2e.sh
+# The browser (page.mjs) runs on the test runner; LOCAL=1 runs it here at nice 19.   tests/sendbox/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
@@ -32,7 +32,7 @@ for i in $(seq 1 40); do [[ "$(curl -s -H "Cookie: bt=$TOK" "$BASE/api/decisions
   pane lost > "$O/lost.screen"; cp "$O/lost.out" "$O/lost.before" 2>/dev/null; printf '{"mode": "", "v": 1}' > "$O/lost.ctl.tmp"; mv "$O/lost.ctl.tmp" "$O/lost.ctl" ) &
 R=(node tests/sendbox/page.mjs "$BASE")
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env CFG="$CFG" BATON_TEST_TOKEN="$TOK" "${R[@]}" > "$O/page.log" 2>&1; rc=$?
-else timeout 200 legion-run env CFG="$CFG" BATON_TEST_TOKEN="$TOK" nice -n19 "${R[@]}" > "$O/page.log" 2>&1; rc=$?; fi
+else timeout 200 tests/on-runner env CFG="$CFG" BATON_TEST_TOKEN="$TOK" nice -n19 "${R[@]}" > "$O/page.log" 2>&1; rc=$?; fi
 sed 's/^/   /' "$O/page.log"
 ok "page checks" '[[ $rc == 0 ]]'
 ok "good: the card's text went in once, alone, without the old paste" '[[ "$(cat "$O/good.out")" == "SUBMIT $(cat "$O/good.want")" ]]'

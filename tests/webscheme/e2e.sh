@@ -3,7 +3,7 @@
 # dark", nothing at all, a light or a dark background of its own. In baton's black and light themes, at
 # 390 px and 1440 px (page.mjs reads the contrast from screenshots).
 # A test instance of its own (unit tokenbaton-board-test-webscheme, port 7617); scratch reports under ~/.cache, removed
-# at the end. One browser per width, side by side, on Legion at idle priority (LOCAL=1: here at nice 19).
+# at the end. One browser per width, side by side, on the test runner at idle priority (LOCAL=1: here at nice 19).
 #   ROOT=<export of an older tree> tests/webscheme/e2e.sh     the same checks against that tree's baton
 #   REPORT=<folder under ~/reports>: a real report too (copied)      SHOT=<dir>: a screenshot of every case
 set -uo pipefail
@@ -32,9 +32,9 @@ KEY="$(TOKENBATON_HOME="$TOKENBATON_TEST_HOME" python3 -c '
 import importlib.machinery as m, importlib.util as u
 L = m.SourceFileLoader("bw", "bin/tokenbaton-board-web"); b = u.module_from_spec(u.spec_from_loader("bw", L)); L.exec_module(b); print(b.rkey())')"
 cd "$HERE"; rc=0
-[[ "${LOCAL:-0}" == 1 ]] || legion-run --sync-only
+[[ "${LOCAL:-0}" == 1 ]] || tests/on-runner --sync-only
 run() { local c=(nice -n19 ionice -c3 env W="$1" SHOT="${SHOT:+1}" BATON_TEST_TOKEN="$TOK" node tests/webscheme/page.mjs "$BASE" "/r/$KEY/" ${REPORT:+real})
-  if [[ "${LOCAL:-0}" == 1 ]]; then "${c[@]}"; else timeout 200 legion-run --no-sync "${c[@]}"; fi > "$W/$1.log" 2>&1; }
+  if [[ "${LOCAL:-0}" == 1 ]]; then "${c[@]}"; else timeout 200 tests/on-runner --no-sync "${c[@]}"; fi > "$W/$1.log" 2>&1; }
 declare -A P; for w in 390 1440; do run $w & P[$w]=$!; done
 for w in 390 1440; do wait ${P[$w]} || rc=1; echo "── $w px"; grep -v '^SHOTB64' "$W/$w.log"
   if [[ -n "${SHOT:-}" ]]; then mkdir -p "$SHOT"; python3 -c '

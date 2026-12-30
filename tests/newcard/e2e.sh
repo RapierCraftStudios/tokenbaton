@@ -3,7 +3,7 @@
 # tmux -L baton-test-newcard, state in ~/.cache/tokenbaton-board-test-newcard). Bug of 2026-12-14: an approved
 # {"do": "new", "harness": "codex"} card started Claude Code on Claude account 3.
 # Nothing is a mock of baton's own path: the cards come from a stand-in copilot (tests/sessionflow/fake-cop.py), are
-# approved in a real browser (tests/newcard/page.mjs, on Legion at nice 19; LOCAL=1: here at nice 19), and baton types
+# approved in a real browser (tests/newcard/page.mjs, on the test runner at nice 19; LOCAL=1: here at nice 19), and baton types
 # the real `bin/tokenbaton codex…` / `pi:…` into the pane (TOKENBATON_TEST_LAUNCH is a wrapper that only sets a temp
 # HOME and the stand-in binaries), which runs the real tokenbaton-agent, which starts the stand-in Codex
 # (tests/codex/fake-codex.py, comm "codex") or the stand-in pi (tests/pi/fake-pi.mjs, node named "pi"). Logins are fake
@@ -64,7 +64,7 @@ P0="$(tmux -L "$S" list-panes -a -F '#{pane_id}' 2>/dev/null)"      # panes befo
 CFG="$(jq -nc --arg d "$O/projects/app" '{dir:$d}')"
 LOG="$O/page.log"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/newcard/page.mjs "$BASE" > "$LOG" 2>&1; rc=$?
-else timeout 400 legion-run env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/newcard/page.mjs "$BASE" > "$LOG" 2>&1; rc=$?; fi
+else timeout 400 tests/on-runner env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/newcard/page.mjs "$BASE" > "$LOG" 2>&1; rc=$?; fi
 grep -E '^(PASS|FAIL)' "$LOG"; grep -vE '^(PASS|FAIL|START:|SHOTB64:)' "$LOG" | head -5
 ok '[[ $rc == 0 ]]' "page checks"
 PC="$(grep '^START:codex:' "$LOG" | cut -d: -f3)"

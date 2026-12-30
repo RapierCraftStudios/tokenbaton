@@ -2,7 +2,7 @@
 # Live decision chips, supersede, retract and the approve-time guard end to end, on a test instance of its own (unit
 # tokenbaton-board-test-decchips, port 7468, tmux -L baton-test-decchips, state in ~/.cache/tokenbaton-board-test-decchips):
 # two idle stand-in sessions and the stand-in copilot (tests/tray/fake-cop.py). The browser (tests/decchips/page.mjs) runs
-# on Legion at nice 19 (LOCAL=1: here at nice 19), desktop 1440 then phone 390. SHOT=<dir> keeps its screenshots.
+# on the test runner at nice 19 (LOCAL=1: here at nice 19), desktop 1440 then phone 390. SHOT=<dir> keeps its screenshots.
 #   tests/decchips/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -40,7 +40,7 @@ done
 CFG="$(python3 -c 'import json,sys; print(json.dumps({"p": sys.argv[1:]}))' "${PANES[@]}")"
 echo "   page against $BASE (panes ${PANES[*]})"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/decchips/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?
-else timeout 500 legion-run env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/decchips/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
+else timeout 500 tests/on-runner env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/decchips/page.mjs "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
 { grep -v '^SHOTB64:' "$O/page.log" || true; } | sed 's/^/   /'
 if [[ -n "${SHOT:-}" ]]; then mkdir -p "$SHOT"; python3 - "$O/page.log" "$SHOT" <<'PY'
 import base64, re, sys

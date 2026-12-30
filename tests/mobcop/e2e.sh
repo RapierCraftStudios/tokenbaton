@@ -5,7 +5,7 @@
 # + bfcache back), a terminal tab switch and opening a session; on resume the conversation comes again from the server
 # (turns that arrived meanwhile show). Then a desktop pass: unchanged. page.mjs, on a test instance of its own (unit
 # tokenbaton-board-test-mobcop, port 7557) with the stand-in copilot tests/tray/fake-cop.py, two project copilots.
-# The browser runs on Legion via legion-run (LOCAL=1: here at nice 19).
+# The browser runs on the test runner (tests/on-runner) (LOCAL=1: here at nice 19).
 #   MODE=before ROOT=<export of an older tree> tests/mobcop/e2e.sh     the old page's behaviour, reported only
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -41,7 +41,7 @@ CFG="$(python3 -c 'import json,sys; print(json.dumps({"p": sys.argv[1], "rules":
 echo "   page against $BASE ($MODE)"
 cd "$HERE"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env MODE="$MODE" DBG="${DBG:-}" CFG="$CFG" BATON_TEST_TOKEN="$TOK" node "${PAGE:-tests/mobcop/page.mjs}" "$BASE" > "$O/page.log" 2>&1; rc=$?
-else timeout 600 legion-run env MODE="$MODE" DBG="${DBG:-}" CFG="$CFG" BATON_TEST_TOKEN="$TOK" node "${PAGE:-tests/mobcop/page.mjs}" "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
+else timeout 600 tests/on-runner env MODE="$MODE" DBG="${DBG:-}" CFG="$CFG" BATON_TEST_TOKEN="$TOK" node "${PAGE:-tests/mobcop/page.mjs}" "$BASE" > "$O/page.log" 2>&1; rc=$?; fi
 { grep -v '^SHOTB64:' "$O/page.log" || true; } | sed 's/^/   /'
 if [[ -n "${SHOT:-}" ]]; then mkdir -p "$SHOT"; python3 - "$O/page.log" "$SHOT" "$MODE" <<'PY'
 import base64, re, sys

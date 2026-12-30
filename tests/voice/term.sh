@@ -6,7 +6,7 @@
 # text already there stays, a long one arrives whole, nothing is sent until Enter, a permission prompt never gets a key.
 # Every write baton makes to tmux is traced (time, arguments; a paste's text), to $TRACE.
 #   W=1500 tests/voice/term.sh          ROOT=<export of an older tree>: that baton, the same checks
-#   TRACE=<file>  SHOT=<dir>  LOCAL=1 (the browser here at nice 19, not on Legion)
+#   TRACE=<file>  SHOT=<dir>  LOCAL=1 (the browser here at nice 19, not on the test runner)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$HERE"
@@ -41,7 +41,7 @@ for st in idle ask; do          # one session to talk to, one on a permission pr
 done
 python3 -c 'import json, sys; json.dump(sys.argv[2:], open(sys.argv[1], "w"))' "$H/test-own-panes.json" "${P[@]}"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env SHOT="${SHOT:-}" node tests/voice/term.mjs "$URL" "$W" "${P[@]}" > "$O/page.log" 2>&1; rc=$?
-else timeout 240 legion-run env SHOT="${SHOT:-}" nice -n19 node tests/voice/term.mjs "$URL" "$W" "${P[@]}" > "$O/page.log" 2>&1; rc=$?; fi
+else timeout 240 tests/on-runner env SHOT="${SHOT:-}" nice -n19 node tests/voice/term.mjs "$URL" "$W" "${P[@]}" > "$O/page.log" 2>&1; rc=$?; fi
 { grep -v '^SHOTB64:' "$O/page.log" || true; } | sed 's/^/   /'
 if [[ -n "${SHOT:-}" ]]; then mkdir -p "$SHOT"; python3 - "$O/page.log" "$SHOT" <<'PY'
 import base64, re, sys

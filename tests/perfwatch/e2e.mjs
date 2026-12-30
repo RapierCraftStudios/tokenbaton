@@ -1,6 +1,6 @@
 // the perf readout in a real browser, against a TEST instance only. Run by tests/perfwatch/e2e.sh:
 //   node tests/perfwatch/e2e.mjs http://<host>:<port>/?t=<token>
-// Screenshots go to stdout as "SHOT <name> <base64>" lines (the script runs on Legion; e2e.sh writes them here).
+// Screenshots go to stdout as "SHOT <name> <base64>" lines (the script runs on the test runner; e2e.sh writes them here).
 import {spawn} from "node:child_process";
 import {existsSync, mkdtempSync, readdirSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";

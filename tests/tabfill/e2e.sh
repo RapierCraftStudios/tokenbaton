@@ -3,19 +3,19 @@
 # a test instance of its own (unit tokenbaton-board-test-tabfill, port 7923) with 16 stand-in sessions and 11 made by the test.
 # At the same time, on two more instances (tabfilloff, tabfillold), the same steps in tabs with one rule on this page and on that
 # of the commit before (BASE, b44ac9b): the answers must be the same (tests/shelf/same.mjs).
-# The browser runs on Legion at nice 19 / idle I/O; LOCAL=1 runs it here.
+# The browser runs on the test runner at nice 19 / idle I/O; LOCAL=1 runs it here.
 #   tests/tabfill/e2e.sh [shotdir]          BASE=none: without the comparison
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
 export TOKENBATON_TEST_OWNER="tabfill e2e $$ in $(basename "$PWD")" TOKENBATON_TEST_HOURS=1 TOKENBATON_BOARD_AUTOLABEL=0
-# only this run's own browser gets in: a page left open on Legion since an earlier run would sign itself in and save its old tabs here
-export TOKENBATON_BOARD_UNTRUSTED=legion
+# only this run's own browser gets in: a page left open on the test runner since an earlier run would sign itself in and save its old tabs here
+export TOKENBATON_BOARD_UNTRUSTED="$(tests/on-runner --peer)"
 BASE="${BASE:-b44ac9b}" P="${TABFILL_PORT:-7923}"
 O="$(mktemp -d "$HOME/.cache/tabfill-XXXXXX")"
 trap 'rm -rf "$O"' EXIT
 nice -n19 node --test --test-reporter=dot tests/tabfill/unit.mjs || { echo "FAIL unit checks"; exit 1; }
-[[ "${LOCAL:-0}" == 1 ]] || legion-run --sync-only || exit 1
+[[ "${LOCAL:-0}" == 1 ]] || tests/on-runner --sync-only || exit 1
 run() (        # run <name> <bin> <port> <before|off|on>: an instance of <bin>, seeded, and the browser on it; the log in $O/<name>
   export TOKENBATON_TEST_UNIT=tokenbaton-board-test-$1 TOKENBATON_TEST_HOME="$HOME/.cache/tokenbaton-board-test-$1" TOKENBATON_TEST_TMUX=baton-test-$1
   port="$3" h="$TOKENBATON_TEST_HOME" w="$O/w" ctl=""
@@ -34,7 +34,7 @@ run() (        # run <name> <bin> <port> <before|off|on>: an instance of <bin>, 
   cp="$((port + 1000))" secret="$(head -c 18 /dev/urandom | base64 | tr -d '/+=')" host="$(sed -E 's#^https?://([^:/]+).*#\1#' <<< "$base")"
   PT_HOME="$h" PT_SOCK="$TOKENBATON_TEST_TMUX" PT_W="$w" PT_CTL_SECRET="$secret" nice -n19 python3 tests/panels/ctl.py "$host" "$cp" & ctl=$!
   r=(env BATON_TEST_TOKEN="$tok" PT_W="$w" PT_HOME_DIR="$HOME" PT_CTL="http://$host:$cp" PT_CTL_SECRET="$secret" nice -n19 ionice -c3 node tests/tabfill/page.mjs "$base" "$4")
-  [[ "${LOCAL:-0}" == 1 ]] || r=(timeout 420 legion-run --no-sync "${r[@]}")
+  [[ "${LOCAL:-0}" == 1 ]] || r=(timeout 420 tests/on-runner --no-sync "${r[@]}")
   "${r[@]}"
 ) > "$O/$1.log" 2>&1
 rc=0 old=""

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A tile closed in a self-filling tab opens again from the list and from Jump: unit checks, then the browser at 1440 and 390 px
 # (page.mjs) on a test instance of its own (unit tokenbaton-board-test-reopen, port 7863, tmux -L baton-test-reopen)
-# with 22 stand-in sessions. The browser runs on Legion at nice 19 / idle I/O; LOCAL=1 runs it here.
+# with 22 stand-in sessions. The browser runs on the test runner at nice 19 / idle I/O; LOCAL=1 runs it here.
 #   tests/reopen/e2e.sh [shotdir]          BEFORE=<commit>: only the screenshots, of the page as of that commit
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -26,7 +26,7 @@ BASE="${URL%%/?t=*}" TOK="$(cat "$H/board-web.token")"
 for i in $(seq 1 60); do curl -sf -o /dev/null -H "Cookie: bt=$TOK" "$BASE/api/sessions" && break; sleep 0.5; done
 nice -n19 python3 tests/perf/seed.py "$H" "$TOKENBATON_TEST_TMUX" "$BASE" "$TOK" 22 >/dev/null || { echo "seeding failed"; exit 1; }
 R=(env BATON_TEST_TOKEN="$TOK" nice -n19 ionice -c3 node tests/reopen/page.mjs "$BASE" $MODE)
-[[ "${LOCAL:-0}" == 1 ]] || R=(timeout 400 legion-run "${R[@]}")
+[[ "${LOCAL:-0}" == 1 ]] || R=(timeout 400 tests/on-runner "${R[@]}")
 "${R[@]}" > "$O/log" 2>&1; rc=$?
 grep -av '^SHOTB64:' "$O/log"
 if [[ -n "${1:-}" ]]; then

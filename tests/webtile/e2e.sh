@@ -2,7 +2,7 @@
 # A report that embeds its own pages in sandboxed iframes (sandbox="", an email gallery), in a real baton web tile, on a
 # desktop and at 390 px: every nested page is drawn, and a page from another origin still can't frame a report.
 # A test instance of its own (unit tokenbaton-board-test-webtile, port 7547); scratch reports under ~/.cache, removed at
-# the end. The browser runs on Legion (LOCAL=1: here at nice 19); desktop, phone and the outside page run side by side.
+# the end. The browser runs on the test runner (LOCAL=1: here at nice 19); desktop, phone and the outside page run side by side.
 #   REPORT=<folder under ~/reports> tests/webtile/e2e.sh    also check a real report (copied into the scratch folder)
 #   PROBE=1: print what the browser says about each frame (console errors)      SHOT=<dir>: screenshots
 set -uo pipefail
@@ -42,8 +42,8 @@ OP="$(( 7600 + RANDOM % 300 ))"; mkdir -p "$W/outside"
 echo "<!doctype html><title>outside</title><iframe id=a src='$R/gallery/'></iframe><iframe id=b src='$R/gallery/messages/a.html'></iframe>" > "$W/outside/index.html"
 nice -n19 python3 -I -m http.server "$OP" --bind "$HOST0" --directory "$W/outside" >/dev/null 2>&1 & OUTPID=$!
 run() { local c=(env MODE="$1" PROBE="${PROBE:-}" REAL="${REPORT:+1}" SHOT="${SHOT:+1}" node tests/webtile/page.mjs "$URL" "$R" "http://$HOST0:$OP/")
-  if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 "${c[@]}"; else timeout 120 legion-run --no-sync "${c[@]}"; fi > "$W/$1.log" 2>&1; }
-[[ "${LOCAL:-0}" == 1 ]] || legion-run --sync-only
+  if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 "${c[@]}"; else timeout 120 tests/on-runner --no-sync "${c[@]}"; fi > "$W/$1.log" 2>&1; }
+[[ "${LOCAL:-0}" == 1 ]] || tests/on-runner --sync-only
 declare -A P; for m in desktop phone outside; do run $m & P[$m]=$!; done
 for m in desktop phone outside; do wait ${P[$m]} || rc=1; echo "── $m"; grep -v '^SHOTB64' "$W/$m.log"
   if [[ -n "${SHOT:-}" ]]; then mkdir -p "$SHOT"; while IFS=: read -r _ n b; do base64 -d <<< "$b" > "$SHOT/$n.png"; echo "   wrote $SHOT/$n.png"; done < <(grep '^SHOTB64' "$W/$m.log"); fi; done

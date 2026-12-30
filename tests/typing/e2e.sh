@@ -4,7 +4,7 @@
 # A stand-in session with Claude Code's input box (tests/typing/fake-tui.py; TYPE_REAL=1: a real Claude session) gets
 # a phrase typed key by key in headless Chromium, with two more baton tabs open in the same browser (TYPE_TABS=n), then
 # the test sits through several polls and checks the text is in the pane, on the tile, and showed within the budget.
-# The browser runs on Legion at nice 19 (legion-run; LOCAL=1 runs it here, niced).
+# The browser runs on the test runner at nice 19 (tests/on-runner; LOCAL=1 runs it here, niced).
 #   tests/typing/e2e.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -34,5 +34,5 @@ fi
 echo "session $PANE"
 fails=0
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 env TYPE_TABS="${TYPE_TABS:-2}" node tests/typing/e2e.mjs "$URL" "$PANE" || fails=1
-else timeout 300 legion-run env TYPE_TABS="${TYPE_TABS:-2}" nice -n19 node tests/typing/e2e.mjs "$URL" "$PANE" || fails=1; fi
+else timeout 300 tests/on-runner env TYPE_TABS="${TYPE_TABS:-2}" nice -n19 node tests/typing/e2e.mjs "$URL" "$PANE" || fails=1; fi
 [[ $fails == 0 ]] || exit 1

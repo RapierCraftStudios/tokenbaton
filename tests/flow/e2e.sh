@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # The flow on the page (page.mjs): 390 px with touch and 1440 px, each in Chromium and in WebKit, and an iPad's 1024 and 1180 px in WebKit, every run on a test instance of
-# its own (units tokenbaton-board-test-flow-*), seeded by seed.py. The browsers run on Legion at nice 19 / idle I/O, three at
+# its own (units tokenbaton-board-test-flow-*), seeded by seed.py. The browsers run on the test runner at nice 19 / idle I/O, three at
 # a time (the owner's limit). ONLY="phone-webkit desktop-chromium" picks runs; LOCAL=1 runs the browsers here.
 #   tests/flow/e2e.sh [shotdir]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
-export TOKENBATON_TEST_HOURS=1 TOKENBATON_BOARD_AUTOLABEL=0 TOKENBATON_COP_FAKE="$PWD/tests/topics/fake-cop.py" TOKENBATON_TRACK_GH=0 TOKENBATON_ASKS_LOOP=0 TOKENBATON_BOARD_UNTRUSTED=legion
+export TOKENBATON_TEST_HOURS=1 TOKENBATON_BOARD_AUTOLABEL=0 TOKENBATON_COP_FAKE="$PWD/tests/topics/fake-cop.py" TOKENBATON_TRACK_GH=0 TOKENBATON_ASKS_LOOP=0 TOKENBATON_BOARD_UNTRUSTED="$(tests/on-runner --peer)"
 SHOTS="${1:-}" O="$(mktemp -d "$HOME/.cache/flow-XXXXXX")" R="/tmp/baton-flow-$$"
-far() { ssh -o LogLevel=ERROR legion "wsl.exe -d forge-runner -u dev -- $*" 2>/dev/null; }
-trap '[[ "${LOCAL:-0}" == 1 ]] || far rm -rf "$R"; rm -rf "$O"' EXIT
-[[ "${LOCAL:-0}" == 1 ]] || legion-run --sync-only || exit 1
+trap '[[ "${LOCAL:-0}" == 1 ]] || tests/on-runner --drop "$R" 2>/dev/null; rm -rf "$O"' EXIT
+[[ "${LOCAL:-0}" == 1 ]] || tests/on-runner --sync-only || exit 1
 
 one() {        # phone|desktop, chromium|webkit, its port
   local k="$1" e="$2" p url base tok
@@ -23,7 +22,7 @@ one() {        # phone|desktop, chromium|webkit, its port
   for i in $(seq 1 60); do curl -sf -o /dev/null -H "Cookie: bt=$tok" "$base/api/sessions" && break; sleep 0.5; done
   python3 tests/flow/seed.py "$TOKENBATON_TEST_HOME" || { echo "FAIL seeding"; exit 1; }
   local r=(env BATON_TEST_TOKEN="$tok" nice -n19 ionice -c3 node tests/flow/page.mjs "$base" "$k" "$e" "$R")
-  [[ "${LOCAL:-0}" == 1 ]] || r=(timeout 280 legion-run --no-sync "${r[@]}")
+  [[ "${LOCAL:-0}" == 1 ]] || r=(timeout 280 tests/on-runner --no-sync "${r[@]}")
   "${r[@]}"
 }
 rc=0 port=8021
@@ -36,6 +35,6 @@ wait
 for r in "${runs[@]}"; do [[ "$(cat "$O/$r.rc")" == 0 ]] || rc=1
   echo "── $r: $(grep -c ^PASS "$O/$r.log") passed, $(grep -c ^FAIL "$O/$r.log") failed"; if [[ -n "${V:-}" ]]; then cat "$O/$r.log"; else grep -v ^PASS "$O/$r.log"; fi
 done
-if [[ -n "$SHOTS" ]]; then mkdir -p "$SHOTS"; if [[ "${LOCAL:-0}" == 1 ]]; then cp "$R"/*.png "$SHOTS"; else far tar -C "$R" -cz . | tar -xz -C "$SHOTS"; fi; fi
+if [[ -n "$SHOTS" ]]; then mkdir -p "$SHOTS"; if [[ "${LOCAL:-0}" == 1 ]]; then cp "$R"/*.png "$SHOTS"; else tests/on-runner --pull "$R" "$SHOTS"; fi; fi
 [[ $rc == 0 ]] && echo "flow: all passed" || echo "flow: failed"
 exit $rc

@@ -1,7 +1,7 @@
 // baton voice end-to-end, against the TEST instance only (tokenbaton-board-test start --https). Never :7461.
 //   node tests/voice/e2e.mjs https://<machine>.ts.net:7464 [--bench fast,fast-en | --bench live] [--bench-only]
 //   (--bench live: the live engines only, streamed in real time: the GPU server when this machine has one, and in-browser)
-//   BATON_VOICE_GPU=0: force the in-browser live model (no GPU speech server), as on every device but Legion
+//   BATON_VOICE_GPU=0: force the in-browser live model (no GPU speech server), as on every device but the test runner
 //   BATON_VOICE_MAC=1: a Mac's user agent (and userAgentData), so hold-to-talk is Right ⌘: swallowed, ⌘C cancels talk
 //   BATON_VOICE_IPAD=1: an iPad's (Safari's MacIntel + touch, no userAgentData), so hold-to-talk is Right ⌥: swallowed, ⌥A cancels talk
 //   BATON_VOICE_SHOT=<dir>: screenshots of the Voice settings there
@@ -90,7 +90,7 @@ try {
   await go(`${base}/`);
   check("secure context + isolated", await ev("isSecureContext && crossOriginIsolated"));
   // the default model loads by itself when the page opens, shows its progress, and is cached for the next time
-  // BATON_VOICE_GPU=0: never the GPU speech server (Legion), only the in-browser model every other device falls back to
+  // BATON_VOICE_GPU=0: never the GPU speech server (the test runner), only the in-browser model every other device falls back to
   const noGpu = process.env.BATON_VOICE_GPU === "0";
   await ev(`localStorage.setItem("baton.voice", JSON.stringify({enabled: true, model: "auto", language: "en", target: "session"${noGpu ? ", localGpu: false" : ""}})); true`);
   for (const pass of ["first", "cached"]) {

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# The audit on Legion (mock + Chromium there, nice 19), screenshots decoded into OUT.  PREFIX=before|after
+# The audit on the test runner (mock + Chromium there, nice 19), screenshots decoded into OUT.  PREFIX=before|after
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 OUT="${OUT:-/home/dev/reports/copilot-cards-2026-12-13/shots}" PRE="${PREFIX:-before}"; mkdir -p "$OUT"
 L="$(mktemp)"; trap 'rm -f "$L"' EXIT
-timeout 300 legion-run bash -c "python3 tests/copmode/mock.py 7547 >/dev/null 2>&1 & M=\$!; sleep 1.5; node tests/copcards/audit.mjs http://127.0.0.1:7547 $PRE; kill \$M" > "$L" 2>&1 || { tail -20 "$L"; exit 1; }
+timeout 300 tests/on-runner bash -c "python3 tests/copmode/mock.py 7547 >/dev/null 2>&1 & M=\$!; sleep 1.5; node tests/copcards/audit.mjs http://127.0.0.1:7547 $PRE; kill \$M" > "$L" 2>&1 || { tail -20 "$L"; exit 1; }
 grep -v '^SHOTB64:' "$L" || true
 python3 - "$L" "$OUT" <<'PY'
 import base64, re, sys

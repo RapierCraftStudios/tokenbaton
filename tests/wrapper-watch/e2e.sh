@@ -9,7 +9,7 @@
 #    no wakeups at all; baton no longer lists a Claude there
 #  - Enter in one: it resumes the same conversation on the next account; baton lists it idle again; its watcher
 #    follows the new Claude's /clear; q in the other ends the window and its watcher
-#  - the page, in a real browser (tests/wrapper-watch/page.mjs; on Legion at nice 19 via legion-run, LOCAL=1 here),
+#  - the page, in a real browser (tests/wrapper-watch/page.mjs; on the test runner at nice 19 via tests/on-runner, LOCAL=1 here),
 #    shows the three live stand-ins as your move
 #   tests/wrapper-watch/e2e.sh
 set -uo pipefail
@@ -116,7 +116,7 @@ ok 'waitfor "! kill -0 ${W[2]} 2>/dev/null && ! kill -0 $WT2 2>/dev/null" 40' "q
 # ── the page, in a real browser ──
 B=(env WW_PANES="${P[0]},${P[1]},${P[3]}")
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 "${B[@]}" node tests/wrapper-watch/page.mjs "$URL" || fails=$((fails+1))
-else timeout 600 legion-run "${B[@]}" nice -n19 ionice -c3 node tests/wrapper-watch/page.mjs "$URL" || fails=$((fails+1)); fi
+else timeout 600 tests/on-runner "${B[@]}" nice -n19 ionice -c3 node tests/wrapper-watch/page.mjs "$URL" || fails=$((fails+1)); fi
 
 echo; [[ $fails -eq 0 ]] && echo "wrapper-watch e2e: all passed" || echo "wrapper-watch e2e: $fails failed"
 exit $((fails > 0))

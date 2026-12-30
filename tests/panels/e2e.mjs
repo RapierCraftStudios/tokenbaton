@@ -1,5 +1,5 @@
 // baton's panel tiles in a real browser, against a TEST instance only. Run by tests/panels/e2e.sh, which starts the
-// instance and tests/panels/ctl.py next to it, then runs this (headless Chromium) on Legion:
+// instance and tests/panels/ctl.py next to it, then runs this (headless Chromium) on the test runner:
 //   node tests/panels/e2e.mjs http://<host>:<port>/?t=<token> [--shots <dir>]
 // A copilot answer is played into the page as a stream (fetch to /api/copilot is replaced; no copilot turn runs).
 import {spawn} from "node:child_process";

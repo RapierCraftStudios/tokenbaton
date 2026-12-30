@@ -156,7 +156,7 @@ x = m.askstore.apply(L, {"id": "a10", "state": "done", "proof": "commit:" + APP_
 ok(x["proof"] == f"https://github.com/Org/app/commit/{APP_SHA}", f"commit:SHA in the holder session's repo, full sha ({x['proof']})")
 here = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 repo = A.git_repo(".")[0]
-if repo and here:                                  # a mirror without .git (Legion's legion-run copy) can't resolve
+if repo and here:                                  # a mirror without .git (the test runner's tests/on-runner copy) can't resolve
     x = m.askstore.apply(L, {"id": "a11", "state": "done", "proof": here[:7]}, "copilot", lambda p: True, repo_dirs=m.asks_repo_dirs)
     ok(repo.endswith("/tokenbaton") and x["proof"] == f"https://github.com/{repo}/commit/{here}",
        f"a bare sha on a main-copilot line → tokenbaton ({x['proof']})")

@@ -2,7 +2,7 @@
 # baton's speed budgets end to end, on a test instance of its own (unit tokenbaton-board-test-perf, port 7482,
 # tmux -L baton-test-perf, state in ~/.cache/tokenbaton-board-test-perf), seeded with 40 stand-in sessions and the
 # stand-in copilot (tests/stream/fake-claude.py). Fails if any budget in tests/perf/e2e.mjs is over.
-# The browser runs on Legion at nice 19 / idle I/O (legion-run; LOCAL=1 runs it here, niced).
+# The browser runs on the test runner at nice 19 / idle I/O (tests/on-runner; LOCAL=1 runs it here, niced).
 #   tests/perf/e2e.sh [--json <file on the browser's machine>] [--no-budget]      THROTTLE=4 RUNS=7 pass through
 # Before the browser: the page and baton's scripts go out compressed (brotli/gzip) and revalidate with a 304; JSON is gzipped.
 set -euo pipefail
@@ -38,5 +38,5 @@ ok '[[ "$(curl -s --compressed "${C[@]}" "$BASE/api/sessions" | python3 -c "impo
 ok '[[ "$(hdr "$BASE/api/sessions" | grep -ci "^content-encoding")" == 0 ]]' "…and plain to a client that doesn't ask for it"
 E=(env THROTTLE="${THROTTLE:-1}" RUNS="${RUNS:-5}")
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 "${E[@]}" node tests/perf/e2e.mjs "$URL" "$@" || fails=$((fails+1))
-else timeout 900 legion-run "${E[@]}" nice -n19 ionice -c3 node tests/perf/e2e.mjs "$URL" "$@" || fails=$((fails+1)); fi
+else timeout 900 tests/on-runner "${E[@]}" nice -n19 ionice -c3 node tests/perf/e2e.mjs "$URL" "$@" || fails=$((fails+1)); fi
 [[ $fails == 0 ]] && echo "perf e2e: all passed" || { echo "perf e2e: $fails failed"; exit 1; }

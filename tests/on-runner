@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Run a command for this worktree on the test runner (tests/runner.conf says which host), in a container of its own.
+#   tests/on-runner <command...>             mirror the worktree there, run the command in it; its output and exit code come back
+#   tests/on-runner --no-sync <command...>   without mirroring first
+#   tests/on-runner --sync-only              just mirror, and wait until no other heavy job runs there
+#   tests/on-runner --pull <dir> <to>        copy a /tmp/<dir> the command wrote back here
+#   tests/on-runner --drop <dir>             delete a /tmp/<dir> of this worktree's runs there
+#   tests/on-runner --peer                   the name baton sees the runner's browser as (for TOKENBATON_BOARD_UNTRUSTED)
+#   tests/on-runner --setup                  once per host: build the tests' image there (tests/runner.Dockerfile)
+# Rules it keeps: nice 19 / idle I/O and the lowest CPU weight, one job at a time (a suite's own parallel browsers count as
+# one job), at least RUNNER_MIN_FREE_GB free or it stops (exit 75), nothing installed on the host, no image pulled,
+# no file written outside RUNNER_DIR, its container removed afterwards.
+# Network: the container has none. Each test server of this machine named in the command (http://<tailnet ip>:<port>) is
+# reachable in it at the same address, through this run's own ssh connection (-R to a unix socket, tests/runner-inside.py).
+set -uo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+. "$HERE/runner.conf"
+say() { echo "on-runner: $*" >&2; }
+[[ "${RUNNER_HOST,,}" != *legion* ]] || { say "no jobs on Legion (owner, 2026-12-29)"; exit 2; }
+[[ "$RUNNER_DIR" =~ ^/[a-zA-Z0-9_./-]+/tokenbaton-tests$ && "$RUNNER_DIR" != *..* ]] || { say "RUNNER_DIR must be a directory of its own, named tokenbaton-tests"; exit 2; }
+
+sync=1 what=run
+case "${1:-}" in
+  --no-sync) sync=0; shift ;;
+  --sync-only) what=sync ;;
+  --pull|--drop|--setup) what="${1#--}"; shift ;;
+  --peer) uname -n; exit 0 ;;                      # the ssh connection ends on this machine, so that's who asks
+  ""|-h|--help) sed -n 2,16p "$0"; exit 2 ;;
+esac
+[[ $what != run || $# -gt 0 ]] || { say "run what?"; exit 2; }
+
+SSHO=(-o BatchMode=yes -o LogLevel=ERROR -o ServerAliveInterval=20)
+MUX=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/cm-on-runner-%C" -o ControlPersist=5m)
+far() { ssh "${SSHO[@]}" "${MUX[@]}" "$RUNNER_HOST" "$(printf '%q ' "$@")"; }
+
+root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+rel="$(realpath --relative-to="$root" "$PWD")"
+dir="$RUNNER_DIR/$(basename "$root")-$(printf '%s' "$root" | sha1sum | cut -c1-8)"      # this worktree's: src, tmp (its /tmp), run
+
+room() {      # before anything is written there
+  far bash -c 'f="$(df --output=avail -BG / | tail -1 | tr -dc 0-9)"
+    [[ "$f" =~ ^[0-9]+$ && "$f" -ge "$1" ]] || { echo "on-runner: ${f:-?} GB free on $(uname -n), under $1 GB: not running" >&2; exit 75; }
+    echo "on-runner: $(uname -n), $f GB free" >&2' room "$RUNNER_MIN_FREE_GB"
+}
+tmpdir_ok() { [[ "$1" =~ ^/tmp/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { say "only /tmp/<name>, not $1"; exit 2; }; }
+
+mirror() {
+  # mirrors unused for a week go, and so do a killed run's leftovers in this one's /tmp
+  far bash -c 'mkdir -p "$1/src" "$1/tmp" "$1/run" && chown 1000:1000 "$1/tmp" && touch "$1" || exit 1
+    find "${1%/*}" -mindepth 1 -maxdepth 1 -type d -name "*-????????" -mtime +7 -exec rm -rf {} +
+    find "$1/tmp" -mindepth 1 -maxdepth 1 -mmin +720 -exec rm -rf {} +' mirror "$dir" || return 1
+  local e="ssh ${SSHO[*]} ${MUX[*]}"
+  rsync -az --numeric-ids --delete --exclude .git --exclude .venv --exclude node_modules --exclude __pycache__ \
+    --filter=':- .gitignore' -e "$e" "$root/" "$RUNNER_HOST:$dir/src/"
+}
+
+case $what in
+  pull) tmpdir_ok "${1:-}"; mkdir -p "${2:?where to}"; far tar -C "$dir$1" -cz . | tar -xz -C "$2"; exit ;;
+  drop) tmpdir_ok "${1:-}"; far rm -rf "$dir$1"; exit ;;
+  setup)      # 6 GB more than the least that must stay free, watched while it builds; the Dockerfile alone goes in
+    RUNNER_MIN_FREE_GB=$((RUNNER_MIN_FREE_GB + 6)) room || exit
+    far bash -c 'image=$1 base=$2 min=$3
+      free() { df --output=avail -BG / | tail -1 | tr -dc 0-9; }
+      docker image inspect "$base" >/dev/null 2>&1 || { echo "on-runner: no $base there" >&2; exit 1; }
+      exec 3<&0          # a background job gets no stdin by itself
+      nice -n19 ionice -c3 docker build --pull=false --progress=plain --build-arg BASE="$base" -t "$image" - <&3 & b=$!
+      while kill -0 $b 2>/dev/null; do (( $(free) >= min )) || { kill $b; echo "on-runner: under $min GB free: build stopped" >&2; exit 75; }; sleep 2; done
+      wait $b || exit 1
+      f=$(free); echo "on-runner: $image is $(docker image ls --format "{{.Size}}" "$image"), $f GB free"; (( f >= min ))' setup "$RUNNER_IMAGE" "$RUNNER_BASE" "$RUNNER_MIN_FREE_GB" < "$HERE/runner.Dockerfile"; exit ;;
+esac
+room || exit
+if [[ $sync == 1 ]]; then mirror || { say "could not mirror the worktree"; exit 1; }; fi
+[[ $what == run ]] || set --          # --sync-only: no command, so it only waits for a turn (outside the suite's own time limits)
+
+# this machine's servers the command names; never the real baton (7461, 7465, 7471) or the report server (7460)
+ip="$(tailscale ip -4 2>/dev/null | head -1)" fwd=() ports=""
+id="$(date +%s)-$$"
+while read -r p; do
+  [[ "$p" =~ ^(7460|7461|7465|7471)$ ]] && continue
+  fwd+=(-R "$dir/run/$id/$p:$ip:$p"); ports+="$p "
+done < <([[ -z "$ip" ]] || grep -aoE "${ip//./\\.}:[0-9]{2,5}" <<< "$*" | cut -d: -f2 | sort -un)
+far mkdir -m 700 -p "$dir/run/$id" || exit 1
+
+# there: wait for a turn, start the container, pass on its output and exit code
+FAR='dir=$1 id=$2 image=$3 wait=$4 job=$5 rel=$6 ip=$7 ports=$8 base=$9 cpus=${10} mem=${11}; shift 11
+name="baton-tests-$id"
+trap "docker rm -f $name >/dev/null 2>&1; rm -rf \"$dir/run/$id\"" EXIT
+trap "exit 143" HUP INT TERM
+docker image inspect "$image" >/dev/null 2>&1 || { echo "on-runner: no $image there yet: tests/on-runner --setup" >&2; exit 1; }
+others() {      # a heavy job of someone else (their containers use the base image), or another suite of ours
+  docker ps --filter "ancestor=$image" --filter "ancestor=$base" --format "{{.Names}} {{.Label \"baton.job\"}}" | while read -r n j; do [[ "$j" == "$job" ]] || echo "$n"; done
+}
+t0=$SECONDS said=""
+exec 9>"${dir%/*}/.turn"
+while :; do
+  flock 9; o="$(others)"; [[ -n "$o" ]] || break
+  flock -u 9
+  (( SECONDS - t0 < wait )) || { echo "on-runner: still busy after $wait s:" $o >&2; exit 75; }
+  [[ -n "$said" ]] || { said=1; echo "on-runner: waiting for" $o >&2; }
+  sleep 5
+done
+[[ $# -gt 0 ]] || exit 0
+docker run -d --init --pull never --name "$name" --label "baton.job=$job" --network none \
+  --cpu-shares 2 --blkio-weight 10 --cpus "$cpus" --memory "$mem" --shm-size 1g --pids-limit 4000 \
+  --cap-drop ALL --cap-add NET_ADMIN --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
+  -v "$dir/src:/w" -v "$dir/tmp:/tmp" -v "$dir/run/$id:/sock" \
+  -e CI=1 -e HOME=/home/test -e RUNNER_IP="$ip" -e RUNNER_PORTS="$ports" \
+  -e CHROME=/w/tests/runner-chrome -e CHROME_BIN=/opt/test-chrome \
+  -w "/w/$rel" --entrypoint python3 "$image" -I /w/tests/runner-inside.py "$@" 9>&- >/dev/null || exit 1
+exec 9>&-
+docker logs -f "$name" &
+wait $!
+exit "$(docker wait "$name")"'
+# a suite and all it starts share a session id: its parallel runs are one job
+job="${RUNNER_JOB:-$(ps -o sid= -p $$ | tr -d ' ')}"
+ssh "${SSHO[@]}" -o ControlMaster=no -o ControlPath=none -o ExitOnForwardFailure=yes ${fwd[@]+"${fwd[@]}"} "$RUNNER_HOST" \
+  "$(printf '%q ' bash -c "$FAR" on-runner "$dir" "$id" "$RUNNER_IMAGE" "$RUNNER_WAIT" "$job" "$rel" "$ip" "$ports" "$RUNNER_BASE" "$RUNNER_CPUS" "$RUNNER_MEMORY" "$@")" </dev/null &
+pid=$!
+# stopped here (a suite's timeout): the container there goes too
+trap 'kill $pid 2>/dev/null; far bash -c "docker rm -f baton-tests-$id; rm -rf \"$dir/run/$id\"" >/dev/null 2>&1; exit 143' HUP INT TERM
+wait $pid

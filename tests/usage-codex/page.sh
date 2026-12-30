@@ -2,7 +2,7 @@
 # Codex and pi in the usage section, in a real browser (tests/usage-codex/page.mjs) against a test instance of its own (unit
 # tokenbaton-board-test-ucx, tmux -L baton-test-ucx); the summary is tests/usage-codex.py's (synthetic rollouts)
 # with tests/usage-pi.py's pi part (synthetic pi sessions).
-# The instance runs here; the browser on Legion at nice 19 (LOCAL=1: here at nice 19).   tests/usage-codex/page.sh
+# The instance runs here; the browser on the test runner at nice 19 (LOCAL=1: here at nice 19).   tests/usage-codex/page.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
@@ -30,8 +30,8 @@ for i in $(seq 1 60); do curl -sf -o /dev/null "$BASE/" && break; sleep 0.5; don
 TOK="$(cat "$H/board-web.token")"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env SUMMARY="$O/summary.json" BATON_TEST_TOKEN="$TOK" node tests/usage-codex/page.mjs "$BASE"; rc=$?
 else
-  cp "$O/summary.json" .ucx-summary.json                 # legion-run mirrors the worktree: the summary goes with it
-  timeout 500 legion-run env SUMMARY=.ucx-summary.json BATON_TEST_TOKEN="$TOK" node tests/usage-codex/page.mjs "$BASE"; rc=$?
+  cp "$O/summary.json" .ucx-summary.json                 # tests/on-runner mirrors the worktree: the summary goes with it
+  timeout 500 tests/on-runner env SUMMARY=.ucx-summary.json BATON_TEST_TOKEN="$TOK" node tests/usage-codex/page.mjs "$BASE"; rc=$?
   rm -f .ucx-summary.json
 fi
 echo; [[ $rc == 0 ]] && echo "all passed" || echo "FAILED"

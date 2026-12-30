@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # screenshots for the Decisions tray write-up. MODE=before|after (default after). The instance runs the code in ROOT
-# (default: this worktree; for "before" give a clean export of origin/main), the browser on Legion at nice 19 (LOCAL=1: here).
+# (default: this worktree; for "before" give a clean export of origin/main), the browser on the test runner at nice 19 (LOCAL=1: here).
 #   MODE=before ROOT=/tmp/x tests/tray/shots.sh      -> $OUT/before-*.png     (OUT default /home/dev/reports/decisions-tray-2026-12-11)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -29,7 +29,7 @@ sleep 4
 CFG="$(python3 -c 'import json,sys; print(json.dumps({"mode": sys.argv[1], "p": sys.argv[2:]}))' "$MODE" "${PANES[@]}")"
 cd "$HERE"
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/tray/shots.mjs "$BASE" > "$W/log" 2>&1 && rc=0 || rc=$?
-else timeout 400 legion-run env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/tray/shots.mjs "$BASE" > "$W/log" 2>&1 && rc=0 || rc=$?; fi
+else timeout 400 tests/on-runner env CFG="$CFG" BATON_TEST_TOKEN="$TOK" node tests/tray/shots.mjs "$BASE" > "$W/log" 2>&1 && rc=0 || rc=$?; fi
 { grep -v '^SHOTB64:' "$W/log" || true; } | sed 's/^/   /'
 python3 - "$W/log" "$OUT" "$MODE" <<'PY'
 import base64, re, sys

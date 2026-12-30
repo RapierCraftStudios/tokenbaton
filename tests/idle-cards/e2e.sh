@@ -9,7 +9,7 @@
 #   A's cards dismissed in the tray: A wakes again; B (cards still waiting) does not
 #   B 60 min (scaled) past its cards with no click: wakes again
 #   the page: ⚡ badge shows count and the oldest card's wait, the panel line says it (tests/idle-cards/page.mjs,
-#   headless Chromium on Legion at nice 19 unless LOCAL=1)
+#   headless Chromium on the test runner at nice 19 unless LOCAL=1)
 # The instance and its tmux server are removed at the end.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -68,12 +68,12 @@ while (( $(date +%s) - T0 < 68 )); do api /api/sessions >/dev/null; sleep 2; don
 ok '(( $(wakes "IDLE \\d+m: $B") == 1 ))' "B still held just before 60 min (scaled) past its card"
 for i in $(seq 1 40); do api /api/sessions >/dev/null; (( $(wakes "IDLE \\d+m: $B") >= 2 )) && break; sleep 0.5; done
 ok '(( $(wakes "IDLE \\d+m: $B") == 2 ))' "B 60 min (scaled) past its card, no click: wakes again ($(( $(date +%s) - T0 )) s after its card)"
-# the page, last (a slow Legion run must not eat into B's 60 min): B's cards are still unclicked past card_stale
+# the page, last (a slow run there must not eat into B's 60 min): B's cards are still unclicked past card_stale
 TOK="$(cat "$H/board-web.token")"
 if [[ "${LOCAL:-0}" == 1 ]]; then
   BATON_TEST_TOKEN="$TOK" nice -n19 node tests/idle-cards/page.mjs "$BASE" > "$O/page.log" 2>&1 && rc=0 || rc=$?
 else
-  timeout 300 legion-run env BATON_TEST_TOKEN="$TOK" node tests/idle-cards/page.mjs "$BASE" > "$O/page.log" 2>&1 && rc=0 || rc=$?
+  timeout 300 tests/on-runner env BATON_TEST_TOKEN="$TOK" node tests/idle-cards/page.mjs "$BASE" > "$O/page.log" 2>&1 && rc=0 || rc=$?
 fi
 sed 's/^/   /' "$O/page.log"
 ok '[[ $rc == 0 ]]' "page checks"

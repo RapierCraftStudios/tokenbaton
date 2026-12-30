@@ -2,7 +2,7 @@
 # Markdown reports as pages in a browser: in baton's web tile (the page sheet at 390 px) and on the report server, in
 # Chromium and WebKit, at 390 and 1440 px, in the black and the light theme (page.mjs). One file has everything a report
 # uses, one is hostile. The page's text and the servers' answers: tests/md-page.py.
-# Test instances of their own; scratch reports under ~/.cache, removed at the end. The browsers run on Legion at idle
+# Test instances of their own; scratch reports under ~/.cache, removed at the end. The browsers run on the test runner at idle
 # priority, one lane per engine.
 #   OUT=<dir>                       keep the screenshots there
 #   DOCS="name=folder ..."          these report folders (copied) instead of the two built-in files
@@ -27,18 +27,18 @@ import importlib.machinery as m, importlib.util as u
 L = m.SourceFileLoader("bw", "bin/tokenbaton-board-web"); b = u.module_from_spec(u.spec_from_loader("bw", L)); L.exec_module(b); print(b.rkey())')"
   echo "$1=$base,$tok,/r/$key/" > "$W/$1.target"; }
 P1="$(free_port 7647)"; P2="$(free_port "$((P1 + 10))")"; P3="$(free_port "$((P2 + 10))")"
-(cd "$HERE"; legion-run --sync-only) > "$W/sync" 2>&1 & S=$!
+(cd "$HERE"; tests/on-runner --sync-only) > "$W/sync" 2>&1 & S=$!
 declare -A U; p=$P1; for n in "${NAMES[@]}"; do (up "$n" "$p") > "$W/$n.start" 2>&1 & U[$n]=$!; p=$P2; done
 for n in "${NAMES[@]}"; do wait ${U[$n]}; [[ -s "$W/$n.target" ]] || { echo "FAIL  $n could not start"; cat "$W/$n.start"; exit 1; }; done
-wait $S || { echo "FAIL  could not sync to Legion"; cat "$W/sync"; exit 1; }
+wait $S || { echo "FAIL  could not sync to the test runner"; cat "$W/sync"; exit 1; }
 mapfile -t T < <(cat "$W"/*.target)
 HOST0="$(sed -E 's#^[^=]*=https?://([^:/]+).*#\1#' <<< "${T[0]}")"
 cd "$HERE"; rc=0; declare -A E
 nice -n19 python3 -I bin/tokenbaton-reports "$P3" --bind "$HOST0" --directory "$R" >/dev/null 2>&1 & SRV=$!
 for e in chromium webkit; do
-  timeout 170 legion-run --no-sync nice -n19 ionice -c3 env DOCS="$LIST" node tests/mdpage/page.mjs $e "/tmp/mdpage-$$/$e" "http://$HOST0:$P3" "${T[@]}" > "$W/$e.log" 2>&1 & E[$e]=$!; done
+  timeout 170 tests/on-runner --no-sync nice -n19 ionice -c3 env DOCS="$LIST" node tests/mdpage/page.mjs $e "/tmp/mdpage-$$/$e" "http://$HOST0:$P3" "${T[@]}" > "$W/$e.log" 2>&1 & E[$e]=$!; done
 for e in chromium webkit; do wait ${E[$e]} || rc=1; echo "── $e"; cat "$W/$e.log"; grep -q '^PASS' "$W/$e.log" || rc=1; done
-if [[ -n "${OUT:-}" ]]; then mkdir -p "$OUT"; ssh -o LogLevel=ERROR legion "wsl.exe -d forge-runner -u dev -- tar -C /tmp/mdpage-$$ -cz ." 2>/dev/null | tar -xz -C "$OUT"; echo "screenshots: $OUT"; fi
-ssh -o LogLevel=ERROR legion "wsl.exe -d forge-runner -u dev -- rm -rf /tmp/mdpage-$$" 2>/dev/null
+if [[ -n "${OUT:-}" ]]; then tests/on-runner --pull "/tmp/mdpage-$$" "$OUT"; echo "screenshots: $OUT"; fi
+tests/on-runner --drop "/tmp/mdpage-$$" 2>/dev/null
 [[ $rc == 0 ]] && echo "Markdown pages in a browser: all passed" || echo "Markdown pages in a browser: failed"
 exit $rc

@@ -2,7 +2,7 @@
 # An auto-approved 'open' card that no panel takes comes back to the Decisions tray, saying why, on a test instance of
 # its own (unit tokenbaton-board-test-openback, port 7577, tmux -L baton-test-openback; the 5 min a panel has is 3 s
 # here, the 60 s undo window 6 s). No page is open while it waits; then tests/learned/open-back.mjs looks at the tray on
-# a desktop and at 390 px and approves it. The browser runs on Legion; LOCAL=1: here.   tests/learned/open-back.sh
+# a desktop and at 390 px and approves it. The browser runs on the test runner; LOCAL=1: here.   tests/learned/open-back.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh
@@ -56,6 +56,6 @@ b = item()
 ok(b and not b.get("retired"), "and it stays there: it isn't auto-approved again", b)
 PY
 R=(env BATON_TEST_TOKEN="$TOK" node tests/learned/open-back.mjs "$BASE")
-if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 "${R[@]}"; else timeout 300 legion-run nice -n19 "${R[@]}"; fi; rc=$?
+if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 "${R[@]}"; else timeout 300 tests/on-runner nice -n19 "${R[@]}"; fi; rc=$?
 echo; [[ $rc == 0 ]] && echo "open-back e2e: all passed" || echo "open-back e2e: failed"
 exit $rc

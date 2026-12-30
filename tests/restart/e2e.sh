@@ -3,8 +3,8 @@
 # the turn that carries them, through a clean stop (SIGTERM, server and its copilot process together as systemd does it),
 # a SIGTERM the turn outlives, and a kill -9; then the same with the owner's page open at 1400 and 390 px (headless
 # Chromium): its message line goes from "on its way" to "delivered", never "failed". Its own server (loopback, port 7496), state folder
-# and tmux socket, all gone at the end. Best on Legion:
-#   legion-run tests/restart/e2e.sh        NOPAGE=1: without the browser
+# and tmux socket, all gone at the end. Best on the test runner:
+#   tests/on-runner tests/restart/e2e.sh        NOPAGE=1: without the browser
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tests/port.sh

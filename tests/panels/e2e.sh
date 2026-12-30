@@ -3,7 +3,7 @@
 # state in ~/.cache/tokenbaton-board-test-pt): sketch tiles, drag/resize/snap, reload, the Board tab, an artifact a
 # stand-in session announces (its tab, a working web tile, the update badge), project icons, the copilot's open card.
 # Reports and projects live in a scratch folder under ~/.cache (icons are only looked up under home); all removed at the end.
-# The browser runs on Legion (legion-run; LOCAL=1 runs it here, niced); what it needs done here goes through ctl.py.
+# The browser runs on the test runner (tests/on-runner; LOCAL=1 runs it here, niced); what it needs done here goes through ctl.py.
 #   tests/panels/e2e.sh [--shots <dir on the browser's machine>]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -44,5 +44,5 @@ ok '[[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/r/$KEY/demo")" == 301 ]]
 
 E=(env PT_W="$W" PT_HOME_DIR="$HOME" PT_CTL="http://$HOST:$CP" PT_CTL_SECRET="$SECRET")
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 "${E[@]}" node tests/panels/e2e.mjs "$URL" "$@" || fails=$((fails+1))
-else timeout 600 legion-run "${E[@]}" node tests/panels/e2e.mjs "$URL" "$@" || fails=$((fails+1)); fi
+else timeout 600 tests/on-runner "${E[@]}" node tests/panels/e2e.mjs "$URL" "$@" || fails=$((fails+1)); fi
 echo; [[ $fails == 0 ]] && echo "panels e2e: all passed" || { echo "panels e2e: $fails failed"; exit 1; }

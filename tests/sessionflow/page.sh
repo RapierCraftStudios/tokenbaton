@@ -3,7 +3,7 @@
 # of its own (unit tokenbaton-board-test-sflowpage, port 7498, tmux -L baton-test-sflowpage, state in
 # ~/.cache/tokenbaton-board-test-sflowpage) with a stand-in copilot (tests/sessionflow/fake-cop.py) and stand-in sessions
 # (tests/sessionflow/fake-launch.sh for started ones; fake idle sessions in fixture git clones for the exit cards).
-# The browser (tests/sessionflow/page.mjs) runs on Legion (legion-run, nice 19 there); LOCAL=1 runs it here at nice 19.
+# The browser (tests/sessionflow/page.mjs) runs on the test runner (tests/on-runner, nice 19 there); LOCAL=1 runs it here at nice 19.
 # SHOT=<dir> keeps screenshots of the cards there.   tests/sessionflow/page.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -65,7 +65,7 @@ echo "   stand-in sessions ${PANES[*]}; fixture $R; page against $BASE"
 CFG="$(python3 -c 'import json,sys; print(json.dumps({"dir": sys.argv[1], "p": sys.argv[4:], "ctl": f"http://{sys.argv[2]}:{sys.argv[3]}"}))' "$R/proj" "$HOST" "$CP" "${PANES[@]}")"
 SHOTV=""; [[ -n "${SHOT:-}" ]] && SHOTV=1
 if [[ "${LOCAL:-0}" == 1 ]]; then nice -n19 ionice -c3 env CFG="$CFG" SHOT="$SHOTV" BATON_TEST_TOKEN="$TOK" node tests/sessionflow/page.mjs "$BASE" > "$O/page.log" 2>&1 && rc=0 || rc=$?
-else timeout 300 legion-run env CFG="$CFG" SHOT="$SHOTV" BATON_TEST_TOKEN="$TOK" node tests/sessionflow/page.mjs "$BASE" > "$O/page.log" 2>&1 && rc=0 || rc=$?; fi
+else timeout 300 tests/on-runner env CFG="$CFG" SHOT="$SHOTV" BATON_TEST_TOKEN="$TOK" node tests/sessionflow/page.mjs "$BASE" > "$O/page.log" 2>&1 && rc=0 || rc=$?; fi
 grep -v '^SHOTB64:' "$O/page.log" | sed 's/^/   /'
 if [[ -n "${SHOT:-}" ]]; then mkdir -p "$SHOT"; python3 - "$O/page.log" "$SHOT" <<'PY'
 import base64, re, sys

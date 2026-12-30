@@ -1,5 +1,5 @@
 // typing straight into a session's terminal tile, in a real browser, against a TEST instance only. Run by
-// tests/typing/e2e.sh, which starts the instance and a session in it, then runs this (headless Chromium) on Legion:
+// tests/typing/e2e.sh, which starts the instance and a session in it, then runs this (headless Chromium) on the test runner:
 //   node tests/typing/e2e.mjs http://<host>:<port>/?t=<token> <pane id>
 // Types into the tile key by key the way a person does, then sits through several polls and screen updates and checks
 // the text is still in the pane (tmux), still on screen, and that each key showed on screen within the budget.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run on Legion inside the mirrored worktree: mock + audit
+# run on the test runner inside the mirrored worktree: mock + audit
 cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 python3 tests/copmode/mock.py 7557 >/dev/null 2>&1 & M=$!
 trap 'kill $M 2>/dev/null' EXIT
