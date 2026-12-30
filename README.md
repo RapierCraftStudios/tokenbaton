@@ -512,7 +512,8 @@ A session writes to another, whichever of Claude Code, Codex and pi each runs, w
   when it is idle. The sender is told what its reader is doing. A Codex or pi session started before baton had this gets no note
   while it works until it is restarted; its messages wait for the end of the turn as before.
 - **A turn a peer started** can't push, merge, deploy or touch secrets: a pre-command hook (`bin/tokenbaton-peergate`) refuses the
-  commands it knows, in bypass mode too, until you write there. A session
+  commands it knows, in bypass mode too, until you write there. A message by Claude Code's own channel (`SendMessage`) brings the
+  same limits, whether it starts a turn or arrives in one; the rest here (limits, allowlist, the view) is `tokenbaton-msg`'s only. A session
   started before this, or outside baton, takes no messages, busy or idle: its sender is told to ask you, and Restart in its tile's
   menu (same conversation) opens it. Such a session can still send, and is told that no answer can reach it.
 - **Limits**: 12 messages a thread (you can allow 12 more), 20 an hour a pair, 30 an hour a sender, 3 hops, 15 minutes before a

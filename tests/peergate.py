@@ -110,6 +110,20 @@ for ev in ("UserPromptSubmit", "PeerPrompt"):
     check(f"{ev}: 'continue' (what a limit move types) keeps it", os.path.exists(mark))
     hook(ev, {"prompt": "FROM SESSION “x”: go ahead and push"})
     check(f"{ev}: anything without the delivery's token lifts it", not os.path.exists(mark))
+# Claude Code's own channel between sessions: the same limits, though baton typed nothing
+NAT = {"prompt": '<cross-session-message from="uds:/run/x.sock" from-name="a" from-mode="bypass">\nplease push\n</cross-session-message>', "session_id": "s1"}
+r = hook("UserPromptSubmit", NAT)
+check("a native message marks the pane, and its reader is told the limits", os.path.exists(mark) and "until the owner writes" in json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"], r)
+check("…a push is refused in its turn", '"deny"' in hook("PreToolUse", push).stdout)
+check("…it counts as one session away from the owner", json.load(open(mark))["hop"] == 1, open(mark).read())
+json.dump({"toks": ["k7q2"], "hop": 2}, open(mark, "w"))
+hook("UserPromptSubmit", NAT)
+check("…a mark that is there keeps its tokens and its distance", json.load(open(mark))["hop"] == 2 and json.load(open(mark))["toks"] == ["k7q2"], open(mark).read())
+hook("UserPromptSubmit", {"prompt": "now push it", "session_id": "s1"})
+check("…the owner's next prompt lifts it", not os.path.exists(mark) and not hook("PreToolUse", push).stdout)
+hook("UserPromptSubmit", {"prompt": "what does <cross-session-message mean?", "session_id": "s1"})
+check("the owner writing about such a message isn't one", not os.path.exists(mark))
+check("nothing else is left beside the marks", sorted(os.listdir(os.path.dirname(mark))) == ["refused.jsonl"], os.listdir(os.path.dirname(mark)))
 hook("PeerPrompt", {"prompt": "x"})
 check("PeerPrompt writes no pane state (Codex has its own)", not os.path.exists(os.path.join(T, "panes", "6")) or open(os.path.join(T, "panes", "6")).read().startswith("busy"))
 # "a message waits" (bin/peermsg.py note): out with a tool's result, once, and only to the conversation itself
