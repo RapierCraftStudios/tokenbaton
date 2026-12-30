@@ -1,6 +1,6 @@
 """baton on native Windows: the terminal emulator, the process reader, the pane host, the stand-ins for tmux and /proc, and
 the board itself with a stand-in for Claude Code. A throwaway home and port: no network, no account, nothing in the real
-~/.claude or ~/.tokenbaton.   py -3 tests/winboard.py [vt keys proc panes move board resume limit exit]   (needs Git for Windows and pywinpty)"""
+~/.claude or ~/.tokenbaton.   py -3 tests/winboard.py [vt keys proc stop panes move board resume limit exit]   (needs Git for Windows and pywinpty)"""
 import json, os, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -139,6 +139,28 @@ def test_proc():
         "bash": "hi", "none": 1, "script": "__main__ ['a b'] 2", "long prompt": 60000, "last": "end", "claude ended with its launcher": True, "lock": "held"})
     ok("TERM ended it", until(lambda: p.poll() is not None))
     ok("and it reads as gone", not winproc.alive(p.pid))
+
+
+def test_stop():
+    """tokenbaton board stop ends the board and its own usage watcher: not another board's, nor anything else it started"""
+    d = os.path.join(TMP, "stop"); os.makedirs(d)
+    wait, watch = "import time; time.sleep(60)", [os.path.join(d, "tokenbaton-usage"), "watch", "--state", os.path.join(d, "usage"), "--every", "60"]
+    board = f"import subprocess, sys\nfor a in ({watch!r}, ['-c', {wait!r}, 'other']): subprocess.Popen([sys.executable, *a])\n{wait}"
+    for f, t in (("tokenbaton-usage", wait), ("tokenbaton-board-web", board)):
+        with open(os.path.join(d, f), "w", encoding="utf-8") as h:
+            h.write(t)
+    foreign = subprocess.Popen([sys.executable, *watch])
+    b = subprocess.Popen([sys.executable, os.path.join(d, "tokenbaton-board-web")])
+    kids = {}
+    try:
+        ok("the board and its two", until(lambda: kids.update({winproc.argv(k)[-1]: k for k in winproc.children(b.pid) if winproc.argv(k)}) or {"60", "other"} <= set(kids)), kids)
+        board_win.write(board_win.PID, b.pid)
+        eq("stop", board_win.stop(False), 0)
+        ok("the board and its watcher end", until(lambda: not winproc.alive(b.pid) and not winproc.alive(kids["60"]), 5))
+        ok("nothing else does", winproc.alive(kids["other"]) and foreign.poll() is None)
+    finally:
+        for p in (b.pid, foreign.pid, *kids.values()):
+            winproc.terminate(p)
 
 
 def test_panes():
@@ -721,7 +743,7 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     t0 = time.time()
     stand_in()                                                        # two of them use it
-    tests = [test_vt, test_keys, test_proc, test_panes, test_move, test_board, test_resume, test_limit, test_exit]
+    tests = [test_vt, test_keys, test_proc, test_stop, test_panes, test_move, test_board, test_resume, test_limit, test_exit]
     tests = [t for t in tests if not sys.argv[1:] or t.__name__[5:] in sys.argv[1:]]
     try:
         with ThreadPoolExecutor(len(tests)) as ex:                   # they share nothing

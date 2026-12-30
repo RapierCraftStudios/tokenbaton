@@ -120,7 +120,11 @@ def stop(sessions):
     import panehost, winproc
     p = running()
     if p:
-        winproc.terminate(p)
+        # its usage watcher ends with its parent, which Windows doesn't tell it: each stop left one scanning on
+        own = [k for k in winproc.children(p) if [os.path.basename(a) for a in winproc.argv(k) or []][-6:-4] == ["tokenbaton-usage", "watch"]]
+        winproc.terminate(p)                                # first, so that it doesn't start another
+        for k in own:
+            winproc.terminate(k)
     print("tokenbaton board: stopped" if p else "tokenbaton board: it wasn't running")
     if sessions:
         panehost.call(["kill-server"])
