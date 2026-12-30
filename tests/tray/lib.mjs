@@ -14,9 +14,10 @@ export async function launch(base, token, {width = 1440, height = 900, mobile = 
   const port = 9300 + Math.floor(Math.random() * 600);
   const proc = spawn(chrome, ["--headless=new", "--no-first-run", "--no-default-browser-check", "--no-sandbox", `--user-data-dir=${prof}`,
     `--remote-debugging-port=${port}`, `--window-size=${width},${height}`, "about:blank"], {stdio: "ignore"});
-  let list;
-  for (let i = 0; i < 60 && !list; i++) { await sleep(250); list = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json()).catch(() => null); }
-  const ws = new WebSocket(list.find(t => t.type === "page").webSocketDebuggerUrl);
+  let page;                                              // the port may answer a moment before the first page is there
+  for (let i = 0; i < 60 && !page; i++) { await sleep(250); page = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json()).then(l => l.find(t => t.type === "page")).catch(() => null); }
+  if (!page) throw new Error("the browser had no page after 15 s");
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
   let seq = 0; const pend = {}, handlers = [];
   await new Promise(r => ws.addEventListener("open", r));
   ws.addEventListener("message", m => { const j = JSON.parse(m.data);
