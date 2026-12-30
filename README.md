@@ -63,6 +63,10 @@ also have a board on another machine, `--name` and `--color` tell the two apart:
 colour along the top and a dot on the app's icon. `tokenbaton board app` leaves the app you already have alone. On any system,
 `TOKENBATON_BOARD_NAME` and `TOKENBATON_BOARD_COLOR` do the same for the page.
 
+- Sessions start in folders inside your home. To allow others too, e.g. on another drive:
+  `tokenbaton board --folders "E:\projects;F:\more"` (all of them in one go; `""` for none), then `tokenbaton board stop` and
+  `tokenbaton board`. Everything below them is allowed as well, their projects are in ＋ New's list, and links that lead out of
+  them are refused. On any system, `TOKENBATON_FOLDERS` does the same (separated by `:` on Linux and macOS).
 - `bin/panehost.py` takes tmux's place: it holds the terminals (ConPTY) in a process of its own and answers the tmux commands
   baton uses. `bin/winhost.py` stands in for `/proc`, signals and paths, so the board's own code is the same on both systems.
 - Not there: messages between sessions, owner pairing, the copilot's tools (it still talks; its sandbox is Linux's) and split

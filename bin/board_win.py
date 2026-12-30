@@ -11,6 +11,8 @@
 `baton` is short for `tokenbaton board` (tokenbaton install-shims).
 Settings, for any of them, kept in $TOKENBATON_HOME/board.json:
   --name "This PC"  --color "#ff9f1c"  --projects DIR  --port 7461
+  --folders "E:\\projects;F:\\more"     folders outside your home where sessions may start too, all of them in one go; "" for none
+A board that is running takes a changed setting at its next start: tokenbaton board stop, then tokenbaton board.
 "env" in that file holds more of the board's settings, e.g. {"TOKENBATON_PRODACT": "0"} (no production approvals here) or
 {"BATON_STT_AUTOFETCH": "1"} (fetch every speech model, not only the live one; "0": none)."""
 import glob, json, os, re, shlex, shutil, subprocess, sys, time, urllib.error, urllib.request
@@ -19,7 +21,7 @@ BIN = os.path.dirname(os.path.realpath(__file__))
 ACC = os.environ.get("TOKENBATON_HOME") or os.path.join(os.path.expanduser("~"), ".tokenbaton")
 CONF = os.path.join(ACC, "board.json")
 PID = os.path.join(ACC, "board.pid")
-DEFAULT = {"name": "This PC", "color": "#ff9f1c", "projects": "", "port": 7461, "env": {}}
+DEFAULT = {"name": "This PC", "color": "#ff9f1c", "projects": "", "folders": [], "port": 7461, "env": {}}
 
 
 def read(path, default):
@@ -87,6 +89,8 @@ def start(c):
         env.update(TOKENBATON_HOME=ACC, TOKENBATON_BOARD_NAME=c["name"], TOKENBATON_BOARD_COLOR=c["color"])
         if c["projects"]:
             env["TOKENBATON_PROJECTS"] = c["projects"]
+        if c["folders"]:
+            env["TOKENBATON_FOLDERS"] = os.pathsep.join(c["folders"])
         env.setdefault("BATON_STT_AUTOFETCH", "live")     # 230 MB, where all the speech models are 1.9 GB
         env.update({k: str(v) for k, v in c["env"].items()})
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -295,16 +299,18 @@ def main(args):
     c, rest, i = {**DEFAULT, **read(CONF, {})}, [], 0
     while i < len(args):
         k = args[i][2:]
-        if args[i] in ("--name", "--color", "--projects", "--port"):
+        if args[i] in ("--name", "--color", "--projects", "--folders", "--port"):
             if i + 1 >= len(args):
                 print(f"tokenbaton board: --{k} needs a value", file=sys.stderr)
                 return 2
             v = args[i + 1]
+            fs = [x.strip() for x in v.split(os.pathsep) if x.strip()] if k == "folders" else []
             if k == "port" and not (v.isdigit() and 1024 <= int(v) <= 65535) or k == "projects" and not os.path.isdir(v) \
+                    or not all(os.path.isdir(x) for x in fs) \
                     or k == "color" and not (len(v) == 7 and v[0] == "#" and all(x in "0123456789abcdefABCDEF" for x in v[1:])):
                 print(f"tokenbaton board: {v!r} won't do for --{k}", file=sys.stderr)
                 return 2
-            c[k] = int(v) if k == "port" else os.path.abspath(v) if k == "projects" else v
+            c[k] = int(v) if k == "port" else os.path.abspath(v) if k == "projects" else [os.path.abspath(x) for x in fs] if k == "folders" else v
             i += 2
         else:
             rest.append(args[i]); i += 1

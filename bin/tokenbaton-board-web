@@ -59,6 +59,7 @@ AUTOLABEL = os.environ.get("TOKENBATON_BOARD_AUTOLABEL", "1") != "0"
 HOME = os.path.expanduser("~")
 PROJECTS_T = os.environ.get("TOKENBATON_PROJECTS") or "~/Projects"       # where projects live, as cards and messages write it
 PROJECTS = os.path.expanduser(PROJECTS_T)
+FOLDERS = [x.strip() for x in os.environ.get("TOKENBATON_FOLDERS", "").split(os.pathsep) if x.strip()]     # allowed besides home
 # what this board is called and its colour, for people with more than one (a PC and a server): shown in the page and its title
 MACHINE = {"name": os.environ.get("TOKENBATON_BOARD_NAME", "").strip()[:24],
            "color": c if re.fullmatch(r"#[0-9a-fA-F]{6}", c := os.environ.get("TOKENBATON_BOARD_COLOR", "").strip()) else ""}
@@ -2743,15 +2744,28 @@ PROJ_ICON_EXT = {".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-
 _pi_cache = {}
 
 
+def folder_base(p):
+    """what lets sessions start in p (a real path): home or one of the allowed folders (TOKENBATON_FOLDERS) that is p or
+    above it, on folder boundaries; '' when nothing does. Links are followed on both sides, so one can't lead out"""
+    for b in [HOME] + [os.path.realpath(os.path.expanduser(x)) for x in FOLDERS]:
+        if p == b or p.startswith(b.rstrip("/" + os.sep) + os.sep):
+            return b
+    return ""
+
+
 def proj_root(d):
-    """the project folder a folder belongs to: the nearest one at or above it with .baton/ or .git, under home"""
+    """the project folder a folder belongs to: the nearest one at or above it with .baton/ or .git, under home or an
+    allowed folder (which may be a project itself; home never is)"""
     p = os.path.realpath(os.path.expanduser(str(d or "")))
-    if not p.startswith(HOME + os.sep):
+    base = folder_base(p)
+    if not base or p == HOME:
         return None
     cur = p
-    while cur.startswith(HOME + os.sep):
+    while cur != HOME:
         if os.path.isdir(os.path.join(cur, ".baton")) or os.path.exists(os.path.join(cur, ".git")):
             return cur
+        if cur == base:
+            break
         cur = os.path.dirname(cur)
     return p if os.path.isdir(p) else None
 
@@ -2765,7 +2779,7 @@ def proj_takes(d, cwd):
 
 
 def proj_icon(d):
-    """{root, name, icon: file or ''} for a folder (cached 60 s); None outside home"""
+    """{root, name, icon: file or ''} for a folder (cached 60 s); None outside home and the allowed folders"""
     hit = _pi_cache.get(d)
     if hit and time.time() - hit[0] < 60:
         return hit[1]
@@ -3926,23 +3940,36 @@ _proj_cache = [0, []]
 def projects():
     if time.time() - _proj_cache[0] < 30:
         return _proj_cache[1]
-    root, out = PROJECTS, []
-    if WIN and not os.path.isdir(root):             # no ~/Projects is usual there
-        return []
+    out, roots = [], []
+    for r in [PROJECTS] + [os.path.realpath(os.path.expanduser(x)) for x in FOLDERS]:
+        # an allowed folder can be on a drive that isn't there now; and on Windows no ~/Projects is usual
+        if r not in roots and (os.path.isdir(r) or r == PROJECTS and not WIN):
+            roots.append(r)
     live = {}
     for i in panes_info().values():
         live[i["cwd"]] = live.get(i["cwd"], 0) + 1
-    cands = []
-    for a in sorted(os.listdir(root)):
-        pa = os.path.join(root, a)
-        if not os.path.isdir(pa) or a.startswith("."):
-            continue
-        cands.append(pa)
+    cands = {}                                       # folder -> its name in the list
+    for root in roots:
         try:
-            cands += [os.path.join(pa, b) for b in os.listdir(pa) if not b.startswith(".") and os.path.isdir(os.path.join(pa, b, ".git"))]
+            names = sorted(os.listdir(root))
         except OSError:
-            pass
-    for d in cands:
+            if root == PROJECTS:
+                raise
+            continue
+        if root != PROJECTS:                         # an allowed folder may be a project itself
+            cands.setdefault(root, os.path.basename(root) or root)
+        for a in names:
+            pa = os.path.join(root, a)
+            if not os.path.isdir(pa) or a.startswith("."):
+                continue
+            cands.setdefault(pa, a)
+            try:
+                for b in os.listdir(pa):
+                    if not b.startswith(".") and os.path.isdir(os.path.join(pa, b, ".git")):
+                        cands.setdefault(os.path.join(pa, b), a + "/" + b)
+            except OSError:
+                pass
+    for d, name in cands.items():
         g = os.path.join(d, ".git")
         if not os.path.exists(g):
             continue
@@ -3961,7 +3988,7 @@ def projects():
         except (OSError, ValueError):
             continue
         n = sum(v for k, v in live.items() if k == d or k.startswith(d + "/"))
-        out.append({"dir": d.replace(HOME, "~", 1), "name": os.path.relpath(d, root), "branch": branch,
+        out.append({"dir": d.replace(HOME, "~", 1), "name": name, "branch": branch,
                     "worktree": wt, "active": int(act), "sessions": n,
                     "claude": os.path.exists(os.path.join(d, "CLAUDE.md")) or os.path.isdir(os.path.join(d, ".claude"))})
     out.sort(key=lambda p: (-(p["sessions"] > 0), p["worktree"], -p["active"]))
@@ -3971,8 +3998,8 @@ def projects():
 
 def project_detail(d):
     d = os.path.realpath(os.path.expanduser(d))
-    if not d.startswith(HOME + "/") or not os.path.isdir(d):
-        raise ValueError("not a folder in your home")
+    if d == HOME or not folder_base(d) or not os.path.isdir(d):
+        raise ValueError("not a folder in your home or the allowed folders")
     def git(*a):
         r = subprocess.run(["git", "-C", d, *a], capture_output=True, text=True, timeout=4)
         return r.stdout.strip() if r.returncode == 0 else ""
@@ -4067,11 +4094,17 @@ def tmux_ensure(target="0"):
     return f"no tmux session {target!r}, and starting it failed: {why.removeprefix('tokenbaton-tmux: ')}"
 
 
-def new_session(req):
+def folder_refused(d):
+    """why no session may start in this folder"""
+    return f"no such folder in your home{' or the allowed folders' if FOLDERS else ''}: {d}"
+
+
+def new_session(req, made=False):
+    """made: baton just made this folder itself (a worktree, next to a checkout that may lie at the edge of an allowed folder)"""
     d = os.path.realpath(os.path.expanduser(str(req.get("dir") or PROJECTS_T).strip()))
     # a conversation being reopened goes where it was, also outside home: start_session took that folder from its transcript
-    if not (d == HOME or d.startswith(HOME + os.sep) or req.get("resume")) or not os.path.isdir(d):
-        raise ValueError(f"no such folder in your home: {d}")
+    if not (folder_base(d) or made or req.get("resume")) or not os.path.isdir(d):
+        raise ValueError(folder_refused(d))
     target = str(req.get("tmux") or "0")
     if target not in board.tmux("list-sessions", "-F", "#{session_name}").split():
         err = tmux_ensure(target)
@@ -4556,12 +4589,12 @@ def start_session(req, cop=None, t0=None):
 def _start_session(req, cop, t0, out, notes, res):
     if req.get("worktree") in (True, "true", 1, "1"):
         d = os.path.realpath(os.path.expanduser(str(req.get("dir") or PROJECTS_T).strip()))
-        if not (d == HOME or d.startswith(HOME + os.sep)) or not os.path.isdir(d):
-            raise ValueError(f"no such folder in your home: {d}")
+        if not folder_base(d) or not os.path.isdir(d):
+            raise ValueError(folder_refused(d))
         req["dir"], wt, br, base, note = make_worktree(d, req.get("name"), req.get("prompt"))
         out.update(worktree=wt.replace(HOME, "~", 1), branch=br, base=base)
         notes += [note] if note else []
-    pid = new_session(req)
+    pid = new_session(req, made=bool(out.get("worktree")))
     out["id"] = pid
     if res is not None:
         res["pid"] = pid
@@ -4617,11 +4650,11 @@ def _exit_newest(p):
         st = os.lstat(p)
     except (FileNotFoundError, NotADirectoryError):
         while True:
-            p = os.path.dirname(p)
+            was, p = p, os.path.dirname(p)
             try:
                 return os.lstat(p).st_mtime
             except (FileNotFoundError, NotADirectoryError):
-                if p in ("", "/"):
+                if p in ("", was):                # the top: "/", or a drive that isn't there ("E:/")
                     return time.time()
             except OSError:
                 return time.time()
@@ -8817,6 +8850,8 @@ def pm_dirs(cwd):
                 seen.add(os.path.realpath(d)); dirs.append(os.path.realpath(d))
         if dirs:
             return cwd, dirs
+        if os.path.dirname(cwd) == cwd:           # the top of a drive ("E:/")
+            break
         cwd = os.path.dirname(cwd)
     return "", []
 
@@ -21748,7 +21783,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/commands":
             pid = q.get("id", [""])[0]
             cwd = panes_info().get(pid, {}).get("cwd", "") if pid else os.path.realpath(os.path.expanduser(q.get("dir", [""])[0] or "~"))
-            if cwd and not (cwd + "/").startswith(HOME + "/"):
+            if cwd and not folder_base(cwd):
                 cwd = ""
             hn = q.get("harness", [""])[0]
             if pid and not hn:
