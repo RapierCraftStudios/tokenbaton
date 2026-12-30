@@ -1,0 +1,64 @@
+# The unit tests that can run on native Windows: no account, no network, no browser, no tmux.
+# The Python ones need the Windows port (bin/winhost.py), so they start by themselves once that is on the branch.
+# Left out: tests/delta/core.test.mjs (starts python3 by a Unix path), tests/freeze/*.test.mjs (needs Chrome),
+# tests/shelf/unit.mjs (fails on every system since before this job).
+name: windows
+on:
+  pull_request:
+  push:
+    branches: [main, "feat/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  unit:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Page and app logic (node)
+        shell: bash
+        run: |
+          bad=0
+          for t in askmatch copcards counts decchips drafts lostpage overtwelve phonepages regroup reopen tabfill; do
+            echo "== $t"; node "tests/$t/unit.mjs" || bad=1
+          done
+          node --test tests/popout/core.test.mjs tests/popout/app-main.test.mjs tests/fullopen/app.test.mjs \
+            tests/lazy/static.test.mjs tests/mainstack/static.test.mjs tests/tilenames/static.test.mjs \
+            tests/voice/cache.test.mjs tests/voice/keys.test.mjs tests/voice/stream-lazy.test.mjs \
+            tests/voice/vocab.test.mjs || bad=1
+          exit $bad
+
+      - name: pywinpty
+        if: ${{ !cancelled() && hashFiles('bin/winhost.py') != '' }}
+        run: python -m pip install pywinpty
+
+      - name: Board rules (python)
+        if: ${{ !cancelled() && hashFiles('bin/winhost.py') != '' }}
+        shell: bash
+        run: |
+          bad=0
+          for t in folders resume-id asks-file run-now limit-stop exit-click; do
+            echo "== $t"; python "tests/$t.py" || bad=1
+          done
+          exit $bad
+
+      - name: Launcher, switching and accounts
+        if: ${{ !cancelled() && hashFiles('tests/windows.py') != '' }}
+        run: python tests/windows.py
+
+      - name: Terminals, process reader and the board
+        if: ${{ !cancelled() && hashFiles('tests/winboard.py') != '' }}
+        run: python tests/winboard.py
